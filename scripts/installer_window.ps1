@@ -1,6 +1,6 @@
 ﻿# The installer window of the Super Smash Bros. Ultimate native PC port (GPL-3.0). `Install SSBU.bat` -> scripts\bootstrap.ps1
 # puts a private Python into deps\python and then starts this file:
-#   powershell -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File scripts\installer_window.ps1
+#   (Windows PowerShell, STA, without a console window of its own: see bootstrap.ps1 for its exact arguments)
 # Windows PowerShell 5.1 + System.Windows.Forms only; no modules, nothing is installed, nothing is sent anywhere.
 #
 # What it does: looks for your own game files (scripts\find_inputs.py --json) and checks the PC (scripts\precheck.py --json),
@@ -59,90 +59,14 @@ $logFile = [IO.Path]::Combine($logDir, 'installer_window.log')
 $testMode = ($SelfTest -gt 0) -or $NoRun.IsPresent
 
 # ---------------------------------------------------------------------------------------------------- native helpers
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading;
-
-public static class SsbuNative {
-    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+# (fix/setup-0279) the C# helpers (SsbuNative, SsbuProc) are in scripts\installer_window_native.cs, compiled here as before
+$nativeCs = Join-Path $PSScriptRoot 'installer_window_native.cs'
+try { Add-Type -Path $nativeCs -ErrorAction Stop }
+catch {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show("The installer window cannot start: " + $(if (Test-Path -LiteralPath $nativeCs) { $_.Exception.Message } else { "scripts\installer_window_native.cs is missing (an antivirus may have removed it)" }) + ".`n`nUse SSBU-Arena.exe (the launcher): it installs SSBU Arena without this window.", 'SSBU Arena - installer', 'OK', 'Error')
+    exit 1
 }
-
-// Runs one process with redirected output. The data-received handlers are C# (a PowerShell script block cannot run on the
-// thread-pool threads these events come from); lines are queued and the window drains the queue with a Timer.
-public class SsbuProc {
-    public ConcurrentQueue<string> Lines;
-    public StringBuilder Output = new StringBuilder();     // capture mode: the whole stdout
-    public StringBuilder ErrorText = new StringBuilder();  // capture mode: the whole stderr
-    public volatile bool Done;
-    public int ExitCode = -1;
-    public int Pid;
-    public string StartError = "";
-    bool capture;
-    Process p;
-
-    public SsbuProc(ConcurrentQueue<string> q, bool captureMode) { Lines = q; capture = captureMode; }
-
-    public bool Start(string exe, string args, string cwd) {
-        try {
-            ProcessStartInfo psi = new ProcessStartInfo(exe, args);
-            psi.WorkingDirectory = cwd;
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
-            psi.StandardOutputEncoding = Encoding.UTF8;
-            psi.StandardErrorEncoding = Encoding.UTF8;
-            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
-            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
-            p = new Process();
-            p.StartInfo = psi;
-            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) {
-                if (e.Data == null) return;
-                if (capture) { lock (Output) { Output.AppendLine(e.Data); } } else { Lines.Enqueue(e.Data); }
-            };
-            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) {
-                if (e.Data == null) return;
-                if (capture) { lock (ErrorText) { ErrorText.AppendLine(e.Data); } } else { Lines.Enqueue(e.Data); }
-            };
-            p.Start();
-            Pid = p.Id;
-            p.BeginOutputReadLine();
-            p.BeginErrorReadLine();
-            Thread t = new Thread(delegate() {
-                try { p.WaitForExit(); ExitCode = p.ExitCode; } catch (Exception) { }
-                Done = true;
-            });
-            t.IsBackground = true;
-            t.Start();
-            return true;
-        } catch (Exception ex) {
-            StartError = ex.Message;
-            Done = true;
-            return false;
-        }
-    }
-
-    public string GetOutput() { lock (Output) { return Output.ToString(); } }
-    public string GetErrorText() { lock (ErrorText) { return ErrorText.ToString(); } }
-
-    // Stops ONLY the process tree this object started, by its PID (never by name).
-    public void Kill() {
-        if (Pid <= 0 || Done) return;
-        try {
-            ProcessStartInfo k = new ProcessStartInfo("taskkill.exe", "/PID " + Pid + " /T /F");
-            k.CreateNoWindow = true;
-            k.UseShellExecute = false;
-            Process kp = Process.Start(k);
-            if (kp != null) kp.WaitForExit(15000);
-        } catch (Exception) { }
-    }
-}
-'@
 
 try { [void][SsbuNative]::SetProcessDPIAware() } catch {}     # sharp text on scaled displays (before any window exists)
 Add-Type -AssemblyName System.Windows.Forms
@@ -1431,8 +1355,7 @@ function Set-DarkTheme($c) {
 if ($script:dark) {
     Set-DarkTheme $form
     try {    # the title bar too (Windows 10 2004+ / 11: DWMWA_USE_IMMERSIVE_DARK_MODE)
-        Add-Type -Namespace SsbuInst -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);' -ErrorAction Stop
-        $form.Add_HandleCreated({ $one = 1; [void][SsbuInst.Dwm]::DwmSetWindowAttribute($form.Handle, 20, [ref]$one, 4) })
+        $form.Add_HandleCreated({ $one = 1; [void][SsbuNative]::DwmSetWindowAttribute($form.Handle, 20, [ref]$one, 4) })
     } catch {}
 }
 if ($env:SSBU_INSTALLER_SNAPSHOT) {      # test only: a picture of the window 3 s after it shows (theme checks)
