@@ -1328,11 +1328,23 @@ namespace Arena
 
         void GameExited()
         {
+            // (fix/exit-report-0279) the game's exit code (cmd.exe of Core.Launch passes it on; an adopted game's own)
+            int? exitCode = null;
+            try { exitCode = game?.ExitCode; } catch { }
             game = null;
             ticketTimer?.Stop(); Core.Ticket = null; Core.DeleteTicketFile();      // (0.2.37) the pass leaves the PC with the game
             {   // (0.2.18) the game crashed: its report to the server (CrashReport.cs)
                 var started = gameStarted;
-                Task.Run(() => { bool sent = CrashReport.SendIfCrashed(started, out bool crashed); return Tuple.Create(crashed, sent); }).ContinueWith(t =>
+                bool exitOn = CrashReport.ExitReportOn;
+                if (exitOn) Updater.Log("game ended: exit code " + (exitCode.HasValue ? ExitCodes.Describe(exitCode.Value) : "unknown"));
+                Task.Run(() =>
+                {
+                    bool sent = CrashReport.SendIfCrashed(started, out bool crashed);
+                    // (fix/exit-report-0279, SSBU_ARENA_EXIT_REPORT) died without its crash handler (fast-fail, heap corruption, stack
+                    // overflow, abort(), a driver): no crash file, so the exit code and the end of game.log are sent instead
+                    if (ExitCodes.ShouldReport(exitCode, crashed, exitOn)) { crashed = true; sent = CrashReport.SendExitReport(started, exitCode.Value); }
+                    return Tuple.Create(crashed, sent);
+                }).ContinueWith(t =>
                 {
                     if (t.Exception == null && t.Result.Item1) Status(t.Result.Item2 ? "The game crashed: a report was sent to help fix it" : "The game crashed", "warn");
                 }, TaskScheduler.FromCurrentSynchronizationContext());

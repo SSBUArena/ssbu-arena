@@ -49,6 +49,7 @@ namespace Arena.Tests
                 Edits();
                 Files();
                 Bindings();      // (Controls v3) BindingTests.cs
+                ExitTests();     // (fix/exit-report-0279) ExitTests.cs
                 Capture();
                 Placement();
                 Parity();
