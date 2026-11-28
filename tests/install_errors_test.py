@@ -89,5 +89,52 @@ with tempfile.TemporaryDirectory() as d:
     with contextlib.redirect_stdout(io.StringIO()):
         check('damaged objects: a plain link error removes nothing', build.drop_damaged_objects('lld-link: error: undefined symbol: foo', cwd=d) == 0)
 
+# (fix/setup-0279) a missing module of SSBU Arena's own scripts is the sources stop, not "ModuleNotFoundError: No module named ..."
+with tempfile.TemporaryDirectory() as d:
+    old_repo = install.REPO
+    install.REPO = d
+    os.makedirs(os.path.join(d, 'scripts'))
+    os.makedirs(os.path.join(d, 'build'))
+    try:
+        def mnf(name):
+            return ModuleNotFoundError("No module named '%s'" % name, name=name)
+        check('module: scripts\\shared_gamedata.py missing (no manifest)', install.repo_module_missing(mnf('shared_gamedata')) == 'scripts\\shared_gamedata.py')
+        check('module: a package of requirements.txt is not the sources', install.repo_module_missing(mnf('numpy')) is None)
+        check('module: the standard library is not the sources', install.repo_module_missing(mnf('json')) is None)
+        check('module: a FileNotFoundError is not a module', install.repo_module_missing(FileNotFoundError('x')) is None)
+        open(os.path.join(d, 'scripts', 'precheck.py'), 'w').close()
+        check('module: a module that is there is not missing', install.repo_module_missing(mnf('precheck')) is None)
+        with open(os.path.join(d, 'build', 'update_manifest.json'), 'w', encoding='utf-8') as f:
+            f.write('{"commit": "1627e72", "files": {"scripts/shared_gamedata.py": "00", "tools/lifter/build.py": "00"}}')
+        check('module: with a manifest, its module', install.repo_module_missing(mnf('shared_gamedata')) == 'scripts\\shared_gamedata.py')
+        check('module: with a manifest, tools\\lifter\\build.py', install.repo_module_missing(mnf('build')) == 'tools\\lifter\\build.py')
+        check('module: with a manifest, a module it does not list', install.repo_module_missing(mnf('someones_plugin')) is None)
+
+        class FakeProg:
+            def start(self, sid): pass
+            def end(self, sid, state, msg='', secs=0): pass
+
+        class FakeCx:
+            class a: dry_run = False
+
+        with open(os.path.join(d, 'build', 'update_manifest.json'), 'w', encoding='utf-8') as f:
+            f.write('{"commit": "1627e72", "files": {"scripts/arena_gone_module.py": "00"}}')
+
+        def boom(cx):
+            import arena_gone_module  # noqa: F401  (not there)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                install.run_step(FakeCx(), FakeProg(), 'precheck', boom)
+            st = None
+        except install.Stop as s:
+            st = s
+        check('run_step: ModuleNotFoundError of the sources = the sources stop',
+              st is not None and getattr(st, 'action', '') == 'sources' and 'arena_gone_module.py' in st.msg)
+        os.environ['SSBU_SOURCES_MODULE'] = '0'
+        check('module: SSBU_SOURCES_MODULE=0 as 0.2.78', install.repo_module_missing(mnf('shared_gamedata')) is None)
+        del os.environ['SSBU_SOURCES_MODULE']
+    finally:
+        install.REPO = old_repo
+
 print('%d failed' % fails if fails else 'all passed')
 sys.exit(1 if fails else 0)

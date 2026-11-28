@@ -406,6 +406,47 @@ def repo_file_missing(e):
         return None
 
 
+def sources_module_on():
+    """(fix/setup-0279) SSBU_SOURCES_MODULE=0: as 0.2.78 (a missing module of the sources stops a step with Python's own
+    "ModuleNotFoundError: No module named ..."). Off with SSBU_SOURCES_CHECK=0 too."""
+    return sources_check_on() and os.environ.get('SSBU_SOURCES_MODULE', '1') not in ('', '0')
+
+
+# the Python packages of requirements.txt (their import names): a missing one is the packages step's matter, not the sources'
+_PACKAGES = ('numpy', 'lz4', 'zstandard', 'PIL', 'unicorn', 'capstone', 'Crypto', 'Cryptodome', 'pip', 'setuptools')
+
+
+def repo_module_missing(e):
+    """(fix/setup-0279) a ModuleNotFoundError for a module of SSBU Arena's own scripts (0.2.78 report: "No module named
+    'shared_gamedata'" at the PC check of an install whose scripts\\shared_gamedata.py was never unpacked): its file relative to
+    the repository (scripts\\<name>.py, or tools\\lifter\\<name>.py when the manifest says so), else None. A module of the
+    manifest, or, without a manifest, any top-level module that is neither in Python's standard library nor one of the packages
+    of requirements.txt and that is not there."""
+    if not sources_module_on() or not isinstance(e, ModuleNotFoundError):
+        return None
+    name = getattr(e, 'name', None)
+    if not isinstance(name, str) or not name:
+        return None
+    top = name.split('.')[0]
+    if top in _PACKAGES or top in getattr(sys, 'stdlib_module_names', ()) or top in sys.builtin_module_names:
+        return None
+    files = None
+    try:
+        with open(os.path.join(REPO, 'build', 'update_manifest.json'), encoding='utf-8') as f:
+            files = json.load(f).get('files')
+    except (OSError, ValueError, AttributeError):
+        files = None
+    cands = ['scripts/%s.py' % top, 'scripts/%s/__init__.py' % top]
+    if isinstance(files, dict):
+        listed = [c for c in cands if c in files] + sorted(r for r in files if r.endswith('/%s.py' % top) and r.count('/') <= 2)
+        if not listed:
+            return None
+        cands = listed
+    if any(os.path.isfile(os.path.join(REPO, *c.split('/'))) for c in cands):
+        return None                              # it is there: the error is another one (a module it imports)
+    return cands[0].replace('/', '\\')
+
+
 def step_precheck(cx):
     import precheck
     # (fix/setup-0278) a file of the sources missing (runtime\game_data.h: "FileNotFoundError" at this step): said as such
@@ -1686,7 +1727,7 @@ def run_step(cx, P, sid, fn):
         raise
     except Exception as e:                       # a bug or a missing module: reported like a stop
         P.end(sid, 'fail', '%s: %s' % (type(e).__name__, e))
-        gone = repo_file_missing(e)              # (fix/setup-0278) a file of the sources: what it is and what to do, not a traceback
+        gone = repo_file_missing(e) or repo_module_missing(e)      # (fix/setup-0278, fix/setup-0279) a file / module of the sources
         if gone:
             raise sources_stop([gone] + [m for m in missing_sources() if os.path.normcase(m) != os.path.normcase(gone)])
         raise Stop('%s failed: %s: %s' % (sid, type(e).__name__, e), 'See build\\logs; start the installer again, or report this message.')
