@@ -158,6 +158,15 @@ namespace Arena
             return miss;
         }
 
+        /// <summary>(fix/setup-0279) files of the release the launcher's own setup never uses: the installer window of Install SSBU.bat.
+        /// When an antivirus removes one of them again after it was downloaded again, the setup goes on (logged) instead of
+        /// stopping. SSBU_ARENA_UNPACK_ALL=0: none (as 0.2.78).</summary>
+        public static bool Optional(string rel) => Updater.UnpackAll &&
+            (rel == "scripts/installer_window.ps1" || rel == "scripts/installer_window_native.cs" || rel == "scripts/installer_gui.py");
+
+        /// <summary>(fix/setup-0279) build\update_manifest.json is there</summary>
+        public static bool ManifestThere => File.Exists(Path.Combine(Root, @"build\update_manifest.json"));
+
         /// <summary>build\update_manifest.json's "files" (path -> SHA-256), or null</summary>
         public static Dictionary<string, object> ManifestFiles() => Manifest()?.TryGetValue("files", out var f) == true ? f as Dictionary<string, object> : null;
 

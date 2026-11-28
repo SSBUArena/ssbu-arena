@@ -316,12 +316,22 @@ namespace Arena
 
         /// <summary>first start of the downloaded launcher: the release's sources beside the exe (the setup screen goes on).
         /// root: (fix/launcher-0277) the folder to unpack into (an install whose setup files are missing: Installer.Root); null = beside the exe</summary>
-        public static void FirstInstall(Release r, Action<string> say, string root = null)
+        /// <summary>(fix/setup-0279) SSBU_ARENA_UNPACK_ALL=0: as 0.2.78, the unpacking stops at the first file Windows refuses (an
+        /// antivirus quarantined scripts\installer_window.ps1) and no build\update_manifest.json is written, so Retry could not tell
+        /// which files were missing (precheck.py, setup.py and the rest after it: "can't open precheck.py", 2 more reports). Otherwise
+        /// every other file is still unpacked, the manifest is written with every file of the release (a refused one with the
+        /// SHA-256 of its bytes in the download) and then the first refusal is thrown: Retry checks the tree against the manifest
+        /// and downloads what is missing (MainWindow.Setup.cs TreeRepair) before the tools and the PC check.</summary>
+        public static bool UnpackAll => Environment.GetEnvironmentVariable("SSBU_ARENA_UNPACK_ALL") != "0";
+
+        /// <summary>existing: (fix/setup-0279) the sources of an install already there are downloaded again (its update.py or
+        /// manifest missing): its folder is not refused by InstallFolder.Problem (the player chose to keep it where it is)</summary>
+        public static void FirstInstall(Release r, Action<string> say, string root = null, bool existing = false)
         {
             root = root ?? Path.GetDirectoryName(ExePath);
             // (fix/install-launcher-errors) never into C:\, OpenSmash's folder, a temporary folder or one Windows does not let us write
             // (the setup screen offers a folder of its own first: MainWindow.Setup.cs StartSetup)
-            string bad = InstallFolder.Problem(root);
+            string bad = existing ? null : InstallFolder.Problem(root);
             if (bad != null) throw new InvalidOperationException("SSBU Arena cannot be installed here: " + bad + ". Put SSBU-Arena.exe in a folder of its own " +
                                                                  "(for example Documents\\SSBU Arena) and start it from there.");
             say("Downloading SSBU Arena " + r.Version + "...");
@@ -330,6 +340,9 @@ namespace Arena
             var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
             string top = null;
             int unhidden = 0;
+            bool all = UnpackAll;
+            IOException firstRefused = null;
+            var refused = new List<string>();
             using (var z = new ZipArchive(new MemoryStream(zip)))
             {
                 foreach (var e in z.Entries)
@@ -356,11 +369,17 @@ namespace Arena
                         // (fix/launcher-0277) a file of an earlier install that could not be replaced: not "Windows does not let SSBU
                         // Arena write there" (the folder can be written: the files before it were)
                         string msg = ex is UnauthorizedAccessException && Blocked(dst) ? SetupErrors.ExplainBlockedFile(ex, dst) : SetupErrors.Explain(ex, root);
-                        throw new IOException("Unpacking " + rel + ": " + msg, ex.HResult);      // (no inner: the setup shows GetBaseException's message)
+                        var io = new IOException("Unpacking " + rel + ": " + msg, ex.HResult);      // (no inner: the setup shows GetBaseException's message)
+                        if (!all) throw io;
+                        // (fix/setup-0279) the others are unpacked anyway; the manifest gets this one from the download's bytes
+                        firstRefused = firstRefused ?? io;
+                        refused.Add(rel);
+                        try { using (var s = e.Open()) using (var h = SHA256.Create()) files[rel] = string.Concat(h.ComputeHash(s).Select(x => x.ToString("x2"))); } catch { }
                     }
                 }
             }
             if (unhidden > 0) Log("first install: " + unhidden + " file(s) of an earlier install were hidden or read-only: made normal, then replaced");
+            if (refused.Count > 0) Log("first install: " + refused.Count + " file(s) could not be unpacked (" + string.Join(", ", refused.Take(6)) + (refused.Count > 6 ? ", ..." : "") + "): the others are, the manifest lists them all");
             // scripts/update.py's manifest (same format): the next update knows the commit and which files are the repository's
             var manifest = new Dictionary<string, object>
             {
@@ -370,6 +389,8 @@ namespace Arena
             Directory.CreateDirectory(Path.Combine(root, "build"));
             File.WriteAllText(Path.Combine(root, @"build\update_manifest.json"), new JavaScriptSerializer().Serialize(manifest));
             HideScripts(root);
+            if (firstRefused != null)
+                throw refused.Count > 1 ? new IOException(firstRefused.Message + " (" + (refused.Count - 1) + " more file(s) refused too)", firstRefused.HResult) : firstRefused;
         }
 
         /// <summary>(fix/setup-0278) the files of the install's own release that are missing (Installer.MissingTree: an antivirus or a
@@ -410,7 +431,11 @@ namespace Arena
                     }
                     catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                     {
-                        throw new IOException("Putting back " + rel + ": " + SetupErrors.Explain(ex, root), ex.HResult);
+                        // (fix/setup-0279, SSBU_ARENA_UNPACK_ALL) one file refused again (an antivirus): the others are still put back,
+                        // the caller says what is still missing (MainWindow.Setup.cs)
+                        if (!UnpackAll) throw new IOException("Putting back " + rel + ": " + SetupErrors.Explain(ex, root), ex.HResult);
+                        Log("sources repair: " + rel + " refused: " + ex.Message);
+                        continue;
                     }
                     put++;
                     want.Remove(rel);
