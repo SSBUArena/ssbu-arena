@@ -262,7 +262,7 @@ namespace Arena
             File.Move(me, me + ".old");
             File.Move(me + ".new", me);
             // the other copy: build\SSBU Arena.exe when this one is at the repository's root (setup.py link's copy)
-            string other = Core.Repo != null && Path.GetDirectoryName(me).TrimEnd('\\') == Core.Repo ? Path.Combine(Core.Build, "SSBU Arena.exe") : null;
+            string other = Core.Repo != null && Paths.DirNoSlash(Path.GetDirectoryName(me)) == Core.Repo ? Path.Combine(Core.Build, "SSBU Arena.exe") : null;
             if (other != null && File.Exists(other)) try { File.WriteAllBytes(other, exe); } catch { }
             Process.Start(new ProcessStartInfo(me, "--updated") { UseShellExecute = false });
         }

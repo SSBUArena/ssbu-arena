@@ -49,6 +49,7 @@ namespace Arena.Tests
                 Edits();
                 Files();
                 Bindings();      // (Controls v3) BindingTests.cs
+                PathTests();     // (fix/root-path-0279) PathTests.cs
                 Capture();
                 Placement();
                 Parity();
