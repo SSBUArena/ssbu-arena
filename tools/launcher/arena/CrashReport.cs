@@ -77,11 +77,55 @@ namespace Arena
             crashed = true;
             if (!Core.CrashReports) { Updater.Log("crash report: off in the settings"); return false; }
             if (!Account.SignedIn) { Updater.Log("crash report: not signed in, not sent"); return false; }
+            string entry;
             try
             {
                 string all = Tail(file, MaxCrash);
                 int i = all.LastIndexOf("=== ", StringComparison.Ordinal);
-                string entry = Clean(i >= 0 ? all.Substring(i) : all);
+                entry = Clean(i >= 0 ? all.Substring(i) : all);
+            }
+            catch (Exception ex) { Updater.Log("crash report not sent: " + ex.Message); return false; }
+            return Upload(entry);
+        }
+
+        /// <summary>(fix/exit-report-0279) SSBU_ARENA_EXIT_REPORT=0: as 0.2.78, a game that died without its crash handler (no
+        /// work\*_crash.txt) sends nothing. Otherwise SendExitReport for an abnormal exit code (ExitCodes.Abnormal).</summary>
+        public static bool ExitReportOn => Environment.GetEnvironmentVariable("SSBU_ARENA_EXIT_REPORT") != "0";
+        static int exitReports;
+
+        /// <summary>(fix/exit-report-0279) the game ended with an abnormal exit code and wrote no crash file in this run: a crash report
+        /// (kind crash: the same upload, caps and cleaning as SendIfCrashed) with the exit code, its NTSTATUS name and the end of
+        /// game.log. At most 3 per launcher run. True when sent.</summary>
+        public static bool SendExitReport(DateTime started, int code)
+        {
+            Updater.Log("exit report: the game ended with exit code " + ExitCodes.Describe(code) + " and wrote no crash file");
+            if (!Core.CrashReports) { Updater.Log("exit report: crash reports are off in the settings"); return false; }
+            if (!Account.SignedIn) { Updater.Log("exit report: not signed in, not sent"); return false; }
+            if (exitReports >= 3) { Updater.Log("exit report: 3 already sent by this launcher, not more"); return false; }
+            exitReports++;
+            return Upload(Clean(ExitEntry(started, code, Core.LogTail(40))));
+        }
+
+        /// <summary>the crash entry of an exit report (its first line is the report's exception)</summary>
+        public static string ExitEntry(DateTime started, int code, IEnumerable<string> tail)
+        {
+            var sb = new StringBuilder();
+            sb.Append("=== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) +
+                      "  GAME ENDED WITHOUT ITS CRASH HANDLER: exit code " + ExitCodes.Describe(code) + "\n");
+            sb.Append("no crash file in this run (work\\*_crash.txt): the process ended before its own handler could write one (a fast-fail, heap " +
+                      "corruption, a stack overflow, abort(), or another program or a driver ended it)\n");
+            sb.Append("the game ran " + Math.Max(0, (int)(DateTime.UtcNow - started).TotalSeconds) + " s; launcher " + Updater.Current.ToString(3) + "\n");
+            sb.Append("last lines of game.log (its whole end is in this report's log):\n");
+            foreach (var l in tail ?? new string[0]) sb.Append("  " + l + "\n");
+            return sb.ToString();
+        }
+
+        /// <summary>a crash entry and the end of game.log to the server (the bucket "crashes", crash_report_add: kind crash), with the
+        /// caps and the cleaning of every crash report. Any failure stays in launcher_update.log only.</summary>
+        static bool Upload(string entry)
+        {
+            try
+            {
                 string log = Path.Combine(Core.Build, "game.log");
                 string logText = File.Exists(log) ? Clean(Tail(log, MaxLog)) : null;
 

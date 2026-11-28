@@ -51,6 +51,7 @@ namespace Arena.Tests
                 Bindings();      // (Controls v3) BindingTests.cs
                 PathTests();     // (fix/root-path-0279) PathTests.cs
                 WineTests();     // (fix/wine-0279) WineTests.cs
+                ExitTests();     // (fix/exit-report-0279) ExitTests.cs
                 Capture();
                 Placement();
                 Parity();

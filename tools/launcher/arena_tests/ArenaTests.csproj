@@ -17,6 +17,7 @@
     <Compile Include="..\arena\ControlBindings.cs" Link="ControlBindings.cs" />
     <Compile Include="..\arena\Paths.cs" Link="Paths.cs" />
     <Compile Include="..\arena\WineCheck.cs" Link="WineCheck.cs" />
+    <Compile Include="..\arena\ExitCodes.cs" Link="ExitCodes.cs" />
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 </Project>
