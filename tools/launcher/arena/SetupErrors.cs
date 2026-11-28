@@ -230,6 +230,7 @@ namespace Arena
     {
         public static bool InUse(Exception e) => e is IOException && ((e.HResult & 0xFFFF) == 32 || (e.HResult & 0xFFFF) == 33);       // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
         public static bool DiskFull(Exception e) => e is IOException && ((e.HResult & 0xFFFF) == 112 || (e.HResult & 0xFFFF) == 39);    // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+        public static bool Virus(Exception e) => e is IOException && ((e.HResult & 0xFFFF) == 225 || (e.HResult & 0xFFFF) == 226);       // ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED
 
         /// <summary>(fix/launcher-0277) access denied on a file already there that is hidden, read-only or system (a file of an
         /// earlier install: Updater.Blocked), when the launcher could not make it normal (SSBU_ARENA_UNPACK_ATTRIBS=0, or Windows
@@ -257,6 +258,10 @@ namespace Arena
                        "and start it from there; if the folder is fine, an antivirus (Controlled folder access in Windows Security) may be blocking it: allow SSBU Arena, then press Retry.";
             if (DiskFull(e))
                 return e.Message + " The drive is full" + where + ": free some space (SSBU Arena needs about 25 GB), then press Retry.";
+            // (fix/setup-0279) ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED: an antivirus refused a file of SSBU Arena's sources
+            if (Virus(e) && Environment.GetEnvironmentVariable("SSBU_ARENA_UNPACK_ALL") != "0")
+                return e.Message + " An antivirus refused one of SSBU Arena's files (its open sources from GitHub; most likely a false alarm). Press Retry: the setup " +
+                       "checks SSBU Arena's files and downloads the missing ones again. If the antivirus removes them again, allow SSBU Arena's folder" + where + " in it.";
             if (e is PathTooLongException)
                 return e.Message + " The folder's path is too long: put SSBU-Arena.exe in a shorter folder, for example C:\\Games\\SSBU Arena.";
             if (e is FileNotFoundException || e is DirectoryNotFoundException || (e is Win32Exception w && w.NativeErrorCode == 2))

@@ -42,7 +42,20 @@ namespace Arena
             // (fix/install-launcher-errors) the setup without SSBU Arena's files beside the exe (Settings > Run the setup again after
             // "Not now", Retry, an antivirus that removed them): they are downloaded first, never PowerShell on a missing script
             // (exit code -196608 on 8 PCs with 0.2.73 / 0.2.74)
-            if (!download && NeedSources) { Updater.Log("setup: SSBU Arena's files are not in " + Installer.Root + (Updater.Installed ? " (" + MissingSources() + " missing)" : "") + ": downloaded first"); download = true; }
+            // (fix/setup-0279, SSBU_ARENA_MOVE_OFFER) an install made right in Downloads / Desktop / Documents (before 0.2.78's guard) whose
+            // game is not built yet: a folder of its own is offered first, its tools, settings and saves moved there
+            if (MoveOffer && !moveAsked && Updater.Installed && !Updater.DevCopy && !File.Exists(Core.Exe) && InstallFolder.ShellFolder(Installer.Root) != null)
+            {
+                moveAsked = true;
+                OfferMoveInstall(download);
+                return;
+            }
+            if (!download && NeedSources)
+            {
+                Updater.Log("setup: SSBU Arena's files " + (TreeBroken ? "are incomplete in " + Installer.Root + " (" + TreeBrokenWhy() + "): the release's files are downloaded again" :
+                                                            "are not in " + Installer.Root + (Updater.Installed ? " (" + MissingSources() + " missing)" : "") + ": downloaded first"));
+                download = true;
+            }
             if (download && !Updater.Installed)
             {
                 string bad = InstallFolder.Problem(Installer.Root);
@@ -70,7 +83,7 @@ namespace Arena
                 {
                     if (rel == null) rel = Updater.Latest() ?? throw new InvalidOperationException("No SSBU Arena release was found on GitHub: check the internet connection, then press Retry.");
                     Dispatcher.BeginInvoke(new Action(() => { release = release ?? rel; }));
-                    Updater.FirstInstall(rel, s => Dispatcher.BeginInvoke(new Action(() => SetupBusyDetail.Text = s)), Installer.Root);
+                    Updater.FirstInstall(rel, s => Dispatcher.BeginInvoke(new Action(() => SetupBusyDetail.Text = s)), Installer.Root, existing: Updater.Installed && UnpackRepair);
                     Dispatcher.Invoke(() =>
                     {
                         SetupBusyTitle.Text = "PREPARING THE TOOLS"; SetBar(SetupBusyDone, SetupBusyLeft, 0.35);
@@ -82,12 +95,15 @@ namespace Arena
                 if (!download && TreeRepair)
                 {
                     var miss = Installer.MissingTree();
-                    if (miss.Count > 0)
+                    if (miss.Count > 0 && (treeRepairs == 0 || miss.Any(f => !Installer.Optional(f))))      // (fix/setup-0279) the window's files: once per start
                     {
                         treeRepairs++;
                         Dispatcher.Invoke(() => { SetupBusyTitle.Text = "REPAIRING SSBU ARENA"; SetupBusyDetail.Text = miss.Count + " of SSBU Arena's files are missing (" + string.Join(", ", miss.Take(3).Select(f => f.Replace('/', '\\'))) + (miss.Count > 3 ? ", ..." : "") + "): downloading them again..."; });
                         Updater.RepairSources(rel, miss, s => Dispatcher.BeginInvoke(new Action(() => SetupBusyDetail.Text = s)), Installer.Root);
                         var still = Installer.MissingTree();
+                        // (fix/setup-0279) only the installer window's files refused again: the launcher's setup does not need them
+                        var spare = still.Where(Installer.Optional).ToList();
+                        if (spare.Count > 0) { Updater.Log("setup: still missing, not needed by this setup (an antivirus may keep removing them): " + string.Join(", ", spare)); still = still.Except(spare).ToList(); }
                         if (still.Count > 0)
                             throw new FileNotFoundException(still.Count + " of SSBU Arena's files are still missing after they were downloaded again (" + string.Join(", ", still.Take(3).Select(f => f.Replace('/', '\\'))) +
                                                             (still.Count > 3 ? ", ..." : "") + "): an antivirus may be removing them. Allow SSBU Arena's folder (" + Installer.Root + ") in it, then press Retry.");
@@ -139,13 +155,78 @@ namespace Arena
         /// install.py, find_inputs.py: Installer.SourcesThere; an antivirus removed them, an unpacking that stopped half-way): there
         /// Retry repeated "bootstrap.ps1 is missing" for ever (0.2.75). A developer's git checkout is never changed.</summary>
         static bool SourcesRepair => Environment.GetEnvironmentVariable("SSBU_ARENA_SOURCES_REPAIR") != "0";
-        static bool NeedSources => !Installer.SourcesThere && (!Updater.Installed || SourcesRepair && !Updater.DevCopy);
+        static bool NeedSources => !Installer.SourcesThere && (!Updater.Installed || SourcesRepair && !Updater.DevCopy) || TreeBroken;
+
+        /// <summary>(fix/setup-0279) SSBU_ARENA_UNPACK_REPAIR=0: as 0.2.78. Otherwise (never a git checkout):
+        /// - not installed yet (no scripts\setup.py) but the setup's scripts there with no build\update_manifest.json: an unpacking
+        ///   that stopped half-way (0.2.78's stopped at the first file an antivirus refused, without a manifest): downloaded again;
+        /// - not installed yet with a manifest (0.2.79's unpacking writes it even when a file is refused): TreeRepair checks the tree
+        ///   against it and downloads what is missing before the tools and the PC check (precheck.py was missing: 2 reports);
+        /// - installed, game not built, and its scripts\update.py or its manifest missing: the release's sources are downloaded
+        ///   again into it (an install carried over from 0.2.77 in Downloads: "update.py ended with 2", then "ModuleNotFoundError:
+        ///   shared_gamedata"; without a manifest nothing could say which files were missing).</summary>
+        static bool UnpackRepair => Environment.GetEnvironmentVariable("SSBU_ARENA_UNPACK_REPAIR") != "0";
+        static bool TreeBroken => UnpackRepair && !Updater.DevCopy &&
+            (Updater.Installed ? !File.Exists(Core.Exe) && (!Installer.ManifestThere || !File.Exists(Path.Combine(Installer.Root, @"scripts\update.py")))
+                               : Installer.SourcesThere && !Installer.ManifestThere);
+        static string TreeBrokenWhy() => string.Join(", ", new[] { Installer.ManifestThere ? null : @"no build\update_manifest.json",
+            !Updater.Installed || File.Exists(Path.Combine(Installer.Root, @"scripts\update.py")) ? null : @"scripts\update.py missing",
+            Updater.Installed ? null : @"scripts\setup.py missing" }.Where(s => s != null));
+
+        /// <summary>(fix/setup-0279) SSBU_ARENA_MOVE_OFFER=0: as 0.2.78, an install already made right in Downloads / Desktop / Documents
+        /// stays there without a word. Otherwise, when its game is not built yet, the setup first offers to move it into a folder
+        /// of its own (InstallFolder.Suggest: "Downloads\SSBU Arena"): its tools (deps), settings and saves are moved there
+        /// (same drive: a rename), the launcher copies itself and the setup goes on there; the old sources and the default build
+        /// folder stay (the build's records hold absolute paths) and the player is told they can be deleted. "Keep it here" goes
+        /// on as before (once per launcher start).</summary>
+        static bool MoveOffer => Environment.GetEnvironmentVariable("SSBU_ARENA_MOVE_OFFER") != "0";
+        static bool moveAsked;
+
+        void OfferMoveInstall(bool download)
+        {
+            string shell = InstallFolder.ShellFolder(Installer.Root);
+            string dest = InstallFolder.Suggest(Installer.Root);
+            Updater.Log("setup: the install is right in the " + shell + " folder (" + Installer.Root + "); a folder of its own: " + (dest ?? "none found"));
+            if (dest == null) { StartSetup(download); return; }
+            SetupOverlay.Visibility = Visibility.Collapsed;
+            Show("A folder of its own", "SSBU Arena was installed right in your " + shell + " folder, among your own files:\n" + Installer.Root +
+                 "\n\nIt can move to\n" + dest + "\nand the setup goes on there: its tools, settings and saves go with it. Start SSBU Arena from that folder from now on. " +
+                 "SSBU Arena's old files stay here (scripts, runtime, tools, build and the others): you can delete them once the game works.", null,
+                 ("Move", () => MoveInstall(dest), true), ("Keep it here", () => StartSetup(download), false));
+        }
+
+        void MoveInstall(string dest)
+        {
+            string root = Installer.Root;
+            var moved = new List<string>();
+            var stayed = new List<string>();
+            try
+            {
+                var names = new List<string> { "deps", "config", "saves" };
+                try { names.AddRange(Directory.GetDirectories(root, "userdata*").Select(Path.GetFileName)); } catch { }
+                foreach (var name in names)
+                {
+                    string from = Path.Combine(root, name), to = Path.Combine(dest, name);
+                    if (!Directory.Exists(from)) continue;
+                    if (Directory.Exists(to) || File.Exists(to)) { stayed.Add(name + " (already in " + dest + ")"); continue; }
+                    try { Directory.Move(from, to); moved.Add(name); }
+                    catch (Exception ex) { stayed.Add(name + " (" + ex.Message + ")"); }
+                }
+                // an install location chosen elsewhere (build_location.txt, an absolute path) is kept by the new folder too
+                string loc = Path.Combine(root, "build_location.txt"), loc2 = Path.Combine(dest, "build_location.txt");
+                if (File.Exists(loc) && !File.Exists(loc2)) { File.Copy(loc, loc2); moved.Add("build_location.txt (copied)"); }
+            }
+            catch (Exception ex) { stayed.Add(ex.Message); }
+            Updater.Log("setup: moving the install to " + dest + ": moved " + (moved.Count > 0 ? string.Join(", ", moved) : "nothing") + (stayed.Count > 0 ? "; stayed " + string.Join(", ", stayed) : ""));
+            MoveAndInstall(dest);
+        }
         /// <summary>(fix/setup-0278) SSBU_ARENA_TREE_REPAIR=0 (or SSBU_ARENA_SOURCES_REPAIR=0): as 0.2.77, only the three setup files above
         /// are noticed. Otherwise every file of the release's sources (Installer.MissingTree, build\update_manifest.json) is checked
         /// at stage 1 and before install.py starts (Install, Resume): missing ones are downloaded again from the install's own
         /// release (Updater.RepairSources) instead of a precheck stopped on runtime\game_data.h at every Resume. An installed copy
         /// only, never a git checkout; at most twice per launcher start, then install.py says what is missing.</summary>
-        static bool TreeRepair => SourcesRepair && Environment.GetEnvironmentVariable("SSBU_ARENA_TREE_REPAIR") != "0" && Updater.Installed && !Updater.DevCopy;
+        static bool TreeRepair => SourcesRepair && Environment.GetEnvironmentVariable("SSBU_ARENA_TREE_REPAIR") != "0" && !Updater.DevCopy &&
+                                  (Updater.Installed || UnpackRepair && Installer.ManifestThere);      // (fix/setup-0279) a first unpacking that was refused a file too
         static int treeRepairs;
         static string MissingSources() =>
             string.Join(", ", new[] { @"scripts\bootstrap.ps1", @"scripts\install.py", @"scripts\find_inputs.py" }.Where(f => !File.Exists(Path.Combine(Installer.Root, f))));
@@ -439,7 +520,7 @@ namespace Arena
             // (fix/setup-0278, SSBU_ARENA_TREE_REPAIR) another file of the release missing: stage 1 again, which downloads it
             if (TreeRepair && treeRepairs < 2)
             {
-                var miss = Installer.MissingTree();
+                var miss = Installer.MissingTree().Where(f => !Installer.Optional(f)).ToList();      // (fix/setup-0279) not the installer window's
                 if (miss.Count > 0)
                 {
                     Updater.Log("setup: " + miss.Count + " of SSBU Arena's files missing at INSTALL (" + string.Join(", ", miss.Take(6)) + (miss.Count > 6 ? ", ..." : "") + "): stage 1 again");
