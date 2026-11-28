@@ -733,11 +733,38 @@ static void fibrun_who(const Fib *f, int j, const char *why) {
         (unsigned long long)f->key, (unsigned long long)f->obj[2], (unsigned long long)f->obj[3], why, f->susp ? "switched away" : "running", fib_tname(f->tid), (unsigned long)f->tid,
         f->imp ? f->imp : "guest code", (unsigned long long)f->from, (unsigned long long)f->sp, now);
 }
+/* (0.2.79, field crash of 0.2.78 649a6e9f: TaskWorker1 reads null in f_7100038e90 at fight frame 6 of a new rollback match, after 3 loads
+ * of frame 3; the fiber it ran was "running" at the last save, its run tid was 0 at the crash, and no FIBRUN refusal was logged)
+ * SSBU_RB_FIBRUN_WORKERS (default 1; 0 = as 0.2.78): the check above takes "running now" only from the fiber's run tid (os_threads.c
+ * run_tid), while the save (fib_cb) also takes a fiber as running when a thread's TEB names its host fiber as the current one (hs13: the
+ * run tid said none). The field log counts ~3 such fibers per capture (RB NET report "fibers found running by their thread (TEB) at a
+ * capture": +15000..18000 per match of ~6000 captures), and the crashing task-worker fiber was one (tid-now 0 while it ran). For such a
+ * fiber both FIBRUN rules were skipped: "running now, not then" and "at the same wait as at the save but with other registers". Now the
+ * check takes the live stacks / TEBs first and a fiber another thread's TEB names is checked as running on that thread (main and its
+ * own fiber stay out, as before). The restore uses the same list (g_fib_pre): for those fibers it does what it did (registers only at the same
+ * place; a switched-away one whose stack is live is not copied back). Only at a load; nothing per frame. */
+static int g_fibrun_wk = -1; static long long g_fibrun_wk_teb, g_fibrun_wk_bad, g_fibrun_wk_log; static char g_cur_teb[2048];
+static int fibrun_workers_on(void) { if (g_fibrun_wk < 0) { const char *e = getenv("SSBU_RB_FIBRUN_WORKERS"); g_fibrun_wk = !(e && e[0] == '0'); } return g_fibrun_wk && fibrun_on(); }
 static int fibers_precheck(const Fib *fs, int n) {
-    g_ncur = 0; int mode_was = g_fib_mode; g_fib_mode = 1; os_r1_fibers(fib_cb); g_fib_mode = mode_was;
+    int wk = fibrun_workers_on();
     if (g_fib_live_on < 0) { const char *e = getenv("SSBU_R1_LIVESTK"); g_fib_live_on = !(e && e[0] == '0'); }
-    live_rsps(); g_fib_pre = 1;
+    if (wk) live_rsps();                                  /* (FIBRUN_WORKERS) the TEBs before the list: each thread's current host fiber */
+    g_ncur = 0; int mode_was = g_fib_mode; g_fib_mode = 1; os_r1_fibers(fib_cb); g_fib_mode = mode_was;
+    if (!wk) live_rsps();
+    g_fib_pre = 1;
+    if (wk) for (int j = 0; j < g_ncur; j++) {            /* (FIBRUN_WORKERS) running by its thread's TEB, its run tid said none: running */
+        g_cur_teb[j] = 0;
+        if (g_cur[j].tid || !g_cur[j].fiber || !g_fib_live_on) continue;
+        int l = live_running(g_cur[j].fiber); if (l < 2 || !g_live_h[l - 1]) continue;      /* (entry 0 is this thread, main: left as it was) */
+        g_cur[j].tid = GetThreadId(g_live_h[l - 1]); if (!g_cur[j].tid || g_cur[j].tid == GetCurrentThreadId()) { g_cur[j].tid = 0; continue; }
+        g_cur_teb[j] = 1;
+        if (g_fibrun_quiet) continue;
+        g_fibrun_wk_teb++;
+        if (g_fibrun_wk_log++ < 6) { uint64_t ob[6] = {0}; os_r1_fiber_get(g_cur[j].key, ob);
+            LOG("r1: FIBRUN_WORKERS: fiber %llx (entry %llx) runs on %s [tid %lu] by its thread's TEB, its run tid said none: checked as running (%lld so far)\n", (unsigned long long)g_cur[j].key, (unsigned long long)ob[2], fib_tname(g_cur[j].tid), (unsigned long)g_cur[j].tid, g_fibrun_wk_teb); }
+    }
     int bad = 0, fr = fibrun_on();
+#define WK_BAD(j) do { if (wk && (j) < g_ncur && g_cur_teb[j] && !g_fibrun_quiet) g_fibrun_wk_bad++; } while (0)      /* (FIBRUN_WORKERS) refusals only its rule saw */
     for (int i = 0; i < n; i++) {
         const Fib *f = &fs[i];
         if (!f->c) continue;                                  /* never ran then: a fresh start, always possible (FIBRUN: unless running now, below) */
@@ -746,18 +773,19 @@ static int fibers_precheck(const Fib *fs, int n) {
         int running_now = j < g_ncur && g_cur[j].tid != 0;
         if (f->susp && !running_now) { if (g_fib_live_on && live_on_stack(f->blk)) { bad++; fibrun_who(f, j, "its saved host stack is in use now"); } continue; }
         if (!f->susp && cf == f->fiber && cc == f->c && cc->in_import == f->imp && cc->import_from == f->from && cc->x[31] == f->sp) {
-            if (fr && running_now && g_cur[j].tid != GetCurrentThreadId() && memcmp(&cc->x[19], &f->regs.x[19], 12 * sizeof cc->x[0])) { bad++; if (!g_fibrun_quiet && g_fibrun_regs++ < 10) LOG("r1: FIBRUN: fiber %llx (fn %llx, on %s [tid %lu]) at the same wait as at the save but with other registers (it ran since): the load is refused\n", (unsigned long long)f->key, (unsigned long long)cc->fn, fib_tname(g_cur[j].tid), (unsigned long)g_cur[j].tid); }      /* (FIBRUN) ran since: another job at the same wait */
+            if (fr && running_now && g_cur[j].tid != GetCurrentThreadId() && memcmp(&cc->x[19], &f->regs.x[19], 12 * sizeof cc->x[0])) { bad++; WK_BAD(j); if (!g_fibrun_quiet && g_fibrun_regs++ < 10) LOG("r1: FIBRUN: fiber %llx (fn %llx, on %s [tid %lu]) at the same wait as at the save but with other registers (it ran since): the load is refused\n", (unsigned long long)f->key, (unsigned long long)cc->fn, fib_tname(g_cur[j].tid), (unsigned long)g_cur[j].tid); }      /* (FIBRUN) ran since: another job at the same wait */
             continue;
         }
-        bad++; fibrun_who(f, j, f->susp ? "switched away then, running now" : "running then, not at the same place now");
+        bad++; WK_BAD(j); fibrun_who(f, j, f->susp ? "switched away then, running now" : "running then, not at the same place now");
     }
     if (fr) for (int j = 0; j < g_ncur; j++) {                /* (FIBRUN) running now, not running then */
         if (!g_cur[j].tid || g_cur[j].tid == GetCurrentThreadId()) continue;      /* (main's own fiber: its context comes back whole with the load) */
         int i; for (i = 0; i < n; i++) if (fs[i].key == g_cur[j].key) break;
-        if (i == n || !fs[i].c) { bad++; if (g_fibrun_quiet) continue; long long k = i == n ? g_fibrun_new++ : g_fibrun_never++;
+        if (i == n || !fs[i].c) { bad++; WK_BAD(j); if (g_fibrun_quiet) continue; long long k = i == n ? g_fibrun_new++ : g_fibrun_never++;
             if (k < 10) LOG("r1: FIBRUN: fiber %llx (fn %llx, on %s [tid %lu] at %s @%llx) runs now and was %s at the save: the load is refused\n", (unsigned long long)g_cur[j].key, g_cur[j].c ? (unsigned long long)g_cur[j].c->fn : 0ull,
                 fib_tname(g_cur[j].tid), (unsigned long)g_cur[j].tid, g_cur[j].c && g_cur[j].c->in_import ? g_cur[j].c->in_import : "guest code", g_cur[j].c ? (unsigned long long)g_cur[j].c->import_from : 0ull, i == n ? "not in the list (made since)" : "never run"); }
     }
+#undef WK_BAD
     return bad;
 }
 TT_DEFV(fibers_restore_all, (void), (), 7)
