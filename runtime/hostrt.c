@@ -1991,3 +1991,36 @@ void audit_startup(void) {
         ExitProcess(5);
     }
 }
+
+/* (0.2.79) SSBU_LOG_FLUSH (default 1; 0 = as 0.2.78; SSBU_ARENA_EXIT_REPORT=0, the launcher's switch for its report of a game that died
+ * without the crash handler, also = as 0.2.78): the game log is stdout, which cmd.exe sends to build\game.log; it is unbuffered from the
+ * start of main (boot.c setvbuf _IONBF; r1's LOG flushes too), so each line is in the file (the system's cache) as soon as it is printed
+ * and survives any death of the process (fast-fail, heap corruption, stack overflow, a kill). What a crash of Windows itself (a driver,
+ * power) can still lose is the part not yet written to the disk: while an online fight runs (rb_rollback.c rbg_step, every pass), at most
+ * once per second, a small helper thread is woken to write the log file to the disk (FlushFileBuffers). On the game's threads: one tick
+ * compare per pass and a SetEvent per second; the disk write runs on the helper (below normal priority). Only when stdout is a disk file. */
+#ifdef _WIN32
+static HANDLE g_lf_ev, g_lf_out; static volatile LONG64 g_lf_n;
+static DWORD WINAPI lf_main(void *p) { (void)p; for (;;) { WaitForSingleObject(g_lf_ev, INFINITE); FlushFileBuffers(g_lf_out); InterlockedIncrement64(&g_lf_n); } }
+void log_flush_tick(void) {
+    static int on = -1; static ULONGLONG last;
+    if (on < 0) {
+        const char *e = getenv("SSBU_LOG_FLUSH"), *x = getenv("SSBU_ARENA_EXIT_REPORT");
+        on = !(e && e[0] == '0') && !(x && x[0] == '0');
+        g_lf_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (on && (!g_lf_out || g_lf_out == INVALID_HANDLE_VALUE || GetFileType(g_lf_out) != FILE_TYPE_DISK)) on = 0;
+        if (on) { HANDLE t = NULL; g_lf_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+                  if (g_lf_ev) t = CreateThread(NULL, 64 << 10, lf_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+                  if (t) { SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(t); } else on = 0; }
+        printf("log: SSBU_LOG_FLUSH %s\n", on ? "on: the game log is written to the disk at most once per second while an online fight runs" : "off (as 0.2.78)");
+    }
+    if (!on) return;
+    ULONGLONG now = GetTickCount64();
+    if (now - last < 1000) return;
+    last = now; SetEvent(g_lf_ev);
+}
+long long log_flush_count(void) { return g_lf_n; }
+#else
+void log_flush_tick(void) {}
+long long log_flush_count(void) { return 0; }
+#endif
