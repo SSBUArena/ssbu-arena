@@ -389,6 +389,8 @@ namespace Arena
             Directory.CreateDirectory(Path.Combine(root, "build"));
             File.WriteAllText(Path.Combine(root, @"build\update_manifest.json"), new JavaScriptSerializer().Serialize(manifest));
             HideScripts(root);
+            // only files the launcher's setup never uses (the installer window of Install SSBU.bat, Installer.Optional): it goes on
+            if (firstRefused != null && refused.All(Installer.Optional)) { Log("first install: not needed by the launcher's setup, it goes on without them"); firstRefused = null; }
             if (firstRefused != null)
                 throw refused.Count > 1 ? new IOException(firstRefused.Message + " (" + (refused.Count - 1) + " more file(s) refused too)", firstRefused.HResult) : firstRefused;
         }
