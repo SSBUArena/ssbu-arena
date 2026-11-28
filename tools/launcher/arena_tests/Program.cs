@@ -49,6 +49,7 @@ namespace Arena.Tests
                 Edits();
                 Files();
                 Bindings();      // (Controls v3) BindingTests.cs
+                WineTests();     // (fix/wine-0279) WineTests.cs
                 Capture();
                 Placement();
                 Parity();

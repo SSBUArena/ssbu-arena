@@ -15,6 +15,7 @@
   <ItemGroup>
     <Compile Include="..\arena\NameTags.cs" Link="NameTags.cs" />
     <Compile Include="..\arena\ControlBindings.cs" Link="ControlBindings.cs" />
+    <Compile Include="..\arena\WineCheck.cs" Link="WineCheck.cs" />
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 </Project>

@@ -18,6 +18,8 @@ namespace Arena
             // process is started (ProcessStartInfo.EnvironmentVariables threw "Item has already been added" in the setup)
             var merged = ProcessEnv.MergeDuplicates();
             if (merged.Count > 0) try { Updater.Log("environment: " + string.Join(", ", merged) + " merged into one"); } catch { }
+            // (fix/wine-0279, SSBU_ARENA_WINE_CHECK) under Wine: said at once, before any window (WineCheck.cs)
+            if (!WineCheck.StartOk(s => Updater.Log(s))) { Shutdown(); return; }
             if (!OnlyLauncher(e.Args)) { Shutdown(); return; }
             new UpdateWindow().Show();
         }
