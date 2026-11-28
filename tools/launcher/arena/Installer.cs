@@ -272,8 +272,8 @@ namespace Arena
         public static List<PcCheck> Precheck(string py, SetupChoice c)
         {
             var a = new StringBuilder("-u scripts\\precheck.py --json --build " + Q(c.Location));
-            if (!string.IsNullOrEmpty(c.Shared) && c.Shared != "off" && Directory.Exists(c.Shared)) a.Append(" --dump " + Q(c.Shared.TrimEnd('\\')));      // (shared game data: no room for a dump)
-            else if (IsDump(c.Game)) a.Append(" --dump " + Q(c.Game.TrimEnd('\\')));
+            if (!string.IsNullOrEmpty(c.Shared) && c.Shared != "off" && Directory.Exists(c.Shared)) a.Append(" --dump " + Q(Paths.DirNoSlash(c.Shared)));      // (shared game data: no room for a dump)
+            else if (IsDump(c.Game)) a.Append(" --dump " + Q(Paths.DirNoSlash(c.Game)));
             else foreach (var g in new[] { c.Game, c.Update }) if (!string.IsNullOrEmpty(g) && File.Exists(g)) a.Append(" --game " + Q(g));
             var list = new JavaScriptSerializer().Deserialize<ArrayList>(RunJson(py, a.ToString(), 120000));
             return list.Cast<Dictionary<string, object>>().Select(x => new PcCheck { Level = S(x, "level"), What = S(x, "what"), Msg = S(x, "msg") }).ToList();
@@ -300,7 +300,7 @@ namespace Arena
         public static string Arguments(SetupChoice c)
         {
             var a = new StringBuilder("-u scripts\\install.py --no-gui --progress-json --no-self-update");
-            if (IsDump(c.Game)) a.Append(" --dump " + Q(c.Game.TrimEnd('\\')));
+            if (IsDump(c.Game)) a.Append(" --dump " + Q(Paths.DirNoSlash(c.Game)));
             else
             {
                 if (!string.IsNullOrEmpty(c.Game)) a.Append(" --base " + Q(c.Game));
@@ -312,11 +312,11 @@ namespace Arena
                     a.Append(" --dlc " + Q(d));
                 }
             }
-            if (!string.IsNullOrEmpty(c.Firmware)) a.Append(" --firmware " + Q(c.Firmware.TrimEnd('\\')));
+            if (!string.IsNullOrEmpty(c.Firmware)) a.Append(" --firmware " + Q(Paths.DirNoSlash(c.Firmware)));
             if (!string.IsNullOrEmpty(c.Location) && !string.Equals(Path.GetFullPath(c.Location).TrimEnd('\\'), DefaultLocation, StringComparison.OrdinalIgnoreCase))
-                a.Append(" --build-dir " + Q(c.Location.TrimEnd('\\')));
+                a.Append(" --build-dir " + Q(Paths.DirNoSlash(c.Location)));
             if (c.Jobs > 0) a.Append(" --jobs " + c.Jobs);
-            if (!string.IsNullOrEmpty(c.Shared) && InstallKnows("--shared-data")) a.Append(" --shared-data " + Q(c.Shared.TrimEnd('\\')));
+            if (!string.IsNullOrEmpty(c.Shared) && InstallKnows("--shared-data")) a.Append(" --shared-data " + Q(Paths.DirNoSlash(c.Shared)));
             if (c.Dry || Environment.GetEnvironmentVariable("SSBU_ARENA_SETUP_DRY") == "1") a.Append(" --dry-run");
             return a.ToString();
         }
@@ -343,7 +343,7 @@ namespace Arena
         {
             foreach (var d in new[] { folder, Path.Combine(folder ?? "", "build") })
                 if (!string.IsNullOrEmpty(folder) && File.Exists(Path.Combine(d, @"work\ssbu_native.exe")) && File.Exists(Path.Combine(d, "state.json")))
-                    return Path.GetFullPath(d).TrimEnd('\\');
+                    return Paths.DirNoSlash(Path.GetFullPath(d));
             return null;
         }
 

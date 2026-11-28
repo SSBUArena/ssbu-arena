@@ -41,14 +41,14 @@ namespace Arena
             public bool Ok => Code != null;
         }
 
-        static string ExeDir => AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        static string ExeDir => Paths.DirNoSlash(AppDomain.CurrentDomain.BaseDirectory);      // (fix/root-path-0279) "D:\" at a drive's top
 
         /// <summary>the folders a log can be in: the install's build folder, the sources' build folder, the launcher's own
         /// folder (a launcher not installed yet writes its launcher_update.log next to itself)</summary>
         static List<string> Dirs()
         {
             var d = new List<string>();
-            void Add(string p) { try { if (!string.IsNullOrEmpty(p) && Directory.Exists(p) && !d.Any(x => string.Equals(x, Path.GetFullPath(p).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))) d.Add(Path.GetFullPath(p).TrimEnd('\\')); } catch { } }
+            void Add(string p) { try { if (!string.IsNullOrEmpty(p) && Directory.Exists(p) && !d.Any(x => string.Equals(x, Paths.DirNoSlash(Path.GetFullPath(p)), StringComparison.OrdinalIgnoreCase))) d.Add(Paths.DirNoSlash(Path.GetFullPath(p))); } catch { } }
             try { Add(Core.Build); } catch { }
             try { if (Core.Repo != null) Add(Path.Combine(Core.Repo, "build")); } catch { }
             Add(ExeDir);

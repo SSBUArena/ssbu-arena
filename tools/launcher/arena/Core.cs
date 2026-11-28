@@ -38,7 +38,7 @@ namespace Arena
 
         // the exe at the repository's root (the downloaded launcher after its first install) or in its build\ folder (setup.py
         // link); Repo null = not installed yet (Updater.cs installs into the exe's folder)
-        static readonly string ExeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        static readonly string ExeDir = Paths.DirNoSlash(AppDomain.CurrentDomain.BaseDirectory);      // (fix/root-path-0279) "D:\" at a drive's top
         public static readonly string Repo = FindRepo();
         public static readonly string Build = FindBuild();
         public static readonly string Work = Path.Combine(Build, "work");
