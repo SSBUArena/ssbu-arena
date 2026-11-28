@@ -389,6 +389,8 @@ namespace Arena
             Directory.CreateDirectory(Path.Combine(root, "build"));
             File.WriteAllText(Path.Combine(root, @"build\update_manifest.json"), new JavaScriptSerializer().Serialize(manifest));
             HideScripts(root);
+            // only files the launcher's setup never uses (the installer window of Install SSBU.bat, Installer.Optional): it goes on
+            if (firstRefused != null && refused.All(Installer.Optional)) { Log("first install: not needed by the launcher's setup, it goes on without them"); firstRefused = null; }
             if (firstRefused != null)
                 throw refused.Count > 1 ? new IOException(firstRefused.Message + " (" + (refused.Count - 1) + " more file(s) refused too)", firstRefused.HResult) : firstRefused;
         }
@@ -411,7 +413,7 @@ namespace Arena
             string url = r != null && r.SourcesUrl != null && string.Equals(r.Commit, commit, StringComparison.OrdinalIgnoreCase)
                 ? r.SourcesUrl : "https://codeload.github.com/" + GitHubRepo + "/zip/" + commit;
             byte[] zip = Get(url, null, 600000);
-            int put = 0;
+            int put = 0, refusedAgain = 0;
             var bad = new List<string>();
             using (var z = new ZipArchive(new MemoryStream(zip)))
             {
@@ -435,6 +437,7 @@ namespace Arena
                         // the caller says what is still missing (MainWindow.Setup.cs)
                         if (!UnpackAll) throw new IOException("Putting back " + rel + ": " + SetupErrors.Explain(ex, root), ex.HResult);
                         Log("sources repair: " + rel + " refused: " + ex.Message);
+                        refusedAgain++;
                         continue;
                     }
                     put++;
@@ -442,7 +445,8 @@ namespace Arena
                 }
             }
             Log("sources repair: " + put + " put back" + (bad.Count > 0 ? ", " + bad.Count + " not matching the manifest (not written): " + string.Join(", ", bad.Take(6)) : "") +
-                (want.Count > bad.Count ? ", " + (want.Count - bad.Count) + " not in the download" : ""));
+                (refusedAgain > 0 ? ", " + refusedAgain + " refused again" : "") +
+                (want.Count > bad.Count + refusedAgain ? ", " + (want.Count - bad.Count - refusedAgain) + " not in the download" : ""));
             if (put > 0) HideScripts(root);
             return put;
         }
