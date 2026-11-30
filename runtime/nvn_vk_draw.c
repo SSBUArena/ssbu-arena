@@ -720,6 +720,20 @@ static void image_barrier(VkImage img, VkFlags aspect, VkImageLayout from, VkIma
     CKPT_OP("layout change (image, from, to)", img, from, to, aspect);
     vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
 }
+/* (amd-0279) SSBU_VK_CLEAR_BARRIER: a new colour or depth image is cleared to zero (vt_get2) and left in TRANSFER_DST, and its
+ * texels are then copied in (vt_put / write_region) in that same layout: vt_layout saw no change, so no barrier stood between the
+ * two transfer writes. NVIDIA runs them in order anyway; AMD's driver does not: on an RX 6800 XT (26.11.1) parts of the clear
+ * landed AFTER the copy, and the uncompressed textures came out with zeroed blocks that changed from start to start. The worst
+ * one is the stage's 16x16x16 RGBA8 colour-grading LUT that the tonemap pass (fs code ea0de2ddeaae1c25) samples: about a third
+ * of its texels zero (read back from the GPU), so Battlefield's sky, waterfalls and rocks turned to black / white posterized
+ * blocks (mean brightness 60-110 of 255 instead of 165-180), fighters and HUD nearly right. A first start hid it (the game was
+ * held minutes at its first frame, and the copies happened to run after the clears). Here: a TRANSFER_WRITE -> TRANSFER_WRITE
+ * barrier right after the clear. 2 = the default, every GPU but NVIDIA (and the AMD test path); 1 = all; 0 = off (as before). */
+static int vk_clear_barrier(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_VK_CLEAR_BARRIER"); int m = e && e[0] ? atoi(e) : 2; on = m == 1 || (m == 2 && (V.props.vendorID != 0x10de || vk_amd_forced())); }
+    return on;
+}
 static void vt_layout(VTex *vt, VkImageLayout to) {
     if (vt->layout == to) return;
     pass_end();
@@ -973,6 +987,7 @@ static VTex *vt_get2(Tex *t, int sync) {
                 CKPT_OP("clear of a new image (image, w, h, levels)", vt->img, vt->w, vt->h, vt->levels);
                 if (can_color) { VkClearColorValue z; memset(&z, 0, sizeof z); vkCmdClearColorImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
                 else { VkClearDepthStencilValue z = {0.0f, 0}; vkCmdClearDepthStencilImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
+                if (vk_clear_barrier()) image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);      /* (amd-0279) the clear, then the upload */
             }
         }
     }
