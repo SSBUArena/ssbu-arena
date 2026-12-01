@@ -45,12 +45,12 @@ namespace Arena
             var t = new Thread(() =>
             {
                 while (show.WaitOne())
-                    Current.Dispatcher.BeginInvoke(new Action(() =>
+                    ShowSignal.Forward(Current, app => app.Dispatcher.BeginInvoke(new Action(() =>      // (ShowSignal.cs: no application, nothing to show)
                     {
                         var main = Current.Windows.OfType<MainWindow>().FirstOrDefault();
                         if (main != null) main.FromTray();
                         else if (Current.MainWindow != null) Current.MainWindow.Activate();
-                    }));
+                    })));
             }) { IsBackground = true };
             t.Start();
             return true;
