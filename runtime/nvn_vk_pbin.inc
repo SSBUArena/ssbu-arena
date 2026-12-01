@@ -126,7 +126,7 @@ static void pbin_open(void) {
         }
     }
     if (why) good = 0;
-    if (good != size) {                            /* a new / wrong file, or a cut record at its end */
+    if (good != size || !good) {                  /* a new (empty) / wrong file, or a cut record at its end */
         pb_close_view();
         LARGE_INTEGER p; p.QuadPart = (LONGLONG)good;
         SetFilePointerEx(g_pb_file, p, NULL, FILE_BEGIN); SetEndOfFile(g_pb_file);
