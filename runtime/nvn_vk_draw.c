@@ -661,6 +661,7 @@ struct VTex {
     int rs; float sx, sy;                          /* track O: rs = 1 when the image is scaled from the game's texture, smaller or larger (w, h are the image's; sx, sy = image / game; PR #8) */
     VView *views; VTex *next, *prev;
     VTex *shadow; int shadow_ok;                   /* 2026-10-21 (AMD render bugs): a copy of this depth target for the shaders that sample it while it is bound (depth_copy_on) */
+    struct { int16_t slot, x0, y0, z0, x1, y1, z1; } xw[4]; int nxw;      /* (amd-0279) SSBU_VK_WAW_BARRIER: the regions written by transfers since the image's last barrier */
 };
 /* ---- Track O: internal resolution scale (graphics.ini resolution_scale; SSBU_VK_SCALE wins; plan\phases\O1_options.md, session 7).
  * A texture of the screen class (2D, one layer, attachable, the game's size exactly 1920x1080 >> k, k = 0..6) gets an image
@@ -739,7 +740,48 @@ static void vt_layout(VTex *vt, VkImageLayout to) {
     pass_end();
     cmd_begin();
     image_barrier(vt->img, vt->aspect, vt->layout, to);
-    vt->layout = to;
+    vt->layout = to; vt->nxw = 0;
+}
+/* (amd-0279) SSBU_VK_WAW_BARRIER: the hazard of SSBU_VK_CLEAR_BARRIER, for every transfer write. vt_layout makes a barrier only
+ * when the layout changes, so two transfer writes into one image left in TRANSFER_DST (an upload, CopyBufferToTexture /
+ * WriteTexels, a texture clear, a copy / blit / resolve into it) had nothing between them: on AMD the second may land before
+ * the first. vt_xdst puts the image in TRANSFER_DST and, when the region about to be written (level, layer, box) overlaps one
+ * written since the image's last barrier, first records a TRANSFER_WRITE -> TRANSFER_WRITE barrier. Writes into other regions
+ * (other levels, cube faces, the glyphs of an atlas) need none. 2 = the default, every GPU but NVIDIA (and the AMD test path);
+ * 1 = all; 0 = off (as before). Counted: nvn_vk_waw lines every 600 frames once one was made. */
+static LONG64 g_waw_n[4];                          /* barriers made before: uploads, copies into a region, texture clears, copies / blits / resolves */
+static int vk_waw_barrier(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_VK_WAW_BARRIER"); int m = e && e[0] ? atoi(e) : 2; on = m == 1 || (m == 2 && (V.props.vendorID != 0x10de || vk_amd_forced())); }
+    return on;
+}
+static void vt_xdst(VTex *vt, int kind, int level, int layer, int x, int y, int z, int w, int h, int d) {
+    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (!vk_waw_barrier()) return;
+    int16_t slot = (int16_t)((level & 15) * 2048 + (layer & 2047));
+    int x1 = x + w, y1 = y + h, z1 = z + (d > 0 ? d : 1), i;
+    if (x1 > 32767) x1 = 32767;
+    if (y1 > 32767) y1 = 32767;
+    if (z1 > 32767) z1 = 32767;
+    for (i = 0; i < vt->nxw; i++)
+        if (vt->xw[i].slot == slot && x < vt->xw[i].x1 && vt->xw[i].x0 < x1 && y < vt->xw[i].y1 && vt->xw[i].y0 < y1 && z < vt->xw[i].z1 && vt->xw[i].z0 < z1) break;
+    if (i < vt->nxw || (vt->nxw == 4 && vt->xw[3].slot != slot)) {      /* an overlap; or the list is full with another slot last */
+        pass_end(); cmd_begin();
+        image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (i < vt->nxw) g_waw_n[kind & 3]++;
+        vt->nxw = 0;
+    }
+    if (vt->nxw == 4) {                            /* full: the last entry (same slot) grows to hold the new box (an overlap is then found sooner: one more barrier at worst) */
+        if (x < vt->xw[3].x0) vt->xw[3].x0 = (int16_t)x;
+        if (y < vt->xw[3].y0) vt->xw[3].y0 = (int16_t)y;
+        if (z < vt->xw[3].z0) vt->xw[3].z0 = (int16_t)z;
+        if (x1 > vt->xw[3].x1) vt->xw[3].x1 = (int16_t)x1;
+        if (y1 > vt->xw[3].y1) vt->xw[3].y1 = (int16_t)y1;
+        if (z1 > vt->xw[3].z1) vt->xw[3].z1 = (int16_t)z1;
+        return;
+    }
+    i = vt->nxw++;
+    vt->xw[i].slot = slot; vt->xw[i].x0 = (int16_t)x; vt->xw[i].y0 = (int16_t)y; vt->xw[i].z0 = (int16_t)z; vt->xw[i].x1 = (int16_t)x1; vt->xw[i].y1 = (int16_t)y1; vt->xw[i].z1 = (int16_t)z1;
 }
 static LONG64 g_depth_copies;                         /* depth_shadow: copies made */
 static void vt_check(VTex *vt) { if (vt->magic != 0x56544558) vkd_fail("an image is used after it was destroyed (texture record %p)", (void *)vt); }
@@ -907,7 +949,8 @@ static void vt_put(Tex *t, int level, int layer, int w, int h, int d, const void
         R.upload_bytes += (LONG64)size;
         return;
     }
-    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (!vt->is3d && (uint32_t)layer >= (uint32_t)vt->layers) return;
+    vt_xdst(vt, 0, level, vt->is3d ? 0 : layer, 0, 0, 0, w, h, vt->is3d ? d : 1);      /* (amd-0279) vt_layout + SSBU_VK_WAW_BARRIER */
     VkBufferImageCopy c;
     memset(&c, 0, sizeof c);
     c.bufferOffset = off;
@@ -3324,7 +3367,7 @@ static void write_region(Tex *t, const View *vp, const int *r, const void *data,
     }
     pass_end(); cmd_begin();
     if (vt->rs) { rs_upload(vt, level, layer, off, 0, 0, r[0], r[1], r[3], r[4]); t->gpu_written = 1; t->uploaded = 1; return; }      /* track O (packed data: tight) */
-    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vt_xdst(vt, 1, level, vt->is3d ? 0 : layer, r[0], r[1], vt->is3d ? r[2] : 0, r[3], r[4], vt->is3d ? depth : 1);      /* (amd-0279) vt_layout + SSBU_VK_WAW_BARRIER */
     VkBufferImageCopy c;
     memset(&c, 0, sizeof c);
     c.bufferOffset = off;
@@ -3461,6 +3504,7 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
         memset(&rv, 0, sizeof rv);
         rv.srcSubresource = b.srcSubresource; rv.dstSubresource = b.dstSubresource; rv.srcOffset = b.srcOffsets[0]; rv.dstOffset = b.dstOffsets[0];
         rv.extent.width = (uint32_t)rs_sw; rv.extent.height = (uint32_t)rs_sh; rv.extent.depth = 1;
+        vt_xdst(vd, 3, (int)rv.dstSubresource.mipLevel, (int)rv.dstSubresource.baseArrayLayer, rv.dstOffset.x, rv.dstOffset.y, 0, rs_dw, rs_dh, 1);      /* (amd-0279) SSBU_VK_WAW_BARRIER */
         CKPT_OP("resolve (destination image, w, h)", vd->img, rv.extent.width, rv.extent.height, 0);
         vkCmdResolveImage(R.cmd, vs->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vd->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rv);
         return;
@@ -3468,6 +3512,8 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
     if (vs->samples > 1 || vd->samples > 1) { nvn_vk_missing("a scaled or depth copy of a multisample texture"); return; }
     /* glBlitFramebuffer with FRAMEBUFFER_SRGB off copies the stored values; vkCmdBlitImage converts between an sRGB and a
      * linear format. Same class on both sides = the same values. */
+    {   int bx0 = b.dstOffsets[0].x < b.dstOffsets[1].x ? b.dstOffsets[0].x : b.dstOffsets[1].x, by0 = b.dstOffsets[0].y < b.dstOffsets[1].y ? b.dstOffsets[0].y : b.dstOffsets[1].y;
+        vt_xdst(vd, 3, (int)b.dstSubresource.mipLevel, (int)b.dstSubresource.baseArrayLayer, bx0, by0, 0, abs(b.dstOffsets[1].x - b.dstOffsets[0].x), abs(b.dstOffsets[1].y - b.dstOffsets[0].y), 1); }      /* (amd-0279) SSBU_VK_WAW_BARRIER */
     CKPT_OP("blit (destination image, x1, y1)", vd->img, b.dstOffsets[1].x, b.dstOffsets[1].y, 0);
     vkCmdBlitImage(R.cmd, vs->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vd->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, linear && vs->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 }
@@ -3810,7 +3856,7 @@ static void exec(const Cmd *m, int depth) {
         if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !nvn_front_fmt(t->b.format, &f) || f.kind == 4 || vt->decode || vt->expand) { nvn_vk_missing("nvnCommandBufferClearTexture of a depth, compressed or 3-component texture"); break; }
         if (!whole || ((unsigned)a[4] & ((1u << comps) - 1)) != (1u << comps) - 1) { nvn_vk_missing("nvnCommandBufferClearTexture of a part of a level or with a partial channel mask"); break; }
         cmd_begin();
-        vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vt_xdst(vt, 2, level, vt->is3d ? 0 : layer, 0, 0, 0, 32767, 32767, 32767);      /* (amd-0279) vt_layout + SSBU_VK_WAW_BARRIER */
         VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 1, (uint32_t)(vt->is3d ? 0 : layer), 1};
         VkClearColorValue cv;
         memcpy(&cv, blob + 48, 16);
@@ -4679,6 +4725,9 @@ swap: ;
                (long long)frame, (long long)R.dispatches, (long long)(R.cb_bytes >> 10), (long long)R.cb_draws, (long long)R.cb_syncs, (long long)R.cb_waits, (double)R.cb_wait_ticks * 1000.0 / (double)fq.QuadPart, (long long)R.cb_made,
                (long long)R.cb_guest_words, (long long)R.cb_conflict_words);
     }
+    if (frame % 600 == 0 && (g_waw_n[0] | g_waw_n[1] | g_waw_n[2] | g_waw_n[3]))      /* (amd-0279) SSBU_VK_WAW_BARRIER */
+        printf("nvn_vk_waw: frame %lld: barriers between two transfer writes into one region: %lld (uploads %lld, copies into a region %lld, texture clears %lld, copies / blits / resolves %lld)\n", (long long)frame,
+               (long long)(g_waw_n[0] + g_waw_n[1] + g_waw_n[2] + g_waw_n[3]), (long long)g_waw_n[0], (long long)g_waw_n[1], (long long)g_waw_n[2], (long long)g_waw_n[3]);
     if (frame % 600 == 0) { printf("nvn_vk: images made per NVN texture format (format:count):"); for (int i = 0; i < 256; i++) if (g_fmt_hist[i]) printf(" 0x%x:%u", i, g_fmt_hist[i]); printf("\n"); }
     R.frame_draws = R.frame_skipped = R.frame_clears = 0;
     {   /* Round 17: a present job that took long, in parts (default: 4 ms and more, at most 400 lines a run;
