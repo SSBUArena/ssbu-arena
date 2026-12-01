@@ -49,7 +49,10 @@ static VkPipelineCreationFeedback *pw_feedback_in(const void *chain) {
         if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO) return ((const VkPipelineCreationFeedbackCreateInfo *)s)->pPipelineCreationFeedback;
     return NULL;
 }
+static int g_pbin_on;                              /* (perf-1201) nvn_vk_pbin.inc */
+static int pbin_create(int kind, const void *info, VkPipeline *out, VkResult *res);
 static VkResult pw_graphics(VkPipelineCache cache, const VkGraphicsPipelineCreateInfo *info, VkPipeline *out) {      /* any thread: vkCreateGraphicsPipelines of one pipeline */
+    {   VkResult pr; if (g_pbin_on && pbin_create(0, info, out, &pr)) return pr; }      /* (perf-1201) SSBU_VK_PBIN: from / into the kept binaries */
     if (!g_pw_profile) return vkCreateGraphicsPipelines(V.device, cache, 1, info, NULL, out);
     VkPipelineCreationFeedback *have = pw_feedback_in(info->pNext);
     if (have) {
@@ -68,6 +71,7 @@ static VkResult pw_graphics(VkPipelineCache cache, const VkGraphicsPipelineCreat
     return r;
 }
 static VkResult pw_compute(const VkComputePipelineCreateInfo *info, VkPipeline *out) {      /* any thread: vkCreateComputePipelines of one pipeline, g_pcache */
+    {   VkResult pr; if (g_pbin_on && pbin_create(1, info, out, &pr)) return pr; }      /* (perf-1201) SSBU_VK_PBIN */
     if (!g_pw_profile) return vkCreateComputePipelines(V.device, g_pcache, 1, info, NULL, out);
     VkComputePipelineCreateInfo ci = *info;
     VkPipelineCreationFeedback f = {0};
