@@ -129,9 +129,21 @@ static const char *ho_text(uint64_t hb) {
 static uint64_t fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = p; for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001B3ULL; return h; }
 /* Session 7: the cache folder. SSBU_VK_CACHE=<folder> (tests: a first run on a cache of one's own, without touching the
  * shared ..\cache\vk); first called on the starting thread, before the workers exist. */
+/* (amd-0279) the buffers the cache's file names are made in. They were 128 bytes (the SPIR-V, stage record and stage
+ * library paths) and 160 (the pipeline cache): a SSBU_VK_CACHE folder of more than ~100 characters cut the names, so every
+ * SPIR-V file of a run was written to ONE file ("<folder>/sp") by all the workers at once and read back from it: a shader
+ * module made from another stage's or half-written SPIR-V, and the first vkCreateComputePipelines / vkCreateGraphicsPipelines
+ * of it failed with VK_ERROR_INITIALIZATION_FAILED: "nvn_vk: FATAL", exit 6, at the first frames of a first run (found on the
+ * RX 6800 XT with a test cache folder; the default ../cache/vk is short, so players' names were never cut). With 300 bytes a
+ * name that fitted before is the same name: nothing else changes. A folder too long even for that is said in the log. */
+#define VKC_PATH 300
 static const char *vkc_dir(void) {
     static char d[200];
-    if (!d[0]) { const char *e = getenv("SSBU_VK_CACHE"); snprintf(d, sizeof d, "%s", e && e[0] ? e : "../cache/vk"); }
+    if (!d[0]) {
+        const char *e = getenv("SSBU_VK_CACHE");
+        snprintf(d, sizeof d, "%s", e && e[0] ? e : "../cache/vk");
+        if (e && strlen(e) >= sizeof d - 1) printf("nvn_vk: SSBU_VK_CACHE is %u characters long: only %u are used (file names would be cut): use a shorter folder\n", (unsigned)strlen(e), (unsigned)(sizeof d - 1));
+    }
     return d;
 }
 static const char *vkc_file(const char *name) { static char p[4][260]; static LONG i; char *b = p[InterlockedIncrement(&i) & 3]; snprintf(b, 260, "%s/%s", vkc_dir(), name); return b; }
@@ -173,7 +185,7 @@ static uint64_t hb_fin(uint64_t h, int stage) {
 static uint64_t ssrc_hb(const SSrc *o) { return hb_fin(ssrc_hpre(o), o->stage); }
 #include "nvn_vk_pack.inc"                         /* (0.2.21) the small files joined into one */
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
-    char path[128];
+    char path[VKC_PATH];
     VkShaderModule mod = NULL;
     LONG64 pt = g_pw_profile ? tk() : 0;           /* PR #33: SSBU_VK_PREWARM_PROFILE=1, history workers only */
     size_t pn;
@@ -211,14 +223,14 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
  * no shader module is made (the driver's time, and its heap lock, are kept for the game). SSBU_VK_PREP_NOMOD=0: made as before. */
 static int prep_nomod_on(void) { static int on = -1; if (on < 0) on = !(getenv("SSBU_VK_PREP_NOMOD") && !atoi(getenv("SSBU_VK_PREP_NOMOD"))); return on; }
 static VkShaderModule spv_have(uint64_t h) {        /* any thread: (VkShaderModule)1 when the SPIR-V of h is in the pack or on disk, else NULL */
-    char path[128];
+    char path[VKC_PATH];
     size_t pn;
     if (vkp_get(0x100, h, &pn)) return (VkShaderModule)(uintptr_t)1;
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? (VkShaderModule)(uintptr_t)1 : NULL;
 }
 static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *what, uint64_t *spv_hash, int nomod) {      /* any thread */
-    char path[128], log[2000];
+    char path[VKC_PATH], log[2000];
     uint32_t *words = NULL;
     size_t count = 0;
     VkShaderModule mod = NULL;
@@ -238,7 +250,7 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     return mod;
 }
 static int stage_rec_read(int s, uint64_t vh, StageRec *r) {
-    char path[128];
+    char path[VKC_PATH];
     size_t pn;
     const void *pr = vkp_get(0x200u | (uint32_t)s, vh, &pn);
     if (pr && pn == sizeof *r) {
@@ -299,7 +311,7 @@ static void mxin_fill(MxIn *in, const SSrc *src, const uint32_t *key, uint32_t f
 static int prep_nomod(const VStage *v) { return v->temp && !D.has_gpl && !g_offline && prep_nomod_on(); }
 static void vstage_build(VStage *v, const SSrc *src) {
     int s = v->stage, done = 0, nomod = prep_nomod(v);
-    char path[128];
+    char path[VKC_PATH];
     StageRec r;
     size_t pn = 0;
     v->hp = ssrc_hpre(src);
@@ -1179,7 +1191,7 @@ typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec
 static PipeRec *g_pw_rec;
 static volatile LONG g_pw_next, g_pw_left;
 static LONG64 g_pw_t0, g_pw_t1;
-static char g_pcache_path[160];
+static char g_pcache_path[VKC_PATH];
 /* PR #33. A variant named by pipes.bin, from its record: any history worker, NO lock on entry. Before, all of it (stage
  * record, SPIR-V file, vkCreateShaderModule) ran under g_sh_lock: the history workers loaded one stage at a time, and every
  * other user of the lock (the game's main thread in nvnProgramSetShaders, nvn_vk_container_seen, the look-ahead) waited
@@ -2299,7 +2311,7 @@ typedef struct { void *data; size_t n; int marker, where, one_call, prio; LONG64
 extern volatile LONG g_pcache_saving;             /* (amd-fixes) display.c: a save is in progress (read-out or file write): the end of the game waits for it */
 static void pcache_write(PcWrite *w) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-    char tmp[176];
+    char tmp[VKC_PATH + 16];
     LONG64 t0 = tk();
     int ok = 0;
     snprintf(tmp, sizeof tmp, "%s.tmp", g_pcache_path);
