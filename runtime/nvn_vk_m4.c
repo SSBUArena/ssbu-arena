@@ -147,6 +147,7 @@ static const char *vkc_dir(void) {
     return d;
 }
 static const char *vkc_file(const char *name) { static char p[4][260]; static LONG i; char *b = p[InterlockedIncrement(&i) & 3]; snprintf(b, 260, "%s/%s", vkc_dir(), name); return b; }
+#include "nvn_vk_pbin.inc"                         /* (perf-1201) SSBU_VK_PBIN: pipelines from the driver's kept binaries (VK_KHR_pipeline_binary) */
 static void compute_pipe_make(VStage *v);
 static uint64_t g_spv_unused;
 static int g_offline;                              /* --prepare-shaders: stages are translated and written to ..\cache\vk, no Vulkan device exists */
@@ -2075,6 +2076,7 @@ static void prewarm_start(void) {
         printf("nvn_vk: pipeline cache %s: %llu KB read (file read %.0f ms, driver took it in %.0f ms: start-up time on the thread that creates the device)\n", g_pcache_path, (unsigned long long)(ci.initialDataSize >> 10), (double)(tp1 - tp0) * 1000.0 / (double)pfq.QuadPart, (double)(tk() - tp1) * 1000.0 / (double)pfq.QuadPart);
         free(data);
     }
+    pbin_open();                                   /* (perf-1201) SSBU_VK_PBIN */
     /* Blind prediction (pair x most used pass signatures) is OFF unless SSBU_VK_PREDICT=1: measured on a first run it made
      * 8,418 pipelines of which draws used 324, and kept the workers from the programs being handed over. The look-ahead
      * (scan_list below) names exactly what a batch needs instead. */
@@ -2234,6 +2236,7 @@ static void prewarm_wait(void) {                   /* render thread, before its 
            (long long)g_pw_pipes, g_pw_n, (long long)g_pw_stages, (long long)g_pw_failed, (double)(g_pw_t1 - g_pw_t0) * 1000.0 / (double)fq.QuadPart, g_pw_nthread, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     fflush(stdout);
     pw_profile_report(g_pw_nthread);               /* PR #33: SSBU_VK_PREWARM_PROFILE=1 */
+    pbin_report("after the pipelines of earlier runs");      /* (perf-1201) */
     pw_loads_free();
     free(g_pw_rec); g_pw_rec = NULL;
     if (g_pw_ilv_jobs || g_pw_ilv_prep) printf("nvn_vk: while the pipelines of earlier runs were made, the workers also ran %lld jobs the game handed over and %lld jobs of the preparation's start-up hold (SSBU_VK_PW_INTERLEAVE=0: none)\n", (long long)g_pw_ilv_jobs, (long long)g_pw_ilv_prep);
@@ -2420,7 +2423,7 @@ static void pcache_save_at(int where, int marker) {
     if ((where == 1 || where == 3) && (g_pcw_thread = CreateThread(NULL, 0, pcw_main, w, 0, NULL)) != NULL) return;
     pcache_write(w); free(w);
 }
-static void pcache_save(void) { pcache_save_at(0, InterlockedExchange(&g_pcsave_want, 0)); }      /* the exit path (vkd_shutdown) */
+static void pcache_save(void) { pbin_report("at exit"); pcache_save_at(0, InterlockedExchange(&g_pcsave_want, 0)); }      /* the exit path (vkd_shutdown) */
 /* (amd-fixes) SSBU_VK_PCSAVE_LOADING=<n> (default 8; 0 = off: saved at exit only, as before): the pipeline cache is also saved
  * WHILE the game runs. The exit's save rewrites the whole file (0.9 GB with stage libraries: 5-11 s) and closing the window
  * or F1 > Exit game ends the process after 4 s (display.c close_watchdog, menu.cpp exit_game): what a run had added was

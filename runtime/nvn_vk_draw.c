@@ -46,6 +46,7 @@ static struct {
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl;
     VkPhysicalDeviceFaultFeaturesEXT fault;
+    VkPhysicalDeviceMaintenance5FeaturesKHR m5; VkPhysicalDevicePipelineBinaryFeaturesKHR pbin; int has_m5, has_pbin;      /* (perf-1201) SSBU_VK_PBIN, nvn_vk_pbin.inc */
     VkPhysicalDeviceDepthBiasControlFeaturesEXT dbc; int has_dbc;      /* (amd-dark-fighters) VK_EXT_depth_bias_control, see vk_dbias_unorm_switch */
 #ifdef VK_KHR_portability_subset
     VkPhysicalDevicePortabilitySubsetFeaturesKHR port; int has_port;
@@ -187,6 +188,7 @@ static int g_has_dbc_ext;                          /* (amd-dark-fighters) the dr
  * i.e. the same r as D24: no scaling of the constant factor. Never active on a GPU that has D24 (NVIDIA): the extension is
  * not even enabled there. Without the extension nothing changes (one log line says so). */
 static int fmt_supported(VkFormat f, VkFlags need);
+static int pbin_mode(void); static int pbin_wanted(uint32_t vendor);      /* (perf-1201) nvn_vk_pbin.inc */
 static int vk_dbias_unorm_switch(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_VK_DBIAS_UNORM"); on = !(e && e[0] == '0'); } return on; }
 static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties *dext, uint32_t ndext) {
     void **tail;
@@ -225,6 +227,12 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     /* PR #32: a lost device says what it knows (vkd_lost_report): the fault (costs nothing until a loss) and, with
      * SSBU_VK_CHECKPOINTS=1, the last commands the GPU started and finished (a marker before most commands) */
     EXT(has_fault, "VK_EXT_device_fault", fault, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT)
+    /* (perf-1201) SSBU_VK_PBIN (nvn_vk_pbin.inc): the driver's pipeline binaries; VK_KHR_pipeline_binary needs VK_KHR_maintenance5
+     * on this Vulkan 1.3 device. Default only on AMD (vendor 0x1002): elsewhere neither extension is enabled (as before). */
+    if (pbin_wanted(V.props.vendorID) && has_name(dext, ndext, "VK_KHR_pipeline_binary") && has_name(dext, ndext, "VK_KHR_maintenance5")) {
+        EXT(has_m5, "VK_KHR_maintenance5", m5, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR)
+        EXT(has_pbin, "VK_KHR_pipeline_binary", pbin, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR)
+    }
 #ifdef VK_KHR_portability_subset
     /* macOS (MoltenVK): a device that lists VK_KHR_portability_subset must have it enabled; its features (all the
      * supported ones enabled, as for the others) say what Metal cannot do. MAC4: the drawing code respects them. */
@@ -235,6 +243,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     if (has_name(dext, ndext, "VK_KHR_push_descriptor") && !(getenv("SSBU_VK_PUSH") && !atoi(getenv("SSBU_VK_PUSH")))) { D.has_push = 1; D.exts[D.next++] = "VK_KHR_push_descriptor"; }
     vkGetPhysicalDeviceFeatures2(V.gpu, &D.f2);                    /* every supported feature of these structures is enabled */
     D.has_fault = D.has_fault && D.fault.deviceFault; D.fault.deviceFaultVendorBinary = VK_FALSE;
+    D.has_pbin = D.has_pbin && D.pbin.pipelineBinaries && D.has_m5 && D.m5.maintenance5;      /* (perf-1201) */
     D.has_dbc = D.has_dbc && D.dbc.depthBiasControl && D.dbc.leastRepresentableValueForceUnormRepresentation;      /* (amd-dark-fighters) only these two features */
     D.dbc.floatRepresentation = VK_FALSE; D.dbc.depthBiasExact = VK_FALSE;
     if (!D.has_dbc) D.dbc.depthBiasControl = D.dbc.leastRepresentableValueForceUnormRepresentation = VK_FALSE;
@@ -4906,6 +4915,15 @@ static void vkd_init(void) {
                         "float units, as before: the driver has no VK_EXT_depth_bias_control");
     }
     if (D.has_fault) { vkGetDeviceFaultInfoEXT = (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(V.device, "vkGetDeviceFaultInfoEXT"); D.has_fault = vkGetDeviceFaultInfoEXT != NULL; }
+    if (D.has_pbin) {                              /* (perf-1201) SSBU_VK_PBIN: nvn_vk_pbin.inc (pbin_open in prewarm_start) */
+        pfn_vkGetPipelineKeyKHR = (PFN_vkGetPipelineKeyKHR)vkGetDeviceProcAddr(V.device, "vkGetPipelineKeyKHR");
+        pfn_vkCreatePipelineBinariesKHR = (PFN_vkCreatePipelineBinariesKHR)vkGetDeviceProcAddr(V.device, "vkCreatePipelineBinariesKHR");
+        pfn_vkGetPipelineBinaryDataKHR = (PFN_vkGetPipelineBinaryDataKHR)vkGetDeviceProcAddr(V.device, "vkGetPipelineBinaryDataKHR");
+        pfn_vkDestroyPipelineBinaryKHR = (PFN_vkDestroyPipelineBinaryKHR)vkGetDeviceProcAddr(V.device, "vkDestroyPipelineBinaryKHR");
+        pfn_vkReleaseCapturedPipelineDataKHR = (PFN_vkReleaseCapturedPipelineDataKHR)vkGetDeviceProcAddr(V.device, "vkReleaseCapturedPipelineDataKHR");
+        g_pbin_ok = pfn_vkGetPipelineKeyKHR && pfn_vkCreatePipelineBinariesKHR && pfn_vkGetPipelineBinaryDataKHR && pfn_vkDestroyPipelineBinaryKHR && pfn_vkReleaseCapturedPipelineDataKHR;
+    }
+    else if (pbin_mode()) printf("nvn_vk_pbin: off: %s\n", !pbin_wanted(V.props.vendorID) ? "not an AMD GPU (SSBU_VK_PBIN=1 for any GPU)" : "the driver has no VK_KHR_pipeline_binary / maintenance5 / pipelineBinaries");
     if (D.has_ckpt) {
         vkCmdSetCheckpointNV = (PFN_vkCmdSetCheckpointNV)vkGetDeviceProcAddr(V.device, "vkCmdSetCheckpointNV"); vkGetQueueCheckpointDataNV = (PFN_vkGetQueueCheckpointDataNV)vkGetDeviceProcAddr(V.device, "vkGetQueueCheckpointDataNV");
         D.has_ckpt = vkCmdSetCheckpointNV && vkGetQueueCheckpointDataNV;
