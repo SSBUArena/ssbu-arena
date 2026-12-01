@@ -270,11 +270,31 @@ static void swapchain_destroy(void) {
     vkDestroySwapchainKHR(V.device, V.swapchain, NULL);
     V.swapchain = NULL; V.image_count = 0;
 }
+/* (amd-0279) SSBU_VK_SURFACE_SOFT: with the monitor switched off (a DisplayPort monitor asleep or powered off leaves Windows
+ * a "generic monitor"), AMD's driver (RX 6800 XT, 26.11.1) fails vkGetPhysicalDeviceSurfaceCapabilitiesKHR with
+ * VK_ERROR_UNKNOWN: swapchain_create ended the game (FATAL, exit 5), at the start or at the next swapchain re-creation in a
+ * match. Here such a failure (not a device loss) is taken as "nothing to present to", as a minimised window: the frames go on
+ * without a picture (counted as skipped), the surface is asked again twice a second, the picture comes back with the monitor.
+ * 2 = the default, every GPU but NVIDIA (and SSBU_VK_AMD_SAFE=2); 1 = all; 0 = off (FATAL as before). */
+static ULONGLONG g_surf_retry_at;
+static LONG64 g_surf_fails;
+static int vk_surface_soft(VkResult r) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_VK_SURFACE_SOFT"), *a = getenv("SSBU_VK_AMD_SAFE"); int m = e && e[0] ? atoi(e) : 2; on = m == 1 || (m == 2 && (V.props.vendorID != 0x10de || (a && atoi(a) == 2))); }
+    if (!on || r == VK_ERROR_DEVICE_LOST || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) return 0;
+    g_surf_retry_at = GetTickCount64() + 500;
+    if (g_surf_fails++ < 5 || g_surf_fails % 1000 == 0)
+        printf("nvn_vk: the window's surface cannot be used now (%s, %lld times; monitor off or disconnected?): frames go on without a picture, asked again in 0.5 s (SSBU_VK_SURFACE_SOFT)\n", vk_result_name(r), (long long)g_surf_fails);
+    fflush(stdout);
+    return 1;
+}
 /* Returns 0 when there is nothing to present to (a minimised window has a zero-sized surface). */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
+    if (g_surf_retry_at && GetTickCount64() < g_surf_retry_at) return 0;      /* (amd-0279) SSBU_VK_SURFACE_SOFT: not asked again before 0.5 s */
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.gpu, V.surface, &caps);
-    if (r != VK_SUCCESS) vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r);
+    if (r != VK_SUCCESS) { if (vk_surface_soft(r)) return 0; vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r); }
+    if (g_surf_retry_at) { g_surf_retry_at = 0; printf("nvn_vk: the window's surface can be used again (after %lld failures)\n", (long long)g_surf_fails); }
     VkExtent2D ext = caps.currentExtent;
 #ifdef _WIN32
     if (ext.width == 0xffffffffu) { RECT rc; GetClientRect(V.hwnd, &rc); ext.width = (uint32_t)rc.right; ext.height = (uint32_t)rc.bottom; }
@@ -308,7 +328,7 @@ static int swapchain_create(void) {
     ci.presentMode = V.mode;
     ci.clipped = VK_TRUE;
     r = vkCreateSwapchainKHR(V.device, &ci, NULL, &V.swapchain);
-    if (r != VK_SUCCESS) vk_fatal("vkCreateSwapchainKHR", r);
+    if (r != VK_SUCCESS) { V.swapchain = NULL; if (vk_surface_soft(r)) return 0; vk_fatal("vkCreateSwapchainKHR", r); }      /* (amd-0279) SSBU_VK_SURFACE_SOFT */
     V.image_count = 16;
     r = vkGetSwapchainImagesKHR(V.device, V.swapchain, &V.image_count, V.images);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) vk_fatal("vkGetSwapchainImagesKHR", r);
