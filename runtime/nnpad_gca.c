@@ -30,6 +30,7 @@
 #include "nnpad.h"
 int gca_start(void) { return 0; }
 int gca_port_of(unsigned joy_id) { (void)joy_id; return -1; }
+int gca_switch(void) { return 0; }
 void gca_sample(unsigned joy_id) { (void)joy_id; }
 unsigned gca_seq(void) { return 0; }
 #else
@@ -174,6 +175,25 @@ static Sint16 trig16(int v, int rest) {
     if (f < 0) f = 0; if (f > 1) f = 1;
     return (Sint16)(-32768.0f + f * 65535.0f);
 }
+/* (after OpenSmash PR #365 / #403) The Switch console's scaling of the adapter, measured on a console: a stick count is one step,
+ * out = trunc(count * 32767 / 56) for the left stick and / 44 for the C-stick, a round clamp at that radius, no dead zone and no
+ * growing reach; triggers trunc(count * 32767 / 150) above rest. SSBU_GC_SWITCH=0 keeps the earlier scaling (88 counts, grown reach). */
+#define SW_LEFT 56
+#define SW_CSTICK 44
+#define SW_TRIG 150
+static int g_gc_switch = -1;
+int gca_switch(void) { if (g_gc_switch < 0) { const char *e = getenv("SSBU_GC_SWITCH"); g_gc_switch = !(e && e[0] == '0'); } return g_gc_switch; }
+static void stick_switch(int dx, int dy, int n, Sint16 *ox, Sint16 *oy) {
+    long x, y;
+    if ((long)dx * dx + (long)dy * dy <= (long)n * n) { x = dx * 32767L / n; y = dy * 32767L / n; }
+    else { double r = sqrt((double)dx * dx + (double)dy * dy); x = (long)(dx * 32767.0 / r); y = (long)(dy * 32767.0 / r); }
+    *ox = (Sint16)(x > 32767 ? 32767 : x < -32767 ? -32767 : x);
+    *oy = (Sint16)(y > 32767 ? 32767 : y < -32767 ? -32767 : y);
+}
+static Sint16 trig_switch(int v, int rest) {
+    int c = v - rest; if (c < 0) c = 0; if (c > SW_TRIG) c = SW_TRIG;
+    return (Sint16)(-32768 + (long)c * 65535L / SW_TRIG);
+}
 /* one port's 9 bytes: status, b1, b2, stick x / y, c-stick x / y, trigger L / R */
 static void port_apply(Adapter *a, int p, const unsigned char *s, LONG64 t_done) {
     Port *pt = &a->port[p];
@@ -210,6 +230,11 @@ static void port_apply(Adapter *a, int p, const unsigned char *s, LONG64 t_done)
     Sint16 ax[6] = {stick16(s[3], pt->origin[0], 0), stick16(s[4], pt->origin[1], 1), stick16(s[5], pt->origin[2], 0), stick16(s[6], pt->origin[3], 1),
                     trig16(s[7], pt->rest[0]), trig16(s[8], pt->rest[1])};
     if (gca_calib()) for (int k = 0; k < 4; k++) ax[k] = stick16c(pt, k, s[3 + k], k & 1);
+    if (gca_switch()) {      /* (after OpenSmash PR #365) the Switch console's numbers: counts from the origin over 56 (left) / 44 (C-stick), circle clamp, trigger over 150 counts */
+        stick_switch(s[3] - pt->origin[0], -(s[4] - pt->origin[1]), SW_LEFT, &ax[0], &ax[1]);
+        stick_switch(s[5] - pt->origin[2], -(s[6] - pt->origin[3]), SW_CSTICK, &ax[2], &ax[3]);
+        ax[4] = trig_switch(s[7], pt->rest[0]); ax[5] = trig_switch(s[8], pt->rest[1]);
+    }
     for (int i = 0; i < 6; i++) if (ax[i] != pt->ax[i]) { pt->ax[i] = ax[i]; SDL_SetJoystickVirtualAxis(pt->js, i, ax[i]); }
     pt->t_apply = t_done;
     InterlockedIncrement(&g_seq);

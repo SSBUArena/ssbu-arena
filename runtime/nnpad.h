@@ -69,4 +69,5 @@ int  gca_start(void);                            /* after SDL_Init: 1 = looking 
 int  gca_port_of(unsigned joy_id);               /* adapter * 4 + port of a virtual gamepad made here, else -1 */
 void gca_sample(unsigned joy_id);                /* the game reads this device now (SSBU_GCA_STATS: age of the state) */
 unsigned gca_seq(void);                          /* reports applied so far: a change means SDL's state is stale (nnpad_poll) */
+int gca_switch(void);          /* 1: the adapter's pads are scaled as the Switch console does (nnpad_gca.c; SSBU_GC_SWITCH=0 off) */
 #endif

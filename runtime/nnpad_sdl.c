@@ -200,6 +200,7 @@ static void cfg_defaults(Cfg *c) {
     cfg_init_dev(&c->def);
     for (int t = 0; t < NTYPE; t++) cfg_init_dev(&c->type[t]);
     c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
+    if (gca_switch()) { c->type[3].dz = 0.0f; c->type[3].outer = 1.0f; c->type[3].trig = 46.5f / 150.0f; }      /* GameCube pads: the console has no dead or outer zone and presses the shield from 47 of 150 counts (nnpad_gca.c) */
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
 }
