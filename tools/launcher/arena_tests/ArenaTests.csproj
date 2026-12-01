@@ -18,6 +18,8 @@
     <Compile Include="..\arena\Paths.cs" Link="Paths.cs" />
     <Compile Include="..\arena\WineCheck.cs" Link="WineCheck.cs" />
     <Compile Include="..\arena\ExitCodes.cs" Link="ExitCodes.cs" />
+    <Compile Include="..\arena\ShowSignal.cs" Link="ShowSignal.cs" />
+    <Compile Include="..\arena\LauncherRestart.cs" Link="LauncherRestart.cs" />
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 </Project>

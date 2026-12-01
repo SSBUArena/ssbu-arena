@@ -723,7 +723,16 @@ namespace Arena
         void RestartLauncher()
         {
             SaveQuiet();
-            Process.Start(new ProcessStartInfo(Updater.ExePath) { UseShellExecute = false });
+            string exe = LauncherRestart.Pick(Updater.ExePath, LauncherRestart.Copies(Core.Repo, Core.Build), File.Exists);   // (LauncherRestart.cs)
+            if (exe == null)
+            {
+                Updater.Log("restart: the launcher's file is gone (" + Updater.ExePath + ") and the install has no copy of it");
+                Show("Setup", "SSBU Arena is installed, but this launcher's own file is not there any more (moved, or removed by an " +
+                     "antivirus?), so it cannot start itself again. Close it and start SSBU Arena again from its shortcut.", null, ("OK", null, true));
+                return;
+            }
+            if (exe != Updater.ExePath) Updater.Log("restart: the launcher's file is gone (" + Updater.ExePath + "): started " + exe + " instead");
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
             Application.Current.Shutdown();
         }
 
