@@ -52,7 +52,13 @@ namespace Arena
             if (SetupOverlay.Visibility == Visibility.Visible || Dialog.Visibility == Visibility.Visible) return;
             if (!Account.SignedIn && !Handoff.Active)
             {
-                if (!autoLoginShown && LoginOverlay.Visibility != Visibility.Visible) { autoLoginShown = true; ShowLogin(); App.PlayEvent(OsProtocol.Event("play", "state", "sign_in")); }
+                if (!autoLoginShown)
+                {
+                    autoLoginShown = true;
+                    if (LoginOverlay.Visibility != Visibility.Visible) ShowLogin();      // (usually the start's own resume showed it already)
+                    Updater.Log("play-ranked: waiting for the sign-in");
+                    App.PlayEvent(OsProtocol.Event("play", "state", "sign_in"));
+                }
                 return;      // after the sign-in the next tick plays
             }
             if (LoginOverlay.Visibility == Visibility.Visible) return;
