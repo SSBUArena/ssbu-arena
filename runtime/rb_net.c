@@ -1002,8 +1002,7 @@ static void auto_v3_note(const char *when) {
     for (int i = 0; i < k && o < (int)sizeof list - 8; i++) o += snprintf(list + o, sizeof list - o, "%s%.1f", i ? " " : "", v[i] / 1000.0);
     long p90 = rbad_p90_us(v, k);
     int own = g_v3_frozen > 0 ? g_v3_frozen : auto_rule_delay_ex(1);
-    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms -> %d frames (this game's wish); this match plays %d (%s)
-",
+    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms -> %d frames (this game's wish); this match plays %d (%s)\n",
            when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
            g_delay_agreed > 0 ? "agreed with the other game: the larger wish" : "not agreed: this game's own");
     fflush(stdout);
