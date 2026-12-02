@@ -104,6 +104,7 @@ static int g_rbg_gocheck = -1, g_rbg_gorb, g_rbg_golate = -1, g_rbg_gotry; stati
 static int g_rbg_waitrb = -1; static long long g_rbg_n_wrb, g_rbg_n_wbusy; static double g_rbg_wrb_ms, g_rbg_wrb_late_ms; static long long g_rbg_wrb_late;
 static double g_rbg_wpad_at; static long long g_rbg_wpad_frame = -1;     /* loop test: when the next frame's bot pads arrive inside the wait */
 static double g_rbg_sched, *g_rbg_late; static int g_rbg_nlate, g_rbg_wrb_pend;      /* time to the real pass's end from its scheduled tick */
+static double g_gl_work, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra; static int g_gl_k;      /* (SSBU_RB_GAPLOG, test) this tick's parts */
 /* (round 13, measure) THE ONLINE-LIKE ROLLBACK COST: the main thread's work in the frame period that holds a rollback, by where the
  * rollback started: 1 at the real pass's safe point (the bench's case: real pass + pre + load + re-run passes in one tick), 2 at the go
  * check (load + re-runs + the real pass, one tick), 3 inside the pacing wait (WAITRB: the rollback started there, its re-run passes,
@@ -801,6 +802,7 @@ static void rbg_step_body(Ctx *c) {
     }
     /* the next pass is a real one (frame i + 1): pending wrong guesses first, then the other player, then the tick */
     double tw = now_ms(); int gorb = g_rbg_gorb;        /* (Arena perf) the re-run passes of a rollback made after the pacing wait: same tick */
+    if (g_rbg_wrb_pend) g_gl_wrb += tw - g_rbg_wrb_t0; else if (!gorb && g_rbg_tick0 > 0) { g_gl_work = tw - g_rbg_tick0; g_gl_k = g_rbg_tick_k; }      /* (SSBU_RB_GAPLOG) */
     if (!gorb && !g_rbg_wrb_pend && g_rbg_sched > 0) {      /* (phase 3) a real pass ended: its time from its scheduled tick (deadline 16.67 ms) */
         if (!g_rbg_late) g_rbg_late = calloc(RBG_NT, sizeof *g_rbg_late);
         if (g_rbg_late && g_rbg_nlate < RBG_NT) g_rbg_late[g_rbg_nlate++] = tw - g_rbg_sched; }
@@ -854,7 +856,7 @@ static void rbg_step_body(Ctx *c) {
         }
         rbg_wait_until(now_ms() + 0.5);
     }
-    if (stalled) g_rbg_stall_ms += now_ms() - ts;
+    if (stalled) { g_rbg_stall_ms += now_ms() - ts; g_gl_stall += now_ms() - ts; }
     r1_ring_let_go();
     rbg_peer_gone_check(i);                             /* (SSBU_ONLINE_PEER_GONE_S) a ranked match whose other game went silent */
     rbn_finalize(g_rbg_pend > 0 && g_rbg_pend - 1 < i ? g_rbg_pend - 1 : i);      /* (R3 pub1) a refused load: its frames are not final yet */
@@ -915,15 +917,23 @@ static void rbg_step_body(Ctx *c) {
             rbg_wait_until(g_rbg_next - g_rbg_dc_lead); if (now_ms() > g_rbg_next - g_rbg_dc_lead + 0.5) g_rbg_dc_late++;
             static int dcfar = -1; if (dcfar < 0) { const char *e = getenv("SSBU_RB_DCFAR"); dcfar = e && atoi(e) > 0; }      /* (rb-8ms, option: r1_ring.c g_rg_cap_far) */
             g_rg_cap_far = dcfar;
-            double tc = now_ms(); if (!rbg_capture(i, c)) g_rbg_capfail++; g_rbg_dc_ms += now_ms() - tc; g_rbg_dc_n++; g_rbg_defcap = -1;
+            double tc = now_ms(); if (!rbg_capture(i, c)) g_rbg_capfail++; g_rbg_dc_ms += now_ms() - tc; g_gl_dc += now_ms() - tc; g_rbg_dc_n++; g_rbg_defcap = -1;
             g_rg_cap_far = 0;
         }
-        if (g_rbg_gc_want == i) { rbg_wait_until(g_rbg_next - rbg_gc_lead()); rbg_gc_late_run(c, i); }
+        if (g_rbg_gc_want == i) { rbg_wait_until(g_rbg_next - rbg_gc_lead()); double tg = now_ms(); rbg_gc_late_run(c, i); g_gl_gc += now_ms() - tg; }
+        g_gl_extra = extra;
         rbg_wait_until(g_rbg_next);
         g_rbg_sched = g_rbg_next;
         g_rbg_next += period;
     }
     double go = now_ms();
+    {   /* (0.2.80 feat/rb-smooth, TEST ONLY) SSBU_RB_GAPLOG=<ms>: a line for every tick that began more than <ms> after the one before:
+         * where the time went (the tick before's work and rollback length, the wait's parts, how late against the match clock) */
+        static double thr = -1; static int nl; if (thr < 0) { const char *e = getenv("SSBU_RB_GAPLOG"); thr = e ? atof(e) : 0; }
+        if (thr > 0 && g_rbg_last_go > 0 && go - g_rbg_last_go > thr && nl++ < 400)
+            LOG("r1: GAPLOG frame %lld: gap %.2f ms: tick before work %.2f (k %d) | in the wait: re-run passes of a rollback %.2f, deferred capture %.2f, lua gc %.2f, stall %.2f, time sync extra %.2f | late against the clock %.2f (planned %.2f after the tick before)\n",
+                i, go - g_rbg_last_go, g_gl_work, g_gl_k, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra, g_rbg_pace && g_rbg_sched > 0 ? go - g_rbg_sched : -1.0, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched - g_rbg_last_go : -1.0);
+        g_gl_wrb = g_gl_dc = g_gl_gc = g_gl_stall = g_gl_extra = 0; }
     g_rbg_go_sched = g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : go;      /* (0.2.38) the present queue counts from the tick's place on the match clock */
     if (g_rbg_last_go > 0 && g_rbg_ng < RBG_NT) g_rbg_gap[g_rbg_ng++] = (float)(go - g_rbg_last_go);
     g_rbg_last_go = go; g_rbg_tick0 = go; g_rbg_tick_k = 0; g_rbg_tick_go = 0; g_rbg_cyc_go = rgs_cyc_now();
