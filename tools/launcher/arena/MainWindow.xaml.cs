@@ -76,7 +76,7 @@ namespace Arena
             xinput = Core.XInputCount();
             if (Environment.GetEnvironmentVariable("SSBU_ARENA_CRASH_TEST") == "1")      // (test) the newest crash file sent as after a game
                 Task.Run(() => { for (int w = 0; w < 60 && !Account.SignedIn; w++) System.Threading.Thread.Sleep(500); bool sent = CrashReport.SendIfCrashed(DateTime.MinValue, out bool crashed); Updater.Log("crash test: crashed " + crashed + ", sent " + sent); });
-            Loaded += (s, e) => { StartOnlineCount(); MeasureRegions(); RunChecks(); SharedAtStart(); FindPads(); OpenFromArgs(); OpenReplayFromArgs(); ResumeAccount(); CheckUpdates(); Task.Run(() => Core.MakeLoadingArt()); Task.Run(() => Core.MakeAvatars()).ContinueWith(t => FillAvatars(), TaskScheduler.FromCurrentSynchronizationContext()); };
+            Loaded += (s, e) => { StartOnlineCount(); MeasureRegions(); RunChecks(); SharedAtStart(); FindPads(); OpenFromArgs(); OpenReplayFromArgs(); ResumeAccount(); CheckUpdates(); if (App.PlayRanked) RequestAutoPlay("--play-ranked"); Task.Run(() => Core.MakeLoadingArt()); Task.Run(() => Core.MakeAvatars()).ContinueWith(t => FillAvatars(), TaskScheduler.FromCurrentSynchronizationContext()); };
             Scaled.SizeChanged += (s, e) => Rescale();
             SizeChanged += (s, e) => Rescale();
         }
@@ -245,6 +245,7 @@ namespace Arena
             }
             PlayerName.Text = n == "" ? "OFFLINE" : n.ToUpperInvariant();
             PlayerTag.Text = Spaced("NOT SIGNED IN");
+            if (Handoff.Active) { PlayerName.Text = Handoff.Name.ToUpperInvariant(); PlayerTag.Text = Spaced("ONLINE PASS FROM OPENSMASH"); }      // (os-light)
             UidText.Text = n == "" ? "Write a name." : "Player id (from the name): " + Core.UidFromName(n).Substring(0, 16) + "...";
         }
 
@@ -757,7 +758,9 @@ namespace Arena
                 AdoptRunningGame();
                 // (a launcher opened on a replay or a page is a tool's, App.OnlyLauncher: no sign-in screen over it)
                 bool tool = Environment.GetCommandLineArgs().Any(x => x == "--replay" || x == "--page");
-                if (!t.Result.Item1 && !tool) ShowLogin(t.Result.Item2 != null ? "Cannot reach the Arena server: " + t.Result.Item2 : null);
+                accountChecked = true;      // (os-light) MainWindow.PlayRanked.cs waits for it
+                // (os-light) an online pass handed over by OpenSmash (Handoff.cs): no sign-in asked, the pass is used
+                if (!t.Result.Item1 && !tool && !Handoff.Active) ShowLogin(t.Result.Item2 != null ? "Cannot reach the Arena server: " + t.Result.Item2 : null);
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
@@ -1166,7 +1169,9 @@ namespace Arena
             if (!(Core.Online && Core.HasOnline)) { StartGame(); return; }
             PlayButton.IsEnabled = false;
             Status("Checking your account...", "busy");
-            Task.Run(() => { string tk = Account.LobbyTicket(); Mastery.TryWrite(); return tk; }).ContinueWith(t =>      // (22/11) + the mastery points for the game (Mastery.cs: never throws)
+            // (os-light) Arena's own session first; without it the online pass OpenSmash handed over (Handoff.cs)
+            bool own = Account.SignedIn;
+            Task.Run(() => { if (!own) return Handoff.Current(); string tk = Account.LobbyTicket(); Mastery.TryWrite(); return tk; }).ContinueWith(t =>      // (22/11) + the mastery points for the game (Mastery.cs: never throws)
             {
                 PlayButton.IsEnabled = true;
                 if (t.IsFaulted) { SetState(); Show("Online", "Could not get your online pass: " + t.Exception.GetBaseException().Message, null, ("Play offline", () => { Core.Online = false; OnlineBox.IsChecked = false; SaveQuiet(); RefreshOnline(); StartGame(); }, false), ("OK", null, true)); return; }
@@ -1188,7 +1193,10 @@ namespace Arena
                 {
                     ticketTimer.Stop();
                     if (game == null || Core.Ticket == null) return;
-                    Task.Run(() => Account.LobbyTicket()).ContinueWith(t =>
+                    // (os-light) with a pass from OpenSmash: the newer one it sent through the pipe, if any (else again in a minute)
+                    bool own = Account.SignedIn;
+                    string have = Core.Ticket;
+                    Task.Run(() => own ? Account.LobbyTicket() : Handoff.NewerThan(have) ?? throw new Exception("no newer pass from OpenSmash yet")).ContinueWith(t =>
                     {
                         if (game == null || Core.Ticket == null) return;
                         if (t.IsFaulted) { Updater.Log("online pass: renewal failed (" + t.Exception.GetBaseException().Message + "), again in a minute"); RenewTicketLater(TimeSpan.FromMinutes(1)); return; }
@@ -1278,6 +1286,7 @@ namespace Arena
             try { game = Core.Launch(); }
             catch (Exception ex) { Show("Could not start the game", ex.Message, null, ("OK", null, true)); return; }
             game.Exited += (s, e) => Dispatcher.Invoke(GameExited);
+            if (App.PlayRanked) App.PlayEvent(OsProtocol.Event("play", "state", "game_started", "online", Core.Ticket != null));      // (os-light)
             if (Core.Ticket != null) RenewTicketLater(Core.TicketRenewAfter(Core.Ticket));
             SetState();
             if (first) StatusText.Text = "First start: preparing the shaders";
@@ -1332,6 +1341,7 @@ namespace Arena
             int? exitCode = null;
             try { exitCode = game?.ExitCode; } catch { }
             game = null;
+            if (App.PlayRanked) App.PlayEvent(OsProtocol.Event("play", "state", "game_exited", "exit_code", exitCode.HasValue ? (object)exitCode.Value : null));      // (os-light)
             ticketTimer?.Stop(); Core.Ticket = null; Core.DeleteTicketFile();      // (0.2.37) the pass leaves the PC with the game
             {   // (0.2.18) the game crashed: its report to the server (CrashReport.cs)
                 var started = gameStarted;
