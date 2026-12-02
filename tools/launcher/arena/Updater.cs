@@ -264,7 +264,9 @@ namespace Arena
             // the other copy: build\SSBU Arena.exe when this one is at the repository's root (setup.py link's copy)
             string other = Core.Repo != null && Paths.DirNoSlash(Path.GetDirectoryName(me)) == Core.Repo ? Path.Combine(Core.Build, "SSBU Arena.exe") : null;
             if (other != null && File.Exists(other)) try { File.WriteAllBytes(other, exe); } catch { }
-            Process.Start(new ProcessStartInfo(me, "--updated") { UseShellExecute = false });
+            // (os-light) a launcher started with --play-ranked plays after its own update too (Arena's own sign-in: a pass handed over
+            // stays with the old process)
+            Process.Start(new ProcessStartInfo(me, "--updated" + (App.PlayRanked ? " --play-ranked" : "")) { UseShellExecute = false });
         }
 
         /// <summary>scripts/install.py without its window: sources to the release, its prebuilt runtime, the rebuild it needs.

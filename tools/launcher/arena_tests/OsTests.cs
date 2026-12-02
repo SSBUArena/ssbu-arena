@@ -32,6 +32,8 @@ namespace Arena.Tests
             a = OsArgs.Parse(new[] { "--play-ranked", "--ticket-stdin" });
             Check(a.Mode == OsMode.PlayRanked && a.TicketStdin && a.Error == null, "play-ranked with the pipe");
             Check(OsArgs.Parse(new[] { "--play-ranked", "--jobs", "4" }).Error != null, "--jobs without setup: error");
+            Check(OsArgs.Parse(new[] { "--updated", "--play-ranked" }).Error == null, "play-ranked after the launcher's self-update (--updated)");
+            Check(OsArgs.Parse(new[] { "--setup-from-opensmash", "X", "--updated" }).Error != null, "--updated is not a setup option");
             Check(OsArgs.Parse(new[] { "--os-status", "--ticket-stdin" }).Error != null, "--ticket-stdin without play-ranked: error");
             Check(OsArgs.Parse(new[] { "--os-status" }).Mode == OsMode.Status, "status");
             a = OsArgs.Parse(new[] { "--setup-from-opensmash", @"D:\O S", "--install-dir", @"E:\A", "--no-ui", "--cleanup", "none" });

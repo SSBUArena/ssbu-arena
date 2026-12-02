@@ -72,6 +72,7 @@ namespace Arena
             {
                 string k = args[i];
                 if (k == "--play-ranked" || k == "--os-status") continue;
+                if (a.Mode == OsMode.PlayRanked && (k == "--updated" || k == "--moved")) continue;      // (the launcher's own, after its self-update)
                 if (Flags.Contains(k))
                 {
                     if (k == "--no-ui" || k == "--quiet") a.NoUi = true;
