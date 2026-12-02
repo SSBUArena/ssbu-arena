@@ -18,10 +18,49 @@ namespace Arena
             // process is started (ProcessStartInfo.EnvironmentVariables threw "Item has already been added" in the setup)
             var merged = ProcessEnv.MergeDuplicates();
             if (merged.Count > 0) try { Updater.Log("environment: " + string.Join(", ", merged) + " merged into one"); } catch { }
+            // (os-light) OpenSmash Ultimate's hand-off: the setup and the status run without a window and end here (OsSetup.cs)
+            var os = OsArgs.Parse(e.Args);
+            if (os.Mode == OsMode.Setup || os.Mode == OsMode.Status || (os.Mode == OsMode.PlayRanked && os.Error != null))
+            {
+                if (os.Mode == OsMode.PlayRanked) { PlayEvent(OsProtocol.Error(OsCode.BadArguments, os.Error)); Shutdown((int)OsCode.BadArguments); return; }
+                Shutdown(OsSetup.Run(os));
+                return;
+            }
             // (fix/wine-0279, SSBU_ARENA_WINE_CHECK) under Wine: said at once, before any window (WineCheck.cs)
-            if (!WineCheck.StartOk(s => Updater.Log(s))) { Shutdown(); return; }
-            if (!OnlyLauncher(e.Args)) { Shutdown(); return; }
+            if (!WineCheck.StartOk(s => Updater.Log(s))) { Shutdown(os.Mode == OsMode.PlayRanked ? (int)OsCode.NotSupported : 0); return; }
+            if (os.Mode == OsMode.PlayRanked && !PlayRankedStart(os)) return;
+            if (!OnlyLauncher(e.Args))
+            {
+                if (PlayRanked) PlayEvent(OsProtocol.Event("play", "state", "forwarded", "msg", "SSBU Arena's launcher was already open: it starts Ranked"));
+                Shutdown();
+                return;
+            }
             new UpdateWindow().Show();
+        }
+
+        /// <summary>(os-light) --play-ranked: the launcher opens as usual and presses PLAY once it is ready (MainWindow.PlayRanked.cs)</summary>
+        public static bool PlayRanked;
+
+        /// <summary>(os-light) a JSON line of --play-ranked on stdout (OpenSmash's launcher reads it when it keeps the pipe)</summary>
+        public static void PlayEvent(System.Collections.Generic.Dictionary<string, object> e)
+        {
+            try { Console.Out.WriteLine(OsProtocol.Json(e)); Console.Out.Flush(); } catch { }
+        }
+
+        bool PlayRankedStart(OsArgs os)
+        {
+            if (Core.Repo == null || !System.IO.File.Exists(Core.Exe))
+            {
+                PlayEvent(OsProtocol.Error(OsCode.NotInstalled, "SSBU Arena is not installed beside this SSBU-Arena.exe (or its game is not built yet): run --setup-from-opensmash first"));
+                Shutdown((int)OsCode.NotInstalled);
+                return false;
+            }
+            PlayRanked = true;
+            if (os.TicketStdin) Handoff.FromStdin(TimeSpan.FromSeconds(10));
+            Handoff.FromEnvironment();
+            Updater.Log("play-ranked: started by another launcher; online pass handed over: " + (Handoff.Active ? Handoff.From : "none (Arena's own sign-in)"));
+            PlayEvent(OsProtocol.Event("play", "state", "launcher", "handoff", Handoff.Active ? Handoff.From : "none", "version", Updater.Current.ToString(3)));
+            return true;
         }
 
         static Mutex only;              // kept for the whole life of the process
@@ -36,12 +75,26 @@ namespace Arena
             try { mine = only.WaitOne(args.Contains("--updated") || args.Contains("--moved") ? 20000 : 0); }      // (--moved: MainWindow.Setup.cs MoveAndInstall)
             catch (AbandonedMutexException) { mine = true; }
             var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SSBUArena.Launcher.Show");
+            // (os-light) --play-ranked while a launcher is open: that one presses PLAY (its own sign-in; a handed-over pass stays here)
+            var play = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SSBUArena.Launcher.PlayRanked");
             if (!mine)
             {
                 AllowSetForegroundWindow(-1);
+                if (PlayRanked) play.Set();
                 show.Set();
                 return false;
             }
+            var tp = new Thread(() =>
+            {
+                while (play.WaitOne())
+                    ShowSignal.Forward(Current, app => app.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        var main = Current.Windows.OfType<MainWindow>().FirstOrDefault();
+                        if (main != null) main.RequestAutoPlay("another launcher (--play-ranked)");
+                        else PlayRanked = true;          // (the update window is still up: MainWindow takes it when it opens)
+                    })));
+            }) { IsBackground = true };
+            tp.Start();
             var t = new Thread(() =>
             {
                 while (show.WaitOne())

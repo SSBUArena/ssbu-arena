@@ -7,6 +7,8 @@ A release is one commit of this repository plus its files on GitHub Releases (ta
     SSBU-Arena.exe          the launcher, the only thing a player downloads
     ssbu-runtime-<c>.zip    the prebuilt runtime of the commit (scripts/make_release.py: our code only, audited)
     arena-release.json      {"version", "commit", "launcher": {"file", "sha256"}, "runtime": {"file", "sha256"}}
+    SHA256SUMS              (os-light) "<sha256>  <file>" of the three above, the sha256sum format: what another program that
+                            downloads SSBU-Arena.exe (OpenSmash Ultimate's launcher) checks it against
 At every start the launcher reads arena-release.json of the latest release: a higher version replaces the launcher, another
 commit runs scripts/install.py (the sources go to the release's commit, scripts/update.py follows the latest release; the
 runtime comes from RUNTIME_RELEASE in scripts/install.py, SHA-256 checked; only what changed is rebuilt here).
@@ -17,7 +19,7 @@ Steps (the tree must be clean, on the commit to release):
  2. a release commit: scripts/install.py RUNTIME_RELEASE = (the package's URL on the release, its SHA-256) and the launcher's
     <Version> in ArenaLauncher.csproj. Neither file is part of the tree digest (setup.py STAGE_PLAN), so the package stays valid.
  3. the launcher built from that commit (dotnet build), dist\\SSBU-Arena.exe; dist\\arena-release.json.
- 4. only with --publish: push to the arena remote's main, tag v<version>, `gh release create` with the three files.
+ 4. only with --publish: push to the arena remote's main, tag v<version>, `gh release create` with the four files.
 Without --publish everything stays local (the release commit too): look, then run again with --publish (step 1-3 are redone).
 No game content in this file.
 """
@@ -148,9 +150,13 @@ def main():
     rel_json = os.path.join(DIST, 'arena-release.json')
     with open(rel_json, 'w', newline='\n') as f:
         json.dump(info, f, indent=1)
+    sums = os.path.join(DIST, 'SHA256SUMS')
+    with open(sums, 'w', newline='\n') as f:
+        for p in (exe, pkg, rel_json):
+            f.write('%s  %s\n' % (sha256(p), os.path.basename(p)))
     say('')
     say('release %s: commit %s (runtime from %s)' % (tag, commit[:10], base[:10]))
-    for p in (exe, pkg, rel_json):
+    for p in (exe, pkg, rel_json, sums):
         say('  %-24s %8.1f KB  %s' % (os.path.basename(p), os.path.getsize(p) / 1024.0, sha256(p)))
 
     # 4. publish
@@ -165,7 +171,7 @@ def main():
     for f in a.asset:
         if not os.path.isfile(f):
             sys.exit('--asset %s: no such file' % f)
-    run(['gh', 'release', 'create', tag, '--repo', GITHUB, '--title', 'SSBU Arena ' + a.version, '--notes', notes, exe, pkg, rel_json] + a.asset)
+    run(['gh', 'release', 'create', tag, '--repo', GITHUB, '--title', 'SSBU Arena ' + a.version, '--notes', notes, exe, pkg, rel_json, sums] + a.asset)
     say('published: https://github.com/%s/releases/tag/%s' % (GITHUB, tag))
     return 0
 

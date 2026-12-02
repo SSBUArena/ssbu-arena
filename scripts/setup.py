@@ -64,6 +64,15 @@ STAGE_PLAN = [('runtime', '', None), ('tools/lifter', '', None), ('tools/nro', '
 GENERATED_NAMES = {'sdklift_gen.c', 'sdkdata.c', 'sdklift_install.h', 'zstd_gen.c', 'nro_registry.c', 'fake_whitelist.h', 'fake_openlist.h',
                    'difftest_gen.c', 'eh_tests.h', 'quad_tests.h', 'sdktest_data.h', 'imports_all.txt', 'sdklift_report.txt'}
 LINUX_EXE = 'ssbu_native'
+# (os-light) cleanup level A: after a finished build the lifter's C (about 3.8 GB) is removed and every object is kept, when
+# work\<GEN_POLICY> asks for it (SSBU-Arena.exe --setup-from-opensmash writes it, its --cleanup none removes it).
+# work\<GEN_REMOVED> records that the C is gone: a later run whose compile, nro or link step runs lifts main again first
+# (about a minute; tools/lifter/build.py keeps each object whose source did not change, _srchash.json), and
+# tools/lifter/build_nro.py lifts a module again when its C is missing and keeps its objects the same way. So an update stays
+# incremental. SSBU_BUILD_CLEANUP=0: nothing is removed whatever the policy says (the relift rule still holds).
+GEN_DIRS = ('gen_eh_o2', 'gen_nro_eh_o2')
+GEN_POLICY = 'gen_cleanup.txt'
+GEN_REMOVED = 'gen_removed.json'
 
 
 def exe_name(cx):
@@ -1373,6 +1382,82 @@ def _difftest(cx):
         say('  WARNING: the differential test reports differences (see logs/check_difftest.log)')
 
 
+def gen_removed(cx):
+    """the lifter's C was removed after a build (cleanup level A): the record, or None"""
+    try:
+        with open(os.path.join(cx.work, GEN_REMOVED), encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def relift_for(cx, todo, done, force):
+    """the steps that will run in this invocation and read the lifted C (compile, nro, link), when it was removed; else []"""
+    if not gen_removed(cx):
+        return []
+    return [s for s in ('compile', 'nro', 'link') if s in todo and (s not in done or s in force)]
+
+
+def cleanup_policy(cx):
+    """'A' when work\\gen_cleanup.txt asks for cleanup level A and SSBU_BUILD_CLEANUP is not 0, else None"""
+    if os.environ.get('SSBU_BUILD_CLEANUP', '1').strip() == '0':
+        return None
+    try:
+        with open(os.path.join(cx.work, GEN_POLICY), encoding='utf-8') as f:
+            return 'A' if f.read().strip().upper().startswith('A') else None
+    except OSError:
+        return None
+
+
+def _has_link(path):
+    """a reparse point (junction, symbolic link) at or below path: never deleted through"""
+    try:
+        if os.path.islink(path) or (os.name == 'nt' and os.stat(path, follow_symlinks=False).st_file_attributes & 0x400):
+            return True
+        for root, dirs, files in os.walk(path):
+            for n in dirs + files:
+                p = os.path.join(root, n)
+                if os.path.islink(p) or (os.name == 'nt' and os.stat(p, follow_symlinks=False).st_file_attributes & 0x400):
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def cleanup_gen(cx):
+    """cleanup level A after a finished build (GEN_POLICY): the lifter's C removed, the objects kept, GEN_REMOVED written.
+    Only when the game library and the script modules are there (a build that ended well). Returns the MB freed."""
+    if cleanup_policy(cx) != 'A' or 'link' not in cx.state.get('done', {}):
+        return 0.0
+    mods = os.path.join(cx.work, nro_dir(cx))
+    if not os.path.isfile(os.path.join(cx.work, game_lib(cx))) or not os.path.isdir(mods) or \
+            not any(f.endswith(lib_ext(cx)) for f in os.listdir(mods)):
+        say('cleanup level A: skipped (the game library or the script modules are missing)')
+        return 0.0
+    freed, gone = 0.0, []
+    for d in GEN_DIRS:
+        p = os.path.join(cx.work, d)
+        if not os.path.isdir(p):
+            continue
+        if _has_link(p):
+            say('cleanup level A: %s holds a link to another folder: left as it is' % p)
+            continue
+        mb = disk_mb(p)
+        shutil.rmtree(p, ignore_errors=True)
+        if os.path.isdir(p):
+            say('cleanup level A: %s could not be removed completely (a file in use?)' % p)
+        freed += mb - (disk_mb(p) if os.path.isdir(p) else 0.0)
+        gone.append(d)
+    if gone or not gen_removed(cx):
+        rec = gen_removed(cx) or {}
+        rec.update(level='A', removed=sorted(set(rec.get('removed', [])) | set(gone)), at=time.strftime('%Y-%m-%d %H:%M'))
+        with open(os.path.join(cx.work, GEN_REMOVED), 'w', encoding='utf-8') as f:
+            json.dump(rec, f, indent=1)
+    if gone:
+        say('cleanup level A: the lifted C removed (%s): %.0f MB freed; the objects are kept, a later build lifts again first' % (', '.join(gone), freed))
+    return freed
+
+
 RUNNERS = {'deps': step_deps, 'stage': step_stage, 'convert': step_convert, 'modules': step_modules, 'tables': step_tables,
            'lift': step_lift, 'sdk': step_sdk, 'compile': step_compile, 'nro': step_nro,
            'link': step_link, 'rollback': step_rollback, 'check': step_check}
@@ -1486,9 +1571,15 @@ def main():
         force.add('link')
     t_all = time.time()
     for i, s in enumerate(STEPS):
-        if s not in todo:
+        # (os-light) the lifted C was removed after the last build (cleanup level A): a later step that reads it runs, so the
+        # lift runs again first (decided here, after the stage step: new sources make compile, nro and link run again)
+        relift = relift_for(cx, todo, done, force) if s == 'lift' and not a.dry_run else []
+        if relift:
+            say('[%d/%d] lift: the lifted C was removed after the last build (cleanup level A): lifted again for %s'
+                % (i + 1, len(STEPS), ', '.join(relift)))
+        if s not in todo and not relift:
             continue
-        if s in done and s not in force and s not in ALWAYS:
+        if s in done and s not in force and s not in ALWAYS and not relift:
             say('[%d/%d] %s: done earlier (%s), skipped' % (i + 1, len(STEPS), s, fmt(done[s]['secs'])))
             continue
         if a.dry_run and s != 'deps':
@@ -1507,7 +1598,11 @@ def main():
         if s not in ALWAYS or s not in done:
             done[s] = {'secs': secs, 'at': time.strftime('%Y-%m-%d %H:%M')}
         cx.save()
+        if s == 'lift' and os.path.isfile(os.path.join(cx.work, GEN_REMOVED)):
+            os.remove(os.path.join(cx.work, GEN_REMOVED))      # main's C is back; the modules' is lifted again by build_nro.py
         say('[%d/%d] %s: ok  %s' % (i + 1, len(STEPS), s, fmt(secs)))
+    if not a.dry_run and not a.only and not a.tools_only:
+        cleanup_gen(cx)                                         # (os-light) only when work\gen_cleanup.txt asks for it
     say('')
     say('all steps finished in %s; build folder %.0f MB' % (fmt(time.time() - t_all), disk_mb(cx.build)))
     how_to_run(cx)

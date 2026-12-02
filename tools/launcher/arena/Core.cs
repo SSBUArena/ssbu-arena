@@ -396,6 +396,7 @@ namespace Arena
             string n = Nickname.Trim();
             // the console account id the game uses (nnfs.c): from the Arena account when signed in (the same on every PC)
             if (Online && HasOnline && Account.SignedIn) File.WriteAllText(Path.Combine(Cfg, "account.txt"), UidFromName("arena:" + Account.Me.Id) + "\r\n", Encoding.ASCII);
+            else if (Online && HasOnline && Handoff.Active) File.WriteAllText(Path.Combine(Cfg, "account.txt"), UidFromName("arena:" + Handoff.Uid) + "\r\n", Encoding.ASCII);      // (os-light) the same id as signed in
             else if (Online && HasOnline && n != "") File.WriteAllText(Path.Combine(Cfg, "account.txt"), UidFromName(n) + "\r\n", Encoding.ASCII);
             // the old local wireless online (online.ini, a server that is gone) is never used again: kept aside
             if (File.Exists(OnlineIni))
@@ -895,7 +896,7 @@ namespace Arena
         {
             var bad = new List<string>();
             if (!Online) return bad;
-            if (!Account.SignedIn) bad.Add("Online play needs your account (the same for SSBU Arena and OpenSmash): sign in (Settings > Player), or turn online off");
+            if (!Account.SignedIn && !Handoff.Active) bad.Add("Online play needs your account (the same for SSBU Arena and OpenSmash): sign in (Settings > Player), or turn online off");
             if (!Regex.IsMatch(Server.Trim(), @"^[^\s:]+:\d+$")) bad.Add("Online: server must be address:port");
             return bad;
         }
@@ -1173,9 +1174,9 @@ namespace Arena
             env["SSBU_SHOW"] = "1";          // the window, whatever the exe is called (display.c shows it by default only for some names)
             string run = Exe;
             // online through the lobby server (runtime/net_relay.c), relay only; rollback (runtime/rb_net.c) in Smash > Versus
-            if (Online && HasOnline && Account.SignedIn)
+            if (Online && HasOnline && (Account.SignedIn || (Handoff.Active && Ticket != null)))      // (os-light) or an online pass from OpenSmash
             {
-                string n = Account.Me.Username;
+                string n = Account.SignedIn ? Account.Me.Username : Handoff.Name;
                 if (string.IsNullOrWhiteSpace(n)) throw new Exception("Your Arena name could not be read. Sign in again from the account page, then press PLAY.");      // never online without the player's own name
                 env["SSBU_ONLINE_TICKET"] = Ticket ?? "";              // the lobby takes the player's name from it
                 if (Ticket != null && WriteTicketFile(Ticket)) env["SSBU_ONLINE_TICKET_FILE"] = TicketFile;      // (0.2.37) renewed while the game runs
