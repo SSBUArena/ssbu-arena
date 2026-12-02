@@ -11,7 +11,8 @@
  *                          rollback without a network, for the determinism proof (f = 0: never late = reference)
  *   SSBU_RB_NET_PLAYER=0|1 this game's player (default: 0, 1 in SSBU_ONLINE=join mode)
  *   SSBU_RB_NET_DELAY=<n>  input delay in frames (default: from the measured round trip, 1..5); "auto": from the ping, agreed
- *                          with the other game (SSBU_RB_AUTO_DELAY_PING, auto_ping_frames: 150 ms -> 4, at most 7; SSBU_RB_AUTO_DELAY_V2=0: 5, at most 6)
+ *                          with the other game (SSBU_RB_AUTO_DELAY_PING, auto_ping_frames: 150 ms -> 4, at most 7; SSBU_RB_AUTO_DELAY_V2=0: 5, at most 6;
+ *                          0.2.80 SSBU_RB_AUTO_DELAY_V3, default 1: from the 90th percentile of the pings, rb_autodelay.h, at most 8)
  *   SSBU_RB_NET_BOT=<seed> the local player's pads come from a test bot instead of the controller / input sequence
  *   SSBU_RB_NET_LOG=<file> one line per finalized frame: "f <frame> h <checksum>" (compare two games' files)
  *   SSBU_RB_NET_AHEAD=<n>  most frames this game runs ahead of the newest remote pad (default 7 = the ring depth)
@@ -30,6 +31,7 @@
 #include "rb_input.c"
 #include "rb_wire.c"
 #include "rb_timesync.c"
+#include "rb_autodelay.h"                               /* (0.2.80) the Auto delay rule v3 */
 #undef M
 #include "net_stats.h"                                  /* (R3 net3) NetMatch, MM_*: the lobby's opponent search (net_relay.c) */
 
@@ -544,7 +546,17 @@ static void hs_stage_rule(RbhMatch *m, const RbhMatch *peer) {
  * the ping-based value it measured itself on the same connection (also with an older joiner that sent 2). Both games still
  * play ONE delay, the larger of the two wishes (a fixed player next to an Auto one is raised, never lowered; two fixed: the
  * larger, as since 0.2.52). No change to the handshake format (pad0 bits 3..7 as before; RBH_PROTO stays 6). */
-static int auto_rule_delay(void), auto_rule_delay_ex(int final), auto_ping_on(void), auto_v2_on(void);
+/* (0.2.80, SSBU_RB_AUTO_DELAY_V3, default 1; 0 = the 0.2.68 rule exactly) Auto = rb_autodelay.h: ceil((RTT_p90 / 2 + 3 ms) / 16.667)
+ * frames, at least 2, at most 8 (SSBU_RB_NET_DELAY_MAX overrides), 1 under 15 ms, where RTT_p90 is the 90th percentile of the
+ * newest 20 round trips (pings every 100 ms: 2 s) and at least 10 are needed (about 1 s): the Auto CHOICE and the host's proposal
+ * are held until then, at most 4 s (v2: 3 round trips, at most 3 s). Decided once for the match (auto_v3_freeze: the first value
+ * the handshake or the match start takes is kept until the next handshake / match end), never changed in the match. Both games
+ * still play ONE delay, the larger of the two wishes (hs_delay_agree as before; a fixed player next to an Auto one is raised, never
+ * lowered), so a 0.2.78 / 0.2.79 game (v2) next to a 0.2.80 one (v3) agrees the larger of its v2 and the v3 value. No change to
+ * the handshake format (pad0 bits 3..7; RBH_PROTO stays 6). The round trips, the p90 and the delay are logged once per match. */
+static int auto_rule_delay(void), auto_rule_delay_ex(int final), auto_ping_on(void), auto_v2_on(void), auto_v3_on(void), hs_rtt_wait_ms(void);
+static void auto_v3_note(const char *when);
+static int g_v3_frozen, g_v3_noted;                     /* (0.2.80) this match's v3 delay once decided (0 = not yet); its log line written */
 static int auto_rtt_shown_ms(int final, int *samples, double *best_ms);
 static void hs_delay_want(RbhMatch *m) {                 /* this game's own wish into pad0 (CHOICE and the host's proposal) */
     int w = g_delay_auto ? auto_rule_delay_ex(1) : g_delay_cfg;
@@ -581,7 +593,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
      * here stopped its traffic: the other game waited on its loading screen for it, then left the room. So no handshake and no
      * rollback for these fights: they are played exactly as without rollback, whatever the other game's setting; a box says so
      * once. Rollback matches: Smash (versus) with a room code (host / join modes). SSBU_RB_NET_ROOM_MATCH=1: the old way (test). */
-    InterlockedExchange(&g_hs_room, 0); InterlockedExchange(&g_hs_local, 0); InterlockedExchange(&g_clk_match, 0); g_delay_agreed = 0;
+    InterlockedExchange(&g_hs_room, 0); InterlockedExchange(&g_hs_local, 0); InterlockedExchange(&g_clk_match, 0); g_delay_agreed = 0; g_v3_frozen = 0; g_v3_noted = 0;
     /* (R3 lwr, owner 2026-10-21: "il rollback deve essere attivo anche nel local wireless con le stanze") the room's MATCH (not its
      * waiting-stage fight) with rollback on both games: the room has already agreed fighters, stage and rules on both PCs, so the
      * handshake here only checks that and agrees on a seed (no menus to wait for: both games reach this set-up together when the
@@ -703,7 +715,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         AcquireSRWLockExclusive(&g_hs_lock);
         if (phase == 0) { /* searching: nothing to send yet */ }
         else if (g_local == 0) {                             /* host: proposal = our choice + the joiner's */
-            int rtt_wait = (g_delay_auto || (auto_ping_on() && g_hs_have_peer && (g_hs_peer.m.pad0 & 0x08))) && auto_rule_delay() < 0 && now - t0 < 3000;      /* (rb-8ms, delay auto) a round trip first, at most 3 s; (0.2.65) also when only the other game is Auto */
+            int rtt_wait = (g_delay_auto || (auto_ping_on() && g_hs_have_peer && (g_hs_peer.m.pad0 & 0x08))) && auto_rule_delay() < 0 && now - t0 < (uint64_t)hs_rtt_wait_ms();      /* (rb-8ms, delay auto) a round trip first, at most 3 s; (0.2.65) also when only the other game is Auto; (0.2.80 v3) 10 round trips, at most 4 s */
             if (!g_hs_have_prop && g_hs_have_peer && lwr && !rtt_wait) {      /* (R3 lwr) the room's match: both games built it from the room; only the seed is new */
                 if (g_hs_peer.exe_stamp != exe_stamp()) printf("[rbnet] handshake: NOTE the other game's exe was linked at another time (stamp %08x here, %08x there): a different build may desync\n", exe_stamp(), g_hs_peer.exe_stamp);
                 if (g_hs_peer.m.chara[0] != mine->chara[0] || g_hs_peer.m.rule_kind != mine->rule_kind || g_hs_peer.m.stock != mine->stock) {
@@ -732,7 +744,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
             if (g_hs_have_prop) {
                 if (g_hs_prop.exe_stamp != exe_stamp()) printf("[rbnet] handshake: NOTE the other game's exe was linked at another time (stamp %08x here, %08x there): a different build may desync\n", exe_stamp(), g_hs_prop.exe_stamp);
                 *out = g_hs_prop.m; ok = 1;
-            } else if (now - last_tx >= 100 && net_rb_ready() && !(auto_ping_on() && g_delay_auto && auto_rule_delay() < 0 && now - t0 < 3000)) { last_tx = now;      /* (0.2.65) Auto: the ping first (at most 3 s) */ RbhMsg c; hs_head(&c, RBH_CHOICE); c.m = *mine; if (lwr && rbn_ba_mode()) c.m.pad0 |= 1; hs_delay_want(&c.m); hs_send(&c, sizeof c); }
+            } else if (now - last_tx >= 100 && net_rb_ready() && !(auto_ping_on() && g_delay_auto && auto_rule_delay() < 0 && now - t0 < (uint64_t)hs_rtt_wait_ms())) { last_tx = now;      /* (0.2.65) Auto: the ping first (at most 3 s; 0.2.80 v3: 10 round trips, at most 4 s) */ RbhMsg c; hs_head(&c, RBH_CHOICE); c.m = *mine; if (lwr && rbn_ba_mode()) c.m.pad0 |= 1; hs_delay_want(&c.m); hs_send(&c, sizeof c); }
         }
         if (ok) g_hs_waiting = 0;
         ReleaseSRWLockExclusive(&g_hs_lock);
@@ -782,9 +794,10 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         int n = 0; double best = -1; int rtt = auto_rtt_shown_ms(1, &n, &best);
         char own[48]; if (g_delay_auto) snprintf(own, sizeof own, "auto, %d from the ping", auto_rule_delay_ex(1)); else if (g_delay_cfg >= 0) snprintf(own, sizeof own, "fixed %d", g_delay_cfg); else snprintf(own, sizeof own, "from the round trip");
         printf("[rbnet] handshake: input delay %d frames on both games (agreed; this game %s; round trip %d ms, median of the last %d, best %.1f ms; Auto rule %s)\n", g_delay_agreed, own, rtt, n < 5 ? n : 5, best,
-               auto_v2_on() ? "0.2.68 ping less one, at most 7 (SSBU_RB_AUTO_DELAY_V2=1)" : auto_ping_on() ? "0.2.65 ping (SSBU_RB_AUTO_DELAY_PING=1, SSBU_RB_AUTO_DELAY_V2=0)" : "0.2.50 (SSBU_RB_AUTO_DELAY_PING=0)");
+               auto_v3_on() ? "0.2.80 v3: 90th percentile of the pings, at most 8 (SSBU_RB_AUTO_DELAY_V3=1)" : auto_v2_on() ? "0.2.68 ping less one, at most 7 (SSBU_RB_AUTO_DELAY_V2=1)" : auto_ping_on() ? "0.2.65 ping (SSBU_RB_AUTO_DELAY_PING=1, SSBU_RB_AUTO_DELAY_V2=0)" : "0.2.50 (SSBU_RB_AUTO_DELAY_PING=0)");
         fflush(stdout);
     }
+    if (g_delay_auto && g_delay_agreed) auto_v3_note("the handshake");      /* (0.2.80) once per match (no agreed delay: at rbn_start) */
     g_sq_agreed = lwr && (out->pad0 & 1);
     if (lwr && (g_sq_agreed || rbn_ba_mode())) { printf("[squad] room match: %s (room maker's Battle Arena mode %s, this game's %d)\n", g_sq_agreed ? "a Battle Arena squad match (Squad Strike, Tag Team, 3 fighters each, 1 stock each)" : "a 1-on-1 match: the room maker is not in Battle Arena", g_sq_agreed ? "on" : "off", rbn_ba_mode()); fflush(stdout); }
     g_hs_pending = 1; g_hs_pending_t = GetTickCount64();      /* (Arena) agreed: the fight's pads are the session's from now on (rbn_fight_pending) */
@@ -838,7 +851,8 @@ static volatile LONG64 g_rx_pkts, g_rx_bad, g_rx_drop, g_tx_pkts, g_tx_fail, g_r
 static volatile LONG64 g_rx_pads_ms;                    /* (SSBU_ONLINE_PEER_GONE_S) the last PADS message of this match from the other game */
 static volatile LONG g_rtt_us = -1, g_rtt_min_us = -1;
 static volatile LONG g_rtt_hist[5], g_rtt_hist_n;      /* (0.2.47) the last 5 round trips, for the ping shown (rbn_rtt_ms) */
-static void rtt_hist_add(long rtt) { LONG k = InterlockedIncrement(&g_rtt_hist_n) - 1; InterlockedExchange(&g_rtt_hist[k % 5], rtt); }
+static volatile LONG g_rtt_v3[32];                     /* (0.2.80) the last 32 round trips (same counter), for the Auto rule v3 (its p90) */
+static void rtt_hist_add(long rtt) { LONG k = InterlockedIncrement(&g_rtt_hist_n) - 1; InterlockedExchange(&g_rtt_hist[k % 5], rtt); InterlockedExchange(&g_rtt_v3[k % 32], rtt); }
 static long long g_rtt_n; static double g_rtt_sum;      /* (under g_rq_lock) */
 #define TSQ 64
 static int32_t g_tsq[TSQ]; static int g_tsq_n;          /* clock-offset samples waiting for the main thread (under g_rq_lock) */
@@ -953,6 +967,47 @@ static int auto_v2_on(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_DELAY_V2"); on = !(e && e[0] == '0'); }
     return on && auto_ping_on();
 }
+/* (0.2.80, SSBU_RB_AUTO_DELAY_V3, default 1; 0 = the 0.2.68 rule above exactly) the Auto rule v3 (rb_autodelay.h); only with the 0.2.65
+ * ping rule on (SSBU_RB_AUTO_DELAY_PING=0 still gives the 0.2.50 rule) */
+static int auto_v3_on(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_DELAY_V3"); on = !(e && e[0] == '0'); }
+    return on && auto_ping_on();
+}
+static int hs_rtt_wait_ms(void) { return auto_v3_on() ? 4000 : 3000; }      /* the most an Auto CHOICE / proposal waits for its round trips */
+/* (0.2.80) the newest round trips (at most RBAD_V3_WINDOW, oldest first) into v (microseconds); returns how many */
+static int auto_v3_samples(long *v) {
+    LONG n = g_rtt_hist_n; int k = n < RBAD_V3_WINDOW ? (int)n : RBAD_V3_WINDOW;
+    for (int i = 0; i < k; i++) v[i] = g_rtt_v3[(n - k + i) % 32];
+    return k;
+}
+/* (0.2.80) the v3 delay from the pings: -1 = fewer than RBAD_V3_MIN round trips yet (final = 0), else the rule on what there is
+ * (final = 1: the wait is over or the delay is needed now; no round trip at all: the best / last one, else -1) */
+static int auto_v3_rule(int final, int mx) {
+    if (final && g_v3_frozen > 0) return g_v3_frozen;   /* decided once for this match */
+    long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v);
+    long p90 = -1;
+    if (k >= RBAD_V3_MIN || (final && k > 0)) p90 = rbad_p90_us(v, k);
+    else if (final) { int r = g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us; p90 = r > 0 ? r : -1; }
+    if (p90 < 0) return -1;
+    int d = rbad_v3_frames(p90, mx);
+    if (final) g_v3_frozen = d;
+    return d;
+}
+/* (0.2.80) one log line per match: the round trips the v3 rule looked at, their p90, this game's wish and the delay played */
+static void auto_v3_note(const char *when) {
+    if (!auto_v3_on() || g_v3_noted || g_loop) return;
+    g_v3_noted = 1;
+    long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v);
+    char list[RBAD_V3_WINDOW * 8 + 8]; int o = 0; list[0] = 0;
+    for (int i = 0; i < k && o < (int)sizeof list - 8; i++) o += snprintf(list + o, sizeof list - o, "%s%.1f", i ? " " : "", v[i] / 1000.0);
+    long p90 = rbad_p90_us(v, k);
+    int own = g_v3_frozen > 0 ? g_v3_frozen : auto_rule_delay_ex(1);
+    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms -> %d frames (this game's wish); this match plays %d (%s)
+",
+           when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
+           g_delay_agreed > 0 ? "agreed with the other game: the larger wish" : "not agreed: this game's own");
+    fflush(stdout);
+}
 /* (0.2.65) the ping the Auto delay is chosen from: the median of the last 5 round trips (the number the ping overlay shows,
  * rbn_rtt_ms, so a player who sees 150 gets the 150 row), only once 3 are measured; final = 1 (the 3 s wait is over, or the
  * delay is needed now): the best / last round trip measured, if fewer. -1 = none. */
@@ -987,7 +1042,8 @@ static int auto_ping_frames(double ms, int mx) {
 static int auto_rule_delay(void) { return auto_rule_delay_ex(0); }
 static int auto_rule_delay_ex(int final) {              /* (rb-8ms) SSBU_RB_NET_DELAY=auto: the rule above hs_delay_want; -1 = no round trip yet */
     static int mx = 0;
-    if (!mx) { const char *e = getenv("SSBU_RB_NET_DELAY_MAX"); mx = e && atoi(e) >= 1 ? (atoi(e) > 9 ? 9 : atoi(e)) : auto_v2_on() ? 7 : auto_ping_on() ? 6 : 5; }
+    if (!mx) { const char *e = getenv("SSBU_RB_NET_DELAY_MAX"); mx = e && atoi(e) >= 1 ? (atoi(e) > 9 ? 9 : atoi(e)) : auto_v3_on() ? RBAD_V3_MAX : auto_v2_on() ? 7 : auto_ping_on() ? 6 : 5; }
+    if (auto_v3_on()) return auto_v3_rule(final, mx);   /* (0.2.80) */
     if (auto_ping_on()) { int ms = auto_rtt_shown_ms(final, NULL, NULL); return ms < 0 ? -1 : auto_ping_frames(ms, mx); }
     int rtt = g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us;
     if (rtt <= 0) return -1;
@@ -1029,6 +1085,7 @@ void rbn_start(long long f0) {
     rb_input_reset(2, g_local, g_delay);
     rb_ts_reset(16683);
     if (!g_loop && rbn_handshake_wanted()) { hs_block_capture(); hs_block_send(); }     /* the match block check */
+    if (g_delay_auto && !g_delay_agreed) auto_v3_note("the match start");      /* (0.2.80) once per match (no agreed delay: this game's own) */
     printf("[rbnet] match %d (id %08x) start at frame %lld: local player %d, input delay %d frames (round trip %.1f ms, best %.1f ms)\n", g_match_n, g_match_id, f0, g_local + 1, g_delay,
            g_rtt_us > 0 ? g_rtt_us / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0);
     fflush(stdout);
@@ -1326,7 +1383,7 @@ void rbn_match_reset(void) {
     memset(g_hash, 0, sizeof g_hash); memset(g_hframe, 0, sizeof g_hframe); g_hfinal_upto = 0;
     g_desync = 0; g_check_ok = 0; g_desync_first = -1; g_peer_check_f = 0; g_peer_check = 0; g_agree_f = 0; g_agree_ck = 0;
     memset(g_acc_n, 0, sizeof g_acc_n); memset(g_acc_var, 0, sizeof g_acc_var); memset(g_un, 0, sizeof g_un); memset(g_unl, 0, sizeof g_unl);
-    g_padcheck_bad = 0; g_padcheck_first = -1;
+    g_padcheck_bad = 0; g_padcheck_first = -1; g_v3_frozen = 0; g_v3_noted = 0;      /* (0.2.80) the next match decides its delay again */
     AcquireSRWLockExclusive(&g_hs_lock); g_hs_mine_ok = 0; g_hs_blk_done = 0; memset(g_hs_peer_have, 0, sizeof g_hs_peer_have); ReleaseSRWLockExclusive(&g_hs_lock);
     AcquireSRWLockExclusive(&g_rq_lock); g_rq_tail = g_rq_head; g_tsq_n = 0; ReleaseSRWLockExclusive(&g_rq_lock);
     InterlockedExchange64(&g_cur, 0);
