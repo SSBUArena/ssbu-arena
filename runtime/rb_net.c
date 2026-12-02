@@ -549,7 +549,7 @@ static void hs_stage_rule(RbhMatch *m, const RbhMatch *peer) {
 /* (0.2.80, SSBU_RB_AUTO_DELAY_V3, default 1; 0 = the 0.2.68 rule exactly) Auto = rb_autodelay.h: ceil((RTT_p90 / 2 + 3 ms) / 16.667)
  * frames, at least 2, at most 8 (SSBU_RB_NET_DELAY_MAX overrides), 1 under 15 ms, where RTT_p90 is the 90th percentile of the
  * newest 20 round trips (pings every 100 ms: 2 s) and at least 10 are needed (about 1 s): the Auto CHOICE and the host's proposal
- * are held until then, at most 4 s (v2: 3 round trips, at most 3 s). Decided once for the match (auto_v3_freeze: the first value
+ * are held until then, at most 4 s (v2: 3 round trips, at most 3 s). Decided once for the match (g_v3_frozen: the first value
  * the handshake or the match start takes is kept until the next handshake / match end), never changed in the match. Both games
  * still play ONE delay, the larger of the two wishes (hs_delay_agree as before; a fixed player next to an Auto one is raised, never
  * lowered), so a 0.2.78 / 0.2.79 game (v2) next to a 0.2.80 one (v3) agrees the larger of its v2 and the v3 value. No change to
@@ -557,6 +557,7 @@ static void hs_stage_rule(RbhMatch *m, const RbhMatch *peer) {
 static int auto_rule_delay(void), auto_rule_delay_ex(int final), auto_ping_on(void), auto_v2_on(void), auto_v3_on(void), hs_rtt_wait_ms(void);
 static void auto_v3_note(const char *when);
 static int g_v3_frozen, g_v3_noted;                     /* (0.2.80) this match's v3 delay once decided (0 = not yet); its log line written */
+static long g_v3_snap[RBAD_V3_WINDOW], g_v3_snap_p90; static int g_v3_snap_n;      /* (0.2.80) the round trips and the p90 that decision was made from */
 static int auto_rtt_shown_ms(int final, int *samples, double *best_ms);
 static void hs_delay_want(RbhMatch *m) {                 /* this game's own wish into pad0 (CHOICE and the host's proposal) */
     int w = g_delay_auto ? auto_rule_delay_ex(1) : g_delay_cfg;
@@ -990,18 +991,17 @@ static int auto_v3_rule(int final, int mx) {
     else if (final) { int r = g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us; p90 = r > 0 ? r : -1; }
     if (p90 < 0) return -1;
     int d = rbad_v3_frames(p90, mx);
-    if (final) g_v3_frozen = d;
+    if (final) { g_v3_frozen = d; g_v3_snap_n = k; g_v3_snap_p90 = p90; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
     return d;
 }
 /* (0.2.80) one log line per match: the round trips the v3 rule looked at, their p90, this game's wish and the delay played */
 static void auto_v3_note(const char *when) {
     if (!auto_v3_on() || g_v3_noted || g_loop) return;
     g_v3_noted = 1;
-    long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v);
+    int own = g_v3_frozen > 0 ? g_v3_frozen : auto_rule_delay_ex(1);      /* (decides it now if nothing did yet) */
+    const long *v = g_v3_snap; int k = g_v3_snap_n; long p90 = g_v3_snap_p90;      /* the round trips the decision was made from */
     char list[RBAD_V3_WINDOW * 8 + 8]; int o = 0; list[0] = 0;
     for (int i = 0; i < k && o < (int)sizeof list - 8; i++) o += snprintf(list + o, sizeof list - o, "%s%.1f", i ? " " : "", v[i] / 1000.0);
-    long p90 = rbad_p90_us(v, k);
-    int own = g_v3_frozen > 0 ? g_v3_frozen : auto_rule_delay_ex(1);
     printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms -> %d frames (this game's wish); this match plays %d (%s)\n",
            when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
            g_delay_agreed > 0 ? "agreed with the other game: the larger wish" : "not agreed: this game's own");
