@@ -53,6 +53,7 @@ namespace Arena.Tests
                 WineTests();     // (fix/wine-0279) WineTests.cs
                 ExitTests();     // (fix/exit-report-0279) ExitTests.cs
                 ShowTests();     // (fix/launcher-show-null-0279) ShowTests.cs
+                OsTests();       // (os-light) OsTests.cs
                 Capture();
                 Placement();
                 Parity();
