@@ -2234,11 +2234,12 @@ static int g_rgs_lite; static uint64_t g_rgl_lo, g_rgl_hi;
  * 1 = as before (every re-run pass but a last one without LASTLITE skips them), the default: Arena never shows a re-run
  * frame (r1_ra_quiet), so running them whole would only add work; 2 = as OpenSmash. */
 static int g_rgs_litemin = -1;
+static int rgs_lastpic_lite(void);                   /* (0.2.80, SSBU_RB_LASTPIC: below) lite groups the last re-run pass runs whole */
 static int rgs_litemin(void) { if (g_rgs_litemin < 0) { const char *e = getenv("SSBU_RB_LITE_MIN"); g_rgs_litemin = e && *e ? atoi(e) : 1; } return g_rgs_litemin; }
 static void rgs_lite_hook(Ctx *c, void *user) {
     RgsLite *h = user; uint64_t lr = c->x[30];
     int inloop = lr >= g_rgl_lo && lr < g_rgl_hi, kd = g_ra_phase == 2;
-    if (inloop && (g_rgs_lite & h->grp) && !h->keep && g_rgs_on > 0 && g_ra_phase == 2 && (g_rgs_left > rgs_litemin() || (g_rgs_left <= 1 && g_rgs_lastlite))) { h->sk++; c->x[0] = h->ret; return; }
+    if (inloop && (g_rgs_lite & h->grp) && !h->keep && g_rgs_on > 0 && g_ra_phase == 2 && (g_rgs_left > rgs_litemin() || (g_rgs_left <= 1 && g_rgs_lastlite && !(h->grp & rgs_lastpic_lite())))) { h->sk++; c->x[0] = h->ret; return; }
     if (!g_rgs_prof || !inloop) { h->orig(c); return; }
     double t = now_ms(); h->orig(c); h->ms[kd] += now_ms() - t; h->n[kd]++;
 }
@@ -2737,9 +2738,32 @@ static void rgv_after(void) {                               /* right after the c
  * wait (H1 holds the workers to H2 as in a real pass); the deferred recapture (RECAP=7) is made after them. Simulation untouched (bit 16 is
  * proven exact in every re-run pass). */
 static int g_rgs_lastlists = -1;
+/* (0.2.80, feat/rb-smooth) SSBU_RB_LASTPIC=1 (default; 0 = the old way: LASTLITE + the LASTLISTS rule above): THE LAST RE-RUN PASS
+ * PREPARES THE PICTURE OF THE REAL PASS AFTER IT. That real pass renders the state the last re-run pass left. With the camera group
+ * skipped there (SIM_LITE 1, LASTLITE) its submission had 4 lists instead of 5 (SSBU_LAT_TRACE=2: "submission of 4 lists" in every
+ * real pass after a rollback): nothing was drawn into the window texture, the present found a texture ~3 frames old and the
+ * stale-picture guard (nvn_vk_draw.c SSBU_STALE_GUARD) showed the last picture again instead: ONE REPEATED PICTURE PER ROLLBACK
+ * (pairs 02/12: 170-222 a match; OpenSmash, whose last re-run frame draws its picture: 0). Short bench, battle_field, 95 rollbacks:
+ * stale pictures 95 with LASTLITE as before or with only the kicks below, 0 with the camera group run in the last re-run pass.
+ * SSBU_RB_LASTPIC_LITE=<mask> (default 1 = camera): the lite groups the last re-run pass runs whole; SSBU_RB_LASTPIC_KICKS=<mask>
+ * (default 49 = 1 | 16 | 32: the preparation kick, lists A and B, as in a real pass): the kicks it makes, so that the picture is
+ * prepared from that pass's own state, not from lists of the loaded one. Simulation untouched: the camera and the preparation are
+ * presentation (every re-run pass ran them before the 8 ms work, pairs IDENTICAL); the kicks' jobs run in the pacing wait, before
+ * the deferred recapture (RECAP=7), as LASTLISTS' did. */
+static int g_rgs_lastpic = -1, g_rgs_lastpic_kicks, g_rgs_lastpic_lt;
+static void rgs_lastpic_init(void) {
+    if (g_rgs_lastpic >= 0) return;
+    const char *e = getenv("SSBU_RB_LASTPIC"); g_rgs_lastpic = !(e && e[0] == '0');
+    e = getenv("SSBU_RB_LASTPIC_KICKS"); g_rgs_lastpic_kicks = e && *e ? (int)strtol(e, NULL, 0) : 49;
+    e = getenv("SSBU_RB_LASTPIC_LITE"); g_rgs_lastpic_lt = e && *e ? (int)strtol(e, NULL, 0) : 1;
+}
+static int rgs_lastpic_lite(void) { rgs_lastpic_init(); return g_rgs_lastpic ? g_rgs_lastpic_lt : 0; }
 static int rgs_skip_now(void) {
     if (!(g_rgs_on > 0 && g_ra_phase == 2 && (g_rgs_left > 1 || g_rgs_lastlite))) return 0;
-    if (g_rgs_left <= 1) { if (g_rgs_lastlists < 0) { const char *e = getenv("SSBU_RB_LASTLISTS"); g_rgs_lastlists = e && *e ? atoi(e) > 0 : 1; } if (g_rgs_lastlists) return g_rgs_skip & ~16; }
+    if (g_rgs_left <= 1) {
+        rgs_lastpic_init();
+        if (g_rgs_lastpic) return g_rgs_skip & ~g_rgs_lastpic_kicks;
+        if (g_rgs_lastlists < 0) { const char *e = getenv("SSBU_RB_LASTLISTS"); g_rgs_lastlists = e && *e ? atoi(e) > 0 : 1; } if (g_rgs_lastlists) return g_rgs_skip & ~16; }
     return g_rgs_skip;
 }
 static int rgs_poll(void) { g_rgs_polls_cur++; return g_ra_phase == 2; }    /* a re-run pass: the input sequence waits */
