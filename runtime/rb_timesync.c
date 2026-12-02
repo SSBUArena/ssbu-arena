@@ -15,6 +15,8 @@ static int32_t g_est;
 void rb_ts_reset(int frame_us) { memset(g_s, 0, sizeof g_s); g_n = g_i = 0; g_est = 0; g_frame_us = frame_us > 0 ? frame_us : 16683; }
 void rb_ts_sample(int32_t offset_us) { g_s[g_i] = offset_us; g_i = (g_i + 1) % TS_N; if (g_n < TS_N) g_n++; }
 int32_t rb_ts_offset(void) { return g_est; }
+void rb_ts_clear(void) { memset(g_s, 0, sizeof g_s); g_n = g_i = 0; }
+int rb_ts_count(void) { return g_n; }
 
 static int cmp32(const void *a, const void *b) { int32_t x = *(const int32_t *)a, y = *(const int32_t *)b; return (x > y) - (x < y); }
 

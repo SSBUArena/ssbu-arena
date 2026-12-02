@@ -1327,9 +1327,22 @@ void rbn_finalize(long long cur) {
 
 /* ---------------------------------------------------------------- time sync: extra wait per frame (ms) */
 static double g_tsbias = -1;
+/* (0.2.80, feat/rb-smooth) SSBU_RB_NET_TSFRESH=<n> (default 10, 0 = the old way): EVERY DECISION ON FRESH SAMPLES. The estimate is the
+ * robust mean of the last 30 clock samples (one per ping = 3 s) but a decision is made every 30 frames (0.5 s): the same old lead
+ * was given back up to six times over, the game ahead overshot to behind, then the other game did the same: the two clocks swung
+ * +-8..10 ms around each other for the whole match ("clock ahead of the other game by" +8.1, +7.7, -8.7, -8.4, +9.9 ms in one game
+ * at 150 ms, 02/12), every swing paid by the game ahead WAITING (only the game ahead acts): the pair ran at 99.2-99.5 % of real
+ * time, and the game behind got the other's pads later (stalls). Now (as OpenSmash's port does, GGPO's way) the samples are dropped
+ * when a lead is decided and again when it is paid back, and the next decision waits for n new samples (n pings, ~n / 10 s); a
+ * lead of a whole frame or more is acted on from 3 samples (a hitch at the start of a match). */
+static int g_tsfresh = -1, g_ts_was_left;
 double rbn_pace_extra(long long f) {
     if (!g_started || g_loop) return 0;
-    if (f % 30 == 0) {
+    if (g_tsfresh < 0) { const char *e = getenv("SSBU_RB_NET_TSFRESH"); g_tsfresh = e && *e ? atoi(e) : 10; if (g_tsfresh > 30) g_tsfresh = 30; }
+    if (g_tsfresh > 0 && g_ts_was_left > 0 && g_ts_left == 0) rb_ts_clear();      /* paid: samples taken while paying would ask for part of it again */
+    g_ts_was_left = g_ts_left;
+    if (f % 30 == 0 && (g_tsfresh <= 0 || rb_ts_count() >= 3)) {
+        int few = g_tsfresh > 0 && rb_ts_count() < g_tsfresh;
         rb_ts_decide((int)f);
         double est_ms = rb_ts_offset() / 1000.0;
         /* (hs14) delay-based pacing (one game without the ring): that game aims at running half a frame BEHIND the other
@@ -1338,7 +1351,8 @@ double rbn_pace_extra(long long f) {
         if (g_tsbias < 0) { const char *e = getenv("SSBU_RB_NET_TSBIAS"); g_tsbias = e ? atof(e) : 8.0; }
         if (g_peerdelay && g_lockstep) est_ms += g_tsbias; else if (peer_lockstep()) est_ms -= g_tsbias;
         /* ahead: half of the lead given back over the next 30 frames (the other game, behind, does nothing; both halves meet) */
-        if (est_ms > 2.0) { g_ts_extra = est_ms / 2.0 / 30.0; if (g_ts_extra > 4.0) g_ts_extra = 4.0; g_ts_left = 30; g_ts_n++; }
+        if (few && est_ms < 16.7) { }                  /* (TSFRESH) not enough fresh samples for a small lead: no decision yet */
+        else if (est_ms > 2.0) { g_ts_extra = est_ms / 2.0 / 30.0; if (g_ts_extra > 4.0) g_ts_extra = 4.0; g_ts_left = 30; g_ts_n++; if (g_tsfresh > 0) rb_ts_clear(); }
         else g_ts_left = 0;
     }
     if (g_ts_left > 0) { g_ts_left--; return g_ts_extra; }
