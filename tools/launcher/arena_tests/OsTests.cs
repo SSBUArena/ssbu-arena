@@ -77,6 +77,12 @@ namespace Arena.Tests
             Check(eta.HasValue && eta >= 130 + 60 && eta < 130 + 60 * 4 + 1, "a real count: the step's own pace: " + eta);
             p.Step("compile", "done", 300, 370); p.Step("menu", "skip", 0, 371);
             Check(Math.Abs(p.Percent - OsProgress.InstallTo) < 0.01, "every step done or skipped: the end of install.py's share");
+            var r2 = new OsProgress();
+            r2.Plan(new[] { Tuple.Create("dump", "Prepare the game files", 600.0), Tuple.Create("compile", "Compile", 900.0) });
+            r2.Step("dump", "start", 0, 0);
+            double p0 = r2.Percent;
+            r2.Step("dump", "skip", 0, 1);
+            Check(r2.Percent >= p0 && r2.Percent < OsProgress.InstallFrom + 1, "a skipped step takes no share of the bar (and the bar does not go back)");
             var q = new OsProgress();
             q.Plan(new[] { Tuple.Create("compile", "Compile", 900.0) });
             q.Step("compile", "start", 0, 0);

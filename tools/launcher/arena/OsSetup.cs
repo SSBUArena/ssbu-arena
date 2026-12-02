@@ -456,7 +456,7 @@ namespace Arena
                         prog.Step(id, state, secs, now);
                         if (state == "fail") { failedStep = id; errMsg = ev.TryGetValue("msg", out var fm) ? fm as string : null; }
                         if (state == "done" && OsProtocol.PhaseOf(id) == "build" && id != "deps" && id != "stage") anyBuilt = true;
-                        if (state == "start" || state == "done" || state == "fail") emit(state == "fail" ? errMsg : null);
+                        if (state == "start" || state == "fail") emit(state == "fail" ? errMsg : null);      // (a step's end: the next one's start says it)
                     }
                     else if (kind == "progress" && id != null)
                     {

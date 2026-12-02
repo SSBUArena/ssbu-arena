@@ -291,6 +291,7 @@ namespace Arena
         {
             if (!est.ContainsKey(id)) { ids.Add(id); est[id] = 1; }
             if (state == "start") { Current = id; Title = TitleOf(id); frac = 0; curStarted = now; curReal = false; return; }
+            if (state == "skip" || state == "dry") est[id] = 0.01;      // nothing to do (done earlier): no share of the bar, the others' grow
             if (finished.Add(id) && state == "done" && est[id] >= 20 && secs > 0) { estDone += est[id]; realDone += secs; }
             if (Current == id) { Current = null; frac = 0; }
         }
