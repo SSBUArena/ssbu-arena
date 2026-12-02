@@ -154,6 +154,74 @@ def lift_subprocess(e, gen, jobs):
     return tail[-1]
 
 
+# (os-light) content check on top of the dates, as build.py does for the game (_srchash.json): a unit whose generated files,
+# headers, compile flags and code-shaping settings hash to what its object was made from is kept although the files are newer
+# than the object. scripts/setup.py's cleanup level A removes the lifted C after a build; the next build lifts it again with
+# the same bytes and new dates, and before this every module was compiled again (most of the 17-35 minutes).
+# RECOMP_NRO_CONTENT_CHECK=0: the dates alone, as before.
+CONTENT_CHECK = os.environ.get('RECOMP_NRO_CONTENT_CHECK', '1') not in ('', '0')
+HASH_FILE = '_srchash.json'
+# RECOMP_* settings that do not change the compiled code (output places, scheduling, the game's own units): not in the key
+NOT_CODE = {'RECOMP_BIN', 'RECOMP_CODE_CHECK', 'RECOMP_DLL', 'RECOMP_EXE', 'RECOMP_GEN', 'RECOMP_OBJ', 'RECOMP_LIFT_JOBS',
+            'RECOMP_NRO_AT_ONCE', 'RECOMP_NRO_LIFTS', 'RECOMP_NRO_MODULES', 'RECOMP_NRO_SCHED', 'RECOMP_ONE_OUT', 'RECOMP_WITH_NRO',
+            'RECOMP_TIME_LIMIT', 'RECOMP_LDN_ONLINE', 'RECOMP_SHIM', 'RECOMP_DATA_CFLAGS', 'RECOMP_R1_GAMEDLL', 'RECOMP_MAIN_UNITY',
+            'RECOMP_NRO_CONTENT_CHECK'}
+_hash_lock = threading.Lock()
+_pending = {}             # obj dir -> {unit: hash}: what its objects are made from, written by link_module after a clean compile
+_settings_keys = {}
+
+
+def settings_key(flags):
+    """the part of a unit's hash that is the same for every unit of a build: flags, headers, the scripts that shape the
+    compiled text, the RECOMP_* settings"""
+    import hashlib
+    k = repr(flags)
+    with _hash_lock:
+        if k in _settings_keys:
+            return _settings_keys[k]
+    h = hashlib.sha1(k.encode())
+    try:
+        import game_code
+        heads = [n for n in game_code.closure(HERE, GEN_HEADERS) if os.path.isfile(os.path.join(HERE, n))]
+    except Exception:                                       # noqa: BLE001  (an older tree: the three headers)
+        heads = GEN_HEADERS
+    for n in heads + ['build_nro.py', 'build_opt.py', 'tu_prepare.py']:
+        p = os.path.join(HERE, n)
+        if os.path.isfile(p):
+            with open(p, 'rb') as f:
+                h.update(n.encode() + b'\0' + f.read() + b'\0')
+    for n in sorted(os.environ):
+        if n.startswith('RECOMP_') and n not in NOT_CODE:
+            h.update(('%s=%s\n' % (n, os.environ[n])).encode())
+    with _hash_lock:
+        _settings_keys[k] = h.hexdigest()
+    return _settings_keys[k]
+
+
+def unit_hash(srcs, key):
+    import hashlib
+    h = hashlib.sha1(key.encode())
+    for s in srcs:
+        with open(s, 'rb') as f:
+            h.update(os.path.basename(s).encode() + b'\0' + f.read() + b'\0')
+    return h.hexdigest()
+
+
+def write_hashes(obj):
+    """the record of the module's objects (after its units compiled without a failure)"""
+    with _hash_lock:
+        cur = _pending.pop(obj, None)
+    if cur is None:
+        return
+    try:
+        tmp = os.path.join(obj, HASH_FILE + '.tmp')
+        with open(tmp, 'w') as f:
+            json.dump(cur, f)
+        os.replace(tmp, os.path.join(obj, HASH_FILE))
+    except OSError:
+        pass
+
+
 def compile_jobs(e, gen, obj, opt):
     """(sources, the compile jobs of what changed). Removes the objects of sources that are gone and the -O0 parts of
     the files compiled again."""
@@ -191,6 +259,14 @@ def compile_jobs(e, gen, obj, opt):
 
     def fresh(o, srcs):
         return os.path.exists(o) and os.path.getmtime(o) >= max([os.path.getmtime(s) for s in srcs] + [newest_header])
+    known, cur, kept = {}, {}, 0
+    if CONTENT_CHECK:
+        key = settings_key(flags + COV_FLAGS + [sig])
+        try:
+            with open(os.path.join(obj, HASH_FILE)) as f:
+                known = json.load(f)
+        except (OSError, ValueError):
+            known = {}
     for grp in groups:
         unit = ('g_' + grp[0][:-2]) if len(grp) > 1 else grp[0][:-2]
         srcs, o = [os.path.join(gen, n) for n in grp], os.path.join(obj, unit + '.obj')
@@ -209,7 +285,17 @@ def compile_jobs(e, gen, obj, opt):
                 with open(mem, 'w') as f:
                     f.write(members)
         wanted.add(unit + '.obj')
-        if not fresh(o, srcs) or (len(grp) > 1 and not same):
+        stale = not fresh(o, srcs) or (len(grp) > 1 and not same)
+        if CONTENT_CHECK:
+            # date-fresh with a record: the record stands (nothing read); else the content decides and is recorded
+            if not stale and unit in known:
+                cur[unit] = known[unit]
+            else:
+                cur[unit] = unit_hash(srcs, key)
+                if stale and (len(grp) == 1 or same) and os.path.exists(o) and known.get(unit) == cur[unit]:
+                    stale = False
+                    kept += 1
+        if stale:
             todo.append((flags + COV_FLAGS + [srcs[0], '-o', o], unit + '.c' if len(grp) > 1 else grp[0], srcs))
     shim, shim_obj = os.path.join(HERE, 'nro_shim.c'), os.path.join(obj, '_shim.obj')
     if not os.path.exists(shim_obj) or os.path.getmtime(shim_obj) < max(os.path.getmtime(shim), newest_header):
@@ -230,6 +316,11 @@ def compile_jobs(e, gen, obj, opt):
         for n in os.listdir(big):
             if n.endswith('_b.obj') and (n in again or n[:-6] + '.obj' not in wanted):
                 os.remove(os.path.join(big, n))
+    if CONTENT_CHECK:
+        with _hash_lock:
+            _pending[obj] = cur
+        if kept:
+            print('%s: %d unit(s) kept: their generated files are newer but the same as when they were compiled' % (name, kept), flush=True)
     return sources, todo
 
 
@@ -238,6 +329,7 @@ def link_module(e, gen, obj, bindir, sources, compiled, times):
     import build
     name = e['name']
     t0 = time.time()
+    write_hashes(obj)                                       # (os-light) every unit compiled: what each object is made from
     big = obj + '_big'
     dll = os.path.join(bindir, name + LIB_EXT)
     objs = sorted(os.path.join(obj, n) for n in os.listdir(obj) if n.endswith('.obj'))
