@@ -53,8 +53,11 @@ with a friend, both pick the same region.
   room's, and each player keeps their own name-tag controls.
 - The room's waiting stage, rooms with more than 2 players, and a player without the rollback build use the game's own
   online netcode, so everyone can still play together (a short message says so once).
-- **Input delay** is chosen from the best measured round trip: 1 frame below about 117 ms, 2 frames from about 117 ms,
-  3 from 150 ms, 4 from about 184 ms. The rest of the trip is covered by rollback.
+- **Input delay** Auto (the default) is chosen from the pings measured before the match, the slower ones too (the 90th
+  percentile of the last round trips, RTT_p90): ceil((RTT_p90 / 2 + 3 ms) / 16.7 ms) - 1 frames, at least 2, at most 8, and 1
+  frame on a home network (under 15 ms). For example 2 frames at 80 ms, 4 at 150 ms (0.2.80 gave one frame more). The rest of
+  the trip is covered by rollback. Both players play the same delay: the larger of the two wishes (a match against 0.2.80
+  is played at the 0.2.80 delay, one frame more).
 - How rollback works, in plain words: [ssbuarena.com/rollback](https://www.ssbuarena.com/rollback).
 
 ## Requirements
