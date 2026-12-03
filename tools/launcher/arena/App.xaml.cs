@@ -74,6 +74,7 @@ namespace Arena
         /// <summary>(os-protocol-v2) the v2 commands without a window; their errors as v2 lines (OsProtocol.Error2)</summary>
         static int RunV2(OsArgs os)
         {
+            OsStd.KeepHere();      // (fix/0281) OpenSmash's pipes stay with this process, never with the game or the setup's children
             if (os.Error != null)
             {
                 var o = new OsOut(null);
@@ -112,6 +113,7 @@ namespace Arena
             osPageLock = new Mutex(false, OsLocks.Page);
             try { osPageLock.WaitOne(0); } catch (AbandonedMutexException) { }
             Updater.ForceOff = true;
+            OsStd.KeepHere();      // (fix/0281) (a repair from the page runs install.py)
             if (args.Contains("--ticket-stdin")) Handoff.FromStdin(TimeSpan.FromSeconds(3));
             Handoff.FromEnvironment();
             PlayEvent(OsProtocol.Event2("page", "state", "open", "page", OsPage, "handoff", Handoff.Active ? Handoff.From : "none", "version", Updater.Current.ToString(3)));

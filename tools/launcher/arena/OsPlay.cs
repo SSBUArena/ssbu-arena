@@ -202,6 +202,7 @@ namespace Arena
             Core.Online = online;
             DateTime started = DateTime.UtcNow;
             Process game;
+            OsStd.KeepHere();      // (fix/0281) the game holds none of OpenSmash's pipes
             try { game = Core.Launch(); }
             catch (Exception e) { throw new Stop(OsCode.LaunchFailed, "The game could not start: " + e.Message); }
             Updater.Log("play (OpenSmash): game started (" + (online ? "online, " + Regions.Text : "offline") + ")");
@@ -413,6 +414,36 @@ namespace Arena
                 Bar = Math.Max(Bar, Math.Min(0.99, bar));
                 return true;
             }
+        }
+    }
+    /// <summary>(fix/0281) no handle of this process is inheritable (the pipes OpenSmash gave it for --ticket-stdin and the JSON lines
+    /// above all). .NET starts every process with handle inheritance on, so the game (through its cmd.exe), install.py and the
+    /// compilers held OpenSmash's pipe ends: when --play ended early (OpenSmash stopped it, or it failed) OpenSmash's reader saw no
+    /// end of the lines until the game was closed (seen 03/12 on a test install), and its ticket lines still "went through" to a pipe
+    /// nobody read. Clearing the standard handles' flag is not enough: the process also starts with an inheritable copy of the
+    /// standard output. This process keeps reading and writing them as before; a process it starts with redirection gets pipes of
+    /// its own (made inheritable by .NET at that start). SSBU_ARENA_STD_INHERIT=1: as 0.2.80.</summary>
+    static class OsStd
+    {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetHandleInformation(IntPtr h, out uint flags);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
+        const uint HandleFlagInherit = 1;
+
+        /// <summary>every inheritable handle of this process made not inheritable; returns how many</summary>
+        public static int KeepHere()
+        {
+            if (Environment.GetEnvironmentVariable("SSBU_ARENA_STD_INHERIT") == "1") return 0;
+            int n = 0;
+            try
+            {
+                for (long v = 4; v < 0x40000; v += 4)
+                {
+                    var h = new IntPtr(v);
+                    if (GetHandleInformation(h, out uint f) && (f & HandleFlagInherit) != 0 && SetHandleInformation(h, HandleFlagInherit, 0)) n++;
+                }
+            }
+            catch { }
+            return n;
         }
     }
 }
