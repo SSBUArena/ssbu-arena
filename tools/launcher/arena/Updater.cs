@@ -211,6 +211,23 @@ namespace Arena
         public static bool GameOutdated(Release r) => r?.Commit != null && Installed && !DevCopy && OsRules.ReleaseNotOlder(r.Version, Current) &&
                                                       (InstalledCommit() != r.Commit || File.Exists(UpdatePending));
 
+        /// <summary>(issue #11) a setup from the window ended well (install.py with --no-self-update built the sources that are here):
+        /// the marker of an update that stopped before is stale (update.py writes the manifest's commit only after all its files, so
+        /// with the same commit only that update's build had not ended), and it made the next start run the whole update again for
+        /// nothing. A commit that differs from the release still makes GameOutdated true on its own. SSBU_ARENA_SETUP_CLEARS_PENDING=0:
+        /// as 0.2.80</summary>
+        public static void SetupEndedWell()
+        {
+            if (Core.Repo == null || Environment.GetEnvironmentVariable("SSBU_ARENA_SETUP_CLEARS_PENDING") == "0") return;
+            try
+            {
+                if (!File.Exists(UpdatePending)) return;
+                File.Delete(UpdatePending);
+                Log("setup: ended well: build\\update_pending.txt of an earlier update removed");
+            }
+            catch (Exception e) { Log("setup: build\\update_pending.txt could not be removed (" + e.Message + ")"); }
+        }
+
         /// <summary>what the update check found and did, in build\launcher_update.log (the last start's only)</summary>
         public static void Log(string s)
         {
