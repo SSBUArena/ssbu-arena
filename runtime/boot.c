@@ -283,6 +283,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     }
 
     { void debug_mode_init(void); debug_mode_init(); }       /* debug_mode.c: test-only fast mode, nothing without SSBU_* variables */
+    { void online_penalty_init(void); online_penalty_init(); }      /* online_penalty.c: the game's online ban off (SSBU_NET_PENALTY=game: the game's own) */
     { void display_frame_index_init(void); display_frame_index_init(); }      /* display.c: SSBU_FRAME_INDEX (rb-8ms, default off) */
     { void job_workers_init(void); job_workers_init(); }      /* os_threads.c: SSBU_JOB_WORKERS (rb-8ms round 15, default off) */
     printf("[phase 3] nnMain\n");
