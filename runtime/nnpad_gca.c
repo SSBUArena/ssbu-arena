@@ -177,12 +177,12 @@ static Sint16 trig16(int v, int rest) {
 }
 /* (after OpenSmash PR #365 / #403) The Switch console's scaling of the adapter, measured on a console: a stick count is one step,
  * out = trunc(count * 32767 / 56) for the left stick and / 44 for the C-stick, a round clamp at that radius, no dead zone and no
- * growing reach; triggers trunc(count * 32767 / 150) above rest. SSBU_GC_SWITCH=0 keeps the earlier scaling (88 counts, grown reach). */
+ * growing reach; triggers trunc(count * 32767 / 150) above rest. Opt-in: off unless SSBU_GC_SWITCH=1; off keeps the earlier scaling (88 counts, grown reach). */
 #define SW_LEFT 56
 #define SW_CSTICK 44
 #define SW_TRIG 150
 static int g_gc_switch = -1;
-int gca_switch(void) { if (g_gc_switch < 0) { const char *e = getenv("SSBU_GC_SWITCH"); g_gc_switch = !(e && e[0] == '0'); } return g_gc_switch; }
+int gca_switch(void) { if (g_gc_switch < 0) { const char *e = getenv("SSBU_GC_SWITCH"); g_gc_switch = (e && e[0] == '1'); } return g_gc_switch; }
 static void stick_switch(int dx, int dy, int n, Sint16 *ox, Sint16 *oy) {
     long x, y;
     if ((long)dx * dx + (long)dy * dy <= (long)n * n) { x = dx * 32767L / n; y = dy * 32767L / n; }
