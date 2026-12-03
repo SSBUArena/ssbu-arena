@@ -153,7 +153,7 @@ namespace Arena
                 p.WaitForExit();
                 string all = (outp + err.Result).Trim();
                 Updater.Log("verify.py repair (" + p.ExitCode + "):\n" + all);
-                try { o.Log?.WriteLine(all); } catch { }
+                o.LogLine(all);
                 if (p.ExitCode != 0) throw new Stop(OsCode.InstallFailed, "The repair stopped: " + all.Split('\n').LastOrDefault());
             }
             RunInstall(py, "Making the files again");
@@ -217,14 +217,14 @@ namespace Arena
             int rc;
             using (var p = new Process { StartInfo = psi })
             {
-                p.ErrorDataReceived += (s, e) => { if (e.Data != null) try { lock (o) o.Log?.WriteLine(e.Data); } catch { } };
+                p.ErrorDataReceived += (s, e) => { if (e.Data != null) o.LogLine(e.Data); };      // (fix/0281) Emit's lock: the two threads wrote the log at once
                 try { p.Start(); }
                 catch (Exception e) { throw new Stop(OsCode.ToolsFailed, "the setup's Python could not start: " + e.Message); }
                 p.BeginErrorReadLine();
                 string line;
                 while ((line = p.StandardOutput.ReadLine()) != null)
                 {
-                    if (!line.StartsWith("##ssbu ")) { try { lock (o) o.Log?.WriteLine(line); } catch { } continue; }
+                    if (!line.StartsWith("##ssbu ")) { o.LogLine(line); continue; }
                     Dictionary<string, object> ev;
                     try { ev = js.Deserialize<Dictionary<string, object>>(line.Substring(7)); } catch { continue; }
                     string kind = ev.TryGetValue("ev", out var k) ? k as string : null;

@@ -50,6 +50,12 @@ namespace Arena
             }
         }
 
+        /// <summary>(fix/0281) a plain line in the log only, under the same lock as Emit (a child's stderr comes on another thread)</summary>
+        public void LogLine(string line)
+        {
+            lock (gate) try { Log?.WriteLine(line); } catch { }
+        }
+
         /// <summary>a line of a child (the copy in the install folder): passed on as it is, the status file is the child's</summary>
         public void Forward(string line)
         {
