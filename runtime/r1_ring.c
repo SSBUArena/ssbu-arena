@@ -501,7 +501,8 @@ static int rg_init(void) {
     g_rg_idx = VirtualAlloc(NULL, tot * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_rg_touch = VirtualAlloc(NULL, tot, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_rg_tlcap = 8u << 20; g_rg_tl = VirtualAlloc(NULL, g_rg_tlcap * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    g_rg_pool = rg_vres((size_t)RG_POOL_MAX * PG);
+    if (g_pf_pool_ready) { g_rg_pool = g_pf_pool_ready; g_rg_pcom = g_pf_pool_ready_com; g_pf_pool_ready = NULL; }      /* (feat/rb-start, r1_state.c SSBU_RB_PREFILL_POOL) reserved early, its first MB in memory */
+    else g_rg_pool = rg_vres((size_t)RG_POOL_MAX * PG);
     g_rg_free = VirtualAlloc(NULL, (size_t)RG_POOL_MAX * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_rg_xa = malloc((g_rg_nx + 1) * sizeof *g_rg_xa); g_rg_xb = malloc((g_rg_nx + 1) * sizeof *g_rg_xb);
     g_rg = calloc((size_t)g_rg_cap, sizeof *g_rg);
@@ -1092,7 +1093,21 @@ static void rg_noop(uint32_t id, int w, size_t j) { (void)id; (void)w; (void)j; 
 #define LB_BUSY 2
 #define LB_DONE 3
 #define LB_CHUNK 64
+#define LB_CHUNK_MAX 4096
 static void lb_drain(void);
+/* (feat/rb-start, 03/12) the match-start hitches: in the head-to-head almost every tick over 100 ms of the first 10 s fell while this
+ * pass ran (2-3.8 s after the base, two games on one PC). Measured per pass (logged with "the shadow complete"): the copy threads'
+ * time in commit + compare + copy and in VirtualProtect, and the game's first-write faults (time inside lb_take, the longest one).
+ * Options (each 0 / unset = as before):
+ *  SSBU_RB_LAZY_PRIO=<n>   the copy threads' priority (Windows THREAD_PRIORITY_*, -2..2; e.g. -2 = lowest): the game's threads take
+ *                          the CPU first (they were equal: a copy thread on main's pinned CPU kept main waiting up to a quantum);
+ *  SSBU_RB_LAZY_AVOID=1    the copy threads never on main's core (both logical CPUs) once the threads are placed (rbg_pin);
+ *  SSBU_RB_LAZY_CHUNK=<n>  pages per chunk (8..4096, default 64): fewer VirtualProtect calls with bigger chunks. */
+static int g_lb_chunk = LB_CHUNK, g_lb_prio, g_lb_avoid_on;
+static volatile unsigned long long g_lb_avoid;            /* main's core (set by rbg_pin when SSBU_RB_LAZY_AVOID=1) */
+static volatile LONG64 g_lbs_work_us, g_lbs_prot_us, g_lbs_prot_n, g_lbs_flt_us, g_lbs_flt_max_us, g_lbs_flt_n, g_lbs_busy_n;
+static double lb_us(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart * 1e6 / g_qpf; }
+static double lb_avail_mb(void) { MEMORYSTATUSEX m; m.dwLength = sizeof m; return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys / 1048576.0 : -1; }      /* (the PC's free RAM, logged) */
 static int g_lb_on = -1, g_lb_nth; static size_t g_lb_ns;      /* g_lb_ns: host stack pages met in this base (taken in the hold) */
 static volatile uint8_t *g_lb_st;                       /* per ring page id (window 1, then window 2) */
 static uint32_t *g_lb_list; static size_t g_lb_n, g_lb_cap;
@@ -1128,13 +1143,17 @@ static int lb_commit(uint32_t id) {
 static void lb_finished(void) {
     if (g_lb_commit_fail && g_rg_nomem != 2) { g_rg_nomem = 2; LOG("r1: LAZY BASE: %lld shadow commits FAILED (out of memory): no rollback ring for the rest of this session\n", (long long)g_lb_commit_fail); }
     if (InterlockedExchange(&g_lb_active, 0))
-        LOG("r1: LAZY BASE (frame %lld): the shadow complete %.1f ms after the base (hold %.1f ms): %zu pages, %lld copied (%.1f MB), %lld taken at their first write, %lld by host writes / commits, %lld left as they were by loads\n",
+    {   LOG("r1: LAZY BASE (frame %lld): the shadow complete %.1f ms after the base (hold %.1f ms): %zu pages, %lld copied (%.1f MB), %lld taken at their first write, %lld by host writes / commits, %lld left as they were by loads\n",
             g_lb_frame, now_ms() - g_lb_t0, g_lb_hold_ms, g_lb_n, (long long)g_lb_copied, g_lb_copied * (double)PG / 1048576.0, (long long)g_lb_by_fault, (long long)g_lb_by_hook, g_lb_kept);
+        LOG("r1: LAZY BASE pass parts: copy threads %d (priority %d, main's core avoided %s, chunk %d pages): commit + compare + copy %.1f ms, VirtualProtect %.1f ms (%lld calls) (summed over the threads); first-write faults %lld: %.1f ms in all, longest %.2f ms, %lld waited for a page being taken; the PC's free RAM now %.0f MB\n",
+            g_lb_nth, g_lb_prio, g_lb_avoid_on ? "yes" : "no", g_lb_chunk, g_lbs_work_us / 1000.0, g_lbs_prot_us / 1000.0, (long long)g_lbs_prot_n,
+            (long long)g_lbs_flt_n, g_lbs_flt_us / 1000.0, g_lbs_flt_max_us / 1000.0, (long long)g_lbs_busy_n, lb_avail_mb()); }
 }
 /* one page: 1 = taken here, 0 = it was not pending (or another thread had it: waited until it is done) */
 static int lb_take(uint32_t id) {
     if (g_lb_st[id] == LB_DONE || !g_lb_st[id]) return 0;
     if (__sync_val_compare_and_swap((volatile char *)&g_lb_st[id], (char)LB_PENDING, (char)LB_BUSY) != LB_PENDING) {
+        if (g_lb_st[id] == LB_BUSY) InterlockedIncrement64(&g_lbs_busy_n);
         while (g_lb_st[id] == LB_BUSY) YieldProcessor();
         return 0;
     }
@@ -1179,7 +1198,10 @@ static LONG CALLBACK lb_veh(EXCEPTION_POINTERS *e) {
     if (!lb_id((const uint8_t *)(uintptr_t)e->ExceptionRecord->ExceptionInformation[1], &id)) return EXCEPTION_CONTINUE_SEARCH;
     uint8_t s = g_lb_st[id];
     if (g_lb_active && (s == LB_PENDING || s == LB_BUSY)) {
+        double t0 = lb_us();
         if (lb_take(id)) InterlockedIncrement64(&g_lb_by_fault);
+        LONG64 d = (LONG64)(lb_us() - t0); InterlockedAdd64(&g_lbs_flt_us, d); InterlockedIncrement64(&g_lbs_flt_n);
+        for (LONG64 m = g_lbs_flt_max_us; d > m && InterlockedCompareExchange64(&g_lbs_flt_max_us, d, m) != m; m = g_lbs_flt_max_us) {}
         return EXCEPTION_CONTINUE_EXECUTION;              /* the write again, on a writable page */
     }
     /* (0.2.17) the crashes of the render dispatch threads at the start of a fight (2 runs in 6): this thread's write faulted on a
@@ -1197,12 +1219,21 @@ static void lb_open(uint64_t a, uint64_t n) {
     for (uint64_t p = a & ~(uint64_t)(PG - 1); p < a + n; p += PG) { uint32_t id; if (lb_id((const uint8_t *)(uintptr_t)p, &id) && lb_take(id)) InterlockedIncrement64(&g_lb_by_hook); }
 }
 /* a copy thread's share: chunks of the list; the pages it takes in a chunk are made writable together (fewer system calls) */
+static __declspec(thread) int g_lb_is_thread;               /* a copy thread (not main helping in lb_drain) */
 static void lb_work(void) {
-    static __declspec(thread) uint8_t mine[LB_CHUNK];
+    static __declspec(thread) uint8_t mine[LB_CHUNK_MAX];
+    static __declspec(thread) unsigned long long applied;   /* (SSBU_RB_LAZY_AVOID) the core this thread keeps off */
+    const LONG64 ch = g_lb_chunk;
     for (;;) {
-        LONG64 k = InterlockedAdd64(&g_lb_next, LB_CHUNK) - LB_CHUNK;
+        if (g_lb_avoid_on && g_lb_is_thread && g_lb_avoid != applied) {
+            DWORD_PTR pa = 0, sa = 0; GetProcessAffinityMask(GetCurrentProcess(), &pa, &sa);
+            unsigned long long want = g_lb_avoid ? (pa & ~g_lb_avoid) : pa; if (!want) want = pa;
+            SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)want); applied = g_lb_avoid;
+        }
+        LONG64 k = InterlockedAdd64(&g_lb_next, ch) - ch;
         if (k >= (LONG64)g_lb_n) break;
-        size_t e = (size_t)k + LB_CHUNK < g_lb_n ? (size_t)k + LB_CHUNK : g_lb_n;
+        double tw0 = lb_us();
+        size_t e = (size_t)k + ch < g_lb_n ? (size_t)k + ch : g_lb_n;
         for (size_t j = (size_t)k; j < e; j++) {
             uint32_t id = g_lb_list[j]; mine[j - k] = 0;
             if (g_lb_st[id] != LB_PENDING || __sync_val_compare_and_swap((volatile char *)&g_lb_st[id], (char)LB_PENDING, (char)LB_BUSY) != LB_PENDING) continue;
@@ -1210,20 +1241,25 @@ static void lb_work(void) {
             if (lb_commit(id) && memcmp(sh, a, PG)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
             mine[j - k] = 1;
         }
+        double tw1 = lb_us(); LONG64 np = 0;
         for (size_t j = (size_t)k; j < e; ) {               /* runs of consecutive pages taken here: writable in one call, then done */
             if (!mine[j - k]) { j++; continue; }
             size_t r = j + 1;
             while (r < e && mine[r - k] && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (g_lb_list[j] < g_rg_n1)) r++;
-            DWORD old; VirtualProtect(lb_page(g_lb_list[j]), (r - j) * PG, PAGE_READWRITE, &old);
+            DWORD old; VirtualProtect(lb_page(g_lb_list[j]), (r - j) * PG, PAGE_READWRITE, &old); np++;
             MemoryBarrier();
             for (size_t q = j; q < r; q++) g_lb_st[g_lb_list[q]] = LB_DONE;
             if (InterlockedAdd64(&g_lb_left, -(LONG64)(r - j)) == 0) lb_finished();
             j = r;
         }
+        double tw2 = lb_us();
+        InterlockedAdd64(&g_lbs_work_us, (LONG64)(tw1 - tw0)); InterlockedAdd64(&g_lbs_prot_us, (LONG64)(tw2 - tw1)); InterlockedAdd64(&g_lbs_prot_n, np);
     }
 }
 static DWORD WINAPI lb_thread(void *p) {
     (void)p;
+    g_lb_is_thread = 1;
+    if (g_lb_prio) SetThreadPriority(GetCurrentThread(), g_lb_prio);      /* (SSBU_RB_LAZY_PRIO) */
     for (;;) { WaitForSingleObject(g_lb_go, INFINITE); lb_work(); InterlockedDecrement64(&g_lb_workers); }
     return 0;
 }
@@ -1231,6 +1267,9 @@ static int lb_wanted(void) {
     if (g_lb_on < 0) {
         const char *e = getenv("SSBU_RB_LAZY"); g_lb_on = !(e && e[0] == '0');
         e = getenv("SSBU_RB_LAZY_THREADS"); g_lb_nth = e ? atoi(e) : 4; if (g_lb_nth < 1) g_lb_nth = 1; if (g_lb_nth > 16) g_lb_nth = 16;
+        e = getenv("SSBU_RB_LAZY_PRIO"); g_lb_prio = e ? atoi(e) : 0; if (g_lb_prio < -2) g_lb_prio = -2; if (g_lb_prio > 2) g_lb_prio = 2;
+        e = getenv("SSBU_RB_LAZY_AVOID"); g_lb_avoid_on = e && atoi(e) > 0;
+        e = getenv("SSBU_RB_LAZY_CHUNK"); g_lb_chunk = e ? atoi(e) : LB_CHUNK; if (g_lb_chunk < 8) g_lb_chunk = 8; if (g_lb_chunk > LB_CHUNK_MAX) g_lb_chunk = LB_CHUNK_MAX;
     }
     return g_lb_on;
 }
@@ -1265,6 +1304,7 @@ static void lb_add(uint8_t *a, int xrw) {
 static void lb_start(long long frame, double hold_t0) {
     double t0 = now_ms();
     g_lb_next = 0; g_lb_left = (LONG64)g_lb_n; g_lb_copied = g_lb_by_fault = g_lb_by_hook = 0; g_lb_kept = 0; g_lb_frame = frame;
+    g_lbs_work_us = g_lbs_prot_us = g_lbs_prot_n = g_lbs_flt_us = g_lbs_flt_max_us = g_lbs_flt_n = g_lbs_busy_n = 0;
     size_t eager = 0, runs = 0, bad = 0;
     for (size_t j = 0; j < g_lb_n; ) {                    /* runs of consecutive pages inside plain read-write ranges (collect): one call each */
         size_t r = j + 1;
@@ -1282,7 +1322,7 @@ static void lb_start(long long frame, double hold_t0) {
     g_lb_active = 1;
     InterlockedExchange64(&g_lb_workers, g_lb_nth);
     ReleaseSemaphore(g_lb_go, g_lb_nth, NULL);
-    LOG("r1: LAZY BASE (frame %lld): %lld pages pending (read-only in %.1f ms, %zu runs%s), %zu taken during the hold, %zu host stack pages left writable; %d copy threads behind the game\n", frame, (long long)g_lb_left, t1 - t0, runs, bad ? ", SOME REFUSED: taken" : "", eager, g_lb_ns, g_lb_nth);
+    LOG("r1: LAZY BASE (frame %lld): %lld pages pending (read-only in %.1f ms, %zu runs%s), %zu taken during the hold, %zu host stack pages left writable; %d copy threads behind the game; the PC's free RAM %.0f MB\n", frame, (long long)g_lb_left, t1 - t0, runs, bad ? ", SOME REFUSED: taken" : "", eager, g_lb_ns, g_lb_nth, lb_avail_mb());
 }
 /* the pass finished (main helps), every page writable and the shadow whole */
 static void lb_drain(void) {

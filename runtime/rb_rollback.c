@@ -437,7 +437,7 @@ static void rbg_skipf_init(void) {
  * sibling left free), the page copy helpers and the task workers on the other cores of the same L3, everything else of the game on the rest. Measured on the Ryzen 5 3600: main's CPU -10 % in real passes, -6 % in
  * re-run passes, rollback tick -0.7 ms, normal tick -0.35 ms (alternated). Off with fewer than 4 cores, or SSBU_RB_PIN=0; given back at the end of the match.
  * SSBU_RB_PIN=main,copy,workers,dispatch,other: hex masks (test). */
-static int g_rbg_pinned; static unsigned long long g_rbg_pm[5];
+static int g_rbg_pinned; static unsigned long long g_rbg_pm[5]; static unsigned long long g_rbg_main_core;
 static int rbg_pin_topology(unsigned long long m[5]) {
     DWORD len = 0; GetLogicalProcessorInformationEx(RelationAll, NULL, &len);
     uint8_t *buf = malloc(len); if (!buf || !GetLogicalProcessorInformationEx(RelationAll, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) { free(buf); return 0; }
@@ -456,6 +456,7 @@ static int rbg_pin_topology(unsigned long long m[5]) {
     unsigned long long same = 0; for (int i = 0; i < nc; i++) if ((core[i] & l3) == core[i] && i != lastc) same |= core[i];
     rest = all & ~core[lastc]; if (all & ~l3) rest = all & ~l3;
     m[0] = core[lastc] & (~core[lastc] + 1); m[1] = same; m[2] = same; m[3] = rest; m[4] = rest;
+    g_rbg_main_core = core[lastc];                         /* (feat/rb-start, SSBU_RB_LAZY_AVOID) main's whole core (both logical CPUs) */
     /* (rb-8ms 2026-11-11) SSBU_RB_COPYCCX (default on, =0 off): with a second L3 (all & ~l3), the page copy helpers do the LOADS there (captures stay on main's L3) and main copies
      * nothing in a load (rg_cpmain, r1_ring.c rg_helpers_on): a load's 14 MB passing through the helpers' L2 on main's L3 (and main's own share) made the first re-run pass
      * after it ~0.3 ms slower (test SSBU_RB_TEST_PERTURB=8: a 14 MB copy on the helpers between two re-run passes cost the second +0.7 ms
@@ -513,9 +514,10 @@ static void rbg_pin(int on) {
          * the rest, on the copy helpers' 4 logical CPUs (2 cores) */
         {   const char *t = getenv("SSBU_RB_PIN_TW"); if (t && *t) { unsigned long long tw = strtoull(t, NULL, 16); if (tw) m[2] = tw; } }
         rbg_pin_apply(m[0], m[1], m[2], m[3], m[4]); g_rbg_pinned = 1;
+        if (g_lb_avoid_on) g_lb_avoid = g_rbg_main_core ? g_rbg_main_core : m[0];      /* (feat/rb-start) the lazy base's copy threads keep off main's core */
         LOG("r1: RB NET: threads placed: main %llx, copy helpers %llx, task workers %llx, render dispatch %llx, others %llx\n", m[0], m[1], m[2], m[3], m[4]);
     } else if (g_rbg_pinned) {
-        g_rg_copy_ccx = 0; g_rbg_tw_moved = 0;
+        g_rg_copy_ccx = 0; g_rbg_tw_moved = 0; g_lb_avoid = 0;
         DWORD_PTR pa = 0, sa = 0; GetProcessAffinityMask(GetCurrentProcess(), &pa, &sa); g_rbg_pinned = 0;
         rbg_pin_apply(pa, pa, pa, pa, pa);
     }
@@ -931,8 +933,8 @@ static void rbg_step_body(Ctx *c) {
          * where the time went (the tick before's work and rollback length, the wait's parts, how late against the match clock) */
         static double thr = -1; static int nl; if (thr < 0) { const char *e = getenv("SSBU_RB_GAPLOG"); thr = e ? atof(e) : 0; }
         if (thr > 0 && g_rbg_last_go > 0 && go - g_rbg_last_go > thr && nl++ < 400)
-            LOG("r1: GAPLOG frame %lld: gap %.2f ms: tick before work %.2f (k %d) | in the wait: re-run passes of a rollback %.2f, deferred capture %.2f, lua gc %.2f, stall %.2f, time sync extra %.2f | late against the clock %.2f (planned %.2f after the tick before)\n",
-                i, go - g_rbg_last_go, g_gl_work, g_gl_k, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra, g_rbg_pace && g_rbg_sched > 0 ? go - g_rbg_sched : -1.0, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched - g_rbg_last_go : -1.0);
+            LOG("r1: GAPLOG frame %lld: gap %.2f ms: tick before work %.2f (k %d) | in the wait: re-run passes of a rollback %.2f, deferred capture %.2f, lua gc %.2f, stall %.2f, time sync extra %.2f | late against the clock %.2f (planned %.2f after the tick before) | lazy base pass running %d\n",
+                i, go - g_rbg_last_go, g_gl_work, g_gl_k, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra, g_rbg_pace && g_rbg_sched > 0 ? go - g_rbg_sched : -1.0, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched - g_rbg_last_go : -1.0, (int)g_lb_active);
         g_gl_wrb = g_gl_dc = g_gl_gc = g_gl_stall = g_gl_extra = 0; }
     g_rbg_go_sched = g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : go;      /* (0.2.38) the present queue counts from the tick's place on the match clock */
     if (g_rbg_last_go > 0 && g_rbg_ng < RBG_NT) g_rbg_gap[g_rbg_ng++] = (float)(go - g_rbg_last_go);
