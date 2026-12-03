@@ -1301,26 +1301,50 @@ def step_check(cx):
     exe = os.path.join(cx.work, exe_name(cx))
     main_elf = os.path.join(cx.bin, 'main.elf')
     scratch = os.path.join(cx.build, 'selftest_userdata')
-    shutil.rmtree(scratch, ignore_errors=True)
-    os.makedirs(scratch)
+    # (os-light-fast fase 3) SSBU_CHECK_PARALLEL (default 1; 0 = one after the other, as before): the PAD and C++ runtime
+    # self-tests run beside the SDK one (~13 s less), each game in its own save folder (selftest_userdata_pad), own log
+    par = os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
+    scratch2 = os.path.join(cx.build, 'selftest_userdata_pad') if par else scratch
+    for d in {scratch, scratch2}:
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+    others = []                                  # (name, var, pick, output or the TimedOut / Fail raised)
+
+    def run_others():
+        for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
+            try:
+                others.append((name, var, pick, cx.run('check', [exe, main_elf, '5'], env=game_env(cx, **{var: '1', 'SSBU_USERDATA': scratch2}),
+                                                       log='check_' + name, timeout=SELFTEST_LIMIT)))
+            except Fail as e:
+                others.append((name, var, pick, e))
+    th = None
+    if par:
+        import threading
+        th = threading.Thread(target=run_others, daemon=True)
+        th.start()
     # the self-test exits with its number of failures (a crash is a negative exit code: a signal)
     # each game run has a time limit: a self-test that hangs on a PC (testers waited over an hour, 2026-10-20) is stopped
     # and reported, and the install goes on: the game was built, these runs only check it
     try:
-        out = cx.run('check', [exe, main_elf, '60'], env=game_env(cx, SSBU_SDK_SELFTEST='1', SSBU_USERDATA=scratch), log='check_sdk',
-                     ok=tuple(range(256)), timeout=SELFTEST_LIMIT)
-    except TimedOut as e:
-        say('  WARNING: the SDK self-test hung and was stopped (%s). The game is installed; if it does not start, send that log' % e)
-        out = None
-    if out is not None:
-        _sdk_result(cx, out)
-    for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
         try:
-            out = cx.run('check', [exe, main_elf, '5'], env=game_env(cx, **{var: '1', 'SSBU_USERDATA': scratch}), log='check_' + name,
-                         timeout=SELFTEST_LIMIT)
+            out = cx.run('check', [exe, main_elf, '60'], env=game_env(cx, SSBU_SDK_SELFTEST='1', SSBU_USERDATA=scratch), log='check_sdk',
+                         ok=tuple(range(256)), timeout=SELFTEST_LIMIT)
         except TimedOut as e:
-            say('  WARNING: %s hung and was stopped (%s)' % (var, e))
+            say('  WARNING: the SDK self-test hung and was stopped (%s). The game is installed; if it does not start, send that log' % e)
+            out = None
+        if out is not None:
+            _sdk_result(cx, out)
+    finally:
+        if th is not None:
+            th.join()                            # never a game left running when the step ends, also after a failure
+    if th is None:
+        run_others()
+    for name, var, pick, out in others:
+        if isinstance(out, TimedOut):
+            say('  WARNING: %s hung and was stopped (%s)' % (var, out))
             continue
+        if isinstance(out, Fail):
+            raise out
         if pick is None:
             line = next((l for l in reversed(out.splitlines()) if 'pad' in l.lower() and '/' in l), out.strip().splitlines()[-1] if out.strip() else '')
             say('  %s: %s' % (var, line.strip()))

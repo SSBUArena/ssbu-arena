@@ -1723,15 +1723,28 @@ def menu_work(cx, run, early=False):
     comp = [sys.executable, os.path.join(REPO, 'tools', 'competitive', 'make_competitive.py'), '--out', os.path.join(BUILD, 'characters')] + arc
     if run(comp, cwd=REPO) != 0:
         return 'warn', 'the competitive set-up was NOT made (the Arena menu and rules stay off; the launcher tries again); see the lines above'
+    if early and menu_art_early_on():
+        menu_art_make(run)                       # (os-light-fast fase 3) the Kirby atlas too, beside the compile (~13 s)
     return menu_art(out) if not early else ('done', out)
+
+
+def menu_art_early_on():
+    """(os-light-fast fase 3) SSBU_MENU_ART_EARLY=0: the Kirby loading animation made after the build, as before"""
+    return os.environ.get('SSBU_MENU_ART_EARLY', '1') not in ('', '0')
+
+
+def menu_art_make(run):
+    """media/loading_kirby.png from Ultimate Frame Data's GIF (tools/ui/loading_inhale.py --download) when it is missing.
+    It writes only media/ of the sources (never build/), so it can run beside the compile; menu_art then only copies it."""
+    if not os.path.isfile(os.path.join(REPO, 'media', 'loading_kirby.png')):
+        run([sys.executable, os.path.join(REPO, 'tools', 'ui', 'loading_inhale.py'), '--download'], cwd=REPO)
 
 
 def menu_art(out):
     # (0.2.8) the Kirby loading animation (runtime/loading_anim.c): its atlas is made on each PC from Ultimate Frame Data's
     # GIF (tools/ui/loading_inhale.py; game-derived, never in the repository) and goes beside the exe. No install made it
     art = os.path.join(REPO, 'media', 'loading_kirby.png')
-    if not os.path.isfile(art):
-        stream([sys.executable, os.path.join(REPO, 'tools', 'ui', 'loading_inhale.py'), '--download'], cwd=REPO)
+    menu_art_make(lambda cmd, cwd=None: stream(cmd, cwd=cwd)[0])      # done already when it was made during the compile
     if os.path.isfile(art):
         shutil.copy2(art, os.path.join(BUILD, 'work', 'loading_kirby.png'))
     return 'done', out

@@ -17,6 +17,10 @@ Checks:
 - scripts/install.py SSBU_SHARED_LATE: the whole read of the shared data.arc beside the build (late_start / late_join):
   a good read records the SHA-256 and clears the mark; a bad one stops the install, removes the link, marks every build
   step from the conversion on to run again and makes the next install read data.arc whole first.
+- scripts/setup.py step_check (SSBU_CHECK_PARALLEL): the PAD and C++ runtime self-tests run beside the SDK one, in their own
+  save folder; an SDK failure still stops the step, after the other games ended; =0 runs them one after the other.
+- scripts/install.py menu_work early (SSBU_MENU_ART_EARLY): the Kirby atlas is made beside the compile; after the build it is
+  only copied; =0 makes it after the build, as before.
 """
 import json
 import os
@@ -270,9 +274,95 @@ def test_late_read():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def fake_check_cx(tmp, sdk_out='SDK self-test: 12 passed, 0 failure(s)'):
+    """a made-up setup.py context for step_check: run() sleeps, records (log, start, end, SSBU_USERDATA) and answers"""
+    import threading
+    runs, lock = [], threading.Lock()
+
+    def run(step, argv, cwd=None, env=None, log=None, ok=(0,), timeout=None):
+        t0 = time.time()
+        time.sleep(0.4 if log == 'check_sdk' else 0.15)
+        with lock:
+            runs.append((log, t0, time.time(), (env or {}).get('SSBU_USERDATA')))
+        return {'check_sdk': sdk_out, 'check_pad': 'pad backend: 4/4', 'check_cxxrt': '=== self-test: 9 passed, 0 failed'}[log]
+    cx = types.SimpleNamespace(build=tmp, work=os.path.join(tmp, 'work'), bin=os.path.join(tmp, 'bin'), posix=False, linux=False,
+                               mac=False, tools={}, a=types.SimpleNamespace(full_check=False), state={'dump': {'romfs': tmp}},
+                               env=lambda **kw: dict(kw), run=run)
+    return cx, runs
+
+
+def test_check_parallel():
+    import setup
+    tmp = tempfile.mkdtemp(prefix='os_fast_check_')
+    old = os.environ.pop('SSBU_CHECK_PARALLEL', None)
+    try:
+        cx, runs = fake_check_cx(tmp)
+        setup.step_check(cx)
+        r = {x[0]: x for x in runs}
+        check('check: the three self-tests ran', sorted(r) == ['check_cxxrt', 'check_pad', 'check_sdk'])
+        check('check: PAD ran beside the SDK self-test', r['check_pad'][1] < r['check_sdk'][2] and r['check_sdk'][1] < r['check_pad'][2])
+        check('check: own save folders (SDK / PAD + C++)', r['check_sdk'][3] != r['check_pad'][3] == r['check_cxxrt'][3]
+              and all(os.path.isdir(r[k][3]) for k in r))
+        cx, runs = fake_check_cx(tmp, sdk_out='SDK self-test: 1 failure(s)\n  FAIL time: x')
+        try:
+            setup.step_check(cx)
+            failed = False
+        except setup.Fail:
+            failed = True
+        check('check: an SDK failure stops the step after the other games ended', failed and len(runs) == 3)
+        os.environ['SSBU_CHECK_PARALLEL'] = '0'
+        cx, runs = fake_check_cx(tmp)
+        setup.step_check(cx)
+        order = [x[0] for x in sorted(runs, key=lambda x: x[1])]
+        check('SSBU_CHECK_PARALLEL=0: one after the other in one save folder, as before',
+              order == ['check_sdk', 'check_pad', 'check_cxxrt'] and len({x[3] for x in runs}) == 1
+              and all(a[2] <= b[1] for a, b in zip(sorted(runs, key=lambda x: x[1]), sorted(runs, key=lambda x: x[1])[1:])))
+    finally:
+        os.environ.pop('SSBU_CHECK_PARALLEL', None)
+        if old is not None:
+            os.environ['SSBU_CHECK_PARALLEL'] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_menu_art_early():
+    import install
+    tmp = tempfile.mkdtemp(prefix='os_fast_menu_')
+    old_build, old_repo, old_stream = install.BUILD, install.REPO, install.stream
+    try:
+        install.BUILD, install.REPO = os.path.join(tmp, 'build'), os.path.join(tmp, 'repo')
+        os.makedirs(os.path.join(install.BUILD, 'work'))
+        cmds = []
+
+        def run(cmd, cwd=None):
+            cmds.append(os.path.basename(cmd[1]))
+            if cmds[-1] == 'loading_inhale.py':
+                write(os.path.join(install.REPO, 'media', 'loading_kirby.png'), 'png')
+            return 0
+        cx = types.SimpleNamespace(a=types.SimpleNamespace(dry_run=False))
+        r = install.menu_work(cx, run, early=True)
+        check('early menu: menu, competitive and the Kirby atlas beside the compile',
+              r[0] == 'done' and cmds == ['prepare_menu_classic.py', 'make_competitive.py', 'loading_inhale.py'])
+        install.stream = lambda cmd, cwd=None: (cmds.append('stream ' + os.path.basename(cmd[1])) or (0, []))
+        r = install.menu_art(r[1])
+        check('after the build: the atlas only copied beside the exe (not made again)',
+              r[0] == 'done' and cmds[-1] == 'loading_inhale.py' and os.path.isfile(os.path.join(install.BUILD, 'work', 'loading_kirby.png')))
+        os.environ['SSBU_MENU_ART_EARLY'] = '0'
+        os.remove(os.path.join(install.REPO, 'media', 'loading_kirby.png'))
+        del cmds[:]
+        install.menu_work(cx, run, early=True)
+        install.menu_art(os.path.join(install.BUILD, 'characters', 'arena_menu'))
+        check('SSBU_MENU_ART_EARLY=0: the atlas after the build, as before', cmds[-1] == 'stream loading_inhale.py' and len(cmds) == 3)
+    finally:
+        os.environ.pop('SSBU_MENU_ART_EARLY', None)
+        install.BUILD, install.REPO, install.stream = old_build, old_repo, old_stream
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == '__main__':
     test_cold_units()
     test_cleanup_more()
     test_late_read()
+    test_check_parallel()
+    test_menu_art_early()
     print('all passed' if not fails else '%d FAILED' % fails)
     sys.exit(1 if fails else 0)

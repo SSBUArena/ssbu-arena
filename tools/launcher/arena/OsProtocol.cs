@@ -245,12 +245,14 @@ namespace Arena
     }
 
     /// <summary>(os-light) free space wanted on the install folder's drive before anything is written. Measured peak of a light
-    /// install (shared game data): about 10-13 GB while the lifted C and the objects are both there; after cleanup level A
-    /// about 7-9 GB. An install already built needs only the update's share; one whose C was removed may lift it again (3.8 GB).
-    /// SSBU_ARENA_OS_NEED_GB overrides it (tests).</summary>
+    /// install (shared game data, os-light-fast, 12 jobs, 03/12): 5.9 GB of the install folder (the lifted C is written
+    /// compressed and each unit is removed once compiled); 3.2 GB after cleanup level A, plus the graphics cache that grows while
+    /// playing. 9 GB leaves room for PCs with more compile jobs (more units at once) and for what other programs write
+    /// meanwhile. An install already built needs only the update's share; one whose C was removed may lift it again (written
+    /// compressed: about 1 GB, and the -O0 units it compiles again). SSBU_ARENA_OS_NEED_GB overrides it (tests).</summary>
     public static class OsDisk
     {
-        public const double FreshGb = 13.0, BuiltGb = 3.0, BuiltRelinkGb = 6.0;
+        public const double FreshGb = 9.0, BuiltGb = 3.0, BuiltRelinkGb = 6.0;
 
         public static double NeedGb(bool built, bool genRemoved, string overrideGb = null)
         {
