@@ -2746,15 +2746,18 @@ static int g_rgs_lastlists = -1;
  * (pairs 02/12: 170-222 a match; OpenSmash, whose last re-run frame draws its picture: 0). Short bench, battle_field, 95 rollbacks:
  * stale pictures 95 with LASTLITE as before or with only the kicks below, 0 with the camera group run in the last re-run pass.
  * SSBU_RB_LASTPIC_LITE=<mask> (default 1 = camera): the lite groups the last re-run pass runs whole; SSBU_RB_LASTPIC_KICKS=<mask>
- * (default 49 = 1 | 16 | 32: the preparation kick, lists A and B, as in a real pass): the kicks it makes, so that the picture is
- * prepared from that pass's own state, not from lists of the loaded one. Simulation untouched: the camera and the preparation are
+ * (default 48 = 16 | 32: lists A and B; 49 adds the preparation kick 1, as in a real pass): the kicks it makes, so that the lists
+ * are prepared from that pass's own state, not from the loaded one. Kick 1 carries the cost and is not needed for the picture
+ * (03/12, loop bench battle_field, one run each, base 511b957 6.45 / 6.44 ms: kicks 49 7.70, 17 7.66, 48 6.88 / 6.83, 16 6.88,
+ * 32 6.91, 0 6.81 = the camera group alone ~+0.36; stale pictures 581 in the base, 0 with every mask; pair 150/10 with 48:
+ * repeats 0 / 0, IDENTICAL). Kick 1 was skipped in the last re-run pass before 0.2.80 too. Simulation untouched: the camera and the preparation are
  * presentation (every re-run pass ran them before the 8 ms work, pairs IDENTICAL); the kicks' jobs run in the pacing wait, before
  * the deferred recapture (RECAP=7), as LASTLISTS' did. */
 static int g_rgs_lastpic = -1, g_rgs_lastpic_kicks, g_rgs_lastpic_lt;
 static void rgs_lastpic_init(void) {
     if (g_rgs_lastpic >= 0) return;
     const char *e = getenv("SSBU_RB_LASTPIC"); g_rgs_lastpic = !(e && e[0] == '0');
-    e = getenv("SSBU_RB_LASTPIC_KICKS"); g_rgs_lastpic_kicks = e && *e ? (int)strtol(e, NULL, 0) : 49;
+    e = getenv("SSBU_RB_LASTPIC_KICKS"); g_rgs_lastpic_kicks = e && *e ? (int)strtol(e, NULL, 0) : 48;
     e = getenv("SSBU_RB_LASTPIC_LITE"); g_rgs_lastpic_lt = e && *e ? (int)strtol(e, NULL, 0) : 1;
 }
 static int rgs_lastpic_lite(void) { rgs_lastpic_init(); return g_rgs_lastpic ? g_rgs_lastpic_lt : 0; }
