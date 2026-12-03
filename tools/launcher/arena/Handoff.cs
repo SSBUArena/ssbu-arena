@@ -87,7 +87,7 @@ namespace Arena
             {
                 try
                 {
-                    using (var r = new StreamReader(Console.OpenStandardInput()))
+                    using (var r = new StreamReader(OsStd.Input ?? Console.OpenStandardInput()))      // (fix/0281: OsStd.KeepHere's private copy)
                     {
                         string line;
                         while ((line = r.ReadLine()) != null)

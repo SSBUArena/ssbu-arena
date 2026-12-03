@@ -91,7 +91,8 @@ namespace Arena
                 case OsMode.SettingsSet:
                     {
                         string input;
-                        try { input = Console.In.ReadToEnd(); } catch { input = null; }
+                        try { input = OsStd.Input != null ? new System.IO.StreamReader(OsStd.Input, Console.InputEncoding).ReadToEnd() : Console.In.ReadToEnd(); }      // (fix/0281: OsStd's copy)
+                        catch { input = null; }
                         return OsSettings.Set(new OsOut(os.StatusFile), input);
                     }
                 default: return OsActions.Run(os);

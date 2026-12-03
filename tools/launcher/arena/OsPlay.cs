@@ -202,7 +202,6 @@ namespace Arena
             Core.Online = online;
             DateTime started = DateTime.UtcNow;
             Process game;
-            OsStd.KeepHere();      // (fix/0281) the game holds none of OpenSmash's pipes
             try { game = Core.Launch(); }
             catch (Exception e) { throw new Stop(OsCode.LaunchFailed, "The game could not start: " + e.Message); }
             Updater.Log("play (OpenSmash): game started (" + (online ? "online, " + Regions.Text : "offline") + ")");
@@ -416,33 +415,73 @@ namespace Arena
             }
         }
     }
-    /// <summary>(fix/0281) no handle of this process is inheritable (the pipes OpenSmash gave it for --ticket-stdin and the JSON lines
-    /// above all). .NET starts every process with handle inheritance on, so the game (through its cmd.exe), install.py and the
-    /// compilers held OpenSmash's pipe ends: when --play ended early (OpenSmash stopped it, or it failed) OpenSmash's reader saw no
-    /// end of the lines until the game was closed (seen 03/12 on a test install), and its ticket lines still "went through" to a pipe
-    /// nobody read. Clearing the standard handles' flag is not enough: the process also starts with an inheritable copy of the
-    /// standard output. This process keeps reading and writing them as before; a process it starts with redirection gets pipes of
-    /// its own (made inheritable by .NET at that start). SSBU_ARENA_STD_INHERIT=1: as 0.2.80.</summary>
+    /// <summary>(fix/0281) OpenSmash's pipes stay with this process. .NET starts every process with handle inheritance on, and a v2
+    /// command starts with OpenSmash's pipes inheritable (its standard handles, plus an inheritable copy of the standard output it
+    /// starts with), so the game (through its cmd.exe), install.py and the compilers held them: when --play ended early (OpenSmash
+    /// stopped it, or it failed) OpenSmash's reader saw no end of the lines until the game was closed (seen 03/12 on a test
+    /// install), and its ticket lines still "went through" to a pipe nobody read.
+    /// KeepHere, first thing of the command: each standard handle that is a pipe or a file is kept for this process only (a
+    /// private copy: Console.Out / Console.Error write to it, Handoff reads Input), every inheritable handle is made not
+    /// inheritable, and the standard handles become NUL (inheritable): a process started without its own pipes gets NUL, never
+    /// an invalid handle (install.py's Python needs a valid standard input for its own children). A console (a developer's
+    /// terminal) is left as it is. SSBU_ARENA_STD_INHERIT=1: as 0.2.80.</summary>
     static class OsStd
     {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool SetStdHandle(int n, IntPtr h);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr h);
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetHandleInformation(IntPtr h, out uint flags);
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
-        const uint HandleFlagInherit = 1;
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool DuplicateHandle(IntPtr sp, IntPtr sh, IntPtr tp, out IntPtr th, uint access, bool inherit, uint options);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr CreateFileW(string name, uint access, uint share, ref Sa sa, uint disposition, uint flags, IntPtr template);
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct Sa { public int Length; public IntPtr Descriptor; public bool Inherit; }
 
-        /// <summary>every inheritable handle of this process made not inheritable; returns how many</summary>
+        const uint HandleFlagInherit = 1, DuplicateSameAccess = 2, GenericRead = 0x80000000, GenericWrite = 0x40000000, OpenExisting = 3;
+        static readonly int[] Std = { -10, -11, -12 };      // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+        static bool done;
+
+        /// <summary>this process's own standard input after KeepHere (null: Console.OpenStandardInput as before)</summary>
+        public static Stream Input;
+
         public static int KeepHere()
         {
-            if (Environment.GetEnvironmentVariable("SSBU_ARENA_STD_INHERIT") == "1") return 0;
-            int n = 0;
-            try
+            if (done || Environment.GetEnvironmentVariable("SSBU_ARENA_STD_INHERIT") == "1") return 0;
+            done = true;
+            var me = GetCurrentProcess();
+            var mine = new IntPtr[3];
+            var keep = new HashSet<long>();
+            for (int i = 0; i < 3; i++)
             {
-                for (long v = 4; v < 0x40000; v += 4)
+                IntPtr h = GetStdHandle(Std[i]);
+                if (h == IntPtr.Zero || h == new IntPtr(-1)) continue;
+                uint t = GetFileType(h);
+                if (t != 1 && t != 3) { keep.Add(h.ToInt64()); continue; }      // a console (2) or unknown: left as it is
+                if (!DuplicateHandle(me, h, me, out mine[i], 0, false, DuplicateSameAccess)) { mine[i] = IntPtr.Zero; keep.Add(h.ToInt64()); }
+            }
+            int n = 0;
+            for (long v = 4; v < 0x40000; v += 4)
+            {
+                if (keep.Contains(v)) continue;
+                var h = new IntPtr(v);
+                if (GetHandleInformation(h, out uint f) && (f & HandleFlagInherit) != 0 && SetHandleInformation(h, HandleFlagInherit, 0)) n++;
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                if (mine[i] == IntPtr.Zero) continue;
+                var sa = new Sa { Length = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Sa)), Inherit = true };
+                IntPtr nul = CreateFileW("NUL", i == 0 ? GenericRead : GenericWrite, 3, ref sa, OpenExisting, 0, IntPtr.Zero);
+                if (nul != new IntPtr(-1)) SetStdHandle(Std[i], nul);
+                var own = new Microsoft.Win32.SafeHandles.SafeFileHandle(mine[i], true);
+                if (i == 0) Input = new FileStream(own, FileAccess.Read, 1);
+                else
                 {
-                    var h = new IntPtr(v);
-                    if (GetHandleInformation(h, out uint f) && (f & HandleFlagInherit) != 0 && SetHandleInformation(h, HandleFlagInherit, 0)) n++;
+                    var w = new StreamWriter(new FileStream(own, FileAccess.Write, 1), new UTF8Encoding(false)) { AutoFlush = true };
+                    if (i == 1) Console.SetOut(w); else Console.SetError(w);
                 }
             }
-            catch { }
             return n;
         }
     }
