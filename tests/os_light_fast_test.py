@@ -11,8 +11,12 @@ Checks:
   and the unit is compiled with every one of them (not only the changed file's); without a record (an install built before)
   the old rule holds; `tu_seal` records a unit whose parts are there.
 - scripts/setup.py cleanup level A also removes obj_r1_tu (after tu_seal), the modules' *_tu folders and ro_study\\nro,
-  keeps obj_r1_tu when tu_seal fails, keeps every object and library; RECOMP_TU_DROP follows the policy;
-  ntfs_compress / compress_dirs mark the folders compressed (NTFS only: skipped elsewhere).
+  keeps obj_r1_tu when tu_seal fails, keeps every object and library; RECOMP_TU_DROP follows the policy; the objects kept
+  are stored compressed by Windows (WOF, NTFS only), same content and dates.
+- the same run's cold phase keeps a unit cold_ready sealed; a group with no -O0 code is recorded and not prepared again.
+- scripts/install.py SSBU_SHARED_LATE: the whole read of the shared data.arc beside the build (late_start / late_join):
+  a good read records the SHA-256 and clears the mark; a bad one stops the install, removes the link, marks every build
+  step from the conversion on to run again and makes the next install read data.arc whole first.
 """
 import json
 import os
@@ -224,8 +228,51 @@ def test_cleanup_more():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_late_read():
+    import install
+    import shared_gamedata as sg
+    tmp = tempfile.mkdtemp(prefix='os_fast_late_')
+    old_build, old_sha = install.BUILD, sg.arc_sha256
+    try:
+        install.BUILD = tmp
+        out = os.path.join(tmp, install.SHARED_DUMP)
+        os.makedirs(os.path.join(out, 'romfs'))
+        write(os.path.join(out, 'shared_from.json'), json.dumps({'root': 'X', 'version': '13.0.5', 'arc_size': 5}))
+        state = {'done': {s: {'secs': 1} for s in install.SETUP_STEPS}, 'game_version': '13.0.5'}
+        write(os.path.join(tmp, 'state.json'), json.dumps(state))
+        rec = sg.mark_late(out)
+        check('mark_late: the link says the whole read is to come', rec.get(sg.LATE_KEY) == 'pending')
+        sg.arc_sha256 = lambda arcl, size: sg.ARC_SHA256['13.0.5']
+        cx = types.SimpleNamespace()
+        install.late_start(cx, out)
+        install.late_join(cx)
+        rec = json.load(open(os.path.join(out, 'shared_from.json')))
+        check('good read: SHA-256 recorded, mark cleared, link kept', rec.get('sha256') == sg.ARC_SHA256['13.0.5']
+              and sg.LATE_KEY not in rec and os.path.isdir(out))
+        sg.mark_late(out)
+        sg.arc_sha256 = lambda arcl, size: '0' * 64
+        cx = types.SimpleNamespace(menu_early=None)
+        install.late_start(cx, out)
+        try:
+            install.late_join(cx)
+            stopped = False
+        except install.Stop as e:
+            stopped = 'not usable' in str(e)
+        st = json.load(open(os.path.join(tmp, 'state.json')))
+        check('bad read: the install stops, the link is removed', stopped and not os.path.exists(out))
+        check('bad read: the steps from the conversion on run again, deps/stage kept',
+              sorted(st['done']) == ['deps', 'stage'] and st['game_version'] == '13.0.5')
+        check('bad read: the next install reads data.arc whole first', os.path.isfile(os.path.join(tmp, install.SHARED_LATE_FAILED)))
+        install.late_join(types.SimpleNamespace())
+        check('no read started: late_join does nothing', True)
+    finally:
+        install.BUILD, sg.arc_sha256 = old_build, old_sha
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == '__main__':
     test_cold_units()
     test_cleanup_more()
+    test_late_read()
     print('all passed' if not fails else '%d FAILED' % fails)
     sys.exit(1 if fails else 0)

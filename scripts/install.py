@@ -561,7 +561,9 @@ def step_shared(cx):
             rec = json.load(f)
     except (OSError, ValueError):
         rec = {}
-    same = rec.get('root') and os.path.normcase(rec['root']) == os.path.normcase(root) and not sg.status(out)
+    # (os-light-fast) a link whose whole read was still to come (an install stopped during the build) is made again
+    same = (rec.get('root') and os.path.normcase(rec['root']) == os.path.normcase(root) and not sg.status(out)
+            and not rec.get(getattr(sg, 'LATE_KEY', 'late_check')))
     if cx.a.dry_run:
         cx.dump = out
         return 'would %s the game data of OpenSmash Ultimate in %s (%s, no 17 GB copy)' % ('keep using' if same else 'link to', root, out)
@@ -570,13 +572,23 @@ def step_shared(cx):
         # (fix/shared-install) strict: the install reads all of data.arc once through the new link (1-3 minutes) and links only
         # when it is the build's own byte for byte (ARC_SHA256); SSBU_SHARED_VERIFY=quick: the fingerprint check alone
         verify = os.environ.get('SSBU_SHARED_VERIFY', 'full' if sg.strict() else '')
+        # (os-light-fast) the whole read beside the build (late_start); before it as before when an earlier one failed
+        late = verify == 'full' and shared_late_on() and not os.path.isfile(os.path.join(BUILD, SHARED_LATE_FAILED))
         try:
-            rec = sg.make(root, out, full=verify == 'full', say=say)
+            rec = sg.make(root, out, full=verify == 'full' and not late, say=say)
         except sg.NotUsable as e:
             # (fix/launcher-0277) the whole read proved the data wrong (more likely now that OpenSmash's unconfirmed blocks are not
             # refused at once): not shared, the normal dump steps go on, as for any other refusal (0.2.76: a traceback)
             cx.shared_why = '%s: %s' % (root, e)
             return 'shared game data not used: %s' % cx.shared_why
+        if verify == 'full' and not late:
+            try:
+                os.remove(os.path.join(BUILD, SHARED_LATE_FAILED))
+            except OSError:
+                pass
+        if late and not rec.get('sha256'):                 # (make reads it all itself when OpenSmash left blocks unconfirmed)
+            rec = sg.mark_late(out)
+            late_start(cx, out)
     cx.dump = out
     try:                                 # a build made from another game version: built again from the conversion on
         with open(os.path.join(BUILD, 'state.json'), encoding='utf-8') as f:
@@ -591,6 +603,68 @@ def step_shared(cx):
         say('   note: the installer\'s own copy of the game data, %s (about 17 GB), is not used any more while the data is '
             'shared; it is kept (delete it to free the space, or run the installer with --shared-data off to go back to it)' % own)
     return 'game data shared with OpenSmash Ultimate (%s, %s): %s' % (root, rec.get('version'), out)
+
+
+# (os-light-fast) SSBU_SHARED_LATE (default 1; 0 = as before): the whole read of data.arc that links the shared game data
+# (1-3 minutes, SSBU_SHARED_VERIFY full) runs beside the build instead of before it: the link is made with the fingerprint
+# checks (header, file table, 64 samples) and marked; the build goes on; step_build waits for the read at its end and stops the
+# install when data.arc is not the build's own: the link is removed, every build step from the conversion on is to run again and
+# SHARED_LATE_FAILED makes the next install read it whole first (then the refusal sends it to the normal dump steps, as before).
+SHARED_LATE_FAILED = 'shared_late_failed.txt'
+
+
+def shared_late_on():
+    return os.environ.get('SSBU_SHARED_LATE', '1') not in ('', '0')
+
+
+def late_start(cx, out):
+    import shared_gamedata as sg
+    res = {}
+
+    def work():
+        try:
+            res['rec'] = sg.verify_late(out)
+        except (sg.NotUsable, OSError, ValueError, KeyError) as e:
+            res['err'] = e
+    t = threading.Thread(target=work, name='arc-late', daemon=True)
+    t.start()
+    cx.arc_late = (t, out, res)
+    say('   data.arc is read whole beside the build (its SHA-256 is checked before the install ends)')
+
+
+def late_join(cx):
+    """the whole read started by late_start: waits for it; Stop when data.arc was not the build's own"""
+    late = getattr(cx, 'arc_late', None)
+    if not late:
+        return
+    t, out, res = late
+    t0 = time.time()
+    t.join()
+    cx.arc_late = None
+    if 'rec' in res:
+        say('   data.arc read whole beside the build: game %s\'s own (SHA-256, %.0f s; waited %.0f s for it)'
+            % (res['rec'].get('version'), res['rec'].get('full_read_secs', 0), time.time() - t0))
+        return
+    err = res.get('err', 'the read stopped')
+    early = getattr(cx, 'menu_early', None)
+    if early:
+        early[0].join()                                 # (it reads data.arc through the link)
+    shutil.rmtree(out, ignore_errors=True)
+    try:
+        with open(os.path.join(BUILD, SHARED_LATE_FAILED), 'w', encoding='utf-8') as f:
+            f.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), err))
+        p = os.path.join(BUILD, 'state.json')
+        with open(p, encoding='utf-8') as f:
+            state = json.load(f)
+        for s in SETUP_STEPS[SETUP_STEPS.index('convert'):]:
+            state.get('done', {}).pop(s, None)
+        with open(p, 'w', encoding='utf-8') as f:
+            json.dump(state, f, indent=1)
+    except (OSError, ValueError):
+        pass
+    raise Stop('the game data of OpenSmash Ultimate is not usable: %s; the build made from it is not used' % err,
+               'Check or repair the game data in OpenSmash Ultimate (or give the installer your own game files), then press '
+               'Install again: data.arc is then checked whole first and the game is built again.')
 
 
 def arc_complete(path):
@@ -1570,6 +1644,7 @@ def step_build(cx, P):
                    'See build\\logs, then press Resume (or start the installer again): it goes on from there.')
     if cur['id']:
         P.end(cur['id'], 'done')
+    late_join(cx)                                # (os-light-fast) the whole read of the shared data.arc, beside the build
 
 
 # ------------------------------------------------------------------------------------------------------ 8b. menu

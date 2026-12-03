@@ -531,16 +531,8 @@ def make(root, out, full=False, say=print):
                 raise NotUsable('the link as written: %s' % e)
     if full:
         say('   reading all of data.arc once through the link (%.1f GB)...' % (info['arc_size'] / 2 ** 30))
-        t0, h = time.time(), hashlib.sha256()
-        with arc_file.ArclFile(arcl) as f:
-            pos = 0
-            while pos < info['arc_size']:
-                b = f.pread(pos, 64 << 20)
-                if not b:
-                    raise NotUsable('data.arc ends early at %d through the link' % pos)
-                h.update(b)
-                pos += len(b)
-        rec['sha256'] = h.hexdigest()
+        t0 = time.time()
+        rec['sha256'] = arc_sha256(arcl, info['arc_size'])
         rec['full_read_secs'] = round(time.time() - t0, 1)
         want = ARC_SHA256.get(info['version'])
         if want and rec['sha256'] != want:
@@ -569,6 +561,55 @@ def make(root, out, full=False, say=print):
             if k == 2 or not part_unique():
                 raise
             time.sleep(1)
+    return rec
+
+
+def arc_sha256(arcl, size):
+    """SHA-256 of all of data.arc read through the link (the way the game reads it)"""
+    h = hashlib.sha256()
+    with arc_file.ArclFile(arcl) as f:
+        pos = 0
+        while pos < size:
+            b = f.pread(pos, 64 << 20)
+            if not b:
+                raise NotUsable('data.arc ends early at %d through the link' % pos)
+            h.update(b)
+            pos += len(b)
+    return h.hexdigest()
+
+
+# (os-light-fast) the installer's whole read of data.arc beside the build (install.py, SSBU_SHARED_LATE): make() links with
+# the fingerprint checks only and shared_from.json says LATE_KEY: 'pending'; verify_late() then reads every byte while the game
+# compiles and either records the SHA-256 (the link is then as make(full=True) leaves it) or says why the data is not usable.
+LATE_KEY = 'late_check'
+
+
+def mark_late(out):
+    """shared_from.json of the link in `out`: the whole read is still to come"""
+    p = os.path.join(out, 'shared_from.json')
+    with open(p, encoding='utf-8') as f:
+        rec = json.load(f)
+    rec[LATE_KEY] = 'pending'
+    with open(p, 'w', encoding='utf-8') as f:
+        json.dump(rec, f, indent=1)
+    return rec
+
+
+def verify_late(out):
+    """the whole read of a link mark_late marked: -> its record with 'sha256'; NotUsable when data.arc is not the build's"""
+    p = os.path.join(out, 'shared_from.json')
+    with open(p, encoding='utf-8') as f:
+        rec = json.load(f)
+    t0 = time.time()
+    sha = arc_sha256(os.path.join(out, 'romfs', 'data.arcl'), rec['arc_size'])
+    want = ARC_SHA256.get(rec.get('version'))
+    if want and sha != want:
+        raise NotUsable('its data.arc is not %s\'s (SHA-256 %s)' % (rec.get('version'), sha))
+    rec['sha256'], rec['full_read_secs'] = sha, round(time.time() - t0, 1)
+    rec.pop(LATE_KEY, None)
+    with open(p + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(rec, f, indent=1)
+    os.replace(p + '.tmp', p)
     return rec
 
 
