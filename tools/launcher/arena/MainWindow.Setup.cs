@@ -534,6 +534,10 @@ namespace Arena
             SetupIntro.Text = "The setup unpacks your game, takes the prebuilt SSBU Arena runtime and builds the rest on this PC. " +
                               "You can stop it: it goes on from where it was.";
             SetupFiles.Visibility = Visibility.Collapsed; SetupRun.Visibility = Visibility.Visible;
+            // (issue #11) the button row too: the shared game files (SharedSetup / SharedTurnOff), Repair the game (RepairGameCode) and
+            // Check and repair come here without stage 2, which was the only one to show it: READY had no PLAY, Stop or Open the log.
+            // Stage 1's panel (its TRY AGAIN among it) is not shown under the run either (visible in the XAML until stage 1 hides it)
+            SetupFooter.Visibility = Visibility.Visible; SetupBusy.Visibility = Visibility.Collapsed;
             SetupLogButton.Visibility = Visibility.Visible; SetupExisting.Visibility = Visibility.Collapsed; SetupBack.Visibility = Visibility.Collapsed; SetupTools.Visibility = Visibility.Collapsed;
             SetupStop.Visibility = Visibility.Visible; SetupGo.IsEnabled = false; SetupGoText.Text = "INSTALLING";
             SetupError.Visibility = Visibility.Collapsed;
@@ -675,6 +679,7 @@ namespace Arena
             if (ok && !choice.Dry && Environment.GetEnvironmentVariable("SSBU_ARENA_SETUP_DRY") != "1")
             {
                 setupOk = true;
+                Updater.SetupEndedWell();      // (issue #11) an earlier update's build\update_pending.txt is stale now
                 SetupStageOn(4);
                 SetupRunTitle.Text = "READY";
                 SetupRunDetail.Text = "SSBU Arena is installed.";
