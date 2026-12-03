@@ -89,22 +89,46 @@ def test_cold_units():
         build_opt._prepared_now.update(grp)           # (compile_one_main: this run's parts)
         r = build_opt.cold_unit(unit, grp, [])
         check('first build: the -O0 unit compiled with the 2 parts', r[0] and compiled == [('g_c_0000_b.c', 2, True)])
-        build_opt._prepared_now.clear()
         rec = build_opt.cold_record(unit)
         check('record written (files, the 2 that have a part)', rec and rec['files'] == grp and rec['parts'] == ['c_0000.c', 'c_0002.c'])
         check('parts and unit removed', not any(n.endswith('_b.c') for n in os.listdir(tu)))
+        compiled.clear()
+        r = build_opt.cold_unit(unit, grp, [])          # (cold_phase after the queue, same run: 2026-12-03 it removed the unit)
+        check('same run, cold_phase: the sealed unit and its record stand', not r[0] and not compiled
+              and os.path.exists(os.path.join(big, unit + '_b.obj')) and build_opt.cold_record(unit) == rec)
+        # a group none of whose files has -O0 code: recorded with no parts, nothing made again later
+        g2 = ['c_0009.c']
+        write(os.path.join(gen, 'c_0009.c'), gen_file([0x7100001000]), past)
+        tu_prepare.prepare(os.path.join(gen, 'c_0009.c'), tu, build_opt.SPLIT_LINES, build_opt.cold, True, {})
+        build_opt._prepared_now.add('c_0009.c')
+        r = build_opt.cold_unit('g_c_0009', g2, [])
+        check('group with no -O0 code: nothing compiled, recorded with no parts',
+              not r[0] and build_opt.cold_record('g_c_0009')['parts'] == [] and not os.path.exists(os.path.join(big, 'g_c_0009_b.obj')))
+        build_opt._prepared_now.clear()
+        build_opt._cold_keys.clear()
+        build_opt.tu_drop([os.path.join(tu, 'c_0009.c')])
+        again_calls, real_again = [], build_opt.cold_parts_again
+        build_opt.cold_parts_again = lambda names: again_calls.append(list(names)) or real_again(names)
+        r = build_opt.cold_unit('g_c_0009', g2, [])
+        check('next run: that group is not prepared again', not r[0] and again_calls in ([], [[]]))
+        build_opt.cold_parts_again = real_again
+        os.remove(os.path.join(gen, 'c_0009.c'))
+        os.remove(os.path.join(big, 'g_c_0009_b.parts'))
         for n in grp:                                   # (compile_one_main removes the optimised parts)
             build_opt.tu_drop([os.path.join(tu, n)])
         compiled.clear()
+        build_opt._cold_keys.clear()
         r = build_opt.cold_unit(unit, grp, [])
         check('nothing changed: the unit stands (no compile, no part made)', not r[0] and not compiled and not os.listdir(tu))
         later = time.time() + 50
         for n, addrs in files.items():                  # the lift after cleanup A: same bytes, newer dates
             write(os.path.join(gen, n), gen_file(addrs), later)
+        build_opt._cold_keys.clear()
         r = build_opt.cold_unit(unit, grp, [])
         check('lifted again, same bytes: the unit stands', not r[0] and not compiled and not os.listdir(tu))
         write(os.path.join(gen, 'c_0001.c'), gen_file(files['c_0001.c'], ' /* changed */'), later)
         tu_prepare.prepare(os.path.join(gen, 'c_0001.c'), tu, build_opt.SPLIT_LINES, build_opt.cold, True, {})
+        build_opt._cold_keys.clear()
         r = build_opt.cold_unit(unit, grp, [])
         check('one file changed: the unit compiled again with ALL its parts (made again from the lifted C)',
               r[0] and compiled == [('g_c_0000_b.c', 2, True)])
@@ -115,6 +139,7 @@ def test_cold_units():
         with open(os.path.join(big, unit + '_b.parts'), 'w') as f:
             json.dump(rec, f)
         compiled.clear()
+        build_opt._cold_keys.clear()
         r = build_opt.cold_unit(unit, grp, [])
         check('record of other files: all missing parts made again, unit compiled with the 2', r[0] and compiled == [('g_c_0000_b.c', 2, True)]
               and build_opt.cold_record(unit)['files'] == grp)
@@ -125,6 +150,7 @@ def test_cold_units():
             tu_prepare.prepare(os.path.join(gen, n), tu, build_opt.SPLIT_LINES, build_opt.cold, True, {})
         compiled.clear()
         os.utime(os.path.join(big, unit + '_b.obj'), (later + 100, later + 100))
+        build_opt._cold_keys.clear()
         r = build_opt.cold_unit(unit, grp, [])
         check('no record, parts older than the unit: stands, nothing removed (TU_DROP off)',
               not r[0] and not compiled and os.path.exists(os.path.join(tu, 'c_0000_b.c')) and not build_opt.cold_record(unit))

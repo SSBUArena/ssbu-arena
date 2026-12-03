@@ -959,22 +959,28 @@ def cold_unit(unit, grp, base, run=None):
     newest = max(os.path.getmtime(os.path.join(HERE, h)) for h in build.GEN_HEADERS)
     bobj, bunit = os.path.join(bigdir, unit + '_b.obj'), os.path.join(tu, unit + '_b.c')
     rec, again = cold_record(unit), []
-    missing = [n for n in grp if n not in _prepared_now and not os.path.exists(os.path.join(tu, n[:-2] + '_b.c'))]
+    part = lambda n: os.path.join(tu, n[:-2] + '_b.c')
+    missing = [n for n in grp if n not in _prepared_now and not os.path.exists(part(n))]
     if rec and rec.get('files') == grp:
-        gone = [n for n in rec.get('parts', []) if n in missing]
-        if gone:
-            if os.path.exists(bobj) and rec.get('key') == cold_key(grp):
-                return False, False, 0.0
-            again = cold_parts_again(gone)
+        # (a part listed by the record is gone also when its file was compiled earlier in this run: cold_ready made and
+        # sealed the unit, and cold_phase sees it again; the key says whether the unit is still what the C makes)
+        gone = [n for n in rec.get('parts', []) if not os.path.exists(part(n))]
+        if (gone or not rec.get('parts')) and os.path.exists(bobj) == bool(rec.get('parts')) and rec.get('key') == cold_key(grp):
+            if TU_DROP:
+                tu_drop([part(n) for n in grp] + [bunit])
+            return False, False, 0.0
+        again = cold_parts_again([n for n in gone if n not in _prepared_now])
     elif TU_DROP and missing:
         # no record of the group as it is now (an install built before the records, or the lift added a file and the groups
         # moved): every missing part is made again, so the unit never holds only some of its files' -O0 code
         again = cold_parts_again(missing)
-    parts = [p for p in (os.path.join(tu, n[:-2] + '_b.c') for n in grp) if os.path.exists(p)]
+    parts = [p for p in (part(n) for n in grp) if os.path.exists(p)]
     if not parts:
         for p in (bobj, bunit, os.path.join(bigdir, unit + '_b.parts')):
             if os.path.exists(p):
                 os.remove(p)
+        if TU_DROP:
+            cold_seal(unit, grp, [])                        # (a group with no -O0 code: recorded, not made again next time)
         tu_drop(again)
         return False, False, 0.0
     os.makedirs(bigdir, exist_ok=True)
@@ -1008,6 +1014,7 @@ def cold_unit(unit, grp, base, run=None):
 TU_DROP = os.environ.get('RECOMP_TU_DROP', '') not in ('', '0')
 _hdr_digest = []
 _prepared_now = set()         # game files whose parts compile_split wrote in this run
+_cold_keys = {}               # cold_key of each group, once a run
 
 
 def tu_drop(paths):
@@ -1026,11 +1033,15 @@ def cold_key(grp):
             with open(os.path.join(HERE, n), 'rb') as f:
                 h.update(n.encode() + b'\0' + f.read())
         _hdr_digest.append(h.hexdigest())
+    memo = tuple(grp)
+    if memo in _cold_keys:                                  # (the lifted C does not change during a run)
+        return _cold_keys[memo]
     h = hashlib.sha1((split_signature() + _hdr_digest[0] + repr(sorted(EXTRA))).encode())
     for n in grp:
         with open(os.path.join(build.GEN, n), 'rb') as f:
             h.update(n.encode() + b'\0' + f.read())
-    return h.hexdigest()
+    _cold_keys[memo] = h.hexdigest()
+    return _cold_keys[memo]
 
 
 def cold_record(unit):
@@ -1499,9 +1510,13 @@ if __name__ == '__main__':
         bigdir, missing = build.OBJ + '_big', []
         if os.path.isdir(bigdir) and os.path.isdir(build.GEN):
             for unit, grp in cold_groups():
-                if not os.path.exists(os.path.join(bigdir, unit + '_b.obj')) or cold_record(unit):
+                if cold_record(unit):
                     continue
                 parts = [p for p in (os.path.join(build.OBJ + '_tu', n[:-2] + '_b.c') for n in grp) if os.path.exists(p)]
+                if not os.path.exists(os.path.join(bigdir, unit + '_b.obj')):
+                    if not parts:
+                        cold_seal(unit, grp, [])            # (a group with no -O0 code: not made again by the next update)
+                    continue
                 if parts:
                     cold_seal(unit, grp, parts)
                 else:
