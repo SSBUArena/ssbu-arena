@@ -100,10 +100,16 @@ static long long g_rbg_defcap = -1, g_rbg_dc_n, g_rbg_dc_late, g_rbg_dc_drop; st
  * SSBU_RB_NET_DCFIT_MS (default 6) are left before the next tick (the bench's case: a rollback at the real safe point); else
  * mode 1: made at once, at the end of the re-run pass (RECAP=3's place, the threads still held); mode 2: not made (the next real
  * pass's capture takes the pages written since the load, as after a skipped capture; a wrong guess before that loads the state
- * before the rollback). 0 = the old way (always deferred). */
+ * before the rollback; the next real pass then captures even where SSBU_RB_CAPSKIP would skip it: without that the bench, whose
+ * pads are known ahead, skipped up to 8 captures and its next rollbacks went 4+ frames deep, 7.72 -> 8.55 ms). 0 = the old way (always deferred). Default 2: mode 1 still paid the hold (capture at once 10-13 ms in some
+ * rollback ticks, SLOWTICK "hold quiet"); one pair each (gaps > 25 ms per minute A / B, steady state):
+ *   80/10 delay 2:  old 17.1 / 16.7 (h2h), 15.0 / 39.4 (again) | mode 1  0.9 / 1.3 | mode 2  0.9 / 3.9
+ *   150/10 delay 4: old  9.9 / 25.3 (h2h)                       | mode 1  3.9 / 7.7 | mode 2  2.1 / 3.9
+ *   80/10 Auto (3): old  0.0 / 0.0 (h2h)                                            | mode 2  0.0 / 0.0; all IDENTICAL. */
 static int g_rbg_dcfit = -1; static double g_rbg_dcfit_ms = 6.0, g_rbg_dcfit_left; static long long g_rbg_dcfit_now, g_rbg_dcfit_drop;
+static int g_rbg_dcfit_force;      /* (mode 2) the next real pass captures (no CAPSKIP): else the next rollback loads an older state (bench: k 4+) */
 static int rbg_dcfit_mode(void) {
-    if (g_rbg_dcfit < 0) { const char *e = getenv("SSBU_RB_NET_DCFIT"); g_rbg_dcfit = e && *e ? atoi(e) : 1; if (g_rbg_dcfit < 0 || g_rbg_dcfit > 2) g_rbg_dcfit = 1;
+    if (g_rbg_dcfit < 0) { const char *e = getenv("SSBU_RB_NET_DCFIT"); g_rbg_dcfit = e && *e ? atoi(e) : 2; if (g_rbg_dcfit < 0 || g_rbg_dcfit > 2) g_rbg_dcfit = 2;
         e = getenv("SSBU_RB_NET_DCFIT_MS"); if (e && *e) g_rbg_dcfit_ms = atof(e); }
     return g_rbg_dcfit;
 }
@@ -163,6 +169,7 @@ void rbn_put_mismatch(int m);
 static int g_rbg_capskip_on = -1, g_rbg_capskip_run; static long long g_rbg_capskip_real;
 static int rbg_real_skip(long long i) {      /* SSBU_RB_CAPSKIP=<n> (n >= 2): a capture anyway after n skipped in a row (the pages written pile up) */
     if (g_rbg_capskip_on < 0) { const char *e = getenv("SSBU_RB_CAPSKIP"); g_rbg_capskip_on = e && *e ? atoi(e) : 8; }
+    if (g_rbg_dcfit_force) { g_rbg_dcfit_force = 0; g_rbg_capskip_run = 0; return 0; }      /* (SSBU_RB_NET_DCFIT=2) a re-run capture was dropped */
     int skip = g_rbg_capskip_on && g_rg_ready && !g_rg_short && g_rbg_pend <= 0 && g_rg_count > 0 && rbn_confirmed() > i
             && (g_rbg_capskip_on < 2 || g_rbg_capskip_run < g_rbg_capskip_on);
     g_rbg_capskip_run = skip ? g_rbg_capskip_run + 1 : 0;
@@ -756,7 +763,7 @@ static void rbg_step_body(Ctx *c) {
         if (want && g_rbg_recap == 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
             int fit = rbg_dcfit_mode(); double left = g_rbg_next > 0 ? g_rbg_next - now_ms() : 1e9;
             if (fit && left < g_rbg_dcfit_ms) {          /* (rb-lowdelay, SSBU_RB_NET_DCFIT) too little of the wait left: not deferred */
-                if (fit == 2) { want = 0; g_rbg_dcfit_drop++; }      /* dropped: the next real pass's capture takes these pages too */
+                if (fit == 2) { want = 0; g_rbg_dcfit_drop++; g_rbg_dcfit_force = 1; }      /* dropped: the next real pass's capture takes these pages too */
                 else g_rbg_dcfit_now++;                  /* at once (the threads still held by the re-run pass) */
                 g_rbg_dcfit_left += left;
             } else { g_rbg_defcap = i; want = 0; } }
