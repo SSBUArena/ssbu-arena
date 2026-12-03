@@ -89,8 +89,8 @@ namespace Arena.Tests
             Check(q.EtaSeconds(5) == null, "the first seconds: no estimate");
 
             // disk
-            Check(OsDisk.NeedGb(false, false) == 13 && OsDisk.NeedGb(true, false) == 3 && OsDisk.NeedGb(true, true) == 6, "disk: fresh 13 GB, update 3 GB, update after cleanup A 6 GB");
-            Check(OsDisk.NeedGb(false, false, "0.5") == 0.5 && OsDisk.NeedGb(false, false, "x") == 13, "disk override (tests)");
+            Check(OsDisk.NeedGb(false, false) == 9 && OsDisk.NeedGb(true, false) == 3 && OsDisk.NeedGb(true, true) == 6, "disk: fresh 9 GB (measured peak 5.9), update 3 GB, update after cleanup A 6 GB");
+            Check(OsDisk.NeedGb(false, false, "0.5") == 0.5 && OsDisk.NeedGb(false, false, "x") == 9, "disk override (tests)");
 
             // lobby tickets (made up: the signature is 64 hex characters of nothing)
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

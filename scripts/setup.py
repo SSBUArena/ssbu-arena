@@ -73,6 +73,17 @@ LINUX_EXE = 'ssbu_native'
 GEN_DIRS = ('gen_eh_o2', 'gen_nro_eh_o2')
 GEN_POLICY = 'gen_cleanup.txt'
 GEN_REMOVED = 'gen_removed.json'
+# (os-light-fast) cleanup level A also removes (Windows): the C units tools/lifter/tu_prepare.py writes (the game's in
+# obj_r1_tu, each module's in obj_nro_eh_o2r1\<module>_tu; ~1.8 GB), which the compile already deletes as it goes
+# (RECOMP_TU_DROP; `build_opt.py tu_seal` records each game -O0 unit first, so a later build makes a unit's parts again from
+# the lifted C only when one of its files changed), and the extracted script modules (ro_study\nro, ~0.2 GB: the modules
+# step extracts them again from data.arc, ~2 s, before a later lift). And Windows' file compression (WOF, XPRESS4K;
+# tools/lifter/wof.py) of the game's lifted C right after the lift, of each module's after its lift (build_nro.py,
+# RECOMP_WOF) and of the objects kept after the build (WOF_OBJ_DIRS): the C about 3.5x smaller during the build, the
+# objects about 2.7x; the game DLLs and everything the game reads are not compressed.
+GAME_TU = 'obj_r1_tu'
+NRO_OBJ = 'obj_nro_eh_o2r1'
+WOF_OBJ_DIRS = ('obj_r1', 'obj_r1_big', NRO_OBJ)
 
 
 def exe_name(cx):
@@ -1092,6 +1103,8 @@ def build_env(cx):
     return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_r1', RECOMP_DLL='ssbu_game_r1.dll', RECOMP_NRO_SUFFIX='_eh_o2r1',
                   RECOMP_NRO_GEN_SUFFIX='_eh_o2', RECOMP_SHIM='game_shim_r1.c', RECOMP_CFLAGS='-DR1_MARK', RECOMP_DATA_CFLAGS='-DR1_MARK -DR1_GAMEDLL',
                   RECOMP_R1='1', RECOMP_R1_GAMEDLL='1', RECOMP_INLINE=inline_flag(cx),
+                  RECOMP_TU_DROP='1' if cleanup_policy(cx) == 'A' else '0',       # (os-light-fast) the units go as they are compiled
+                  RECOMP_WOF='1' if cleanup_policy(cx) == 'A' else '0',           # (os-light-fast) the modules' C compressed (wof.py)
                   FFMPEG_ROOT=os.environ.get('FFMPEG_ROOT') or os.path.join(REPO, 'deps', 'ffmpeg'))
 
 
@@ -1288,26 +1301,50 @@ def step_check(cx):
     exe = os.path.join(cx.work, exe_name(cx))
     main_elf = os.path.join(cx.bin, 'main.elf')
     scratch = os.path.join(cx.build, 'selftest_userdata')
-    shutil.rmtree(scratch, ignore_errors=True)
-    os.makedirs(scratch)
+    # (os-light-fast fase 3) SSBU_CHECK_PARALLEL (default 1; 0 = one after the other, as before): the PAD and C++ runtime
+    # self-tests run beside the SDK one (~13 s less), each game in its own save folder (selftest_userdata_pad), own log
+    par = os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
+    scratch2 = os.path.join(cx.build, 'selftest_userdata_pad') if par else scratch
+    for d in {scratch, scratch2}:
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+    others = []                                  # (name, var, pick, output or the TimedOut / Fail raised)
+
+    def run_others():
+        for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
+            try:
+                others.append((name, var, pick, cx.run('check', [exe, main_elf, '5'], env=game_env(cx, **{var: '1', 'SSBU_USERDATA': scratch2}),
+                                                       log='check_' + name, timeout=SELFTEST_LIMIT)))
+            except Fail as e:
+                others.append((name, var, pick, e))
+    th = None
+    if par:
+        import threading
+        th = threading.Thread(target=run_others, daemon=True)
+        th.start()
     # the self-test exits with its number of failures (a crash is a negative exit code: a signal)
     # each game run has a time limit: a self-test that hangs on a PC (testers waited over an hour, 2026-10-20) is stopped
     # and reported, and the install goes on: the game was built, these runs only check it
     try:
-        out = cx.run('check', [exe, main_elf, '60'], env=game_env(cx, SSBU_SDK_SELFTEST='1', SSBU_USERDATA=scratch), log='check_sdk',
-                     ok=tuple(range(256)), timeout=SELFTEST_LIMIT)
-    except TimedOut as e:
-        say('  WARNING: the SDK self-test hung and was stopped (%s). The game is installed; if it does not start, send that log' % e)
-        out = None
-    if out is not None:
-        _sdk_result(cx, out)
-    for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
         try:
-            out = cx.run('check', [exe, main_elf, '5'], env=game_env(cx, **{var: '1', 'SSBU_USERDATA': scratch}), log='check_' + name,
-                         timeout=SELFTEST_LIMIT)
+            out = cx.run('check', [exe, main_elf, '60'], env=game_env(cx, SSBU_SDK_SELFTEST='1', SSBU_USERDATA=scratch), log='check_sdk',
+                         ok=tuple(range(256)), timeout=SELFTEST_LIMIT)
         except TimedOut as e:
-            say('  WARNING: %s hung and was stopped (%s)' % (var, e))
+            say('  WARNING: the SDK self-test hung and was stopped (%s). The game is installed; if it does not start, send that log' % e)
+            out = None
+        if out is not None:
+            _sdk_result(cx, out)
+    finally:
+        if th is not None:
+            th.join()                            # never a game left running when the step ends, also after a failure
+    if th is None:
+        run_others()
+    for name, var, pick, out in others:
+        if isinstance(out, TimedOut):
+            say('  WARNING: %s hung and was stopped (%s)' % (var, out))
             continue
+        if isinstance(out, Fail):
+            raise out
         if pick is None:
             line = next((l for l in reversed(out.splitlines()) if 'pad' in l.lower() and '/' in l), out.strip().splitlines()[-1] if out.strip() else '')
             say('  %s: %s' % (var, line.strip()))
@@ -1409,6 +1446,34 @@ def cleanup_policy(cx):
         return None
 
 
+def nro_extracted(cx):
+    d = os.path.join(cx.work, 'ro_study', 'nro')
+    return os.path.isdir(d) and any(f.endswith('.nro') for f in os.listdir(d))
+
+
+def _wof():
+    """tools/lifter/wof.py of this copy (setup.py runs before the lifter's files are staged)"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('wof', os.path.join(REPO, 'tools', 'lifter', 'wof.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def wof_files(cx, what, paths):
+    """(os-light-fast, cleanup level A) Windows' compression of these files (wof.py); one line said"""
+    if cx.posix or not paths:
+        return
+    t0 = time.time()
+    try:
+        ok, bad, mb0, mb1 = _wof().compress(paths, getattr(cx, 'jobs', None))
+    except Exception as e:                      # noqa: BLE001  (only space is lost)
+        say('  %s: not compressed (%s)' % (what, e))
+        return
+    say('  %s compressed by Windows: %.0f MB -> %.0f MB on the drive, %d files%s, %.1f s'
+        % (what, mb0, mb1, ok, (', %d could not be (not NTFS?)' % bad) if bad else '', time.time() - t0))
+
+
 def _has_link(path):
     """a reparse point (junction, symbolic link) at or below path: never deleted through"""
     try:
@@ -1435,7 +1500,20 @@ def cleanup_gen(cx):
         say('cleanup level A: skipped (the game library or the script modules are missing)')
         return 0.0
     freed, gone = 0.0, []
-    for d in GEN_DIRS:
+    tu_ok = True
+    if not cx.posix and os.path.isdir(os.path.join(cx.work, GAME_TU)) and os.path.isdir(os.path.join(cx.work, 'gen_eh_o2')):
+        # (os-light-fast) each game -O0 unit's record, while its parts and the lifted C are still there (build_opt.py)
+        try:
+            cx.run('cleanup', [sys.executable, 'build_opt.py', 'tu_seal'], env=build_env(cx))
+        except Fail as e:
+            tu_ok = False
+            say('cleanup level A: the -O0 units of the game could not all be recorded (%s): %s is kept' % (str(e).splitlines()[0][:200], GAME_TU))
+    extra = []
+    if not cx.posix:
+        extra = ([GAME_TU] if tu_ok else []) + \
+            [os.path.join(NRO_OBJ, n) for n in (os.listdir(os.path.join(cx.work, NRO_OBJ)) if os.path.isdir(os.path.join(cx.work, NRO_OBJ)) else [])
+             if n.endswith('_tu')] + [os.path.join('ro_study', 'nro')]
+    for d in GEN_DIRS + tuple(extra):
         p = os.path.join(cx.work, d)
         if not os.path.isdir(p):
             continue
@@ -1455,6 +1533,9 @@ def cleanup_gen(cx):
             json.dump(rec, f, indent=1)
     if gone:
         say('cleanup level A: the lifted C removed (%s): %.0f MB freed; the objects are kept, a later build lifts again first' % (', '.join(gone), freed))
+    if not cx.posix:                            # (os-light-fast) the objects are read again only by an update's link
+        wof_files(cx, 'cleanup level A: the objects', [p for d in WOF_OBJ_DIRS if os.path.isdir(os.path.join(cx.work, d))
+                                                       for p in _wof().tree(os.path.join(cx.work, d), ('.obj',))])
     return freed
 
 
@@ -1577,6 +1658,12 @@ def main():
         if relift:
             say('[%d/%d] lift: the lifted C was removed after the last build (cleanup level A): lifted again for %s'
                 % (i + 1, len(STEPS), ', '.join(relift)))
+        # (os-light-fast) the script modules removed with it (ro_study\nro): extracted again for the modules' lift
+        if s == 'modules' and not a.dry_run and not cx.posix and not nro_extracted(cx) and 'modules' in done:
+            relift = relift_for(cx, todo, done, force) or [x for x in ('compile', 'nro') if x in todo and (x not in done or x in force)]
+            if relift:
+                say('[%d/%d] modules: the script modules were removed after the last build (cleanup level A): extracted again'
+                    % (i + 1, len(STEPS)))
         if s not in todo and not relift:
             continue
         if s in done and s not in force and s not in ALWAYS and not relift:
@@ -1598,6 +1685,9 @@ def main():
         if s not in ALWAYS or s not in done:
             done[s] = {'secs': secs, 'at': time.strftime('%Y-%m-%d %H:%M')}
         cx.save()
+        if s == 'lift' and not cx.posix and cleanup_policy(cx) == 'A':        # (os-light-fast) the game's C, before the compile
+            g = os.path.join(cx.work, 'gen_eh_o2')
+            wof_files(cx, 'the lifted C of the game', [os.path.join(g, n) for n in os.listdir(g) if n.endswith(('.c', '.h'))])
         if s == 'lift' and os.path.isfile(os.path.join(cx.work, GEN_REMOVED)):
             os.remove(os.path.join(cx.work, GEN_REMOVED))      # main's C is back; the modules' is lifted again by build_nro.py
         say('[%d/%d] %s: ok  %s' % (i + 1, len(STEPS), s, fmt(secs)))

@@ -483,7 +483,12 @@ def hints(objdir):
     with _ladder_lock:
         if objdir not in _hints:
             d = {}
-            for p in (os.path.join(HERE, 'build_hints.json'), os.path.join(objdir, '_times.json')):
+            # (os-light-fast) build_hints_<game build>.json: the same for another game build's lift (13.0.5), on top
+            ver = os.path.basename(os.path.normpath(os.environ.get('RECOMP_BIN', ''))) if os.environ.get('RECOMP_BIN') else ''
+            for p in (os.path.join(HERE, 'build_hints.json'), os.path.join(HERE, 'build_hints_%s.json' % ver) if ver else '',
+                      os.path.join(objdir, '_times.json')):
+                if not p:
+                    continue
                 try:
                     with open(p) as f:
                         d.update(json.load(f))
@@ -910,8 +915,11 @@ def compile_one_main(name):
         if code == 0 and PIPE == 'llvm19':
             # the reduced pipeline's time (compile_pipeline keeps no hint of its own): the next build starts the slowest first
             hint_save(build.OBJ, name[:-2] + '.obj', key, secs, 1)
+        _prepared_now.add(name)                  # (its parts are this run's: one missing means the file has none)
         if MAIN_UNITY > 1:
             cold_ready(name)
+        if code == 0 and TU_DROP:
+            tu_drop([os.path.join(build.OBJ + '_tu', name)])          # its optimised part (the -O0 one: cold_unit)
     else:
         code, out, secs, note = unit_retry(name, lambda: compile_file_inline(src, obj, base))
     # (the -O0 unit alone is not worth a line: most files have one with the coverage list)
@@ -943,19 +951,44 @@ _cold_group_of = {}           # file name -> unit
 
 def cold_unit(unit, grp, base, run=None):
     """One -O0 unit of the game: its files' parts on disk -> <obj>_tu\\<unit>_b.c -> <obj>_big\\<unit>_b.obj when missing
-    or older than the parts or the headers. Returns (compiled, failed, seconds)."""
+    or older than the parts or the headers. Returns (compiled, failed, seconds).
+    (os-light-fast) Parts removed after the unit was compiled (RECOMP_TU_DROP, cold_seal): its record (<unit>_b.parts) says
+    which files had one and what the unit was made from; the unit stands while that is unchanged, else the removed parts
+    are made again from the lifted C (tu_prepare, the same text) and the unit is compiled as before."""
     tu, bigdir = build.OBJ + '_tu', build.OBJ + '_big'
     newest = max(os.path.getmtime(os.path.join(HERE, h)) for h in build.GEN_HEADERS)
-    parts = [p for p in (os.path.join(tu, n[:-2] + '_b.c') for n in grp) if os.path.exists(p)]
     bobj, bunit = os.path.join(bigdir, unit + '_b.obj'), os.path.join(tu, unit + '_b.c')
+    rec, again = cold_record(unit), []
+    part = lambda n: os.path.join(tu, n[:-2] + '_b.c')
+    missing = [n for n in grp if n not in _prepared_now and not os.path.exists(part(n))]
+    if rec and rec.get('files') == grp:
+        # (a part listed by the record is gone also when its file was compiled earlier in this run: cold_ready made and
+        # sealed the unit, and cold_phase sees it again; the key says whether the unit is still what the C makes)
+        gone = [n for n in rec.get('parts', []) if not os.path.exists(part(n))]
+        if (gone or not rec.get('parts')) and os.path.exists(bobj) == bool(rec.get('parts')) and rec.get('key') == cold_key(grp):
+            if TU_DROP:
+                tu_drop([part(n) for n in grp] + [bunit])
+            return False, False, 0.0
+        again = cold_parts_again([n for n in gone if n not in _prepared_now])
+    elif TU_DROP and missing:
+        # no record of the group as it is now (an install built before the records, or the lift added a file and the groups
+        # moved): every missing part is made again, so the unit never holds only some of its files' -O0 code
+        again = cold_parts_again(missing)
+    parts = [p for p in (part(n) for n in grp) if os.path.exists(p)]
     if not parts:
-        for p in (bobj, bunit):
+        for p in (bobj, bunit, os.path.join(bigdir, unit + '_b.parts')):
             if os.path.exists(p):
                 os.remove(p)
+        if TU_DROP:
+            cold_seal(unit, grp, [])                        # (a group with no -O0 code: recorded, not made again next time)
+        tu_drop(again)
         return False, False, 0.0
     os.makedirs(bigdir, exist_ok=True)
     tu_prepare._write_if_changed(bunit, build_nro.unity_text(parts))
+    tu_drop(again)                                          # (their optimised parts: those objects are current)
     if os.path.exists(bobj) and os.path.getmtime(bobj) >= max([os.path.getmtime(p) for p in parts] + [newest, os.path.getmtime(bunit)]):
+        if TU_DROP:
+            cold_seal(unit, grp, parts)
         return False, False, 0.0
     def once():
         c, o, s = (run or (lambda fn, *a: fn(*a)))(compile_big, bunit, bobj, base)
@@ -965,9 +998,83 @@ def cold_unit(unit, grp, base, run=None):
         if os.path.exists(bobj):
             os.remove(bobj)
         print('FAILED %s\n%s' % (unit, (out or '')[-2000:]), flush=True)
+    elif TU_DROP:
+        cold_seal(unit, grp, parts)
     with _split_lock:
         _split_stats.setdefault('files', [0, 0, 0])[2] += secs
     return True, code != 0, secs
+
+
+# (os-light-fast) RECOMP_TU_DROP=1 (scripts/setup.py with cleanup level A, the light install): the units tu_prepare writes
+# (<obj dir>_tu, ~1.3 GB of C for the game and ~0.5 GB for the modules) are deleted as soon as their objects are made: a
+# game file's optimised part after its compile (compile_one_main), its -O0 part and the group's -O0 unit after that unit
+# (cold_seal, which first writes the unit's record), a module unit's parts after both its objects (run_clang_nro). A later
+# build that compiles a file prepares its parts again from the lifted C, as always; the -O0 unit of a group whose parts are
+# gone is made again from all its files (cold_unit). Off (default): the units stay, as before.
+TU_DROP = os.environ.get('RECOMP_TU_DROP', '') not in ('', '0')
+_hdr_digest = []
+_prepared_now = set()         # game files whose parts compile_split wrote in this run
+_cold_keys = {}               # cold_key of each group, once a run
+
+
+def tu_drop(paths):
+    for p in paths:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def cold_key(grp):
+    """what a game -O0 unit is made of: the split (coverage list, limits), the headers, its files' lifted C"""
+    if not _hdr_digest:
+        h = hashlib.sha1()
+        for n in sorted(build.GEN_HEADERS):
+            with open(os.path.join(HERE, n), 'rb') as f:
+                h.update(n.encode() + b'\0' + f.read())
+        _hdr_digest.append(h.hexdigest())
+    memo = tuple(grp)
+    if memo in _cold_keys:                                  # (the lifted C does not change during a run)
+        return _cold_keys[memo]
+    h = hashlib.sha1((split_signature() + _hdr_digest[0] + repr(sorted(EXTRA))).encode())
+    for n in grp:
+        with open(os.path.join(build.GEN, n), 'rb') as f:
+            h.update(n.encode() + b'\0' + f.read())
+    _cold_keys[memo] = h.hexdigest()
+    return _cold_keys[memo]
+
+
+def cold_record(unit):
+    try:
+        with open(os.path.join(build.OBJ + '_big', unit + '_b.parts'), encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def cold_seal(unit, grp, parts):
+    """the record of a compiled -O0 unit (its files, those that had a part, cold_key), then its parts and unit removed"""
+    have = set(os.path.basename(p)[:-4] + '.c' for p in parts)          # c_XXXX_b.c -> c_XXXX.c
+    rec = {'files': grp, 'parts': [n for n in grp if n in have], 'key': cold_key(grp)}
+    p = os.path.join(build.OBJ + '_big', unit + '_b.parts')
+    with open(p + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(rec, f)
+    os.replace(p + '.tmp', p)
+    tu_drop(list(parts) + [os.path.join(build.OBJ + '_tu', unit + '_b.c')])
+
+
+def cold_parts_again(names):
+    """the -O0 parts of these game files made again from the lifted C (tu_prepare.prepare, as compile_split does); returns
+    the optimised parts it wrote (not needed: the caller removes them)"""
+    tu, opt = build.OBJ + '_tu', []
+    for n in names:
+        src = os.path.join(build.GEN, n)
+        if os.path.isfile(src):
+            parts = tu_prepare.prepare(src, tu, SPLIT_LINES, cold, OWN_DECLS, {})
+            opt += [p for p, k in parts if k == 'opt' and p != src]
+    if names:
+        print('  -O0 unit: the parts of %d file(s) made again (removed after the last build)' % len(names), flush=True)
+    return opt
 
 
 def main_base_flags():
@@ -1348,6 +1455,10 @@ def run_clang_nro(job):
             code, out, secs, note = unit_retry(tag, lambda: compile_unity(srcs, obj, base, opt_compile, cold_fn, _nro_split_stats))
         else:
             code, out, secs, note = unit_retry(tag, lambda: compile_split(src, obj, base, opt_compile, cold_fn, False, agg=_nro_split_stats))
+        if code == 0 and TU_DROP:              # (os-light-fast) the unit's parts: made again whenever it is compiled again
+            tu, name = os.path.dirname(obj) + '_tu', os.path.basename(obj)[:-4]
+            tu_drop([os.path.join(tu, x) for s in srcs for x in (os.path.basename(s), os.path.basename(s)[:-2] + '_b.c')] +
+                    [os.path.join(tu, name + x) for x in ('.c', '_b.c', '_w.c')])
     else:
         code, out, secs, note = unit_retry(os.path.basename(os.path.dirname(srcs[0])) + '/' + label,
                                            lambda: compile_pipeline(src, obj, base, False) if PIPE == 'llvm19' and os.path.basename(src).startswith('c_') else compile_file(src, obj, base))
@@ -1393,6 +1504,25 @@ if __name__ == '__main__':
         rest = sys.argv[2:]
         jobs = int(rest.pop(0)) if rest and rest[0].isdigit() else 28
         sys.exit(cmd_nro(jobs, rest))
+    if cmd == 'tu_seal':
+        # (os-light-fast) scripts/setup.py's cleanup, before it removes <obj dir>_tu: every game -O0 unit gets its record
+        # (cold_seal) while its parts and the lifted C are there; exit 0 when every unit has one (then the folder can go)
+        bigdir, missing = build.OBJ + '_big', []
+        if os.path.isdir(bigdir) and os.path.isdir(build.GEN):
+            for unit, grp in cold_groups():
+                if cold_record(unit):
+                    continue
+                parts = [p for p in (os.path.join(build.OBJ + '_tu', n[:-2] + '_b.c') for n in grp) if os.path.exists(p)]
+                if not os.path.exists(os.path.join(bigdir, unit + '_b.obj')):
+                    if not parts:
+                        cold_seal(unit, grp, [])            # (a group with no -O0 code: not made again by the next update)
+                    continue
+                if parts:
+                    cold_seal(unit, grp, parts)
+                else:
+                    missing.append(unit)
+            print('-O0 units of the game: records written; %d unit(s) without parts or record' % len(missing), flush=True)
+        sys.exit(1 if missing or not os.path.isdir(build.GEN) else 0)
     if cmd == 'one':
         os.makedirs(build.OBJ, exist_ok=True)
         src = sys.argv[2] if os.path.isabs(sys.argv[2]) else os.path.join(build.GEN, sys.argv[2])
