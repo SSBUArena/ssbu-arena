@@ -261,7 +261,8 @@ def test_late_read():
             install.late_join(cx)
             stopped = False
         except install.Stop as e:
-            stopped = 'not usable' in str(e)
+            # (fix/0281) a data.arc with another SHA-256 is said as OpenSmash's damaged game data, with its action
+            stopped = 'game data is damaged' in str(e) and e.action == 'opensmash_data_damaged' and e.extra.get('sha256') == '0' * 64
         st = json.load(open(os.path.join(tmp, 'state.json')))
         check('bad read: the install stops, the link is removed', stopped and not os.path.exists(out))
         check('bad read: the steps from the conversion on run again, deps/stage kept',
