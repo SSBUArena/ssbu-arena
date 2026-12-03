@@ -688,6 +688,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
     else printf("[rbnet] handshake %ld: this game is the %s; own choice ui_chara %016llx colour %d; waiting for the other game (at most %.0f s; nonce %08x)\n", (long)round, g_local ? "joiner (player 2)" : "host (player 1)",
            (unsigned long long)mine->chara[0], mine->colour[0], limit / 1000.0, g_hs_nonce);
     fflush(stdout);
+    { void r1_prefill_kick(int why); r1_prefill_kick(1); }      /* (feat/rb-start, r1_state.c, SSBU_RB_PREFILL) the shadow's pages made now, behind the waiting notice and the loading */
     NetMatch mm; memset(&mm, 0, sizeof mm);
     for (;;) {
         uint64_t now = GetTickCount64();
@@ -701,6 +702,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
                 AcquireSRWLockExclusive(&g_hs_lock); g_local = want; ReleaseSRWLockExclusive(&g_hs_lock);
                 rtt_reset();
                 printf("[rbnet] handshake %ld: the lobby found an opponent after %.1f s: %s (10.13.%u.%u); this game is the %s\n", (long)round, (now - t0) / 1000.0, mm.peer_name, mm.peer >> 8 & 255, mm.peer & 255, want ? "joiner (player 2)" : "host (player 1)");
+                { void r1_prefill_kick(int why); r1_prefill_kick(2); }      /* (feat/rb-start) the shadow prefill: 30 s more */
                 fflush(stdout);
                 phase = 1; t0 = now; last_note = 0;
             } else if (mm.state == MM_TIMEOUT || mm.state == MM_OLD_LOBBY || mm.state == MM_PEER_LEFT || mm.state == MM_EXPIRED || mm.state == MM_OFFLINE
@@ -804,6 +806,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
     g_hs_pending = 1; g_hs_pending_t = GetTickCount64();      /* (Arena) agreed: the fight's pads are the session's from now on (rbn_fight_pending) */
     g_hs_seed = out->seed; g_match_id = (uint32_t)(out->seed ^ (out->seed >> 32)) | 1u;
     host_fixed_random_reseed(g_hs_seed);
+    { void r1_prefill_kick(int why); r1_prefill_kick(3); }      /* (feat/rb-start) the shadow prefill: the loading screen follows */
     printf("[rbnet] handshake %ld agreed after %.2f s (messages sent %lld, received %lld; match id %08x; notice updates %llu, frames shown again %llu)\n", (long)round, (GetTickCount64() - t0) / 1000.0, g_hs_tx, g_hs_rx, g_match_id,
            (unsigned long long)notes, (unsigned long long)redraws);
     hs_print("the match", out);

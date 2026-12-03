@@ -1268,6 +1268,7 @@ static void match_player_hook(Ctx *c, void *user) {
         if (idx == 1 || atoi(getenv("SSBU_DEBUG_MIDUMP")) > 1) { hex_lines(tag, MELEE_INFO, 0x580); hex_lines("debug midump:   rec0", MI_PLAYER(0) - 8, 0x260); hex_lines("debug midump:   rec1", MI_PLAYER(1) - 8, 0x260); }
         fflush(stdout);
     }
+    if (idx == 0 && getenv("SSBU_RB_PREFILL_TEST")) { void r1_prefill_kick(int why); r1_prefill_kick(4); }      /* (feat/rb-start, test only) the shadow prefill in a loop match: the match set-up stands for the handshake */
     printf("debug match: player %d: screen choice %llx type %u level %u -> record %llx: ui_chara %llx, fighter kind %d, type %d, colour %d, cpu level %d\n", idx,
            (unsigned long long)was, type_was, rd32(st + 0x224), (unsigned long long)rec, (unsigned long long)rd64(rec), (int)(int8_t)rd8(rec + 8), rd8(rec + 0xa), rd8(rec + 0x19), rd8(rec + 0x79));
     if (getenv("SSBU_DEBUG_RESEARCH") && idx == 0) {

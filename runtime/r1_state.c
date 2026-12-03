@@ -301,6 +301,7 @@ static uint8_t *g_save_diff;                             /* (0.2.11) the full sa
 static void cp_init(void); static void cp_reserve(size_t n); static void cp_add(uint8_t *d, const uint8_t *s);
 static void cp_add_range(uint8_t *d, const uint8_t *s, size_t n); static void cp_run_big(void); static void cp_cmp_big(uint8_t *res);
 static void cp_clear(void); static int g_ncp_big;
+static double pf_committed_mb(void); static int pf_adopt(uint8_t *base, size_t n);      /* (feat/rb-start) the shadow prefill, below */
 static int lb_wanted(void); static int lb_prepare(size_t np); static void lb_add(uint8_t *a, int xrw); static void lb_start(long long frame, double hold_t0);
 static size_t g_rg_n1, g_rg_n2; static int rgs_wanted(void);
 /* (0.2.11) g_lazy1: this first save is the ring's and lazy: the shadow is filled behind the game (r1_ring.c, the lazy base); no
@@ -930,6 +931,7 @@ static void save(Ctx *c) {
         size_t tot = 0; for (int i = 0; i < g_nr; i++) tot += g_r[i].n;
         MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
         double need = (g_rs_drop ? 1.0 : 2.0) * tot / 1048576.0 + 512.0, avail = GlobalMemoryStatusEx(&ms) ? ms.ullAvailPageFile / 1048576.0 : 1e12;
+        need -= pf_committed_mb(); if (need < 512.0) need = 512.0;      /* (feat/rb-start) the shadow the prefill committed already */
         g_save_need_mb = need; g_save_avail_mb = avail;
         if (rb_test_nomem() == 1 || avail < need + 1024.0) {
             LOG("r1: FULL SAVE NOT MADE: not enough free commit memory: it needs %.0f MB (+ 1024 MB left for the game), %.0f MB free%s\n", need, avail, rb_test_nomem() == 1 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=1)" : "");
@@ -1426,6 +1428,130 @@ static void hs_exclude_all(void) {
     }
     LOG("r1: host stacks: %d threads and the host fibers looked at; %lld pages in %lld ranges inside the guest windows left out\n", nth, g_hs_pages, g_hs_ranges);
 }
+/* (feat/rb-start, 03/12) SHADOW PREFILL: the match-start hitches. The first base of a session (the lazy first save) copies ~1.1 GB
+ * of the game's pages into a shadow that is only reserved: each page a fresh commit + a demand-zero fault, ~40 us a page (11.5 s
+ * of copy-thread time in 2.9 s, run pair_st_p80_base; VirtualProtect only 0.2 s). Those kernel page grabs ran beside the first
+ * 50-140 frames of the fight: game frames of 30-800 ms. Here the shadow is reserved early and its pages for the game's resident
+ * pages (window 1, plain read-write, valid in the working set: QueryWorkingSetEx) are committed and touched by one low-priority
+ * thread from the handshake on (its waiting notice, the loading screen, the intro: before the base). A touch writes 0 into a
+ * fresh page: the shadow's bytes stay all zero, as before (nothing else reads or writes the shadow before mark_setup takes it).
+ * mark_setup adopts the reservation and its commit flags when the window is the same; the lazy pass then copies into resident pages.
+ * Sweeps every 500 ms from the handshake's start until the first save
+ * (at most 30 s after the newest kick: handshake start, opponent found, agreed; then given back). SSBU_RB_PREFILL=0: off (as before); 1 (default): on. */
+static int g_pf_on = -1; static uint8_t *g_pf_sh, *g_pf_c, *g_pf_tp, *g_pf_base; static size_t g_pf_n;
+static volatile LONG g_pf_busy, g_pf_stop, g_pf_kicks; static HANDLE g_pf_go; static volatile double g_pf_last;      /* g_pf_last: the newest kick (ms) */
+static long long g_pf_pages, g_pf_chunks; static double g_pf_ms; static int g_pf_sweeps;
+/* (same option) SSBU_RB_PREFILL_POOL=<MB> (default 64, 0 = off): the ring's page pool (r1_ring.c rg_init: reserved at the base, its
+ * buffers committed 1 MB at a time as captures take them) reserved here too and its first MB committed and touched: the first
+ * captures of the match (15-200 ms in pair_st_p80_bl0, copy into fresh pool pages) find them in memory. Adopted by rg_init. */
+static uint8_t *g_pf_pool, *g_pf_pool_ready; static uint32_t g_pf_pool_com, g_pf_pool_ready_com; static int g_pf_pool_mb = -1;
+static int pf_wanted(void) {
+    if (g_pf_on < 0) { const char *e = getenv("SSBU_RB_PREFILL"); g_pf_on = e ? atoi(e) : 1; }
+    return g_pf_on;
+}
+static uint8_t *pf_window(size_t *n) {                     /* window 1 as mark_setup picks it */
+    size_t big = 0; uint8_t *base = NULL;
+    for (int i = 0; i < g_nheap; i++) {
+        MEMORY_BASIC_INFORMATION m; uint8_t *p = g_heap_base[i];
+        while (VirtualQuery(p, &m, sizeof m) && m.AllocationBase == g_heap_base[i]) p = (uint8_t *)m.BaseAddress + m.RegionSize;
+        if ((size_t)(p - g_heap_base[i]) > big && g_heap_base[i] != g_ar) { big = (size_t)(p - g_heap_base[i]); base = g_heap_base[i]; }
+    }
+    *n = big; return base;
+}
+typedef struct { void *va; ULONG_PTR attr; } PfWs;
+BOOL WINAPI K32QueryWorkingSetEx(HANDLE, PVOID, DWORD);
+static void pf_sweep(void) {
+    static PfWs q[4096];
+    double t0 = now_ms(); long long pages = 0, chunks = 0;
+    if (g_pf_pool && !g_pf_pool_com && g_pf_pool_mb > 0) {      /* the pool's first MB (256 pages a commit, as rg_pool_get) */
+        uint32_t want = (uint32_t)g_pf_pool_mb * 256u, c = 0;
+        for (; c < want && !g_pf_stop; c += 256) {
+            if (!VirtualAlloc(g_pf_pool + (size_t)c * PG, 256 * PG, MEM_COMMIT, PAGE_READWRITE)) break;
+            for (uint32_t k = 0; k < 256; k++) ((volatile uint8_t *)g_pf_pool)[(size_t)(c + k) * PG] = 0;
+        }
+        g_pf_pool_com = c;
+    }
+    MEMORY_BASIC_INFORMATION m;
+    for (uint8_t *p = g_pf_base; p < g_pf_base + g_pf_n && !g_pf_stop && VirtualQuery(p, &m, sizeof m); p = (uint8_t *)m.BaseAddress + m.RegionSize) {
+        if (m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE) continue;
+        uint8_t *a = (uint8_t *)m.BaseAddress, *e = a + m.RegionSize; if (e > g_pf_base + g_pf_n) e = g_pf_base + g_pf_n;
+        while (a < e && !g_pf_stop) {
+            DWORD k = 0; for (; k < 4096 && a + (size_t)k * PG < e; k++) { q[k].va = a + (size_t)k * PG; q[k].attr = 0; }
+            if (!K32QueryWorkingSetEx(GetCurrentProcess(), q, k * (DWORD)sizeof q[0])) { a += (size_t)k * PG; continue; }
+            for (DWORD j = 0; j < k && !g_pf_stop; j++) {
+                if (!(q[j].attr & 1)) continue;          /* not resident: never touched (zeros) or paged out: left to the lazy pass */
+                size_t pi = (size_t)((uint8_t *)q[j].va - g_pf_base) >> 12, c0 = pi & ~(size_t)15;
+                if (g_pf_tp[pi]) continue;               /* (an earlier sweep) */
+                if (!g_pf_c[pi]) {
+                    if (!VirtualAlloc(g_pf_sh + c0 * PG, 16 * PG, MEM_COMMIT, PAGE_READWRITE)) continue;
+                    memset(g_pf_c + c0, 1, 16); chunks++;
+                }
+                volatile uint8_t *s = g_pf_sh + pi * PG; *s = 0; g_pf_tp[pi] = 1; pages++;      /* (a fresh page: it reads zero; the write gives it a frame now) */
+            }
+            a += (size_t)k * PG;
+        }
+    }
+    g_pf_pages += pages; g_pf_chunks += chunks; g_pf_ms += now_ms() - t0; g_pf_sweeps++;
+}
+static DWORD WINAPI pf_thread(void *x) {
+    (void)x; SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    for (;;) {
+        WaitForSingleObject(g_pf_go, INFINITE);
+        /* sweeps every 500 ms for up to 30 s (the stage's pages come during the loading), until the first save takes the shadow;
+         * none came: the shadow given back (a handshake with no match after it keeps nothing) */
+        while (!g_pf_stop && now_ms() - g_pf_last < 30000.0) { pf_sweep(); for (int k = 0; k < 50 && !g_pf_stop; k++) Sleep(10); }
+        if (!g_pf_stop && g_pf_sh) {
+            LOG("r1: SHADOW PREFILL: no first save within 30 s of the last kick (handshake start / opponent found / agreed): its %.1f MB given back\n", g_pf_pages * (double)PG / 1048576.0);
+            VirtualFree(g_pf_sh, 0, MEM_RELEASE); free(g_pf_c); free(g_pf_tp); g_pf_sh = g_pf_c = g_pf_tp = NULL; g_pf_pages = g_pf_chunks = 0; g_pf_ms = 0; g_pf_sweeps = 0;
+            if (g_pf_pool) { VirtualFree(g_pf_pool, 0, MEM_RELEASE); g_pf_pool = NULL; g_pf_pool_com = 0; }
+        }
+        InterlockedExchange(&g_pf_busy, 0);
+    }
+    return 0;
+}
+/* rb_net.c: a rollback handshake begins (why 1: its waiting notice / the lobby's opponent search), the opponent is found (2), it is
+ * agreed (3: the stage's loading screen follows). Each kick gives the sweeps 30 s more. */
+void r1_prefill_kick(int why) {
+    (void)why;
+    if (pf_wanted() <= 0) return;
+    if (g_sh1 || g_pf_stop || !rgs_wanted() || !lb_wanted()) return;      /* the shadow made already (a later match: the rebase's way) */
+    g_pf_last = now_ms();
+    if (g_pf_busy) return;
+    if (!g_nheap) find_heaps();
+    size_t n = 0; uint8_t *b = pf_window(&n);
+    if (!b || !n) return;
+    if (g_pf_sh && (b != g_pf_base || n != g_pf_n)) { VirtualFree(g_pf_sh, 0, MEM_RELEASE); free(g_pf_c); free(g_pf_tp); g_pf_sh = g_pf_c = g_pf_tp = NULL; g_pf_pages = g_pf_chunks = 0; }
+    if (!g_pf_sh) {
+        g_pf_sh = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_NOACCESS); g_pf_c = calloc(n >> 12, 1); g_pf_tp = calloc(n >> 12, 1);
+        if (!g_pf_sh || !g_pf_c || !g_pf_tp) { if (g_pf_sh) VirtualFree(g_pf_sh, 0, MEM_RELEASE); free(g_pf_c); free(g_pf_tp); g_pf_sh = g_pf_c = g_pf_tp = NULL; return; }
+        g_pf_base = b; g_pf_n = n;
+    }
+    if (g_pf_pool_mb < 0) { const char *e = getenv("SSBU_RB_PREFILL_POOL"); g_pf_pool_mb = e ? atoi(e) : 64; if (g_pf_pool_mb > 1024) g_pf_pool_mb = 1024; }
+    if (g_pf_pool_mb > 0 && !g_pf_pool) { g_pf_pool = VirtualAlloc(NULL, (size_t)(1u << 20) * PG, MEM_RESERVE, PAGE_READWRITE);      /* (r1_ring.c RG_POOL_MAX pages, as rg_vres) */ g_pf_pool_com = 0; }
+    if (!g_pf_go) {
+        g_pf_go = CreateSemaphoreA(NULL, 0, 4, NULL);
+        HANDLE t = g_pf_go ? CreateThread(NULL, 0, pf_thread, NULL, 0, NULL) : NULL;
+        if (!t) { g_pf_on = 0; return; }
+        CloseHandle(t);
+    }
+    InterlockedExchange(&g_pf_busy, 1); InterlockedIncrement(&g_pf_kicks);
+    ReleaseSemaphore(g_pf_go, 1, NULL);
+}
+/* mark_setup (threads held): the prefill stopped; its reservation and commit flags adopted when the window is the same (1) */
+static int pf_adopt(uint8_t *base, size_t n) {
+    if (!g_pf_sh) return 0;
+    g_pf_stop = 1;
+    double t0 = now_ms(); while (g_pf_busy) { if (now_ms() - t0 > 200) break; Sleep(1); }      /* (its thread is of low priority: Sleep(1), not Sleep(0)) */
+    if (g_pf_busy) { LOG("r1: SHADOW PREFILL: its thread did not stop within 200 ms: not used\n"); return 0; }      /* (left to it: never freed) */
+    int same = base == g_pf_base && n == g_pf_n;
+    LOG("r1: SHADOW PREFILL: %d sweeps (%ld kicks) %.1f ms on its thread: %lld shadow pages given a frame (%.1f MB), %lld chunks committed; %s (stop waited %.1f ms)\n",
+        g_pf_sweeps, (long)g_pf_kicks, g_pf_ms, g_pf_pages, g_pf_pages * (double)PG / 1048576.0, g_pf_chunks, same ? "adopted by the first save" : "NOT used: the window changed", now_ms() - t0);
+    if (!same) { VirtualFree(g_pf_sh, 0, MEM_RELEASE); free(g_pf_c); free(g_pf_tp); g_pf_sh = g_pf_c = g_pf_tp = NULL; return 0; }
+    g_sh1 = g_pf_sh; g_sh1c = g_pf_c; free(g_pf_tp); g_pf_sh = g_pf_c = g_pf_tp = NULL;
+    if (g_pf_pool) { g_pf_pool_ready = g_pf_pool; g_pf_pool_ready_com = g_pf_pool_com; g_pf_pool = NULL; LOG("r1: SHADOW PREFILL: the ring's pool: %.0f MB committed and touched before the base\n", g_pf_pool_ready_com * (double)PG / 1048576.0); }
+    return 1;
+}
+static double pf_committed_mb(void) { return g_pf_sh ? g_pf_chunks * 16.0 * PG / 1048576.0 : 0; }      /* (the pool's few MB not counted: the ring's need has room) */
 /* (hs13) a mark_setup that could not finish: everything it made is given back, no mark map is set (marks stay off) */
 static void mark_undo(void) {
     if (g_sh1) VirtualFree(g_sh1, 0, MEM_RELEASE);
@@ -1447,7 +1573,7 @@ static int mark_setup(void) {
     g_win1 = base; g_wn1 = big;
     g_mctx = g_ctx_save;                               /* main's registers of this (full) save */
     for (int i = 0; i < g_nheap; i++) LOG("r1: MARK: reservation >= 16 GB at %p%s\n", (void *)g_heap_base[i], g_heap_base[i] == base ? " (window 1)" : g_heap_base[i] == g_ar ? " (malloc arena)" : " (NOT a window: its pages are extras)");
-    g_sh1 = VirtualAlloc(NULL, g_wn1, MEM_RESERVE, PAGE_NOACCESS); g_sh1c = calloc(g_wn1 >> 12, 1);
+    if (!pf_adopt(g_win1, g_wn1)) { g_sh1 = VirtualAlloc(NULL, g_wn1, MEM_RESERVE, PAGE_NOACCESS); g_sh1c = calloc(g_wn1 >> 12, 1); }      /* (feat/rb-start) the prefilled shadow, or a new reservation */
     g_dc = calloc(g_wn1 >> 12, 1); g_ns1 = calloc(g_wn1 >> 12, 1); g_ns2 = calloc(WN2 >> 12, 1);
     g_sh2 = VirtualAlloc(NULL, WN2, MEM_RESERVE, PAGE_NOACCESS); g_sh2c = calloc(WN2 >> 12, 1);
     if (!g_sh1 || !g_sh1c || !g_dc || !g_ns1 || !g_ns2 || !g_sh2 || !g_sh2c) { LOG("r1: MARK setup: allocation of the shadow / its maps FAILED: marks OFF\n"); mark_undo(); return 0; }
