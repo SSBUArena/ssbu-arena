@@ -107,10 +107,13 @@ static long long g_rbg_defcap = -1, g_rbg_dc_n, g_rbg_dc_late, g_rbg_dc_drop; st
  *   150/10 delay 4: old  9.9 / 25.3 (h2h)                       | mode 1  3.9 / 7.7 | mode 2  2.1 / 3.9
  *   80/10 Auto (3): old  0.0 / 0.0 (h2h)                                            | mode 2  0.0 / 0.0; all IDENTICAL. */
 static int g_rbg_dcfit = -1; static double g_rbg_dcfit_ms = 6.0, g_rbg_dcfit_left; static long long g_rbg_dcfit_now, g_rbg_dcfit_drop;
+static int g_rbg_dcfit_all;        /* SSBU_RB_NET_DCFIT_ALL=1: also a rollback made at the real pass's safe point (the bench's kind); default 0: only one made
+                                   * INSIDE the pacing wait or at the go check (online, the pads arriving in the wait). With it on the bench lost
+                                   * 0.43-0.55 ms (8.12 -> 8.55 / 8.67, its rollbacks 4+ frames deep 106-115 times instead of 3): only those kinds now. */
 static int g_rbg_dcfit_force;      /* (mode 2) the next real pass captures (no CAPSKIP): else the next rollback loads an older state (bench: k 4+) */
 static int rbg_dcfit_mode(void) {
     if (g_rbg_dcfit < 0) { const char *e = getenv("SSBU_RB_NET_DCFIT"); g_rbg_dcfit = e && *e ? atoi(e) : 2; if (g_rbg_dcfit < 0 || g_rbg_dcfit > 2) g_rbg_dcfit = 2;
-        e = getenv("SSBU_RB_NET_DCFIT_MS"); if (e && *e) g_rbg_dcfit_ms = atof(e); }
+        e = getenv("SSBU_RB_NET_DCFIT_MS"); if (e && *e) g_rbg_dcfit_ms = atof(e); e = getenv("SSBU_RB_NET_DCFIT_ALL"); g_rbg_dcfit_all = e && e[0] == '1'; }
     return g_rbg_dcfit;
 }
 /* (Arena perf) GO CHECK: the other player's pads are read once more right after the pacing wait; a wrong guess found there is
@@ -762,7 +765,7 @@ static void rbg_step_body(Ctx *c) {
         else want = i == g_rbg_recap_first;
         if (want && g_rbg_recap == 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
             int fit = rbg_dcfit_mode(); double left = g_rbg_next > 0 ? g_rbg_next - now_ms() : 1e9;
-            if (fit && left < g_rbg_dcfit_ms) {          /* (rb-lowdelay, SSBU_RB_NET_DCFIT) too little of the wait left: not deferred */
+            if (fit && left < g_rbg_dcfit_ms && (g_rbg_wrb_pend || g_rbg_gorb || g_rbg_dcfit_all)) {      /* (rb-lowdelay, SSBU_RB_NET_DCFIT) too little of the wait left: not deferred */
                 if (fit == 2) { want = 0; g_rbg_dcfit_drop++; g_rbg_dcfit_force = 1; }      /* dropped: the next real pass's capture takes these pages too */
                 else g_rbg_dcfit_now++;                  /* at once (the threads still held by the re-run pass) */
                 g_rbg_dcfit_left += left;
