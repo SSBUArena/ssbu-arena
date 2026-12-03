@@ -150,6 +150,36 @@ try:
         check('damaged: relink -> ok false, why, damaged details (rc %d)' % rc, rc == 1 and not j['ok'] and j['damaged']['unverified_blocks'] == 2)
     finally:
         sg.relink = orig
+    # the test aid: SSBU_SHARED_TEST_ARC_SHA256 makes a good data.arc read as damaged (verify_late with a made-up read)
+    out_l = os.path.join(tmp, 'dump_shared')
+    os.makedirs(os.path.join(out_l, 'romfs'))
+    with open(os.path.join(out_l, 'shared_from.json'), 'w') as f:
+        json.dump({'root': os_root, 'version': '13.0.5', 'arc_size': 1}, f)
+    orig_sha = sg.arc_sha256
+    try:
+        sg.arc_sha256 = lambda arcl, size: sg.ARC_SHA256['13.0.5']       # the read gives the good SHA-256
+        os.environ['SSBU_SHARED_TEST_ARC_SHA256'] = '0' * 64
+        try:
+            sg.verify_late(out_l)
+            got = None
+        except sg.Damaged as x:
+            got = x
+        check('test aid: SSBU_SHARED_TEST_ARC_SHA256 -> a good read is Damaged', got is not None and got.details['expected_sha256'] == '0' * 64)
+        del os.environ['SSBU_SHARED_TEST_ARC_SHA256']
+        rec = sg.verify_late(out_l)
+        check('test aid unset: the good read is accepted', rec.get('sha256') == sg.ARC_SHA256['13.0.5'])
+    finally:
+        sg.arc_sha256 = orig_sha
+        os.environ.pop('SSBU_SHARED_TEST_ARC_SHA256', None)
+    # find_inputs: SSBU_INPUTS_SCAN=0 looks at nothing on the PC
+    import find_inputs
+    os.environ['SSBU_INPUTS_SCAN'] = '0'
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = find_inputs.scan([])
+        check('test aid: SSBU_INPUTS_SCAN=0 -> no base game, update or dump found', not r['base'] and not r['updates'] and not r['best'].get('dump'))
+    finally:
+        del os.environ['SSBU_INPUTS_SCAN']
     # install.py's error line
     st = install.Stop('m', sg.DAMAGED_HINT, sg.DAMAGED_ACTION, e.details)
     check('damaged: install.py Stop carries the action and the details', st.action == 'opensmash_data_damaged' and st.extra['sha256'] == 'a' * 64)

@@ -128,6 +128,12 @@ class Damaged(NotUsable):
         NotUsable.__init__(self, damaged_text(version, got, want, n, self.details['unverified_list']))
 
 
+def arc_expected(version):
+    """the SHA-256 data.arc read whole must have. (fix/0281, tests only) SSBU_SHARED_TEST_ARC_SHA256: another value, so a good
+    OpenSmash install reads as damaged (the message and code 15 tried without damaging any file)"""
+    return os.environ.get('SSBU_SHARED_TEST_ARC_SHA256', '').strip().lower() or ARC_SHA256.get(version)
+
+
 def damaged_text(version, got, want, blocks, unv):
     s = ("OpenSmash Ultimate's game data is damaged: its data.arc is not the one of game update %s (SHA-256 %s, expected %s)"
          % (version, got, want))
@@ -564,7 +570,7 @@ def make(root, out, full=False, say=print):
         t0 = time.time()
         rec['sha256'] = arc_sha256(arcl, info['arc_size'])
         rec['full_read_secs'] = round(time.time() - t0, 1)
-        want = ARC_SHA256.get(info['version'])
+        want = arc_expected(info['version'])
         if want and rec['sha256'] != want:
             shutil.rmtree(part, ignore_errors=True)
             raise Damaged(info['root'], info['version'], rec['sha256'], want)      # (fix/0281: was "its data.arc is not 13.0.5's")
@@ -632,7 +638,7 @@ def verify_late(out):
         rec = json.load(f)
     t0 = time.time()
     sha = arc_sha256(os.path.join(out, 'romfs', 'data.arcl'), rec['arc_size'])
-    want = ARC_SHA256.get(rec.get('version'))
+    want = arc_expected(rec.get('version'))
     if want and sha != want:
         raise Damaged(rec.get('root'), rec.get('version'), sha, want)      # (fix/0281)
     rec['sha256'], rec['full_read_secs'] = sha, round(time.time() - t0, 1)
