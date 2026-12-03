@@ -140,6 +140,15 @@ namespace Arena
             var play = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SSBUArena.Launcher.PlayRanked");
             if (!mine)
             {
+                // (fix/0281) the mutex is held by a --play or a setup of OpenSmash Ultimate (no window to bring up): this launcher used
+                // to close without a word. Now it says why.
+                string why = PlayRanked ? null : OsRules.SecondLauncherText(OsLocks.Exists(OsLocks.Play), OsLocks.Exists(OsLocks.Setup));
+                if (why != null)
+                {
+                    try { Updater.Log("launcher not opened: " + why); } catch { }
+                    try { MessageBox.Show(why, "SSBU Arena", MessageBoxButton.OK, MessageBoxImage.Information); } catch { }
+                    return false;
+                }
                 AllowSetForegroundWindow(-1);
                 if (PlayRanked) play.Set();
                 show.Set();
@@ -172,6 +181,7 @@ namespace Arena
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern bool AllowSetForegroundWindow(int processId);
+
     }
 
     /// <summary>a length times the converter parameter (the hero art: a share of the card's width)</summary>

@@ -106,6 +106,42 @@ class NotUsable(Exception):
     pass
 
 
+# (fix/0281) the refusal that is not Arena's to fix: data.arc read whole through the link is not the build's own (a player,
+# 03/12: OpenSmash itself listed 2 blocks it could not confirm, and the whole read gave another SHA-256). The file is never
+# taken; the setup says plainly that OpenSmash's game data is damaged and what fixes it (a new dump in OpenSmash, or the
+# player's own game files), and gives OpenSmash's launcher the details (install.py: action 'opensmash_data_damaged';
+# SSBU-Arena.exe: exit code 15 opensmash_data_damaged).
+DAMAGED_ACTION = 'opensmash_data_damaged'
+DAMAGED_HINT = ('Dump the game again in OpenSmash Ultimate (or check and repair its game files there), then press Install again; '
+                'or give SSBU Arena your own game files (the base game, the update and prod.keys) instead.')
+
+
+class Damaged(NotUsable):
+    """OpenSmash's data.arc is not the build's own byte for byte. .details: version, sha256, expected_sha256,
+    unverified_blocks (OpenSmash's own list, romfs.unverified.txt), unverified_list (that file or None), root"""
+
+    def __init__(self, root, version, got, want):
+        unv = os.path.join(root, 'dump', 'modules', 'romfs.unverified.txt') if root else None
+        n = unverified_blocks(root) if root else 0
+        self.details = {'opensmash': root, 'game_version': version, 'sha256': got, 'expected_sha256': want,
+                        'unverified_blocks': n, 'unverified_list': unv if unv and os.path.isfile(unv) else None}
+        NotUsable.__init__(self, damaged_text(version, got, want, n, self.details['unverified_list']))
+
+
+def arc_expected(version):
+    """the SHA-256 data.arc read whole must have. (fix/0281, tests only) SSBU_SHARED_TEST_ARC_SHA256: another value, so a good
+    OpenSmash install reads as damaged (the message and code 15 tried without damaging any file)"""
+    return os.environ.get('SSBU_SHARED_TEST_ARC_SHA256', '').strip().lower() or ARC_SHA256.get(version)
+
+
+def damaged_text(version, got, want, blocks, unv):
+    s = ("OpenSmash Ultimate's game data is damaged: its data.arc is not the one of game update %s (SHA-256 %s, expected %s)"
+         % (version, got, want))
+    if blocks:
+        s += '; OpenSmash itself could not confirm %d block(s) of 16 KB of it (listed in %s)' % (blocks, unv)
+    return s + '. SSBU Arena does not use damaged game data'
+
+
 def norm(p):
     return os.path.normcase(os.path.abspath(p))
 
@@ -534,10 +570,10 @@ def make(root, out, full=False, say=print):
         t0 = time.time()
         rec['sha256'] = arc_sha256(arcl, info['arc_size'])
         rec['full_read_secs'] = round(time.time() - t0, 1)
-        want = ARC_SHA256.get(info['version'])
+        want = arc_expected(info['version'])
         if want and rec['sha256'] != want:
             shutil.rmtree(part, ignore_errors=True)
-            raise NotUsable('its data.arc is not %s\'s (SHA-256 %s)' % (info['version'], rec['sha256']))
+            raise Damaged(info['root'], info['version'], rec['sha256'], want)      # (fix/0281: was "its data.arc is not 13.0.5's")
     if part_unique() and not os.path.isfile(os.path.join(part, 'romfs', 'data.arcl')):
         raise NotUsable('the folder %s was removed while data.arc was read (another program emptied it: an antivirus, a cleaner, '
                         'or the install folder is synced or cleaned by Windows, as Downloads can be); press Install again' % part)
@@ -602,9 +638,9 @@ def verify_late(out):
         rec = json.load(f)
     t0 = time.time()
     sha = arc_sha256(os.path.join(out, 'romfs', 'data.arcl'), rec['arc_size'])
-    want = ARC_SHA256.get(rec.get('version'))
+    want = arc_expected(rec.get('version'))
     if want and sha != want:
-        raise NotUsable('its data.arc is not %s\'s (SHA-256 %s)' % (rec.get('version'), sha))
+        raise Damaged(rec.get('root'), rec.get('version'), sha, want)      # (fix/0281)
     rec['sha256'], rec['full_read_secs'] = sha, round(time.time() - t0, 1)
     rec.pop(LATE_KEY, None)
     with open(p + '.tmp', 'w', encoding='utf-8') as f:
@@ -658,7 +694,7 @@ def relink(build, root=None, say=print):
             built = json.load(f).get('game_version')
     except (OSError, ValueError):
         built = None
-    why = None
+    why, damaged = None, None
     for r in cands:
         try:
             got = check(r)['version']
@@ -671,6 +707,9 @@ def relink(build, root=None, say=print):
             return rec
         except NotUsable as e:
             why = '%s: %s' % (r, e)
+            damaged = e if isinstance(e, Damaged) else damaged
+    if damaged:                              # (fix/0281) the damage said as such, with its details
+        raise damaged
     raise NotUsable(why)
 
 
@@ -694,7 +733,10 @@ def main(argv):
                 print(json.dumps({'ok': True, 'root': rec['root'], 'version': rec['version']}))
                 return 0
             except NotUsable as e:
-                print(json.dumps({'ok': False, 'why': str(e)}))
+                out = {'ok': False, 'why': str(e)}
+                if isinstance(e, Damaged):      # (fix/0281) for SSBU-Arena.exe --play: exit code 15 with these details
+                    out['damaged'] = e.details
+                print(json.dumps(out))
                 return 1
         if cmd == 'check':
             info = check(argv[1])

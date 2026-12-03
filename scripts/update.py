@@ -347,6 +347,26 @@ def write_manifest(m):
     os.replace(tmp, p)
 
 
+def copy_version():
+    """(fix/0281) this copy's version: the launcher's <Version> in tools/launcher/arena/ArenaLauncher.csproj (arena_release.py
+    writes it in each release commit), or None"""
+    try:
+        with open(os.path.join(REPO_DIR, 'tools', 'launcher', 'arena', 'ArenaLauncher.csproj'), encoding='utf-8') as f:
+            m = re.search(r'<Version>\s*([0-9]+(?:\.[0-9]+){1,3})\s*</Version>', f.read())
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def older(tag, version):
+    """the release tag (v0.2.80) is an older version than `version` (0.2.81); unknown either side: False (the commit decides)"""
+    def parse(s):
+        m = re.match(r'^[vV]?([0-9]+(?:\.[0-9]+){1,3})$', (s or '').strip())
+        return tuple(int(x) for x in m.group(1).split('.')) + (0,) * 3 if m else None
+    t, v = parse(tag), parse(version)
+    return bool(t and v and t[:4] < v[:4])
+
+
 def update_zip(a):
     repo, branch = a.repo, a.branch
     old = read_manifest()
@@ -357,7 +377,11 @@ def update_zip(a):
         tag, sha, known = release_sha(repo)
         if sha:
             say('Latest release: %s (%s)' % (tag, sha[:10]))
-        elif not known:                                     # (OpenSmash #480) not main by mistake: main can be ahead of the release
+            here = copy_version()
+            if older(tag, here):                            # (fix/0281) never back to an older version (an unpublished test copy)
+                say('Already up to date: the latest release %s is older than this copy (%s); nothing changed.' % (tag, here))
+                return
+        elif not known:                                    # (OpenSmash #480) not main by mistake: main can be ahead of the release
             die('could not find the latest release: GitHub did not answer (on a shared network its limit of 60 requests an hour '
                 'may be reached). Nothing was changed; the launcher tries again at its next start.')
     sha = sha or remote_sha(repo, branch)

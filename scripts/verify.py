@@ -13,8 +13,10 @@ Lines starting with "#" are comments. The launcher (tools/launcher/arena/FileChe
 files itself (a portable copy has no Python); repairing needs this script and the setup.
 
 What each group of files is remade by (setup.py steps, install.py's menu step):
-    work\\ssbu_native.exe, ssbu_game_r1.dll, SDL3.dll, ssbu_glslang.dll      compile + link (setup.py makes them again
-                                                                            when they are gone; objects are kept)
+    work\\ssbu_game_r1.dll                                                   compile + link (setup.py makes it again when it
+                                                                            is gone; objects are kept)
+    work\\ssbu_native.exe, SDL3.dll, ssbu_glslang.dll                        link (copied again from the runtime package, or
+                                                                            built there without one)
     work\\nro_bin_eh_o2\\*.dll                                               nro (only the missing modules are compiled)
     work\\ (opus, FFmpeg, loading animation, icon, arena_fonts)             link (copied again)
     binaries\\, sysdata\\                                                    convert (from the dump)
@@ -146,7 +148,10 @@ def remade_by(rel):
     if rel.startswith('work/nro_bin_eh_o2r1/'):
         return 'nro'
     if rel.startswith('work/'):
-        return 'compile' if rel[5:] in LINK_MADE else 'link'
+        # (fix/0281) the exe, SDL3.dll and ssbu_glslang.dll are made by the link step alone (copied from the runtime package, or
+        # built there without one): marking the compile for them made a changed ssbu_glslang.dll (left by a repair that built
+        # everything here) recompile the game, ~50 minutes on a light install. Only the game DLL needs the compile.
+        return 'compile' if rel[5:] == 'ssbu_game_r1.dll' else 'link'
     if rel.startswith(('binaries/', 'sysdata/')):
         return 'convert'
     if rel.startswith('characters/arena_menu/'):

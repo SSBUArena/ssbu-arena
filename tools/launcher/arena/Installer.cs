@@ -329,6 +329,10 @@ namespace Arena
             if (c.Jobs > 0) a.Append(" --jobs " + c.Jobs);
             if (!string.IsNullOrEmpty(c.Shared) && InstallKnows("--shared-data")) a.Append(" --shared-data " + Q(Paths.DirNoSlash(c.Shared)));
             if (c.NoShortcuts) a.Append(" --no-shortcuts");
+            // (fix/0281) the runtime package of an unpublished version (tests), as --setup-from-opensmash takes it: a repair from the window
+            // or from --action ignored it, got a 404 for the release's package and built everything here
+            string rt = Environment.GetEnvironmentVariable("SSBU_ARENA_OS_RUNTIME");
+            if (!string.IsNullOrEmpty(rt) && File.Exists(rt)) a.Append(" --runtime " + Q(rt));
             if (c.Dry || Environment.GetEnvironmentVariable("SSBU_ARENA_SETUP_DRY") == "1") a.Append(" --dry-run");
             return a.ToString();
         }

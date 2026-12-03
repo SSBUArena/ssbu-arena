@@ -274,10 +274,11 @@ namespace Arena
         /// <summary>a game of THIS install runs (its exe under build\work): other installs' games do not matter</summary>
         internal static bool GameRunningHere(string work)
         {
-            foreach (var n in new[] { "ssbu_native", "ssbu_native_rb", "ssbu_ui_native" })
+            foreach (var n in Core.GameNames)
                 foreach (var p in Process.GetProcessesByName(n))
                 {
-                    try { if (p.MainModule.FileName.StartsWith(work + "\\", StringComparison.OrdinalIgnoreCase)) return true; }
+                    // (fix/0281) the controllers' live test of a page (--pad-live) is not a game (Core.IsPadProbe)
+                    try { if (p.MainModule.FileName.StartsWith(work + "\\", StringComparison.OrdinalIgnoreCase) && !Core.IsPadProbe(p)) return true; }
                     catch { }
                     finally { p.Dispose(); }
                 }
@@ -314,7 +315,8 @@ namespace Arena
                     try { mine = me.WaitOne(0); } catch (AbandonedMutexException) { mine = true; }
                     if (!mine) return Fail(o, a, OsCode.Busy, "another SSBU Arena setup is running");
                     try { hold = launcher.WaitOne(0); } catch (AbandonedMutexException) { hold = true; }
-                    if (!hold) return Fail(o, a, OsCode.Busy, "SSBU Arena's launcher is open: close it (also from the notification area), then try again");
+                    if (!hold) return Fail(o, a, OsCode.Busy, OsLocks.BusyText(OsLocks.Exists(OsLocks.Play), false, OsLocks.Exists(OsLocks.Page)));
+                    if (OsLocks.Exists(OsLocks.Page)) return Fail(o, a, OsCode.Busy, OsLocks.BusyText(false, false, true));      // (fix/0281: its controllers' test holds the game's exe)
                     if (GameRunningHere(work)) return Fail(o, a, OsCode.GameRunning, "SSBU Arena's game is running: close it, then try again");
                     return Install(a, o, os, root, build, work, r, fresh);
                 }
@@ -419,7 +421,8 @@ namespace Arena
 
             var prog = new OsProgress();
             var sw = Stopwatch.StartNew();
-            string failedStep = null, errMsg = null, errHint = null;
+            string failedStep = null, errMsg = null, errHint = null, errAction = null;
+            object[] errFields = new object[0];      // (fix/0281) OpenSmash's damaged game data: its details
             bool anyBuilt = false;
             DateTime lastEmit = DateTime.MinValue;
             var js = new JavaScriptSerializer { MaxJsonLength = 16 << 20 };
@@ -475,6 +478,8 @@ namespace Arena
                     {
                         errMsg = ev.TryGetValue("msg", out var em) ? em as string : errMsg;
                         errHint = ev.TryGetValue("hint", out var eh) ? eh as string : null;
+                        errAction = ev.TryGetValue("action", out var ea) ? ea as string : null;
+                        errFields = OsProtocol.DamagedFields(ev);
                     }
                 }
                 p.WaitForExit();
@@ -482,7 +487,10 @@ namespace Arena
             }
             if (rc != 0)
             {
-                var code = OsProtocol.InstallError(failedStep, errMsg);
+                var code = OsProtocol.InstallError(failedStep, errMsg, errAction);
+                if (code == OsCode.OpenSmashDataDamaged)      // (fix/0281) 15 with what fixes it and the details (v1 lines carry no action of their own)
+                    return Fail(o, a, code, errMsg + (string.IsNullOrEmpty(errHint) ? "" : " " + errHint),
+                                new object[] { "step", failedStep, "action", OsProtocol.ActionFor(code), "hint", errHint }.Concat(errFields).ToArray());
                 return Fail(o, a, code, (errMsg ?? "the setup stopped (exit code " + rc + ")") + (string.IsNullOrEmpty(errHint) ? "" : " " + errHint) + " (log: " + Path.Combine(build, @"logs\os_setup.log") + ")",
                             "step", failedStep);
             }

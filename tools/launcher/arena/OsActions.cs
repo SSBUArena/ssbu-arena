@@ -72,11 +72,10 @@ namespace Arena
                     try
                     {
                         try { hold = launcher.WaitOne(0); } catch (AbandonedMutexException) { hold = true; }
-                        if (!hold) throw new Stop(OsCode.Busy, OsLocks.Exists(OsLocks.Play) ? "SSBU Arena is being played (--play): wait for the game to end"
-                                                               : "SSBU Arena's launcher is open: close it (also from the notification area), then try again");
+                        if (!hold) throw new Stop(OsCode.Busy, OsLocks.BusyText(OsLocks.Exists(OsLocks.Play), false, false));      // (Setup: our own mutex above, always there)
                         try { mine = setup.WaitOne(0); } catch (AbandonedMutexException) { mine = true; }
-                        if (!mine) throw new Stop(OsCode.Busy, "an SSBU Arena setup is running: wait for it to end");
-                        if (OsLocks.Exists(OsLocks.Page)) throw new Stop(OsCode.Busy, "a page of SSBU Arena's window is open: close it, then try again");
+                        if (!mine) throw new Stop(OsCode.Busy, OsLocks.BusyText(false, true, false));
+                        if (OsLocks.Exists(OsLocks.Page)) throw new Stop(OsCode.Busy, OsLocks.BusyText(false, false, true));
                         if (a.ActionName != "install-codecs" && OsSetup.GameRunningHere(Core.Work)) throw new Stop(OsCode.GameRunning, "SSBU Arena's game is running: close it, then try again");
                         Updater.Log("action (OpenSmash): " + op);
                         switch (op)
@@ -197,7 +196,8 @@ namespace Arena
             var prog = new OsProgress();
             var sw = Stopwatch.StartNew();
             var js = new JavaScriptSerializer { MaxJsonLength = 16 << 20 };
-            string failedStep = null, errMsg = null, errHint = null;
+            string failedStep = null, errMsg = null, errHint = null, errAction = null;
+            object[] errFields = new object[0];
             DateTime lastEmit = DateTime.MinValue;
             double shown = 0;      // the bar never goes back (a step skipped after its progress shrinks its share)
             Action<string> emit = detail =>
@@ -252,12 +252,16 @@ namespace Arena
                     {
                         errMsg = ev.TryGetValue("msg", out var em) ? em as string : errMsg;
                         errHint = ev.TryGetValue("hint", out var eh) ? eh as string : null;
+                        errAction = ev.TryGetValue("action", out var ea) ? ea as string : null;
+                        errFields = OsProtocol.DamagedFields(ev);
                     }
                 }
                 p.WaitForExit();
                 rc = p.ExitCode;
             }
             Updater.Log("action (OpenSmash): install.py ended (" + rc + ") in " + Math.Round(sw.Elapsed.TotalSeconds) + " s");
+            if (rc != 0 && errAction == OsProtocol.DamagedAction)      // (fix/0281) 15: OpenSmash's game data is damaged
+                throw new Stop(OsCode.OpenSmashDataDamaged, errMsg + (string.IsNullOrEmpty(errHint) ? "" : " " + errHint), new object[] { "step", failedStep, "hint", errHint }.Concat(errFields).ToArray());
             if (rc != 0)
                 throw new Stop(OsProtocol.InstallError(failedStep, errMsg), (errMsg ?? "the setup stopped (exit code " + rc + ")") + (string.IsNullOrEmpty(errHint) ? "" : " " + errHint) +
                                " (log: " + Path.Combine(Core.Build, @"logs\os_action.log") + ")", "step", failedStep);

@@ -119,7 +119,7 @@ namespace Arena
         void GameCheck()
         {
             if (!Updater.GameOutdated(Release)) { Progress(1); pct.Text = ""; Say("Up to date", "SSBU Arena " + Updater.Current.ToString(3)); Later(500, OpenLauncher); return; }
-            if (Core.GameRunning()) { GameLeft = true; OpenLauncher(); return; }      // the launcher says "close the game to update"
+            if (Core.GameExeInUse()) { GameLeft = true; OpenLauncher(); return; }      // the launcher says "close the game to update" (fix/0281: probes too: the exe is in use)
             UpdateGame();
         }
 

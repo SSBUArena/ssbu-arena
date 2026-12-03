@@ -1181,6 +1181,19 @@ def step_nro(cx):
     say('  %d module libraries in %s (%.0f MB)' % (len([f for f in os.listdir(d) if f.endswith(lib_ext(cx))]), nro_dir(cx), disk_mb(d)))
 
 
+HOST_HEADERS = (('gen_sdktest.py', 'sdktest_data.h'), ('gen_quad_tests.py', 'quad_tests.h'))
+
+
+def host_headers(cx):
+    """(fix/0281) the self-tests' reference headers the exe's own sources include (nncxxrt.c, nnsdk2.c, nnmii.c), made now when
+    missing: the tables step skips them with a prebuilt runtime, so a later build of everything here (the package could not be
+    downloaded) stopped at the link with "quad_tests.h / sdktest_data.h not found"."""
+    for script, header in HOST_HEADERS:
+        if not os.path.isfile(os.path.join(cx.work, header)):
+            say('  %s missing (the earlier build used a prebuilt runtime): made now' % header)
+            cx.run('link', [sys.executable, script])
+
+
 def step_link(cx):
     if cx.linux:
         return link_linux(cx)
@@ -1210,6 +1223,7 @@ def step_link(cx):
         copy_ffmpeg(cx)
         copy_logo(cx)
         return
+    host_headers(cx)
     cx.run('link', [os.environ.get('COMSPEC', 'cmd.exe'), '/c', os.path.join(cx.work, 'build_glslang.bat')], env=cx.env())
     ldn = '1' if cx.state.get('ldn_online') else '0'                 # --ldn-online: built into the exe or absent from it
     cx.run('link', [sys.executable, 'build.py', 'link'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}, RECOMP_EXE=EXE,

@@ -206,7 +206,10 @@ namespace Arena
 
         // (0.2.23) update.py writes the commit before the build: an update that stopped after it (a file in use) looked done and the old game stayed
         static string UpdatePending => Path.Combine(Core.Repo, @"build\update_pending.txt");
-        public static bool GameOutdated(Release r) => r?.Commit != null && Installed && !DevCopy && (InstalledCommit() != r.Commit || File.Exists(UpdatePending));
+        /// (fix/0281) never to an older version than this launcher's: a 0.2.81 launcher put the published 0.2.80's sources back over
+        /// its own install because only the commit was compared (OsRules.ReleaseNotOlder)
+        public static bool GameOutdated(Release r) => r?.Commit != null && Installed && !DevCopy && OsRules.ReleaseNotOlder(r.Version, Current) &&
+                                                      (InstalledCommit() != r.Commit || File.Exists(UpdatePending));
 
         /// <summary>what the update check found and did, in build\launcher_update.log (the last start's only)</summary>
         public static void Log(string s)

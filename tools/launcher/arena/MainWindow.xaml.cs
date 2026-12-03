@@ -948,14 +948,15 @@ namespace Arena
         void UpdateGame(int attempt)
         {
             // the launcher's own short runs of the game (FindPads: --pad-list at the start) count as running: wait for them
-            if (updating == null && prep == null && game == null && Core.GameRunning() && attempt < 20)
+            // (fix/0281: GameExeInUse, since GameRunning no longer counts the controller probes)
+            if (updating == null && prep == null && game == null && Core.GameExeInUse() && attempt < 20)
             {
                 var again = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
                 again.Tick += (s, e) => { again.Stop(); UpdateGame(attempt + 1); };
                 again.Start();
                 return;
             }
-            if (updating != null || prep != null || game != null || Core.GameRunning())
+            if (updating != null || prep != null || game != null || Core.GameExeInUse())
             {
                 Updater.Log("game update not started: " + (updating != null ? "already updating" : prep != null ? "shaders being prepared" : "the game is running"));
                 if (updating == null && game == null && prep == null) Status("Close the game to update SSBU Arena to " + release.Version, "warn");
@@ -1265,7 +1266,7 @@ namespace Arena
             foreach (var n in new[] { "ssbu_native", "ssbu_native_rb", "ssbu_ui_native" })
                 foreach (var x in Process.GetProcessesByName(n))
                 {
-                    try { if (x.StartTime < mine && (p == null || x.StartTime < p.StartTime)) p = x; } catch { }
+                    try { if (x.StartTime < mine && (p == null || x.StartTime < p.StartTime) && !Core.IsPadProbe(x)) p = x; } catch { }      // (fix/0281: not a page's controller probe)
                 }
             if (p == null) return;
             try { p.EnableRaisingEvents = true; } catch (Exception e) { Updater.Log("online pass: the running game cannot be followed (" + e.Message + ")"); return; }

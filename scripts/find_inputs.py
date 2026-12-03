@@ -493,14 +493,16 @@ def scan(extra=()):
     extra = [os.path.abspath(p) for p in extra]          # one spelling of each path (mixed / and \ in the output otherwise)
     extra_files = [p for p in extra if _isfile(p)]
     extra_dirs = [p for p in extra if _isdir(p)]
-    emus = emulator_dirs()
+    # (fix/0281, tests) SSBU_INPUTS_SCAN=0: only what was given is looked at (a PC without game files of its own)
+    pc = os.environ.get('SSBU_INPUTS_SCAN', '1').strip() != '0'
+    emus = emulator_dirs() if pc else []
     port = portable_dirs(extra_dirs)
 
     keys = find_keys(keys_dirs(emus + port))
     firmware = find_firmware(emus, extra_dirs)
 
     home = os.path.expanduser('~')
-    roots = [os.path.join(home, x) for x in ('Downloads', 'Desktop', 'Documents')]
+    roots = [os.path.join(home, x) for x in ('Downloads', 'Desktop', 'Documents')] if pc else []
     deep = game_dirs_from_configs(emus) + extra_dirs
     games, dumps = find_games(roots, deep)
     for p in extra_files:

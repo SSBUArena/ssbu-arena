@@ -751,10 +751,60 @@ namespace Arena
         /// <summary>(0.2.78) the setting's value for a name tag of the save</summary>
         public static string MyTagValue(NameTag t) => t == null ? "" : t.Slot + ":" + NameTagSave.NameHash(t.Name).ToString("x8");
 
+        /// <summary>a game of any install runs. (fix/0281) The controllers' live test (the same exe with --pad-live, MainWindow.PadTest.cs)
+        /// is not a game: it counted as one, so the Controls page opened from OpenSmash said "The game is running" (its own test) and
+        /// would not let the buttons be changed, and a --play at the same time got 4 game_running</summary>
         public static bool GameRunning()
         {
-            return Process.GetProcessesByName("ssbu_native").Length + Process.GetProcessesByName("ssbu_native_rb").Length
-                + Process.GetProcessesByName("ssbu_ui_native").Length > 0;
+            foreach (var n in GameNames)
+                foreach (var p in Process.GetProcessesByName(n))
+                    try { if (!IsPadProbe(p)) return true; }
+                    finally { p.Dispose(); }
+            return false;
+        }
+
+        public static readonly string[] GameNames = { "ssbu_native", "ssbu_native_rb", "ssbu_ui_native" };
+
+        /// <summary>(fix/0281) the game's exe is in use, by a game or by one of the controller probes: what GameRunning was before 0.2.81,
+        /// for what replaces the game's files (the update)</summary>
+        public static bool GameExeInUse() => GameNames.Any(n => { var ps = Process.GetProcessesByName(n); foreach (var p in ps) p.Dispose(); return ps.Length > 0; });
+
+        /// <summary>(fix/0281) the process is one of the launcher's controller probes (--pad-live, --pad-list: OsRules.IsPadProbeCommandLine),
+        /// not a game. Unknown (no access) = a game, as before.</summary>
+        public static bool IsPadProbe(Process p)
+        {
+            string cl = CommandLineOf(p);
+            return cl != null && IsPadProbeCommandLine(cl);
+        }
+
+        public static bool IsPadProbeCommandLine(string cl) => OsRules.IsPadProbeCommandLine(cl);
+
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, IntPtr buf, int len, out int ret);
+
+        /// <summary>another process's command line (ProcessCommandLineInformation, Windows 8.1+), or null</summary>
+        public static string CommandLineOf(Process p)
+        {
+            IntPtr h = IntPtr.Zero, buf = IntPtr.Zero;
+            try
+            {
+                h = OpenProcess(0x1000, false, p.Id);      // PROCESS_QUERY_LIMITED_INFORMATION
+                if (h == IntPtr.Zero) return null;
+                NtQueryInformationProcess(h, 60, IntPtr.Zero, 0, out int len);
+                if (len <= 0 || len > (1 << 20)) return null;
+                buf = Marshal.AllocHGlobal(len);
+                if (NtQueryInformationProcess(h, 60, buf, len, out len) != 0) return null;
+                int bytes = (ushort)Marshal.ReadInt16(buf);                  // UNICODE_STRING: Length, MaximumLength, Buffer
+                IntPtr s = Marshal.ReadIntPtr(buf, IntPtr.Size);
+                return s == IntPtr.Zero ? "" : Marshal.PtrToStringUni(s, bytes / 2);
+            }
+            catch { return null; }
+            finally
+            {
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                if (h != IntPtr.Zero) CloseHandle(h);
+            }
         }
 
         // ---------------------------------------------------------------- checks

@@ -137,9 +137,10 @@ TITLES = {'update': 'Update this program', 'precheck': 'Check this PC', 'package
 class Stop(Exception):
     """A step cannot go on: msg says why, hint says what to do; action names a fix the window offers as a button
     ('msvc': install the MSVC Build Tools in a visible console)."""
-    def __init__(self, msg, hint='', action=''):
+    def __init__(self, msg, hint='', action='', extra=None):
         Exception.__init__(self, msg)
         self.msg, self.hint, self.action = msg, hint, action
+        self.extra = extra or {}            # (fix/0281) more fields for the error line (OpenSmash's damaged game data: its details)
 
 
 def say(s=''):
@@ -580,6 +581,8 @@ def step_shared(cx):
             # (fix/launcher-0277) the whole read proved the data wrong (more likely now that OpenSmash's unconfirmed blocks are not
             # refused at once): not shared, the normal dump steps go on, as for any other refusal (0.2.76: a traceback)
             cx.shared_why = '%s: %s' % (root, e)
+            if isinstance(e, getattr(sg, 'Damaged', ())):
+                cx.shared_damaged = e       # (fix/0281) said as damaged if no own game files are found either (step_inputs)
             return 'shared game data not used: %s' % cx.shared_why
         if verify == 'full' and not late:
             try:
@@ -662,6 +665,9 @@ def late_join(cx):
             json.dump(state, f, indent=1)
     except (OSError, ValueError):
         pass
+    import shared_gamedata as sg
+    if isinstance(err, getattr(sg, 'Damaged', ())):         # (fix/0281) said as damaged, with what fixes it
+        raise Stop('%s; the build made from it is not used' % err, sg.DAMAGED_HINT, sg.DAMAGED_ACTION, err.details)
     raise Stop('the game data of OpenSmash Ultimate is not usable: %s; the build made from it is not used' % err,
                'Check or repair the game data in OpenSmash Ultimate (or give the installer your own game files), then press '
                'Install again: data.arc is then checked whole first and the game is built again.')
@@ -939,6 +945,13 @@ def step_inputs(cx):
         else:
             hint = ('Give them with --base / --update / --keys, or put the game files in Downloads / Documents and your '
                     'prod.keys in %USERPROFILE%\\.switch, then start again.')
+        damaged = getattr(cx, 'shared_damaged', None)
+        if damaged is not None:
+            # (fix/0281) the cause first: OpenSmash's game data is damaged (2 blocks OpenSmash could not confirm and another SHA-256
+            # were reported as "missing: the base game; the update; prod.keys", which sent a player to the wrong fix)
+            import shared_gamedata as sg
+            raise Stop('%s, and no game files of your own were found on this PC (%s)' % (damaged, what), sg.DAMAGED_HINT,
+                       sg.DAMAGED_ACTION, dict(damaged.details, missing=list(cx.blockers)))
         raise Stop(("OpenSmash Ultimate's game files cannot be used (%s), so SSBU Arena needs a copy of its own; " % shared_why
                     if shared_why else '') + what, hint)
     _record_inputs(cx)
@@ -1168,6 +1181,13 @@ def find_runtime(a, why=None):
             try:
                 urllib.request.urlretrieve(url, dst + '.part')
             except OSError as e:
+                # (fix/0281) a built install keeps the package it was linked with (build\runtime, unpacked by setup.py): a repair or a
+                # resume without GitHub uses it (setup.py checks it against these sources and refuses it if they changed) instead of
+                # building everything here, which needs the MSVC Build Tools
+                own = os.path.join(BUILD, 'runtime')
+                if os.path.isfile(os.path.join(own, 'manifest.json')):
+                    say('   the prebuilt runtime could not be downloaded (%s): the one this install already has is used (%s)' % (e, own))
+                    return own
                 say('   the prebuilt runtime could not be downloaded (%s): everything is built here instead' % e)
                 why.append('the prebuilt runtime could not be downloaded from GitHub (%s): check the internet connection '
                            '(or a firewall / antivirus blocking github.com) and press Resume' % e)
@@ -1937,7 +1957,7 @@ def main(argv=None):
         say('STOPPED: %s' % e.msg)
         if e.hint:
             say(e.hint)
-        P.emit(ev='error', msg=e.msg, hint=e.hint, action=e.action)
+        P.emit(ev='error', msg=e.msg, hint=e.hint, action=e.action, **{k: v for k, v in e.extra.items() if k not in ('ev', 'msg', 'hint', 'action')})
         return 1
     if a.dry_run:
         msg = 'dry run finished, nothing was changed' + ('; it would stop: ' + '; '.join(cx.blockers) if cx.blockers else '')
