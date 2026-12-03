@@ -1,0 +1,199 @@
+"""Test of the faster, lighter light install (feat/os-light-fast), without game files or compilers: made-up files in a
+temporary folder only.
+
+    python tests/os_light_fast_test.py
+
+Checks:
+- tools/lifter/build_opt.py with RECOMP_TU_DROP: a game -O0 unit (cold_unit) is compiled from its files' parts, then its
+  record (<unit>_b.parts) is written and the parts and the unit are removed; called again with nothing changed it stands
+  (no compile, no part made again), also when the lifted C was written again with the same bytes and newer dates (the lift
+  after cleanup level A); when one file of the group changed, the parts of ALL its files are made again from the lifted C
+  and the unit is compiled with every one of them (not only the changed file's); without a record (an install built before)
+  the old rule holds; `tu_seal` records a unit whose parts are there.
+- scripts/setup.py cleanup level A also removes obj_r1_tu (after tu_seal), the modules' *_tu folders and ro_study\\nro,
+  keeps obj_r1_tu when tu_seal fails, keeps every object and library; RECOMP_TU_DROP follows the policy;
+  ntfs_compress / compress_dirs mark the folders compressed (NTFS only: skipped elsewhere).
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
+sys.path.insert(0, os.path.join(HERE, '..', 'tools', 'lifter'))
+
+fails = 0
+
+
+def check(what, ok):
+    global fails
+    print(('ok    ' if ok else 'FAIL  ') + what)
+    fails += 0 if ok else 1
+
+
+def write(path, text='x', when=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', newline='\n') as f:
+        f.write(text)
+    if when is not None:
+        os.utime(path, (when, when))
+
+
+def gen_file(addrs, tag=''):
+    """a lifted file of the lifter's shape: head, #include "funcs.h", one function per address"""
+    body = ''.join('void f_%x(Ctx *c) {\n  c->x[0] = %d;%s\n}\n' % (a, i, tag) for i, a in enumerate(addrs))
+    return '#include "runtime.h"\n#include "funcs.h"\n' + body
+
+
+def test_cold_units():
+    tmp = tempfile.mkdtemp(prefix='os_fast_')
+    saved = {k: os.environ.get(k) for k in ('RECOMP_GEN', 'RECOMP_OBJ', 'RECOMP_TU_DROP', 'RECOMP_COVERAGE')}
+    try:
+        gen, obj = os.path.join(tmp, 'gen_eh_o2'), os.path.join(tmp, 'obj_r1')
+        files = {'c_0000.c': [0x7100001000, 0x7100001100], 'c_0001.c': [0x7100002000], 'c_0002.c': [0x7100003000, 0x7100003100]}
+        past = time.time() - 1000
+        for n, addrs in files.items():
+            write(os.path.join(gen, n), gen_file(addrs), past)
+        allf = [a for v in files.values() for a in v]
+        write(os.path.join(gen, 'funcs.h'), ''.join('void f_%x(Ctx *c);\n' % a for a in allf), past)
+        cov = os.path.join(tmp, 'cov.txt')
+        write(cov, '# hot\n7100001000\n7100002000\n7100003000\n')      # 1100 and 3100 never executed: -O0 parts
+        os.environ.update(RECOMP_GEN=gen, RECOMP_OBJ=obj, RECOMP_TU_DROP='1', RECOMP_COVERAGE=cov)
+        import build_opt
+        import build
+        import tu_prepare
+        build.GEN, build.OBJ = gen, obj
+        build_opt.COVERAGE, build_opt.TU_DROP, build_opt.HERE = cov, True, tmp
+        build_opt._cov.clear()
+        build.GEN_HEADERS = ['runtime.h']
+        write(os.path.join(tmp, 'runtime.h'), '/* h */', past)
+        compiled = []
+
+        def fake_big(unit, bobj, base):
+            with open(unit) as f:
+                inc = [l for l in f if l.startswith('#include')]
+            compiled.append((os.path.basename(unit), len(inc), all(os.path.exists(l.split('"')[1]) for l in inc)))
+            write(bobj, 'obj')
+            return 0, '', 0.1
+        build_opt.compile_big = fake_big
+        grp = sorted(files)
+        unit = 'g_c_0000'
+        tu, big = obj + '_tu', obj + '_big'
+        for n in grp:                                   # the queue: each file's parts, its optimised object
+            tu_prepare.prepare(os.path.join(gen, n), tu, build_opt.SPLIT_LINES, build_opt.cold, True, {})
+            write(os.path.join(obj, n[:-2] + '.obj'), 'o')
+        build_opt._prepared_now.update(grp)           # (compile_one_main: this run's parts)
+        r = build_opt.cold_unit(unit, grp, [])
+        check('first build: the -O0 unit compiled with the 2 parts', r[0] and compiled == [('g_c_0000_b.c', 2, True)])
+        build_opt._prepared_now.clear()
+        rec = build_opt.cold_record(unit)
+        check('record written (files, the 2 that have a part)', rec and rec['files'] == grp and rec['parts'] == ['c_0000.c', 'c_0002.c'])
+        check('parts and unit removed', not any(n.endswith('_b.c') for n in os.listdir(tu)))
+        for n in grp:                                   # (compile_one_main removes the optimised parts)
+            build_opt.tu_drop([os.path.join(tu, n)])
+        compiled.clear()
+        r = build_opt.cold_unit(unit, grp, [])
+        check('nothing changed: the unit stands (no compile, no part made)', not r[0] and not compiled and not os.listdir(tu))
+        later = time.time() + 50
+        for n, addrs in files.items():                  # the lift after cleanup A: same bytes, newer dates
+            write(os.path.join(gen, n), gen_file(addrs), later)
+        r = build_opt.cold_unit(unit, grp, [])
+        check('lifted again, same bytes: the unit stands', not r[0] and not compiled and not os.listdir(tu))
+        write(os.path.join(gen, 'c_0001.c'), gen_file(files['c_0001.c'], ' /* changed */'), later)
+        tu_prepare.prepare(os.path.join(gen, 'c_0001.c'), tu, build_opt.SPLIT_LINES, build_opt.cold, True, {})
+        r = build_opt.cold_unit(unit, grp, [])
+        check('one file changed: the unit compiled again with ALL its parts (made again from the lifted C)',
+              r[0] and compiled == [('g_c_0000_b.c', 2, True)])
+        check('after it: parts and the optimised parts it made removed', sorted(os.listdir(tu)) == ['c_0001.c'])
+        # the groups moved (the record lists other files): every missing part made again, the unit compiled
+        rec = build_opt.cold_record(unit)
+        rec['files'] = grp[:2]
+        with open(os.path.join(big, unit + '_b.parts'), 'w') as f:
+            json.dump(rec, f)
+        compiled.clear()
+        r = build_opt.cold_unit(unit, grp, [])
+        check('record of other files: all missing parts made again, unit compiled with the 2', r[0] and compiled == [('g_c_0000_b.c', 2, True)]
+              and build_opt.cold_record(unit)['files'] == grp)
+        # an install built before (no record): the old rule, by the dates of the parts
+        os.remove(os.path.join(big, unit + '_b.parts'))
+        build_opt.TU_DROP = False
+        for n in grp:
+            tu_prepare.prepare(os.path.join(gen, n), tu, build_opt.SPLIT_LINES, build_opt.cold, True, {})
+        compiled.clear()
+        os.utime(os.path.join(big, unit + '_b.obj'), (later + 100, later + 100))
+        r = build_opt.cold_unit(unit, grp, [])
+        check('no record, parts older than the unit: stands, nothing removed (TU_DROP off)',
+              not r[0] and not compiled and os.path.exists(os.path.join(tu, 'c_0000_b.c')) and not build_opt.cold_record(unit))
+        build_opt.cold_seal(unit, grp, [os.path.join(tu, 'c_0000_b.c'), os.path.join(tu, 'c_0002_b.c')])
+        check('cold_seal: record written, parts removed', build_opt.cold_record(unit)['parts'] == ['c_0000.c', 'c_0002.c']
+              and not os.path.exists(os.path.join(tu, 'c_0000_b.c')))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cleanup_more():
+    import setup
+    tmp = tempfile.mkdtemp(prefix='os_fast_clean_')
+    try:
+        calls = []
+
+        def run_ok(step, argv, cwd=None, env=None, **k):
+            calls.append(argv[-1])
+            return ''
+        cx = types.SimpleNamespace(build=tmp, work=os.path.join(tmp, 'work'), posix=False, linux=False, mac=False,
+                                   state={'done': {'link': {'secs': 1}}}, run=run_ok)
+        w = cx.work
+        old_env = setup.build_env
+        setup.build_env = lambda cx: {}
+        for p in ('gen_eh_o2/c_0000.c', 'gen_nro_eh_o2/lua2cpp_mario/c_0000.c', 'obj_r1_tu/c_0000_b.c',
+                  'obj_nro_eh_o2r1/lua2cpp_mario_tu/c_0000.c', 'ro_study/nro/lua2cpp_mario.nro', 'ro_study/nro_map.json',
+                  'obj_r1/c_0000.obj', 'obj_r1_big/g_c_0000_b.obj', 'obj_nro_eh_o2r1/lua2cpp_mario/g_c_0000.obj',
+                  'ssbu_game_r1.dll', 'nro_bin_eh_o2r1/lua2cpp_mario.dll'):
+            write(os.path.join(w, p), 'int a;' * 100)
+        write(os.path.join(w, setup.GEN_POLICY), 'A\n')
+        check('TU_DROP on with policy A', setup.cleanup_policy(cx) == 'A')
+        setup.cleanup_gen(cx)
+        check('tu_seal run first', calls == ['tu_seal'])
+        gone = ('gen_eh_o2', 'gen_nro_eh_o2', 'obj_r1_tu', 'obj_nro_eh_o2r1/lua2cpp_mario_tu', 'ro_study/nro')
+        check('C, units and extracted modules removed', not any(os.path.exists(os.path.join(w, p)) for p in gone))
+        check('objects, records, libraries, nro_map.json kept', all(os.path.isfile(os.path.join(w, p)) for p in (
+            'obj_r1/c_0000.obj', 'obj_r1_big/g_c_0000_b.obj', 'obj_nro_eh_o2r1/lua2cpp_mario/g_c_0000.obj', 'ssbu_game_r1.dll',
+            'nro_bin_eh_o2r1/lua2cpp_mario.dll', 'ro_study/nro_map.json')))
+        rec = setup.gen_removed(cx)
+        check('gen_removed.json lists them', set(os.path.normpath(p) for p in rec['removed']) == set(os.path.normpath(p) for p in gone))
+        check('modules: not extracted any more', not setup.nro_extracted(cx))
+
+        def run_bad(step, argv, cwd=None, env=None, **k):
+            raise setup.Fail('build_opt.py tu_seal failed (exit 1)')
+        cx.run = run_bad
+        for p in ('gen_eh_o2/c_0000.c', 'obj_r1_tu/c_0000_b.c'):
+            write(os.path.join(w, p))
+        setup.cleanup_gen(cx)
+        check('tu_seal failed: obj_r1_tu kept, the C removed', os.path.isfile(os.path.join(w, 'obj_r1_tu', 'c_0000_b.c'))
+              and not os.path.exists(os.path.join(w, 'gen_eh_o2')))
+        setup.build_env = old_env
+        d = os.path.join(tmp, 'cmp')
+        os.makedirs(d)
+        ok = setup.ntfs_compress(d)
+        check('ntfs_compress marks a folder (NTFS) or says it cannot', ok == bool(os.stat(d).st_file_attributes & 0x800))
+        cx2 = types.SimpleNamespace(work=os.path.join(tmp, 'w2'))
+        setup.compress_dirs(cx2)
+        check('compress_dirs: every folder made', all(os.path.isdir(os.path.join(cx2.work, p)) for p in setup.COMPRESS_DIRS))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    test_cold_units()
+    test_cleanup_more()
+    print('all passed' if not fails else '%d FAILED' % fails)
+    sys.exit(1 if fails else 0)

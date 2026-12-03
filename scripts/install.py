@@ -1103,6 +1103,13 @@ def find_runtime(a, why=None):
                 os.remove(dst + '.part')
                 raise Stop('the prebuilt runtime does not match its SHA-256 (got %s): refused' % got)
             os.replace(dst + '.part', dst)
+        # (os-light-fast) the packages of earlier releases (5 MB each, one per update: 39 in an install of the testers)
+        for n in os.listdir(DEPS):
+            if n.startswith('ssbu-runtime-') and n.endswith('.zip') and n != os.path.basename(dst):
+                try:
+                    os.remove(os.path.join(DEPS, n))
+                except OSError:
+                    pass
         return dst
     if os.path.isfile(os.path.join(DEPS, 'runtime', 'manifest.json')):
         return os.path.join(DEPS, 'runtime')
@@ -1474,6 +1481,8 @@ def step_build(cx, P):
                 P.end(cur['id'], 'done')
             cur['id'] = s
             P.start(s)
+            if s == 'compile':
+                menu_start_early(cx)             # (os-light-fast) the menu step's work beside the compile
         elif rest.startswith(': ok'):
             P.t0.setdefault(s, time.time())
             P.end(s, 'done', '', secs=secs_of(rest[4:]) or None)
@@ -1564,9 +1573,60 @@ def step_build(cx, P):
 
 
 # ------------------------------------------------------------------------------------------------------ 8b. menu
+def menu_early_on():
+    """(os-light-fast) SSBU_MENU_EARLY=0: the menu step after the build, as before"""
+    return os.environ.get('SSBU_MENU_EARLY', '1') not in ('', '0')
+
+
+def menu_start_early(cx):
+    """(os-light-fast) the menu step's work (step_menu) started in the background when the build's compile starts: it reads
+    only data.arc and writes build/characters (and work/loading_kirby.png, which the link copies anyway), nothing the build
+    reads or writes, and one core of the compile's is worth less than its ~40 s alone at the end. Its lines are kept and
+    printed by step_menu, which then only waits for it (the step's events stay in their order: contract v1)."""
+    if cx.a.dry_run or getattr(cx, 'menu_early', None) or not menu_early_on():
+        return
+    lines, res = [], {}
+
+    def run(cmd, cwd=None):
+        try:
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               env=dict(os.environ, PYTHONIOENCODING='utf-8'))
+        except OSError as e:
+            lines.append('%s could not start: %s' % (os.path.basename(cmd[1]), e))
+            return 1
+        lines.extend((r.stdout + r.stderr).splitlines())
+        return r.returncode
+
+    def work():
+        try:
+            res['r'] = menu_work(cx, run, early=True)
+        except Exception as e:                   # noqa: BLE001  (step_menu does it again in the foreground)
+            res['e'] = e
+    t = threading.Thread(target=work, daemon=True)
+    cx.menu_early = (t, lines, res)
+    t.start()
+
+
 def step_menu(cx):
     """SSBU Arena's main menu (tools/ui/prepare_menu_classic.py): made from this dump's own menu files into
     build/characters/arena_menu, where the launcher looks for it (nothing of the game is in the repository)"""
+    early = getattr(cx, 'menu_early', None)
+    if early and not cx.a.dry_run:
+        t, lines, res = early
+        if t.is_alive():
+            say('   (made during the compile; waiting for it to end)')
+        t.join()
+        cx.menu_early = None
+        for l in lines:
+            say('   ' + l)
+        if 'r' in res:
+            return menu_art(res['r'][1]) if res['r'][0] == 'done' else res['r']
+        say('   the menu made during the compile failed (%s): made again now' % res.get('e'))
+    return menu_work(cx, lambda cmd, cwd=None: stream(cmd, cwd=cwd)[0])
+
+
+def menu_work(cx, run, early=False):
+    """the menu and the competitive set-up (run(cmd, cwd) -> exit code); then, not early, the loading animation"""
     out = os.path.join(BUILD, 'characters', 'arena_menu')
     # (0.2.50) the dump's data.arc and the build folder are given to the tools: before, prepare_menu_classic.py read
     # <repo>\build\state.json, so an install in another folder (the installer's "Install location") never got the Arena menu
@@ -1580,14 +1640,18 @@ def step_menu(cx):
     cmd = [sys.executable, os.path.join(REPO, 'tools', 'ui', 'prepare_menu_classic.py'), '--out', out, '--build', BUILD] + arc
     if cx.a.dry_run:
         return 'dry', 'would make the Arena menu in ' + out
-    if stream(cmd, cwd=REPO)[0] != 0:
+    if run(cmd, cwd=REPO) != 0:
         return 'warn', 'the Arena menu was NOT made (the game would start with its own menu; the launcher tries again); see the lines above'
     # (0.2.8) the competitive set-up (6 stages, no items, no Final Smash meter: tools/competitive/make_competitive.py), from
     # this dump's data.arc into build/characters/competitive: the launcher turns the Arena menu and the competitive rules
     # on only with it, and no install made it (a fresh install got the game's own menu)
     comp = [sys.executable, os.path.join(REPO, 'tools', 'competitive', 'make_competitive.py'), '--out', os.path.join(BUILD, 'characters')] + arc
-    if stream(comp, cwd=REPO)[0] != 0:
+    if run(comp, cwd=REPO) != 0:
         return 'warn', 'the competitive set-up was NOT made (the Arena menu and rules stay off; the launcher tries again); see the lines above'
+    return menu_art(out) if not early else ('done', out)
+
+
+def menu_art(out):
     # (0.2.8) the Kirby loading animation (runtime/loading_anim.c): its atlas is made on each PC from Ultimate Frame Data's
     # GIF (tools/ui/loading_inhale.py; game-derived, never in the repository) and goes beside the exe. No install made it
     art = os.path.join(REPO, 'media', 'loading_kirby.png')

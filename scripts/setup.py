@@ -73,6 +73,16 @@ LINUX_EXE = 'ssbu_native'
 GEN_DIRS = ('gen_eh_o2', 'gen_nro_eh_o2')
 GEN_POLICY = 'gen_cleanup.txt'
 GEN_REMOVED = 'gen_removed.json'
+# (os-light-fast) cleanup level A also removes (Windows): the C units tools/lifter/tu_prepare.py writes (the game's in
+# obj_r1_tu, each module's in obj_nro_eh_o2r1\<module>_tu; ~1.8 GB), which the compile already deletes as it goes
+# (RECOMP_TU_DROP; `build_opt.py tu_seal` records each game -O0 unit first, so a later build makes a unit's parts again from
+# the lifted C only when one of its files changed), and the extracted script modules (ro_study\nro, ~0.2 GB: the modules
+# step extracts them again from data.arc, ~2 s, before a later lift). And the folders of the C and of the objects are
+# NTFS-compressed before the lift (COMPRESS_DIRS: the files written in them afterwards are compressed by Windows; the C
+# about 4x smaller at the build's peak, the objects about 2x; the game DLLs and everything the game reads are not).
+GAME_TU = 'obj_r1_tu'
+NRO_OBJ = 'obj_nro_eh_o2r1'
+COMPRESS_DIRS = ('gen_eh_o2', 'gen_nro_eh_o2', 'obj_r1', GAME_TU, 'obj_r1_big', NRO_OBJ)
 
 
 def exe_name(cx):
@@ -1092,6 +1102,7 @@ def build_env(cx):
     return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_r1', RECOMP_DLL='ssbu_game_r1.dll', RECOMP_NRO_SUFFIX='_eh_o2r1',
                   RECOMP_NRO_GEN_SUFFIX='_eh_o2', RECOMP_SHIM='game_shim_r1.c', RECOMP_CFLAGS='-DR1_MARK', RECOMP_DATA_CFLAGS='-DR1_MARK -DR1_GAMEDLL',
                   RECOMP_R1='1', RECOMP_R1_GAMEDLL='1', RECOMP_INLINE=inline_flag(cx),
+                  RECOMP_TU_DROP='1' if cleanup_policy(cx) == 'A' else '0',       # (os-light-fast) the units go as they are compiled
                   FFMPEG_ROOT=os.environ.get('FFMPEG_ROOT') or os.path.join(REPO, 'deps', 'ffmpeg'))
 
 
@@ -1409,6 +1420,54 @@ def cleanup_policy(cx):
         return None
 
 
+def nro_extracted(cx):
+    d = os.path.join(cx.work, 'ro_study', 'nro')
+    return os.path.isdir(d) and any(f.endswith('.nro') for f in os.listdir(d))
+
+
+def ntfs_compress(path):
+    """(os-light-fast) marks a folder NTFS-compressed: the files made in it afterwards are written compressed (those already
+    there stay as they are). False when it cannot be (another file system, an error)."""
+    if os.name != 'nt':
+        return False
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                    ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # GENERIC_READ | GENERIC_WRITE, shared read / write, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder)
+    h = k32.CreateFileW(path, 0x80000000 | 0x40000000, 3, None, 3, 0x02000000, None)
+    if h is None or h in (-1, 0xFFFFFFFFFFFFFFFF):
+        return False
+    try:
+        fmt, ret = ctypes.c_ushort(1), wintypes.DWORD(0)       # COMPRESSION_FORMAT_DEFAULT (LZNT1)
+        return bool(k32.DeviceIoControl(h, 0x9C040, ctypes.byref(fmt), 2, None, 0, ctypes.byref(ret), None))   # FSCTL_SET_COMPRESSION
+    finally:
+        k32.CloseHandle(h)
+
+
+def compress_dirs(cx):
+    """(os-light-fast, cleanup level A) COMPRESS_DIRS made and NTFS-compressed before the lift writes the C"""
+    done, failed = [], []
+    for d in COMPRESS_DIRS:
+        p = os.path.join(cx.work, d)
+        try:
+            os.makedirs(p, exist_ok=True)
+            if os.stat(p).st_file_attributes & 0x800:           # FILE_ATTRIBUTE_COMPRESSED: already
+                continue
+        except OSError:
+            failed.append(d)
+            continue
+        (done if ntfs_compress(p) else failed).append(d)
+    if done:
+        say('  NTFS-compressed folders for the C and the objects: %s' % ', '.join(done))
+    if failed:
+        say('  these folders could not be compressed (not NTFS?): %s; the build goes on, it takes more space' % ', '.join(failed))
+
+
 def _has_link(path):
     """a reparse point (junction, symbolic link) at or below path: never deleted through"""
     try:
@@ -1435,7 +1494,20 @@ def cleanup_gen(cx):
         say('cleanup level A: skipped (the game library or the script modules are missing)')
         return 0.0
     freed, gone = 0.0, []
-    for d in GEN_DIRS:
+    tu_ok = True
+    if not cx.posix and os.path.isdir(os.path.join(cx.work, GAME_TU)) and os.path.isdir(os.path.join(cx.work, 'gen_eh_o2')):
+        # (os-light-fast) each game -O0 unit's record, while its parts and the lifted C are still there (build_opt.py)
+        try:
+            cx.run('cleanup', [sys.executable, 'build_opt.py', 'tu_seal'], env=build_env(cx))
+        except Fail as e:
+            tu_ok = False
+            say('cleanup level A: the -O0 units of the game could not all be recorded (%s): %s is kept' % (str(e).splitlines()[0][:200], GAME_TU))
+    extra = []
+    if not cx.posix:
+        extra = ([GAME_TU] if tu_ok else []) + \
+            [os.path.join(NRO_OBJ, n) for n in (os.listdir(os.path.join(cx.work, NRO_OBJ)) if os.path.isdir(os.path.join(cx.work, NRO_OBJ)) else [])
+             if n.endswith('_tu')] + [os.path.join('ro_study', 'nro')]
+    for d in GEN_DIRS + tuple(extra):
         p = os.path.join(cx.work, d)
         if not os.path.isdir(p):
             continue
@@ -1577,6 +1649,15 @@ def main():
         if relift:
             say('[%d/%d] lift: the lifted C was removed after the last build (cleanup level A): lifted again for %s'
                 % (i + 1, len(STEPS), ', '.join(relift)))
+        # (os-light-fast) the script modules removed with it (ro_study\nro): extracted again for the modules' lift
+        if s == 'modules' and not a.dry_run and not cx.posix and not nro_extracted(cx) and 'modules' in done:
+            relift = relift_for(cx, todo, done, force) or [x for x in ('compile', 'nro') if x in todo and (x not in done or x in force)]
+            if relift:
+                say('[%d/%d] modules: the script modules were removed after the last build (cleanup level A): extracted again'
+                    % (i + 1, len(STEPS)))
+        if s == 'lift' and (relift or (s in todo and (s not in done or s in force))) and not a.dry_run and not cx.posix and \
+                cleanup_policy(cx) == 'A':
+            compress_dirs(cx)                                   # (os-light-fast) before the C is written
         if s not in todo and not relift:
             continue
         if s in done and s not in force and s not in ALWAYS and not relift:
