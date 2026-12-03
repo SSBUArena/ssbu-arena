@@ -349,7 +349,8 @@ One line on standard output when the page opens:
 Removes SSBU Arena's install folder (and its build folder when it is elsewhere), `install_path.txt` when it names this install,
 and finally the exe itself (a few seconds after the process ended). **Never anything of OpenSmash Ultimate**: an OpenSmash
 folder is refused, a folder inside or around OpenSmash's is refused, and a link (junction) into OpenSmash's game files is
-removed as a link, never followed. `--keep-saves` keeps the saves folder (the replays are in it). `--dry-run` only says what
+removed as a link, never followed; an OpenSmash folder found inside SSBU Arena's is left whole (listed in `left`). A
+developer's git checkout is refused too. `--keep-saves` keeps the saves folder (the replays are in it). `--dry-run` only says what
 it would remove. Needs the window and the game closed.
 
 ```json

@@ -16,6 +16,7 @@ Checks:
 - bad arguments: 2 with a "v":2 error line.
 - --uninstall --dry-run: nothing removed; --uninstall --keep-saves: the install removed, the saves kept, a folder of
   "OpenSmash" linked into it (a junction) left whole, the exe itself removed a few seconds after; an OpenSmash folder is refused.
+  (fix/0281) a git checkout and an install inside an OpenSmash folder are refused; an OpenSmash folder inside the install is kept.
 - scripts/arena_release.py protocol_info: protocol and min_protocol from OsProtocol.cs, required.
 """
 import ctypes
@@ -206,7 +207,26 @@ def main():
         rc, ls, out = run(os_exe, '--uninstall', '--dry-run')
         check('uninstall of an OpenSmash folder: refused (install_dir_invalid)', rc != 0 and last(ls).get('ev') == 'error' and 'OpenSmash' in last(ls).get('msg', ''), out)
         shutil.rmtree(os.path.join(osd, 'scripts')); shutil.rmtree(os.path.join(osd, 'build')); os.remove(os_exe)
+        # (fix/0281) a git checkout refused; an install inside an OpenSmash folder refused (no link to it); an OpenSmash folder
+        # found inside the install kept whole
+        git_root = os.path.join(tmp, 'checkout')
+        git_exe = make_install(git_root)
+        os.makedirs(os.path.join(git_root, '.git'))
+        rc, ls, out = run(git_exe, '--uninstall')
+        check('uninstall of a git checkout: refused, nothing removed', rc == 14 and 'git checkout' in last(ls).get('msg', '')
+              and os.path.isfile(os.path.join(git_root, 'scripts', 'setup.py')) and os.path.isfile(git_exe), out)
+        in_os = os.path.join(osd, 'SSBU Arena')
+        in_os_exe = make_install(in_os)
+        rc, ls, out = run(in_os_exe, '--uninstall')
+        check('uninstall of an install inside an OpenSmash folder: refused', rc == 14 and 'inside an OpenSmash' in last(ls).get('msg', '')
+              and os.path.isfile(os.path.join(in_os, 'scripts', 'setup.py')), out)
+        shutil.rmtree(in_os)
+        nested = os.path.join(root, 'stuff', 'OpenSmash copy')
+        write(os.path.join(nested, 'tools', 'install_windowsmash.ps1'), '# fake\n')
+        write(os.path.join(nested, 'dump', 'modules', 'm.txt'), 'module\n')
         rc, ls, out = run(exe, '--uninstall', '--keep-saves')
+        check('uninstall: an OpenSmash folder inside the install kept whole and said', os.path.isfile(os.path.join(nested, 'dump', 'modules', 'm.txt'))
+              and any('OpenSmash Ultimate install: kept' in x for x in last(ls).get('left', [])), out)
         r = last(ls)
         saves = os.path.join(root, 'build', 'saves')
         check('uninstall --keep-saves: removed', rc == 0 and r.get('result') == 'removed' and r.get('kept') == [saves], out)

@@ -321,6 +321,11 @@ namespace Arena
             if (dir == null) return "no folder";
             if (Path.GetPathRoot(dir).TrimEnd('\\').Equals(dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return "the top of a drive";
             if (SharedData.IsOpenSmash(dir)) return "an OpenSmash Ultimate install";
+            // (fix/0281) a developer's git checkout (build\SSBU Arena.exe, setup.py link's copy, belongs to the checkout above it)
+            if (Directory.Exists(Path.Combine(dir, ".git")) || File.Exists(Path.Combine(dir, ".git"))) return "a git checkout (a developer's copy of SSBU Arena)";
+            // (fix/0281) inside an OpenSmash Ultimate install even when this install does not link to it (shared_from.json gone)
+            for (string up = Path.GetDirectoryName(dir); !string.IsNullOrEmpty(up); up = Path.GetDirectoryName(up))
+                if (SharedData.IsOpenSmash(up)) return "it is inside an OpenSmash Ultimate install (" + up + ")";
             if (os != null && (Inside(os, dir) || Inside(dir, os))) return "OpenSmash Ultimate's folder is inside it, or it is inside OpenSmash Ultimate's folder";
             foreach (var sf in new[] { Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.Desktop, Environment.SpecialFolder.MyDocuments, Environment.SpecialFolder.ProgramFiles,
                                        Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.Windows, Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData })
@@ -404,7 +409,13 @@ namespace Arena
                         files++;
                         continue;
                     }
-                    if ((at & FileAttributes.Directory) != 0) { Remove(full, keep, self, dry, ref bytes, ref files, ref left, leftList); continue; }
+                    if ((at & FileAttributes.Directory) != 0)
+                    {
+                        // (fix/0281) an OpenSmash Ultimate install found inside (copied or moved there): never entered, kept whole
+                        if (SharedData.IsOpenSmash(full)) { left++; if (leftList.Count < 20) leftList.Add(full + " (an OpenSmash Ultimate install: kept)"); continue; }
+                        Remove(full, keep, self, dry, ref bytes, ref files, ref left, leftList);
+                        continue;
+                    }
                     if (self != null && string.Equals(full, self, StringComparison.OrdinalIgnoreCase)) continue;
                     long len = new FileInfo(full).Length;
                     if (!dry)
