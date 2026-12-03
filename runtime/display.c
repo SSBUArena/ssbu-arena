@@ -560,6 +560,26 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (!g_frames) { RECT rc; GetClientRect(h, &rc); FillRect((HDC)w, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH)); }
         return 1;
     }
+    {   /* M103: borderless / fullscreen: as in OpenSmash, the mouse cursor hides after 2 s without moving over the game and
+         * comes back when the mouse moves; the settings menu (F1) always keeps it. SSBU_CURSOR_HIDE=0: never hidden */
+        extern int menu_is_open(void);
+        static int hide = -1, hidden, timer; static POINT last; static ULONGLONG moved_at;
+        if (hide < 0) { const char *e = getenv("SSBU_CURSOR_HIDE"); hide = !(e && e[0] == '0'); }
+        if (hide && !timer) { timer = 1; SetTimer(h, 0x4352, 250, NULL); }
+        if (m == WM_MOUSEMOVE) {
+            POINT p = {(short)LOWORD(l), (short)HIWORD(l)};
+            if (p.x != last.x || p.y != last.y) { last = p; moved_at = GetTickCount64(); if (hidden) { hidden = 0; SetCursor(LoadCursor(NULL, IDC_ARROW)); } }
+        }
+        if (m == WM_TIMER && w == 0x4352) {
+            if (menu_is_open() && hidden) { hidden = 0; SetCursor(LoadCursor(NULL, IDC_ARROW)); }
+            if (g_full && !hidden && !menu_is_open() && GetTickCount64() - moved_at > 2000 && GetForegroundWindow() == h) {
+                POINT p, q; RECT c; GetCursorPos(&p); q = p; ScreenToClient(h, &p); GetClientRect(h, &c);
+                if (PtInRect(&c, p) && WindowFromPoint(q) == h) { hidden = 1; SetCursor(NULL); }
+            }
+            return 0;
+        }
+        if (m == WM_SETCURSOR && LOWORD(l) == HTCLIENT && g_full && hide && hidden && !menu_is_open()) { SetCursor(NULL); return TRUE; }
+    }
     if (m == WM_SIZING && !g_full && gfx_options()->aspect) {      /* aspect = stretch (launcher "Stirata"): any shape */ sizing_keep_aspect(h, w, (RECT *)l); return TRUE; }
     if (m == WM_KEYDOWN && w == VK_F11 && !(l & (1 << 30))) { toggle_fullscreen(h); return 0; }      /* bit 30: auto-repeat of a held key */
     if (m == WM_APP + 0x51) { window_mode_set(h, (int)w); return 0; }                                 /* U1: the settings menu (menu.cpp) */
