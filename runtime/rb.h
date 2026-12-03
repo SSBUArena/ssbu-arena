@@ -60,5 +60,7 @@ void rb_ts_sample(int32_t offset_us);
 /* every 30 frames: what to do (skip one frame, run `advance` extra frames spread out, or a speed factor) */
 RbSyncAction rb_ts_decide(int frame);
 int32_t rb_ts_offset(void);                        /* the current estimate */
+void rb_ts_clear(void);                            /* (0.2.80) the samples dropped, the estimate kept (SSBU_RB_NET_TSFRESH) */
+int rb_ts_count(void);                             /* samples since the last reset / clear (at most 30) */
 
 #endif
