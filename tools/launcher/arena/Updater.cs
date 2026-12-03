@@ -277,7 +277,13 @@ namespace Arena
         {
             if (!File.Exists(Python)) throw new FileNotFoundException("The private Python is missing (deps\\python): run Install SSBU.bat once.");
             string dry = Environment.GetEnvironmentVariable("SSBU_ARENA_UPDATE_DRY") == "1" ? " --dry-run" : "";      // (test) says what it would do
-            var psi = new ProcessStartInfo(Python, "-u scripts\\install.py --no-gui --progress-json --no-shortcuts" + dry)
+            // (fix/0281) a light install: the OpenSmash folder its game data is linked to, named (Installer.KeepOpenSmash; without it
+            // install.py looks for "auto": the OpenSmash folder OpenSmash's launcher remembers, else any game files on the PC)
+            var keep = new SetupChoice { Location = Core.Build };
+            try { Installer.KeepOpenSmash(keep); } catch { }
+            string shared = keep.Shared != null && Installer.InstallKnows("--shared-data") ? " --shared-data " + Installer.Q(Paths.DirNoSlash(keep.Shared)) : "";
+            if (shared != "") Log("game update: OpenSmash Ultimate's game data kept (" + keep.Shared + ")");
+            var psi = new ProcessStartInfo(Python, "-u scripts\\install.py --no-gui --progress-json --no-shortcuts" + shared + dry)
             {
                 WorkingDirectory = Core.Repo, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,

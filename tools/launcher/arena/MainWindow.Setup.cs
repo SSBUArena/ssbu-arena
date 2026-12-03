@@ -548,6 +548,7 @@ namespace Arena
                 // (0.2.73) inside the try: with OpenSmash's shared game files the prod.keys field may be empty, and Replace("") threw
                 // ArgumentException out of the Install click, which closed the launcher before logs\installer.log was made
                 // (Arguments' Path.GetFullPath can throw too, on a location with characters Windows does not take)
+                Installer.KeepOpenSmash(choice);      // (fix/0281) a light install keeps OpenSmash's game data, and no shortcuts
                 string args = Installer.Arguments(choice);
                 Updater.Log("setup: install.py " + (string.IsNullOrEmpty(choice.Keys) ? args : args.Replace(choice.Keys, "<prod.keys>")));
                 setupProc = Installer.Install(setupPy, choice, l => Dispatcher.BeginInvoke(new Action(() => SetupLine(l))),
@@ -814,7 +815,7 @@ namespace Arena
             }).ContinueWith(t =>
             {
                 if (t.IsFaulted) { FileCheckText.Foreground = Res("Bad"); FileCheckText.Text = "The repair stopped: " + t.Exception.GetBaseException().Message; return; }
-                choice = new SetupChoice { Location = Core.Build };      // (install.py keeps the shared game data of an install that has it)
+                choice = new SetupChoice { Location = Core.Build };      // (RunSetup: Installer.KeepOpenSmash names the shared game data)
                 SetupOverlay.Visibility = Visibility.Visible;
                 RunSetup();
             }, TaskScheduler.FromCurrentSynchronizationContext());

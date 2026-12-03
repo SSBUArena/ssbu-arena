@@ -517,4 +517,22 @@ namespace Arena
         /// <summary>a fighter key (avatars\icons.txt) or icon_&lt;number&gt; (Core.ProfileIconOf)</summary>
         public static bool AvatarOk(string n) => Regex.IsMatch(n ?? "", @"^[a-z0-9_]{1,32}$");
     }
+
+    /// <summary>(fix/0281) what a run of scripts\install.py on an install that already exists keeps of OpenSmash Ultimate (Arena's
+    /// window: Check and repair, Repair the game code, Run the setup again, Resume; the game update; --action). 0.2.80's window passed
+    /// neither: on a light install install.py's "Find your game files" took another dump it found on the PC (13.0.4: the shared 13.0.5
+    /// install was moved to it and rebuilt in full) and its last step pointed the Desktop and Start menu shortcuts at that install.</summary>
+    public static class OsKeep
+    {
+        /// <summary>install.py --shared-data: the choice made for this run when there is one ("off", "auto", a folder); else, on the install
+        /// itself while it reads OpenSmash's game data through the link, the OpenSmash folder the link was made from, when that is
+        /// still an OpenSmash install; else null (install.py's own rule)</summary>
+        public static string Shared(string chosen, bool sameInstall, bool readsLink, string linkedFrom, Func<string, bool> isOpenSmash) =>
+            chosen ?? (sameInstall && readsLink && !string.IsNullOrEmpty(linkedFrom) && isOpenSmash(linkedFrom) ? linkedFrom : null);
+
+        /// <summary>install.py --no-shortcuts: on an install that OpenSmash's launcher set up (its build\logs\os_setup.log). Its shortcuts
+        /// are OpenSmash's to make (--setup-from-opensmash makes none unless asked), and the Desktop's "SSBU Arena" may be another install
+        /// of the player's. An install set up from Arena's own window keeps 0.2.80's behaviour (its shortcuts made again).</summary>
+        public static bool NoShortcuts(bool sameInstall, bool madeByOpenSmash) => sameInstall && madeByOpenSmash;
+    }
 }

@@ -34,6 +34,24 @@ namespace Arena
         /// <summary>this install reads its game data through the link (state.json's romfs is dump_shared\romfs)</summary>
         public static bool InUse => Core.RomFS != null && Same(Core.RomFS, Path.Combine(LinkedDump, "romfs"));
 
+        /// <summary>(fix/0281) InUse also before Core.Load (the update window runs install.py before the launcher read state.json)</summary>
+        public static bool InUseNow()
+        {
+            if (Core.RomFS != null) return InUse;
+            try
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(Core.Build, "state.json")), "\"romfs\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                return m.Success && Same(System.Text.RegularExpressions.Regex.Unescape(m.Groups[1].Value), Path.Combine(LinkedDump, "romfs"));
+            }
+            catch { return false; }
+        }
+
+        /// <summary>(fix/0281) an install that OpenSmash Ultimate's launcher set up or updated (--setup-from-opensmash writes this log)</summary>
+        public static bool MadeByOpenSmash(string build) => !string.IsNullOrEmpty(build) && File.Exists(Path.Combine(build, @"logs\os_setup.log"));
+
+        /// <summary>(fix/0281) the same folder (full paths, case and the last '\' ignored)</summary>
+        public static bool SameDir(string a, string b) => Same(a, b);
+
         static long FileTime(FileInfo f) => f.LastWriteTimeUtc.ToFileTimeUtc();
 
         /// <summary>null when the link can be used as it is; else what changed. Reads only data.arcl's header, shared_from.json

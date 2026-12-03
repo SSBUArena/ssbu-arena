@@ -43,6 +43,8 @@ namespace Arena
         /// <summary>install.py --shared-data: an OpenSmash Ultimate folder or "auto" (its game files, no copy of our own), "off"
         /// (Arena's own copy), null (as the install already is)</summary>
         public string Shared;
+        /// <summary>(fix/0281) install.py --no-shortcuts (OsKeep.NoShortcuts: an install OpenSmash's launcher set up)</summary>
+        public bool NoShortcuts;
     }
 
     public static class Installer
@@ -326,8 +328,23 @@ namespace Arena
                 a.Append(" --build-dir " + Q(Paths.DirNoSlash(c.Location)));
             if (c.Jobs > 0) a.Append(" --jobs " + c.Jobs);
             if (!string.IsNullOrEmpty(c.Shared) && InstallKnows("--shared-data")) a.Append(" --shared-data " + Q(Paths.DirNoSlash(c.Shared)));
+            if (c.NoShortcuts) a.Append(" --no-shortcuts");
             if (c.Dry || Environment.GetEnvironmentVariable("SSBU_ARENA_SETUP_DRY") == "1") a.Append(" --dry-run");
             return a.ToString();
+        }
+
+        /// <summary>(fix/0281) a run on this install (Location empty or Core.Build) keeps what OpenSmash's light install needs (OsKeep):
+        /// --shared-data with the OpenSmash folder the game data is linked to, unless the run chose its own, and --no-shortcuts on an
+        /// install that OpenSmash's launcher set up. Another install location is left as it is.</summary>
+        public static void KeepOpenSmash(SetupChoice c)
+        {
+            if (c == null || Environment.GetEnvironmentVariable("SSBU_ARENA_KEEP_OPENSMASH") == "0") return;      // (0 = as 0.2.80)
+            bool same = string.IsNullOrEmpty(c.Location) || SharedData.SameDir(c.Location, Core.Build);
+            bool link = same && SharedData.InUseNow();
+            string from = null;
+            if (link) try { from = SharedData.LinkedFrom(); } catch { }
+            c.Shared = OsKeep.Shared(c.Shared, same, link, from, SharedData.IsOpenSmash);
+            if (OsKeep.NoShortcuts(same, same && SharedData.MadeByOpenSmash(Core.Build))) c.NoShortcuts = true;
         }
 
         /// <summary>step 3: install.py, hidden; resumable (run it again after an error or a stop)</summary>

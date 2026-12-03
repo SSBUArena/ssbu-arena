@@ -79,6 +79,17 @@ namespace Arena.Tests
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), "maybe", out why) == null && why == "not_a_bool", "normalize: not a bool");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("saves_folder"), "C:\\x", out why) == null && why == "read_only", "normalize: a path is read only");
             Check(OsSettingsSchema.Normalize(null, 1, out why) == null && why == "unknown", "normalize: an unknown id");
+
+            // (fix/0281) what a run of install.py on an existing light install keeps (OsKeep: the window's repair, the game update, --action)
+            Func<string, bool> isOs = d => d == @"D:\Games\OpenSmash";
+            Check(OsKeep.Shared(null, true, true, @"D:\Games\OpenSmash", isOs) == @"D:\Games\OpenSmash", "keep: a light install's repair names its OpenSmash folder");
+            Check(OsKeep.Shared(null, true, false, @"D:\Games\OpenSmash", isOs) == null, "keep: an install with its own game data: nothing named");
+            Check(OsKeep.Shared(null, false, true, @"D:\Games\OpenSmash", isOs) == null, "keep: another install location: nothing named");
+            Check(OsKeep.Shared(null, true, true, @"D:\Gone", isOs) == null && OsKeep.Shared(null, true, true, null, isOs) == null, "keep: the linked folder gone: install.py's own rule");
+            Check(OsKeep.Shared("off", true, true, @"D:\Games\OpenSmash", isOs) == "off" && OsKeep.Shared("auto", true, true, @"D:\Games\OpenSmash", isOs) == "auto", "keep: the run's own choice wins (Settings > Game files: back to the own copy)");
+            Check(OsKeep.NoShortcuts(true, true), "keep: no shortcuts on an install OpenSmash set up");
+            Check(!OsKeep.NoShortcuts(true, false), "keep: an install of Arena's own window: shortcuts as in 0.2.80");
+            Check(!OsKeep.NoShortcuts(false, true), "keep: another install location: shortcuts as in 0.2.80");
         }
     }
 }

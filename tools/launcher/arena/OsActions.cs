@@ -187,9 +187,11 @@ namespace Arena
             // takes whatever game files it finds on the PC: on a PC with another extracted dump it moved a shared 13.0.5 install to
             // that 13.0.4 dump and rebuilt everything) and no shortcuts (OpenSmash's install has none; the repair made the Desktop's
             // "SSBU Arena" point to the repaired install)
-            string shared = null;
-            try { if (SharedData.InUse) shared = SharedData.LinkedFrom(); } catch { }
-            string args = Installer.Arguments(new SetupChoice { Location = Core.Build, Shared = shared }) + " --no-shortcuts";
+            var c = new SetupChoice { Location = Core.Build };
+            Installer.KeepOpenSmash(c);      // (fix/0281: the same rule as the window's repair)
+            c.NoShortcuts = true;
+            string shared = c.Shared;
+            string args = Installer.Arguments(c);
             if (shared != null && !args.Contains("--shared-data")) throw new Stop(OsCode.InstallFailed, "This install's setup cannot be told to keep OpenSmash Ultimate's game files: run --setup-from-opensmash instead.");
             Updater.Log("action (OpenSmash): install.py " + args);
             var prog = new OsProgress();
