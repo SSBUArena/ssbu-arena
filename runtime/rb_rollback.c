@@ -90,6 +90,23 @@ static int g_rbg_pend, g_rbg_refused_tick, g_rbg_reloaded;
  * with RECAP=6); the work is the same, done in the wait: it is NOT counted in the rollback tick any more (g_rbg_dc_ms / n: the report
  * gives it, to be added for the real cost). A rollback in the wait before it drops it (that rollback captures its own). */
 static long long g_rbg_defcap = -1, g_rbg_dc_n, g_rbg_dc_late, g_rbg_dc_drop; static double g_rbg_dc_ms, g_rbg_dc_lead = -1; static double g_rbg_drain_ms; static long long g_rbg_drains;
+/* (rb-lowdelay 2026-12-03) SSBU_RB_NET_DCFIT=<mode>: THE DEFERRED CAPTURE ONLY WHEN IT FITS IN THE WAIT. Online at a low input delay
+ * (80 ms with delay 2, 150 ms with delay 4) most wrong guesses are found INSIDE the pacing wait (WAITRB): the rollback runs there and its
+ * last re-run pass ends a few ms before the next tick. RECAP=7 then deferred that pass's capture to SSBU_RB_NET_DEFCAP_MS before the
+ * tick, but by then the threads let go after the re-run passes (render, workers) are busy and the capture's hold waits for them: the
+ * capture took 3-12 ms (mean 2.9-3.6, "started late" in half of them) and the tick started 8-15 ms late. In the head-to-head pairs
+ * (80/10 at delay 2, run h2h_p80d2 and base_p80d2_gl with SSBU_RB_GAPLOG) 123 of the 127 gaps over 25 ms in steady state had such a
+ * capture in the wait: the hitches at low delay were this, not the time sync. Now the capture is deferred only when at least
+ * SSBU_RB_NET_DCFIT_MS (default 6) are left before the next tick (the bench's case: a rollback at the real safe point); else
+ * mode 1: made at once, at the end of the re-run pass (RECAP=3's place, the threads still held); mode 2: not made (the next real
+ * pass's capture takes the pages written since the load, as after a skipped capture; a wrong guess before that loads the state
+ * before the rollback). 0 = the old way (always deferred). */
+static int g_rbg_dcfit = -1; static double g_rbg_dcfit_ms = 6.0, g_rbg_dcfit_left; static long long g_rbg_dcfit_now, g_rbg_dcfit_drop;
+static int rbg_dcfit_mode(void) {
+    if (g_rbg_dcfit < 0) { const char *e = getenv("SSBU_RB_NET_DCFIT"); g_rbg_dcfit = e && *e ? atoi(e) : 1; if (g_rbg_dcfit < 0 || g_rbg_dcfit > 2) g_rbg_dcfit = 1;
+        e = getenv("SSBU_RB_NET_DCFIT_MS"); if (e && *e) g_rbg_dcfit_ms = atof(e); }
+    return g_rbg_dcfit;
+}
 /* (Arena perf) GO CHECK: the other player's pads are read once more right after the pacing wait; a wrong guess found there is
  * rolled back at once (load, re-run passes up to the newest frame), and the real pass of this tick follows them in the same
  * tick (g_rbg_gorb: no second pacing wait). Without it the wrong guess was found at the next safe point, after a real pass the
@@ -736,7 +753,13 @@ static void rbg_step_body(Ctx *c) {
         else if (g_rbg_recap == 3 || g_rbg_recap == 7) want = 0;           /* (3: the last one only; a later rollback may load the state this one loaded; 7: the last one, in the wait) */
         else if (r4) want = i == g_rbg_recap_first;
         else want = i == g_rbg_recap_first;
-        if (want && g_rbg_recap == 7 && g_rgs_left <= 1 && g_rbg_pace) { g_rbg_defcap = i; want = 0; }      /* (rb-8ms, RECAP=7) made in the wait */
+        if (want && g_rbg_recap == 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
+            int fit = rbg_dcfit_mode(); double left = g_rbg_next > 0 ? g_rbg_next - now_ms() : 1e9;
+            if (fit && left < g_rbg_dcfit_ms) {          /* (rb-lowdelay, SSBU_RB_NET_DCFIT) too little of the wait left: not deferred */
+                if (fit == 2) { want = 0; g_rbg_dcfit_drop++; }      /* dropped: the next real pass's capture takes these pages too */
+                else g_rbg_dcfit_now++;                  /* at once (the threads still held by the re-run pass) */
+                g_rbg_dcfit_left += left;
+            } else { g_rbg_defcap = i; want = 0; } }
         if (g_rgv_target >= 0 && i == g_rgv_target) { want = 1; if (g_rbg_defcap == i) g_rbg_defcap = -1; }      /* (TEST, SSBU_RB_SIM_VERIFY) the re-run pass the check waits for is captured */
         if (want) { double tc = now_ms(); if (!rbg_capture(i, c)) g_rbg_capfail++; g_rbg_t_recap += now_ms() - tc; g_rbg_n_recap++; } else g_rbg_capskip++;
         g_rgs_next = i + 1;
@@ -1118,6 +1141,8 @@ static void rbg_report(void) {
     LOG("r1: RB NET report: real-pass captures not needed (next frame's pads already here, SSBU_RB_CAPSKIP %d) %lld of %lld real frames\n", g_rbg_capskip_on, g_rbg_capskip_real, g_rbg_real);
     if (g_rbg_twm > 0) LOG("r1: RB NET report: SSBU_RB_TWMOVE: the task workers moved for %lld rollbacks\n", g_rbg_twm_n);
     LOG("r1: RB NET report: deferred recaptures (SSBU_RB_NET_RECAP=7) %lld, mean %.3f ms (made in the wait: not in the rollback tick), started late %lld, dropped by a rollback in the wait %lld\n", g_rbg_dc_n, g_rbg_dc_n ? g_rbg_dc_ms / g_rbg_dc_n : 0.0, g_rbg_dc_late, g_rbg_dc_drop);
+    LOG("r1: RB NET report: deferred recaptures that did not fit (SSBU_RB_NET_DCFIT %d, under %.1f ms left): made at once %lld, not made %lld (%.2f ms left mean)\n",
+        g_rbg_dcfit, g_rbg_dcfit_ms, g_rbg_dcfit_now, g_rbg_dcfit_drop, g_rbg_dcfit_now + g_rbg_dcfit_drop ? g_rbg_dcfit_left / (double)(g_rbg_dcfit_now + g_rbg_dcfit_drop) : 0.0);
     LOG("r1: RB NET report: ring memory (hs14, fix %s): captures given up %lld, old states freed early %lld, captures skipped to keep the oldest needed state %lld\n",
         g_rg_poolfix ? "on" : "OFF", g_rg_short_n, g_rg_freed_slots, g_rg_skip_full);
     LOG("r1: RB NET report: task-worker watchdog releases %lld (since the process start), rollbacks with the workers not held %lld (watchdog paused at H2: %s)\n", g_ra_wd_fired, g_rbg_rb_unheld, g_rbg_wdfix ? "yes" : "NO");
