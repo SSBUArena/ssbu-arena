@@ -75,6 +75,9 @@ namespace Arena
         static int RunV2(OsArgs os)
         {
             OsStd.KeepHere();      // (fix/0281) OpenSmash's pipes stay with this process, never with the game or the setup's children
+            // (fix/0281) a ticket in the environment is for --play only (Handoff.FromEnvironment takes it and removes it there): the other
+            // commands drop it at once, so install.py, the compilers and Python never inherit it
+            if (os.Mode != OsMode.Play) Environment.SetEnvironmentVariable(Handoff.EnvName, null);
             if (os.Error != null)
             {
                 var o = new OsOut(null);
