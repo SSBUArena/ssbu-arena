@@ -39,6 +39,8 @@ namespace Arena
         GameVersionUnsupported = 12, // its game update is not one SSBU Arena handles (13.0.2, 13.0.4, 13.0.5)
         DiskSpace = 13,
         InstallDirInvalid = 14,
+        OpenSmashDataDamaged = 15,   // (fix/0281) OpenSmash's game data is damaged (data.arc not the build's own; its own list of blocks it
+                                     // could not confirm): a new dump in OpenSmash, or the player's own game files (action opensmash_files)
         DownloadFailed = 20,         // GitHub did not answer, or a file did not match its SHA-256
         ToolsFailed = 21,            // the private Python could not be prepared
         InstallFailed = 30,          // scripts/install.py stopped before the build
@@ -189,7 +191,7 @@ namespace Arena
             { OsCode.Ok, "ok" }, { OsCode.BadArguments, "bad_arguments" }, { OsCode.Busy, "busy" }, { OsCode.GameRunning, "game_running" },
             { OsCode.OpenSmashNotFound, "opensmash_not_found" }, { OsCode.GameFilesInvalid, "game_files_invalid" },
             { OsCode.GameVersionUnsupported, "game_version_unsupported" }, { OsCode.DiskSpace, "disk_space" },
-            { OsCode.InstallDirInvalid, "install_dir_invalid" }, { OsCode.DownloadFailed, "download_failed" }, { OsCode.ToolsFailed, "tools_failed" },
+            { OsCode.InstallDirInvalid, "install_dir_invalid" }, { OsCode.OpenSmashDataDamaged, "opensmash_data_damaged" }, { OsCode.DownloadFailed, "download_failed" }, { OsCode.ToolsFailed, "tools_failed" },
             { OsCode.InstallFailed, "install_failed" }, { OsCode.BuildFailed, "build_failed" }, { OsCode.NotInstalled, "not_installed" },
             { OsCode.LaunchFailed, "launch_failed" }, { OsCode.NotSupported, "not_supported" }, { OsCode.Internal, "internal_error" },
             { OsCode.OnlineSettings, "online_settings" }, { OsCode.GameFiles, "game_files" }, { OsCode.Codecs, "codecs" }, { OsCode.ArenaMenu, "arena_menu" },
@@ -210,6 +212,7 @@ namespace Arena
                 case OsCode.SharedData: return "setup";
                 case OsCode.NoPass: return "ticket";
                 case OsCode.NotInstalled: return "setup";
+                case OsCode.OpenSmashDataDamaged: return "opensmash_files";      // (fix/0281) OpenSmash's own: dump again / check its files, or own files
                 case OsCode.GameRunning: return null;
                 default: return null;
             }
@@ -316,6 +319,24 @@ namespace Arena
 
         /// <summary>the exit code for install.py's last error: the build's steps -> BuildFailed; a PC check that found too little
         /// disk -> DiskSpace; anything else -> InstallFailed</summary>
+        /// <summary>(fix/0281) as below; install.py's error action "opensmash_data_damaged" (scripts/shared_gamedata.py Damaged) -> 15</summary>
+        public static OsCode InstallError(string failedStep, string msg, string action) =>
+            action == DamagedAction ? OsCode.OpenSmashDataDamaged : InstallError(failedStep, msg);
+
+        public const string DamagedAction = "opensmash_data_damaged";
+        static readonly string[] DamagedKeys = { "opensmash", "game_version", "sha256", "expected_sha256", "unverified_blocks", "unverified_list", "missing" };
+
+        /// <summary>(fix/0281) the details of OpenSmash's damaged game data in install.py's error line (or the relink's "damaged"), as
+        /// key / value pairs for the error line of 15; only the known keys</summary>
+        public static object[] DamagedFields(IDictionary<string, object> ev)
+        {
+            var kv = new List<object>();
+            if (ev != null)
+                foreach (var k in DamagedKeys)
+                    if (ev.TryGetValue(k, out var v)) { kv.Add(k); kv.Add(v); }
+            return kv.ToArray();
+        }
+
         public static OsCode InstallError(string failedStep, string msg)
         {
             if (failedStep != null && BuildSteps.Contains(failedStep)) return OsCode.BuildFailed;
@@ -534,5 +555,38 @@ namespace Arena
         /// are OpenSmash's to make (--setup-from-opensmash makes none unless asked), and the Desktop's "SSBU Arena" may be another install
         /// of the player's. An install set up from Arena's own window keeps 0.2.80's behaviour (its shortcuts made again).</summary>
         public static bool NoShortcuts(bool sameInstall, bool madeByOpenSmash) => sameInstall && madeByOpenSmash;
+    }
+
+    /// <summary>(fix/0281) small rules of the launcher kept here, where tools/launcher/arena_tests checks them</summary>
+    public static class OsRules
+    {
+        /// <summary>the text of 3 busy for what holds SSBU Arena: another --play, a setup, a page of the window, else the launcher.
+        /// The caller passes the locks other than its own (--play's own Play mutex made "already being played from another --play"
+        /// the text of every busy, also with only the launcher's window open)</summary>
+        public static string BusyText(bool play, bool setup, bool page) =>
+            play ? "SSBU Arena is being played right now (started from OpenSmash Ultimate): wait for its game to close, then try again"
+            : setup ? "an SSBU Arena setup is running: wait for it to end, then try again"
+            : page ? "a page of SSBU Arena's window is open: close it, then try again"
+            : "SSBU Arena's launcher is open: close it (also from the notification area), then try again";
+
+        /// <summary>what a second launcher says when the launcher's mutex is held by OpenSmash Ultimate's --play or setup (there is no
+        /// window to bring up: it used to close without a word); null: a launcher window is open, brought to the front as before</summary>
+        public static string SecondLauncherText(bool play, bool setup) =>
+            play ? "SSBU Arena is being played right now (started from OpenSmash Ultimate).\n\nIts window opens after the game is closed: close the game, then open SSBU Arena again."
+            : setup ? "OpenSmash Ultimate is installing, updating or repairing SSBU Arena right now.\n\nOpen SSBU Arena again when it has finished (OpenSmash Ultimate shows the progress)."
+            : null;
+
+        /// <summary>the game exe's command line is one of the launcher's controller probes, not a game: the live test (--pad-live,
+        /// MainWindow.PadTest.cs) or "Find controllers" (--pad-list, Core.FindPads, a moment when the page opens)</summary>
+        public static bool IsPadProbeCommandLine(string cl) =>
+            cl != null && System.Text.RegularExpressions.Regex.IsMatch(cl, @"(^|\s)--pad-(live|list)(\s|$)");
+
+        /// <summary>the latest release may replace what is installed: never an older version than this launcher's (a launcher of an
+        /// unpublished 0.2.81 put the sources of the published 0.2.80 back because only the commit was compared). Unknown version:
+        /// as before (the commit decides).</summary>
+        public static bool ReleaseNotOlder(string releaseVersion, Version current) =>
+            current == null || !Version.TryParse((releaseVersion ?? "").Trim().TrimStart('v', 'V'), out var v) || Norm(v) >= Norm(current);
+
+        static Version Norm(Version v) => new Version(v.Major, v.Minor, Math.Max(0, v.Build));
     }
 }

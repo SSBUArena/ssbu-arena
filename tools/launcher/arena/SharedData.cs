@@ -251,9 +251,15 @@ namespace Arena
             return why;
         }
 
+        /// <summary>(fix/0281) the last Relink found OpenSmash's game data damaged (shared_gamedata.py Damaged: data.arc read whole is not the
+        /// build's own): its details (opensmash, game_version, sha256, expected_sha256, unverified_blocks, unverified_list); else null.
+        /// The data is never used then: --play ends with 15 opensmash_data_damaged, the setup says the same (scripts/install.py).</summary>
+        public static Dictionary<string, object> LastDamage;
+
         /// <summary>the map made again (shared_gamedata.py relink <build> [folder]): (true, update) or (false, why). Blocks ~2 s.</summary>
         public static Tuple<bool, string> Relink(string folder)
         {
+            LastDamage = null;
             string py = Installer.Python;
             if (py == null || Core.Repo == null) return Tuple.Create(false, "the setup's Python is missing (run the setup again)");
             var psi = new ProcessStartInfo(py, "-u scripts\\shared_gamedata.py relink " + Installer.Q(Core.Build) + (folder != null ? " " + Installer.Q(folder) : ""))
@@ -273,6 +279,7 @@ namespace Arena
                     Updater.Log("shared data relink (" + p.ExitCode + "): " + (line ?? o.Trim() + err.Result.Trim()));
                     var j = line == null ? null : new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(line);
                     if (j != null && j.TryGetValue("ok", out var ok) && ok is bool b && b) return Tuple.Create(true, j["version"] as string);
+                    if (j != null && j.TryGetValue("damaged", out var dm)) LastDamage = dm as Dictionary<string, object>;      // (fix/0281)
                     return Tuple.Create(false, j != null && j.TryGetValue("why", out var w) ? w as string : (err.Result.Trim().Split('\n').LastOrDefault() ?? "unknown error"));
                 }
             }

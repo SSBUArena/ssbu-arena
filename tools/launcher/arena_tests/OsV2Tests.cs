@@ -90,6 +90,35 @@ namespace Arena.Tests
             Check(OsKeep.NoShortcuts(true, true), "keep: no shortcuts on an install OpenSmash set up");
             Check(!OsKeep.NoShortcuts(true, false), "keep: an install of Arena's own window: shortcuts as in 0.2.80");
             Check(!OsKeep.NoShortcuts(false, true), "keep: another install location: shortcuts as in 0.2.80");
+
+            // (fix/0281) the controllers' live test (--pad-live) is not a game: the Controls page from OpenSmash, PLAY with the page open
+            Check(OsRules.IsPadProbeCommandLine("\"C:\\A\\build\\work\\ssbu_native.exe\" --pad-live"), "0281: the controllers' test is the probe");
+            Check(OsRules.IsPadProbeCommandLine("ssbu_native.exe --pad-live --x"), "0281: --pad-live among other arguments");
+            Check(!OsRules.IsPadProbeCommandLine("\"C:\\A\\build\\work\\ssbu_native.exe\""), "0281: the game is not the probe");
+            Check(!OsRules.IsPadProbeCommandLine("\"C:\\pad-live\\ssbu_native.exe\" --pad-lively") && !OsRules.IsPadProbeCommandLine(null), "0281: only the --pad-live argument");
+            Check(OsRules.IsPadProbeCommandLine("\"C:\\A\\ssbu_native.exe\" --pad-list"), "0281: Find controllers (--pad-list) is a probe too");
+            // (fix/0281) the busy texts: the locks other than the caller's own
+            Check(OsRules.BusyText(false, false, false).StartsWith("SSBU Arena's launcher is open"), "0281: busy: only the launcher's window -> 'launcher is open'");
+            Check(OsRules.BusyText(true, false, false).Contains("being played right now"), "0281: busy: another --play");
+            Check(OsRules.BusyText(false, true, false).Contains("setup is running"), "0281: busy: a setup");
+            Check(OsRules.BusyText(false, false, true).Contains("page of SSBU Arena's window"), "0281: busy: a page of the window");
+            Check(OsRules.SecondLauncherText(true, false).Contains("being played") && OsRules.SecondLauncherText(false, true).Contains("installing") &&
+                  OsRules.SecondLauncherText(false, false) == null, "0281: a launcher opened during --play / a setup says why; else the open window comes up");
+            // (fix/0281) the update never goes back to an older version
+            var cur = new Version(0, 2, 81, 0);
+            Check(!OsRules.ReleaseNotOlder("0.2.80", cur), "0281: release 0.2.80 under launcher 0.2.81: no update");
+            Check(OsRules.ReleaseNotOlder("0.2.81", cur) && OsRules.ReleaseNotOlder("0.2.82", cur) && OsRules.ReleaseNotOlder("v0.3.0", cur), "0281: the same or a newer release: the commit decides");
+            Check(OsRules.ReleaseNotOlder(null, cur) && OsRules.ReleaseNotOlder("x", cur) && OsRules.ReleaseNotOlder("0.2.80", null), "0281: unknown versions: as before");
+            // (fix/0281) OpenSmash's damaged game data: 15 opensmash_data_damaged, action opensmash_files, the details passed on
+            Check((int)OsCode.OpenSmashDataDamaged == 15 && OsProtocol.Name(OsCode.OpenSmashDataDamaged) == "opensmash_data_damaged" &&
+                  OsProtocol.ActionFor(OsCode.OpenSmashDataDamaged) == "opensmash_files", "0281: code 15 and its action");
+            Check(OsProtocol.InstallError("inputs", "x", "opensmash_data_damaged") == OsCode.OpenSmashDataDamaged &&
+                  OsProtocol.InstallError("inputs", "x", null) == OsCode.InstallFailed && OsProtocol.InstallError("compile", "x", "msvc") == OsCode.BuildFailed, "0281: install.py's error action -> 15");
+            var dev = new Dictionary<string, object> { { "ev", "error" }, { "msg", "m" }, { "sha256", "ab" }, { "expected_sha256", "cd" }, { "unverified_blocks", 2 }, { "game_version", "13.0.5" } };
+            var f = OsProtocol.DamagedFields(dev);
+            Check(f.Length == 8 && f.Contains("sha256") && f.Contains("ab") && f.Contains("unverified_blocks") && !f.Contains("msg"), "0281: the damage's details, known keys only");
+            var line = OsProtocol.Json(OsProtocol.Error2(OsCode.OpenSmashDataDamaged, "damaged", f));
+            Check(line.Contains("\"code\":15") && line.Contains("\"action\":\"opensmash_files\"") && line.Contains("\"expected_sha256\":\"cd\""), "0281: the v2 line of 15");
         }
     }
 }

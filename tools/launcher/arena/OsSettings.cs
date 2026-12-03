@@ -39,6 +39,9 @@ namespace Arena
 
         /// <summary>SSBU Arena's own window: the launcher (its mutex without a --play behind it) or a page opened by OpenSmash</summary>
         public static bool WindowOpen() => (Exists(Launcher) && !Exists(Play) && !Exists(Setup)) || Exists(Page);
+
+        /// <summary>(fix/0281) the text of 3 busy (OsRules.BusyText)</summary>
+        public static string BusyText(bool play, bool setup, bool page) => OsRules.BusyText(play, setup, page);
     }
 
     static class OsSettings

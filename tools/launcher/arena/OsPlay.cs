@@ -77,12 +77,15 @@ namespace Arena
                     bool mine = false, hold = false;
                     try
                     {
-                        try { hold = launcher.WaitOne(0); } catch (AbandonedMutexException) { hold = true; }
-                        if (!hold)
-                            throw new Stop(OsCode.Busy, OsLocks.Exists(OsLocks.Play) ? "SSBU Arena is already being played from another --play"
-                                                     : OsLocks.Exists(OsLocks.Setup) ? "an SSBU Arena setup is running: wait for it to end"
-                                                     : "SSBU Arena's launcher is open: close it (also from the notification area), then try again");
+                        // (fix/0281) the Play mutex first: it is created just above, so OsLocks.Exists(Play) was always true and every
+                        // busy said "already being played from another --play" (also with only the launcher's window open)
                         try { mine = play.WaitOne(0); } catch (AbandonedMutexException) { mine = true; }
+                        if (!mine) throw new Stop(OsCode.Busy, OsLocks.BusyText(true, false, false));
+                        try { hold = launcher.WaitOne(0); } catch (AbandonedMutexException) { hold = true; }
+                        if (!hold) throw new Stop(OsCode.Busy, OsLocks.BusyText(false, OsLocks.Exists(OsLocks.Setup), OsLocks.Exists(OsLocks.Page)));
+                        // (fix/0281) a page of the window (--page ... --opensmash) holds no launcher mutex: 3 busy, as for the window, before the
+                        // game check (its controllers' live test was taken for a running game: 4 game_running)
+                        if (OsLocks.Exists(OsLocks.Page)) throw new Stop(OsCode.Busy, OsLocks.BusyText(false, false, true));
                         return Play(a);
                     }
                     finally
@@ -252,9 +255,10 @@ namespace Arena
         {
             here = false;
             Process found = null;
-            foreach (var n in new[] { "ssbu_native", "ssbu_native_rb", "ssbu_ui_native" })
+            foreach (var n in Core.GameNames)
                 foreach (var p in Process.GetProcessesByName(n))
                 {
+                    if (Core.IsPadProbe(p)) { p.Dispose(); continue; }      // (fix/0281) a page's controllers' test is not a game
                     bool mine = false;
                     try { mine = p.MainModule.FileName.StartsWith(Core.Work + "\\", StringComparison.OrdinalIgnoreCase); } catch { }
                     if (found == null || (mine && !here)) { found?.Dispose(); found = p; here = mine; }
