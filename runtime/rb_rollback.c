@@ -932,9 +932,15 @@ static void rbg_step_body(Ctx *c) {
     {   /* (0.2.80 feat/rb-smooth, TEST ONLY) SSBU_RB_GAPLOG=<ms>: a line for every tick that began more than <ms> after the one before:
          * where the time went (the tick before's work and rollback length, the wait's parts, how late against the match clock) */
         static double thr = -1; static int nl; if (thr < 0) { const char *e = getenv("SSBU_RB_GAPLOG"); thr = e ? atof(e) : 0; }
-        if (thr > 0 && g_rbg_last_go > 0 && go - g_rbg_last_go > thr && nl++ < 400)
-            LOG("r1: GAPLOG frame %lld: gap %.2f ms: tick before work %.2f (k %d) | in the wait: re-run passes of a rollback %.2f, deferred capture %.2f, lua gc %.2f, stall %.2f, time sync extra %.2f | late against the clock %.2f (planned %.2f after the tick before) | lazy base pass running %d\n",
-                i, go - g_rbg_last_go, g_gl_work, g_gl_k, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra, g_rbg_pace && g_rbg_sched > 0 ? go - g_rbg_sched : -1.0, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched - g_rbg_last_go : -1.0, (int)g_lb_active);
+        static DWORD pf_last; DWORD pf_now = 0;      /* (feat/rb-start) the process's page faults since the tick before (soft + hard), and the PC's free RAM */
+        if (thr > 0) { struct { DWORD cb, PageFaultCount; SIZE_T w[9]; } pm; BOOL WINAPI K32GetProcessMemoryInfo(HANDLE, void *, DWORD);
+            memset(&pm, 0, sizeof pm); pm.cb = sizeof pm; if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof pm)) pf_now = pm.PageFaultCount; }
+        if (thr > 0 && g_rbg_last_go > 0 && go - g_rbg_last_go > thr && nl++ < 400) {
+            MEMORYSTATUSEX ms; ms.dwLength = sizeof ms; double avail = GlobalMemoryStatusEx(&ms) ? ms.ullAvailPhys / 1048576.0 : -1;
+            LOG("r1: GAPLOG frame %lld: gap %.2f ms: tick before work %.2f (k %d) | in the wait: re-run passes of a rollback %.2f, deferred capture %.2f, lua gc %.2f, stall %.2f, time sync extra %.2f | late against the clock %.2f (planned %.2f after the tick before) | lazy base pass running %d | page faults %lu, free RAM %.0f MB\n",
+                i, go - g_rbg_last_go, g_gl_work, g_gl_k, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra, g_rbg_pace && g_rbg_sched > 0 ? go - g_rbg_sched : -1.0, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched - g_rbg_last_go : -1.0, (int)g_lb_active,
+                pf_last ? (unsigned long)(pf_now - pf_last) : 0ul, avail); }
+        pf_last = pf_now;
         g_gl_wrb = g_gl_dc = g_gl_gc = g_gl_stall = g_gl_extra = 0; }
     g_rbg_go_sched = g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : go;      /* (0.2.38) the present queue counts from the tick's place on the match clock */
     if (g_rbg_last_go > 0 && g_rbg_ng < RBG_NT) g_rbg_gap[g_rbg_ng++] = (float)(go - g_rbg_last_go);
