@@ -357,6 +357,13 @@ def link_module(e, gen, obj, bindir, sources, compiled, times):
     return 0
 
 
+def wof_gen(gen):
+    """(os-light-fast, RECOMP_WOF) a module's lifted C compressed by Windows right after its lift (wof.py)"""
+    import wof
+    if wof.ON:
+        wof.compress(wof.tree(gen, ('.c', '.h')), 2)
+
+
 def build_module(e, jobs, relift, opt):
     """'modules' scheduling: lift, compile and link one module."""
     name = e['name']
@@ -368,6 +375,7 @@ def build_module(e, jobs, relift, opt):
         if line is None:
             return 1
         print('%s: lifted  %s' % (name, line))
+        wof_gen(gen)
     times['lift'] = time.time() - t0
     t0 = time.time()
     sources, todo = compile_jobs(e, gen, obj, opt)
@@ -486,6 +494,7 @@ def build_global(todo_modules, jobs, relift, opt):
         try:
             line = service.lift(e, state[i]['dirs'][0])
             print('%s: lifted  %s' % (e['name'], line), flush=True)
+            wof_gen(state[i]['dirs'][0])
             state[i]['times']['lift'] = time.time() - t0
             ok = True
         except Exception as ex:                             # noqa: BLE001  (reported, the module fails)

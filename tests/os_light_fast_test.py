@@ -181,13 +181,19 @@ def test_cleanup_more():
         check('tu_seal failed: obj_r1_tu kept, the C removed', os.path.isfile(os.path.join(w, 'obj_r1_tu', 'c_0000_b.c'))
               and not os.path.exists(os.path.join(w, 'gen_eh_o2')))
         setup.build_env = old_env
-        d = os.path.join(tmp, 'cmp')
-        os.makedirs(d)
-        ok = setup.ntfs_compress(d)
-        check('ntfs_compress marks a folder (NTFS) or says it cannot', ok == bool(os.stat(d).st_file_attributes & 0x800))
-        cx2 = types.SimpleNamespace(work=os.path.join(tmp, 'w2'))
-        setup.compress_dirs(cx2)
-        check('compress_dirs: every folder made', all(os.path.isdir(os.path.join(cx2.work, p)) for p in setup.COMPRESS_DIRS))
+        if os.name == 'nt':
+            wof = setup._wof()
+            big = os.path.join(w, 'obj_r1', 'c_0001.obj')
+            write(big, 'int x;\n' * 20000)
+            os.utime(big, (1000000000, 1000000000))
+            setup.cleanup_gen(cx)                          # the objects compressed at the end of the cleanup
+            st = wof.stored(big)
+            check('cleanup level A: the objects stored compressed (WOF)', st is not None and st < os.path.getsize(big))
+            check('WOF keeps the content and the time', open(big).read() == 'int x;\n' * 20000 and os.stat(big).st_mtime == 1000000000)
+            ok, bad, mb0, mb1 = wof.compress([big, os.path.join(w, 'ssbu_game_r1.dll')])
+            check('compress again: already compressed or too small, nothing bad', (ok, bad) == (2, 0) and mb1 < mb0)
+            write(big, 'int y;\n' * 20000)
+            check('a file written again is plain', wof.stored(big) == os.path.getsize(big))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

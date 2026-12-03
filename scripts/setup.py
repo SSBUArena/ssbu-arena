@@ -77,12 +77,13 @@ GEN_REMOVED = 'gen_removed.json'
 # obj_r1_tu, each module's in obj_nro_eh_o2r1\<module>_tu; ~1.8 GB), which the compile already deletes as it goes
 # (RECOMP_TU_DROP; `build_opt.py tu_seal` records each game -O0 unit first, so a later build makes a unit's parts again from
 # the lifted C only when one of its files changed), and the extracted script modules (ro_study\nro, ~0.2 GB: the modules
-# step extracts them again from data.arc, ~2 s, before a later lift). And the folders of the C and of the objects are
-# NTFS-compressed before the lift (COMPRESS_DIRS: the files written in them afterwards are compressed by Windows; the C
-# about 4x smaller at the build's peak, the objects about 2x; the game DLLs and everything the game reads are not).
+# step extracts them again from data.arc, ~2 s, before a later lift). And Windows' file compression (WOF, XPRESS4K;
+# tools/lifter/wof.py) of the game's lifted C right after the lift, of each module's after its lift (build_nro.py,
+# RECOMP_WOF) and of the objects kept after the build (WOF_OBJ_DIRS): the C about 3.5x smaller during the build, the
+# objects about 2.7x; the game DLLs and everything the game reads are not compressed.
 GAME_TU = 'obj_r1_tu'
 NRO_OBJ = 'obj_nro_eh_o2r1'
-COMPRESS_DIRS = ('gen_eh_o2', 'gen_nro_eh_o2', 'obj_r1', GAME_TU, 'obj_r1_big', NRO_OBJ)
+WOF_OBJ_DIRS = ('obj_r1', 'obj_r1_big', NRO_OBJ)
 
 
 def exe_name(cx):
@@ -1103,6 +1104,7 @@ def build_env(cx):
                   RECOMP_NRO_GEN_SUFFIX='_eh_o2', RECOMP_SHIM='game_shim_r1.c', RECOMP_CFLAGS='-DR1_MARK', RECOMP_DATA_CFLAGS='-DR1_MARK -DR1_GAMEDLL',
                   RECOMP_R1='1', RECOMP_R1_GAMEDLL='1', RECOMP_INLINE=inline_flag(cx),
                   RECOMP_TU_DROP='1' if cleanup_policy(cx) == 'A' else '0',       # (os-light-fast) the units go as they are compiled
+                  RECOMP_WOF='1' if cleanup_policy(cx) == 'A' else '0',           # (os-light-fast) the modules' C compressed (wof.py)
                   FFMPEG_ROOT=os.environ.get('FFMPEG_ROOT') or os.path.join(REPO, 'deps', 'ffmpeg'))
 
 
@@ -1425,47 +1427,27 @@ def nro_extracted(cx):
     return os.path.isdir(d) and any(f.endswith('.nro') for f in os.listdir(d))
 
 
-def ntfs_compress(path):
-    """(os-light-fast) marks a folder NTFS-compressed: the files made in it afterwards are written compressed (those already
-    there stay as they are). False when it cannot be (another file system, an error)."""
-    if os.name != 'nt':
-        return False
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.CreateFileW.restype = wintypes.HANDLE
-    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-                                    ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    # GENERIC_READ | GENERIC_WRITE, shared read / write, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder)
-    h = k32.CreateFileW(path, 0x80000000 | 0x40000000, 3, None, 3, 0x02000000, None)
-    if h is None or h in (-1, 0xFFFFFFFFFFFFFFFF):
-        return False
+def _wof():
+    """tools/lifter/wof.py of this copy (setup.py runs before the lifter's files are staged)"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('wof', os.path.join(REPO, 'tools', 'lifter', 'wof.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def wof_files(cx, what, paths):
+    """(os-light-fast, cleanup level A) Windows' compression of these files (wof.py); one line said"""
+    if cx.posix or not paths:
+        return
+    t0 = time.time()
     try:
-        fmt, ret = ctypes.c_ushort(1), wintypes.DWORD(0)       # COMPRESSION_FORMAT_DEFAULT (LZNT1)
-        return bool(k32.DeviceIoControl(h, 0x9C040, ctypes.byref(fmt), 2, None, 0, ctypes.byref(ret), None))   # FSCTL_SET_COMPRESSION
-    finally:
-        k32.CloseHandle(h)
-
-
-def compress_dirs(cx):
-    """(os-light-fast, cleanup level A) COMPRESS_DIRS made and NTFS-compressed before the lift writes the C"""
-    done, failed = [], []
-    for d in COMPRESS_DIRS:
-        p = os.path.join(cx.work, d)
-        try:
-            os.makedirs(p, exist_ok=True)
-            if os.stat(p).st_file_attributes & 0x800:           # FILE_ATTRIBUTE_COMPRESSED: already
-                continue
-        except OSError:
-            failed.append(d)
-            continue
-        (done if ntfs_compress(p) else failed).append(d)
-    if done:
-        say('  NTFS-compressed folders for the C and the objects: %s' % ', '.join(done))
-    if failed:
-        say('  these folders could not be compressed (not NTFS?): %s; the build goes on, it takes more space' % ', '.join(failed))
+        ok, bad, mb0, mb1 = _wof().compress(paths, getattr(cx, 'jobs', None))
+    except Exception as e:                      # noqa: BLE001  (only space is lost)
+        say('  %s: not compressed (%s)' % (what, e))
+        return
+    say('  %s compressed by Windows: %.0f MB -> %.0f MB on the drive, %d files%s, %.1f s'
+        % (what, mb0, mb1, ok, (', %d could not be (not NTFS?)' % bad) if bad else '', time.time() - t0))
 
 
 def _has_link(path):
@@ -1527,6 +1509,9 @@ def cleanup_gen(cx):
             json.dump(rec, f, indent=1)
     if gone:
         say('cleanup level A: the lifted C removed (%s): %.0f MB freed; the objects are kept, a later build lifts again first' % (', '.join(gone), freed))
+    if not cx.posix:                            # (os-light-fast) the objects are read again only by an update's link
+        wof_files(cx, 'cleanup level A: the objects', [p for d in WOF_OBJ_DIRS if os.path.isdir(os.path.join(cx.work, d))
+                                                       for p in _wof().tree(os.path.join(cx.work, d), ('.obj',))])
     return freed
 
 
@@ -1655,9 +1640,6 @@ def main():
             if relift:
                 say('[%d/%d] modules: the script modules were removed after the last build (cleanup level A): extracted again'
                     % (i + 1, len(STEPS)))
-        if s == 'lift' and (relift or (s in todo and (s not in done or s in force))) and not a.dry_run and not cx.posix and \
-                cleanup_policy(cx) == 'A':
-            compress_dirs(cx)                                   # (os-light-fast) before the C is written
         if s not in todo and not relift:
             continue
         if s in done and s not in force and s not in ALWAYS and not relift:
@@ -1679,6 +1661,9 @@ def main():
         if s not in ALWAYS or s not in done:
             done[s] = {'secs': secs, 'at': time.strftime('%Y-%m-%d %H:%M')}
         cx.save()
+        if s == 'lift' and not cx.posix and cleanup_policy(cx) == 'A':        # (os-light-fast) the game's C, before the compile
+            g = os.path.join(cx.work, 'gen_eh_o2')
+            wof_files(cx, 'the lifted C of the game', [os.path.join(g, n) for n in os.listdir(g) if n.endswith(('.c', '.h'))])
         if s == 'lift' and os.path.isfile(os.path.join(cx.work, GEN_REMOVED)):
             os.remove(os.path.join(cx.work, GEN_REMOVED))      # main's C is back; the modules' is lifted again by build_nro.py
         say('[%d/%d] %s: ok  %s' % (i + 1, len(STEPS), s, fmt(secs)))
