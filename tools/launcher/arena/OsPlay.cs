@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// (os-protocol-v2) SSBU-Arena.exe --play [--ticket-stdin] [--offline] [--allow-original-menu]: Arena's PLAY without Arena's window,
+// for OpenSmash Ultimate's Ranked card. The same steps as the window's Play_Click / Start / StartGame / GameExited, with the
+// same functions of Core, SharedData, FileCheck, GameCode and CrashReport; MainWindow is not touched. Where the window shows a
+// dialog that needs the player, --play ends with an "error" line that has a code (50-56, OsProtocol.cs) and the "action" that
+// fixes it. Lines ("v":2) on stdout, also in <build>\logs\os_play.log (never a ticket):
+//   start; progress (phase check | relink | shaders | ticket | launch); play game_started; info ticket_renewed;
+//   play game_exited (exit_code, hint "graphics" + msg when the shader translator did not load); crash_report; done | error
+// The account is the one of the pass OpenSmash hands over (Handoff.cs, --ticket-stdin): SSBU Arena's own session, if it has one,
+// is not used here, so the player is always the one OpenSmash shows. The pipe also brings the mastery points and the avatar
+// ({"cmd":"mastery"}, {"cmd":"avatar"}), read by OpenSmash with its own session; renewed tickets go to the running game as with
+// the window (Core.TicketFile). SSBU Arena's window and --play exclude each other (the launcher's mutex); --play also holds
+// Local\SSBUArena.Play for its whole run (--settings-set and --os-status tell it from the window by it).
+// After the game: the crash files cleaned as for a report (CrashReport.Export), not sent (no session here): OpenSmash uploads
+// them with its own session. The replays capped and re-coded small as after the window's games.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace Arena
+{
+    static class OsPlay
+    {
+        static string Ver => Updater.Current.ToString(3);
+
+        sealed class Stop : Exception
+        {
+            public readonly OsCode Code; public readonly object[] Kv;
+            public Stop(OsCode c, string msg, params object[] kv) : base(msg) { Code = c; Kv = kv; }
+        }
+
+        static OsOut o;
+        static bool online, savedOnline;
+
+        static void Progress(string phase, string title, object percent = null, object eta = null, string detail = null) =>
+            o.Emit(OsProtocol.Event2("progress", "phase", phase, "title", title, "percent", percent, "eta_s", eta, "detail", detail));
+
+        static void Info(string msg, params object[] kv)
+        {
+            var e = OsProtocol.Event2("info", "msg", msg);
+            for (int i = 0; i + 1 < kv.Length; i += 2) e[(string)kv[i]] = kv[i + 1];
+            o.Emit(e);
+        }
+
+        /// <summary>Core.Save with the online choice as launcher.ini holds it (--offline is for this start only)</summary>
+        static void Save()
+        {
+            bool now = Core.Online;
+            Core.Online = savedOnline;
+            try { Core.Save(); } finally { Core.Online = now; }
+        }
+
+        public static int Run(OsArgs a)
+        {
+            o = new OsOut(null);
+            try
+            {
+                if (a.Error != null) { o.Emit(OsProtocol.Error2(OsCode.BadArguments, a.Error)); return (int)OsCode.BadArguments; }
+                o.Emit(OsProtocol.Event2("start", "op", "play", "arena", Ver, "pid", Process.GetCurrentProcess().Id));
+                string wine = WineCheck.Version();
+                if (wine != null) throw new Stop(OsCode.NotSupported, WineCheck.Message(wine));
+                if (Core.Repo == null || !File.Exists(Core.Exe))
+                    throw new Stop(OsCode.NotInstalled, "SSBU Arena is not installed beside this SSBU-Arena.exe (or its game is not built yet): run --setup-from-opensmash first");
+                try { o.Log = Installer.OpenLog(Path.Combine(Core.Build, @"logs\os_play.log")); } catch { }
+                if (a.TicketStdin) Handoff.FromStdin(a.Offline ? TimeSpan.Zero : TimeSpan.FromSeconds(10));
+                Handoff.FromEnvironment();
+                Updater.Log("play (OpenSmash): started; online pass handed over: " + (Handoff.Active ? Handoff.From : "none") + (a.Offline ? "; offline" : ""));
+                using (var play = new Mutex(false, OsLocks.Play))
+                using (var launcher = new Mutex(false, OsLocks.Launcher))
+                {
+                    bool mine = false, hold = false;
+                    try
+                    {
+                        try { hold = launcher.WaitOne(0); } catch (AbandonedMutexException) { hold = true; }
+                        if (!hold)
+                            throw new Stop(OsCode.Busy, OsLocks.Exists(OsLocks.Play) ? "SSBU Arena is already being played from another --play"
+                                                     : OsLocks.Exists(OsLocks.Setup) ? "an SSBU Arena setup is running: wait for it to end"
+                                                     : "SSBU Arena's launcher is open: close it (also from the notification area), then try again");
+                        try { mine = play.WaitOne(0); } catch (AbandonedMutexException) { mine = true; }
+                        return Play(a);
+                    }
+                    finally
+                    {
+                        if (mine) try { play.ReleaseMutex(); } catch { }
+                        if (hold) try { launcher.ReleaseMutex(); } catch { }
+                    }
+                }
+            }
+            catch (Stop s)
+            {
+                o.Emit(OsProtocol.Error2(s.Code, s.Message, s.Kv));
+                try { Updater.Log("play (OpenSmash): " + OsProtocol.Name(s.Code) + ": " + s.Message); } catch { }
+                return (int)s.Code;
+            }
+            catch (Exception e)
+            {
+                o.Emit(OsProtocol.Error2(OsCode.Internal, e.GetType().Name + ": " + e.Message));
+                try { Updater.Log("play (OpenSmash): internal error: " + e); } catch { }
+                return (int)OsCode.Internal;
+            }
+            finally { try { o.Log?.Dispose(); } catch { } }
+        }
+
+        static int Play(OsArgs a)
+        {
+            var sw = Stopwatch.StartNew();
+            Core.Load();
+            savedOnline = Core.Online;
+            online = !a.Offline;
+            if (online && !Core.HasOnline) throw new Stop(OsCode.OnlineSettings, "This build of the game has no online play: run --setup-from-opensmash to update it");
+            if (online && !Core.Online) { savedOnline = Core.Online = true; Updater.Log("play (OpenSmash): online was off: turned on (kept, as the window's --play-ranked does)"); }
+
+            // a game of this install already runs: followed when it is online with a pass file (a --play that ended early), else refused
+            var running = RunningGame(out bool here);
+            if (running != null)
+            {
+                if (here && online && File.Exists(Core.TicketFile) && Handoff.Active) return Adopt(running, sw);
+                running.Dispose();
+                throw new Stop(OsCode.GameRunning, "The game is already running: close it first");
+            }
+
+            // the shared game data linked again when OpenSmash changed its files (MainWindow.SharedEnsure)
+            if (SharedData.InUse)
+            {
+                string bad = SharedData.Problem();
+                if (bad != null)
+                {
+                    Progress("relink", "Linking OpenSmash Ultimate's game files again");
+                    Updater.Log("play (OpenSmash): shared data: " + bad + ": linking again");
+                    var r = SharedData.Relink(SharedData.FindOpenSmash());
+                    string still = r.Item1 ? SharedData.Problem() : r.Item2;
+                    if (still != null) throw new Stop(OsCode.SharedData, "OpenSmash Ultimate's game files cannot be used: " + still);
+                    Info("OpenSmash Ultimate had changed its game files: linked to them again (" + r.Item2 + ")");
+                }
+            }
+
+            // the online settings (MainWindow "Online settings")
+            if (online)
+            {
+                if (!Handoff.Active)
+                    throw new Stop(OsCode.NoPass, a.TicketStdin || Handoff.From != "none" ? "The online pass handed over is missing, expired or not a lobby ticket: get a fresh one, then start again"
+                                                                                          : "No online pass: pass a fresh lobby ticket with --ticket-stdin (or play --offline)");
+                var bad = Core.CheckOnline();
+                if (bad.Count > 0) throw new Stop(OsCode.OnlineSettings, string.Join("; ", bad));
+                AccountCheck();
+            }
+            try { Save(); }
+            catch (Exception e) { throw new Stop(OsCode.Internal, "the settings could not be written: " + e.GetBaseException().Message); }
+
+            // the game files, the Arena menu, the codecs, the game code (MainWindow.RunChecks / Play_Click / CheckGameCode)
+            Progress("check", "Checking the game files");
+            var checks = Core.CheckFiles(out var codecs);
+            var badFiles = checks.Where(c => !c.Ok).ToList();
+            if (badFiles.Count == 1 && badFiles[0].Text == Core.ArenaMenuMissingText)
+            {
+                if (!a.AllowOriginalMenu)
+                    throw new Stop(OsCode.ArenaMenu, "The Arena menu files are missing, so the game would start with the original Smash menu (" + Core.ArenaMenuOffReason() + "; build\\logs\\arena_menu.log). Check and repair makes them again.");
+                Info("the Arena menu is missing: the game starts with the original menu (--allow-original-menu)");
+            }
+            else if (badFiles.Count > 0)
+            {
+                bool onlyCodecs = badFiles.Count == codecs.Count && codecs.Count > 0;
+                if (onlyCodecs) throw new Stop(OsCode.Codecs, "The opening movie needs these Microsoft Store packages; without them the game starts on a black screen: " + string.Join(", ", codecs.Select(c => c.Split('|')[1])),
+                                               "missing", codecs.Select(c => c.Split('|')[1]).ToList());
+                throw new Stop(OsCode.GameFiles, "The game is not ready: " + string.Join("; ", badFiles.Select(c => c.Text)), "problems", badFiles.Select(c => c.Text).ToList());
+            }
+            string why = GameCode.Mismatch();
+            if (why != null)
+            {
+                Updater.Log("game code: " + why);
+                throw new Stop(OsCode.GameCode, "The game DLL was not built from the files of this version (" + why + "): online, games with other files are not paired. Repair builds it again (minutes).");
+            }
+
+            // the shaders first, with progress (MainWindow.StartPrep): the game then starts without the long wait
+            if (Core.CanPrepare() && Core.NeedsPrepare()) Prepare();
+
+            // the online pass, the mastery points and the avatar from OpenSmash (MainWindow.Start)
+            Core.Ticket = null;
+            if (online)
+            {
+                Progress("ticket", "Getting your online pass");
+                try { Core.Ticket = Handoff.Current(); }
+                catch (Exception e) { throw new Stop(OsCode.NoPass, e.Message); }
+                WriteMastery();
+            }
+            Core.LaunchAvatar = Handoff.Avatar;
+            if (Core.LaunchAvatar != null && !File.Exists(Path.Combine(Core.AvatarsDir, "icons.txt")))
+            {
+                Progress("ticket", "Preparing the profile icons", null, null, "once, from your game files");
+                Core.MakeAvatars();
+            }
+
+            // the game (MainWindow.StartGame)
+            Progress("launch", "Starting SSBU Arena");
+            Core.MakeLoadingArt();
+            Core.Online = online;
+            DateTime started = DateTime.UtcNow;
+            Process game;
+            try { game = Core.Launch(); }
+            catch (Exception e) { throw new Stop(OsCode.LaunchFailed, "The game could not start: " + e.Message); }
+            Updater.Log("play (OpenSmash): game started (" + (online ? "online, " + Regions.Text : "offline") + ")");
+            o.Emit(OsProtocol.Event2("play", "state", "game_started", "online", online, "pid", SafePid(game)));
+            return WaitGame(game, started, sw);
+        }
+
+        static int SafePid(Process p) { try { return p.Id; } catch { return 0; } }
+
+        /// <summary>(os-protocol-v2) the console account id of the last online start (account.txt) against the pass's account: another
+        /// account plays now (the one OpenSmash shows); said, not refused</summary>
+        static void AccountCheck()
+        {
+            try
+            {
+                string f = Path.Combine(Core.Cfg, "account.txt");
+                string have = File.Exists(f) ? File.ReadAllText(f).Trim() : null, want = Core.UidFromName("arena:" + Handoff.Uid);
+                if (have != null && have.Length == 32 && have != want)
+                {
+                    Updater.Log("play (OpenSmash): the online pass is of another account than the last online start here: that account plays now");
+                    Info("the online pass is of another account than the last online start of this install: the game plays as the pass's account", "account_changed", true);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>the mastery points OpenSmash sent, in build\cache\mastery.txt (Mastery.cs's format); none sent: no file (the game
+        /// shows "-" until a match tells it, as when the window could not read them)</summary>
+        static void WriteMastery()
+        {
+            try { File.Delete(Mastery.File); } catch { }
+            var lines = Handoff.MasteryLines;
+            if (lines == null || Environment.GetEnvironmentVariable("SSBU_MASTERY_LAUNCHER") == "0") return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Mastery.File));
+                var sb = new StringBuilder("# my_opensmash_mastery (from OpenSmash Ultimate's launcher, " + DateTime.UtcNow.ToString("u") + "): fighter key, total\n");
+                foreach (var l in lines) sb.Append(l).Append('\n');
+                File.WriteAllText(Mastery.File + ".part", sb.ToString(), new UTF8Encoding(false));
+                File.Move(Mastery.File + ".part", Mastery.File);
+                Updater.Log("mastery: " + lines.Count + " line(s) from OpenSmash for the game");
+            }
+            catch (Exception e) { Updater.Log("mastery: not written (" + e.GetBaseException().Message + ")"); }
+        }
+
+        /// <summary>a game of any install running (Core.GameRunning's rule, as the window's "Already running"); here: of this install</summary>
+        static Process RunningGame(out bool here)
+        {
+            here = false;
+            Process found = null;
+            foreach (var n in new[] { "ssbu_native", "ssbu_native_rb", "ssbu_ui_native" })
+                foreach (var p in Process.GetProcessesByName(n))
+                {
+                    bool mine = false;
+                    try { mine = p.MainModule.FileName.StartsWith(Core.Work + "\\", StringComparison.OrdinalIgnoreCase); } catch { }
+                    if (found == null || (mine && !here)) { found?.Dispose(); found = p; here = mine; }
+                    else p.Dispose();
+                }
+            return found;
+        }
+
+        /// <summary>(MainWindow.AdoptRunningGame) a game of this install started by an earlier --play or window is online: followed
+        /// to its end, its pass renewed from the pipe at once</summary>
+        static int Adopt(Process p, Stopwatch sw)
+        {
+            DateTime started;
+            try { started = p.StartTime.ToUniversalTime(); } catch { started = DateTime.UtcNow; }
+            Core.Ticket = Handoff.Current();
+            Core.WriteTicketFile(Core.Ticket);
+            Updater.Log("play (OpenSmash): a game of this install was already running (process " + SafePid(p) + "): followed, its pass renewed from the pipe");
+            o.Emit(OsProtocol.Event2("play", "state", "game_started", "online", true, "pid", SafePid(p), "adopted", true));
+            return WaitGame(p, started, sw);
+        }
+
+        /// <summary>the game runs: a newer ticket from the pipe goes to it at once (the file it reads again within 5 s); then its end</summary>
+        static int WaitGame(Process game, DateTime started, Stopwatch sw)
+        {
+            string have = Core.Ticket;
+            bool warned = false;
+            while (!game.WaitForExit(2000))
+            {
+                if (!online || string.IsNullOrEmpty(have)) continue;
+                string nt = Handoff.NewerThan(have);
+                if (nt != null && Core.WriteTicketFile(nt))
+                {
+                    have = Core.Ticket = nt;
+                    var ti = TicketInfo.Parse(nt, out _);
+                    Updater.Log("play (OpenSmash): online pass renewed from the pipe");
+                    Info("online pass renewed", "renewed", true, "expires", ti?.Expiry);
+                    warned = false;
+                }
+                else if (!warned && TicketInfo.Parse(have, out _) is TicketInfo cur && cur.Expiry - DateTimeOffset.UtcNow.ToUnixTimeSeconds() < 600)
+                {
+                    warned = true;
+                    Updater.Log("play (OpenSmash): the online pass expires within 10 minutes and no newer one came through the pipe");
+                    Info("the online pass expires within 10 minutes: write a renewed ticket on the pipe", "expiring", true);
+                }
+            }
+            int? exitCode = null;
+            try { exitCode = game.ExitCode; } catch { }
+            Core.DeleteTicketFile();
+            Updater.Log("play (OpenSmash): game ended: exit code " + (exitCode.HasValue ? ExitCodes.Describe(exitCode.Value) : "unknown"));
+            var exited = OsProtocol.Event2("play", "state", "game_exited", "exit_code", exitCode.HasValue ? (object)exitCode.Value : null);
+            string help = MainWindow.GlslangHelp(Core.LogTail(8));
+            if (help != null) { exited["hint"] = "graphics"; exited["msg"] = help; }
+            o.Emit(exited);
+
+            // the crash report, ready for OpenSmash's upload (CrashReport.cs); crash_reports read again (OpenSmash may have changed it meanwhile)
+            try
+            {
+                var L = Core.ReadIni(Path.Combine(Core.Cfg, "launcher.ini"));
+                Core.CrashReports = !(L.TryGetValue("crash_reports", out var cr) && cr == "off");
+                var rep = CrashReport.Export(started, exitCode, Environment.GetEnvironmentVariable("SSBU_ARENA_CRASH_TEST") == "1");
+                if (rep != null) { var e = OsProtocol.Event2("crash_report"); foreach (var kv in rep) e[kv.Key] = kv.Value; o.Emit(e); }
+            }
+            catch (Exception e) { Updater.Log("crash report: not prepared (" + e.GetBaseException().Message + ")"); }
+            Core.Ticket = null;
+            // the replays (MainWindow.ReplaysAfterGame): the cap on local files, the new ones re-coded small
+            try { ReplayLibrary.Cap(); ReplayCompact.CompactFolder(ReplayLibrary.Folder); } catch (Exception e) { Updater.Log("replays after the game: " + e.GetBaseException().Message); }
+            o.Emit(OsProtocol.Event2("done", "ok", true, "code", 0, "result", "played", "exit_code", exitCode.HasValue ? (object)exitCode.Value : null, "secs", Math.Round(sw.Elapsed.TotalSeconds)));
+            return 0;
+        }
+
+        // ------------------------------------------------------------ the shader preparation
+        /// <summary>Core.StartPrepare with progress lines; ends when the preparation ends. A failure the player must act on (the shader
+        /// translator did not load) stops with launch_failed; any other one lets the game prepare them itself, as "Play anyway".</summary>
+        internal static void Prepare(OsOut outp = null, bool stopOnFail = true)
+        {
+            var oo = outp ?? o;
+            var est = new PrepEstimate();
+            DateTime last = DateTime.MinValue;
+            oo.Emit(OsProtocol.Event2("progress", "phase", "shaders", "title", "Preparing the shaders", "percent", 0, "eta_s", null, "detail", null));
+            int code = -1;
+            using (var ended = new ManualResetEventSlim(false))
+            {
+                Process p;
+                try
+                {
+                    p = Core.StartPrepare(l =>
+                    {
+                        lock (est)      // (stdout and stderr both come here)
+                        {
+                            if (!est.Line(l)) return;
+                            if ((DateTime.UtcNow - last).TotalSeconds < 2) return;
+                            last = DateTime.UtcNow;
+                            oo.Emit(OsProtocol.Event2("progress", "phase", "shaders", "title", est.Shaders ? "Compiling the shaders" : "Reading the game data",
+                                                      "percent", Math.Round(est.Bar * 100, 1), "eta_s", est.EtaS, "detail", est.Detail));
+                        }
+                    }, c => { code = c; ended.Set(); });
+                }
+                catch (Exception e) { if (stopOnFail) throw new Stop(OsCode.LaunchFailed, "The shaders could not be prepared: " + e.Message); throw; }
+                ended.Wait();
+                p.Dispose();
+            }
+            if (code == 0) { Core.ShaderStamp = Core.ShaderKey(); if (outp == null) Save(); else { Core.NoAccountFile = true; Core.Save(); } Updater.Log("shaders prepared (OpenSmash)"); return; }
+            if (code == 3) { oo.Emit(OsProtocol.Event2("info", "msg", "this graphics card prepares its shaders while playing (no stage libraries): nothing to do here")); return; }
+            var tail = Core.PrepareLogTail(8);
+            string help = MainWindow.GlslangHelp(tail);
+            Updater.Log("shader preparation failed (OpenSmash): exit code " + code);
+            if (help != null)
+            {
+                if (stopOnFail) throw new Stop(OsCode.LaunchFailed, help, "hint", "graphics", "action", "repair-files");
+                throw new InvalidOperationException(help);
+            }
+            if (!stopOnFail) throw new InvalidOperationException("The shader preparation failed (exit code " + code + "); last lines of build\\prepare.log: " + string.Join(" | ", tail));
+            oo.Emit(OsProtocol.Event2("info", "msg", "the shader preparation failed (exit code " + code + "): the game prepares them itself at its start", "prepare_exit_code", code));
+        }
+
+        /// <summary>(MainWindow.PrepLine, without the window) the bar and the time left of a shader preparation from the game's
+        /// "##prep" lines and its stage-library count: the same weights as the window (measured on the owner's PC)</summary>
+        sealed class PrepEstimate
+        {
+            const double PrepLibs = 8602, PrepJobs = 42382, PrepJobsFree = 2300, PrepLibRate = 64, PrepJobRate = 85;
+            static readonly Regex LibsRx = new Regex(@"nvn_vk_prep: progress: .*stage libraries (\d+)");
+            static readonly Regex Field = new Regex("\"(\\w+)\":(?:\"([^\"]*)\"|(-?\\d+))");
+            long libs; double w0 = -1, etaShown = -1; DateTime t0, etaAt;
+            public double Bar; public bool Shaders; public object EtaS; public string Detail;
+
+            /// <summary>true when the bar may have moved</summary>
+            public bool Line(string l)
+            {
+                var lm = LibsRx.Match(l);
+                if (lm.Success) { long.TryParse(lm.Groups[1].Value, out libs); return false; }
+                if (!l.StartsWith("##prep ")) return false;
+                var v = new Dictionary<string, string>();
+                foreach (Match m in Field.Matches(l)) v[m.Groups[1].Value] = m.Groups[2].Success && m.Groups[2].Value != "" ? m.Groups[2].Value : m.Groups[3].Value;
+                if (!v.TryGetValue("state", out var st) || st != "running") return false;
+                int pct = v.TryGetValue("pct", out var ps) && int.TryParse(ps, out var pi) ? pi : 0;
+                long done = v.TryGetValue("done", out var ds) && long.TryParse(ds, out var di) ? di : 0;
+                Shaders = v.TryGetValue("phase", out var ph) && ph == "shaders";
+                var now = DateTime.UtcNow;
+                double bar = pct / 100.0;
+                EtaS = null;
+                if (Shaders)
+                {
+                    double libTotal = libs > 0 || (w0 >= 0 && (now - t0).TotalSeconds < 30) ? Math.Max(PrepLibs, libs) : 0;
+                    double total = libTotal / PrepLibRate + Math.Max(0, Math.Max(PrepJobs, done) - PrepJobsFree) / PrepJobRate;
+                    double w = Math.Min(libTotal, libs) / PrepLibRate + Math.Max(0, done - PrepJobsFree) / PrepJobRate;
+                    if (w0 < 0) { w0 = w; t0 = now; }
+                    bar = 0.10 + 0.90 * Math.Min(1, w / total);
+                    double el = (now - t0).TotalSeconds, k = (el + 60) / (w - w0 + 60), raw = Math.Min(3 * 3600, k * Math.Max(0, total - w));
+                    if (etaShown >= 0) etaShown = Math.Max(0, etaShown - (now - etaAt).TotalSeconds);
+                    etaAt = now;
+                    if (el >= 5) etaShown = etaShown < 0 ? raw : etaShown + (raw - etaShown) * (raw > etaShown ? 0.04 : 0.08);
+                    if (etaShown >= 0) EtaS = Math.Round(etaShown);
+                    Detail = done.ToString(CultureInfo.InvariantCulture) + " shaders";
+                }
+                else Detail = null;
+                Bar = Math.Max(Bar, Math.Min(0.99, bar));
+                return true;
+            }
+        }
+    }
+}

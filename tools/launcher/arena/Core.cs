@@ -194,7 +194,9 @@ namespace Arena
             }
         }
 
-        public static void Load()
+        /// <summary>(os-protocol-v2) make = false: nothing is made (the competitive set-up of an install that lacks it is left to the
+        /// next PLAY): --settings-get / --settings-set only read and write the settings</summary>
+        public static void Load(bool make = true)
         {
             MakeCfg();
             if (Portable) RomFS = Path.GetFullPath(Path.Combine(Build, @"..\dump\romfs"));
@@ -212,7 +214,7 @@ namespace Arena
             // the rollback build: game DLL and script modules with dirty-page marks (setup.py step rollback); online rollback
             // runs only with it (the normal build's save is not complete enough: the two games drift apart)
             RbPair = File.Exists(Path.Combine(Work, "ssbu_game_r1.dll")) && File.Exists(Path.Combine(Work, @"nro_bin_eh_o2r1\lua2cpp_common.dll"));      // (0.2.8: ssbu_native.exe itself is the rollback build)
-            if (!Directory.Exists(CompDir)) MakeCompetitive();
+            if (make && !Directory.Exists(CompDir)) MakeCompetitive();
             HasCompetitive = Directory.Exists(CompDir);
             LightArc = RomFS != null && File.Exists(Path.Combine(RomFS, "data.arcp")) && !File.Exists(Path.Combine(RomFS, "data.arc"));
             SharedArc = RomFS != null && !File.Exists(Path.Combine(RomFS, "data.arc")) && !LightArc && File.Exists(Path.Combine(RomFS, "data.arcl"));
@@ -388,6 +390,13 @@ namespace Arena
             SetIniValues(PadIni, "general", d);
         }
 
+        /// <summary>(os-protocol-v2) --settings-set: Save leaves config\account.txt as it is (the console account id comes from the
+        /// account a PLAY uses: the window's sign-in or the pass of --play; a settings change knows neither)</summary>
+        public static bool NoAccountFile;
+        /// <summary>(os-protocol-v2) --play: the account picture OpenSmash sent ({"cmd":"avatar"}), the profile icon written by Launch
+        /// when Arena's own sign-in is not used (null: none)</summary>
+        public static string LaunchAvatar;
+
         public static void Save()
         {
             // (fix/setup-0278) no settings folder (CfgProblem): before the install nothing is lost (build\config is the install's);
@@ -395,7 +404,8 @@ namespace Arena
             if (CfgProblem != null) { if (Repo == null) return; throw new IOException(CfgProblem); }
             string n = Nickname.Trim();
             // the console account id the game uses (nnfs.c): from the Arena account when signed in (the same on every PC)
-            if (Online && HasOnline && Account.SignedIn) File.WriteAllText(Path.Combine(Cfg, "account.txt"), UidFromName("arena:" + Account.Me.Id) + "\r\n", Encoding.ASCII);
+            if (NoAccountFile) { }
+            else if (Online && HasOnline && Account.SignedIn) File.WriteAllText(Path.Combine(Cfg, "account.txt"), UidFromName("arena:" + Account.Me.Id) + "\r\n", Encoding.ASCII);
             else if (Online && HasOnline && Handoff.Active) File.WriteAllText(Path.Combine(Cfg, "account.txt"), UidFromName("arena:" + Handoff.Uid) + "\r\n", Encoding.ASCII);      // (os-light) the same id as signed in
             else if (Online && HasOnline && n != "") File.WriteAllText(Path.Combine(Cfg, "account.txt"), UidFromName(n) + "\r\n", Encoding.ASCII);
             // the old local wireless online (online.ini, a server that is gone) is never used again: kept aside
@@ -1165,6 +1175,7 @@ namespace Arena
             Directory.CreateDirectory(Path.Combine(Build, "cache"));
             PrepareSave();
             if (Account.SignedIn) WriteProfileIcon(Account.Me.Avatar);      // (0.2.37) after PrepareSave: on a first start the base save is there now
+            else if (LaunchAvatar != null && !WriteProfileIcon(LaunchAvatar)) Updater.Log("PLAY: the profile icon " + LaunchAvatar + " was not written (no such icon or no save yet)");      // (os-protocol-v2)
             var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")) { WorkingDirectory = Work, UseShellExecute = false, CreateNoWindow = true };
             var env = psi.EnvironmentVariables;
             GameEnv(env);

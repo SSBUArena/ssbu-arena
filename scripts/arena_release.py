@@ -6,7 +6,11 @@
 A release is one commit of this repository plus its files on GitHub Releases (tag v<version>):
     SSBU-Arena.exe          the launcher, the only thing a player downloads
     ssbu-runtime-<c>.zip    the prebuilt runtime of the commit (scripts/make_release.py: our code only, audited)
-    arena-release.json      {"version", "commit", "launcher": {"file", "sha256"}, "runtime": {"file", "sha256"}}
+    arena-release.json      {"version", "commit", "launcher": {"file", "sha256"}, "runtime": {"file", "sha256"},
+                             "protocol", "min_protocol", "required"}
+                            (os-protocol-v2) protocol / min_protocol: the hand-off protocol of this launcher (OsProtocol.cs:
+                            --os-status says the same); required (--required): OpenSmash Ultimate's card says the update is
+                            needed, not only offered (a protocol change, or a fix the ranked server will ask for)
     SHA256SUMS              (os-light) "<sha256>  <file>" of the three above, the sha256sum format: what another program that
                             downloads SSBU-Arena.exe (OpenSmash Ultimate's launcher) checks it against
 At every start the launcher reads arena-release.json of the latest release: a higher version replaces the launcher, another
@@ -70,11 +74,25 @@ def arena_remote():
     sys.exit('no git remote points at github.com/%s' % GITHUB)
 
 
+def protocol_info(required=False, proj=None):
+    """(os-protocol-v2) the hand-off protocol of the launcher in this tree, read from OsProtocol.cs (Protocol, MinProtocol), and
+    whether OpenSmash must ask for the update: the keys arena-release.json adds"""
+    path = os.path.join(proj or PROJ, 'OsProtocol.cs')
+    with open(path, encoding='utf-8') as f:
+        src = f.read()
+    m = re.search(r'public const int Protocol = (\d+), MinProtocol = (\d+);', src)
+    if not m:
+        sys.exit('Protocol / MinProtocol not found in %s' % path)
+    return {'protocol': int(m.group(1)), 'min_protocol': int(m.group(2)), 'required': bool(required)}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('version', help='x.y.z (higher than the last release: the launchers compare it)')
     ap.add_argument('--publish', action='store_true', help='push, tag and create the GitHub release')
     ap.add_argument('--notes', default='', help='release notes (players see them on the release page)')
+    ap.add_argument('--required', action='store_true', help='(os-protocol-v2) arena-release.json "required": true: OpenSmash '
+                    'Ultimate says the update is needed before SSBU Arena plays from it (default: offered)')
     ap.add_argument('--asset', action='append', default=[], help='another file for the release (repeatable): e.g. a build tool zip '
                     'that scripts/install.py TOOLS points at on this tag (its URL and sha256 must already be in install.py)')
     a, extra = ap.parse_known_args()
@@ -147,6 +165,7 @@ def main():
         sys.exit('the launcher failed the import audit:\n  ' + '\n  '.join(bad))
     info = {'version': a.version, 'commit': commit, 'launcher': {'file': 'SSBU-Arena.exe', 'sha256': sha256(exe)},
             'runtime': {'file': pkg_name, 'sha256': pkg_sha, 'source_commit': base}}
+    info.update(protocol_info(a.required))      # (os-protocol-v2)
     rel_json = os.path.join(DIST, 'arena-release.json')
     with open(rel_json, 'w', newline='\n') as f:
         json.dump(info, f, indent=1)

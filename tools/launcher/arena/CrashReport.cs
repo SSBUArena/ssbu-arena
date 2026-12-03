@@ -120,6 +120,69 @@ namespace Arena
             return sb.ToString();
         }
 
+        /// <summary>what a report says besides its files: the entry's first line, the guest call stack, the GPU from game.log</summary>
+        static void Fields(string entry, string logText, out string first, out string stack, out string gpu)
+        {
+            first = entry.Split('\n')[0].Trim();
+            var st = Regex.Match(entry, @"guest call stack[^\n]*\n((?:\s+f_[0-9a-f]+[^\n]*\n)+)");
+            var g = logText == null ? null : Regex.Match(logText, @"nvn_vk: using device \d+: ([^(\r\n]+)");
+            stack = st.Success ? st.Groups[1].Value : null;
+            gpu = g != null && g.Success ? g.Groups[1].Value.Trim() : null;
+        }
+
+        /// <summary>(os-protocol-v2) --play: SSBU Arena has no session there (the player signed in to OpenSmash Ultimate), so a crash is
+        /// not sent from here: its report is prepared as Upload would send it (the same entry, caps and cleaning) in
+        /// build\crash_reports\&lt;stamp&gt;-crash.txt and -game.log, and OpenSmash uploads it with its own session (bucket "crashes",
+        /// crash_report_add, as SSBU Arena's launcher does). Returns the crash_report line's fields, or null when the game did not crash
+        /// (no crash file of this run, and no abnormal exit code). Crash reports off: only that it crashed, no files. test: the newest
+        /// crash file whatever its time (SSBU_ARENA_CRASH_TEST=1). The 10 newest reports are kept.</summary>
+        public static Dictionary<string, object> Export(DateTime started, int? exitCode, bool test)
+        {
+            string file = NewCrashFile(test ? DateTime.MinValue : started);
+            string kind = file != null ? "crash" : ExitCodes.ShouldReport(exitCode, false, ExitReportOn) ? "exit" : null;
+            if (kind == null) return null;
+            if (!Core.CrashReports)
+            {
+                Updater.Log("crash report (OpenSmash): the game " + (kind == "crash" ? "crashed" : "ended abnormally") + "; crash reports are off in the settings");
+                return new Dictionary<string, object> { { "kind", kind }, { "send", false }, { "why", "crash_reports off" } };
+            }
+            string entry;
+            if (kind == "crash")
+            {
+                string all = Tail(file, MaxCrash);
+                int i = all.LastIndexOf("=== ", StringComparison.Ordinal);
+                entry = Clean(i >= 0 ? all.Substring(i) : all);
+            }
+            else entry = Clean(ExitEntry(started, exitCode.Value, Core.LogTail(40)));
+            string log = Path.Combine(Core.Build, "game.log");
+            string logText = File.Exists(log) ? Clean(Tail(log, MaxLog)) : null;
+            Fields(entry, logText, out string first, out string stack, out string gpu);
+            string dir = Path.Combine(Core.Build, "crash_reports");
+            Directory.CreateDirectory(dir);
+            string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            string crashPath = Path.Combine(dir, stamp + "-crash.txt"), logPath = logText == null ? null : Path.Combine(dir, stamp + "-game.log");
+            File.WriteAllText(crashPath, entry, new UTF8Encoding(false));
+            if (logPath != null) File.WriteAllText(logPath, logText, new UTF8Encoding(false));
+            try
+            {
+                foreach (var old in new DirectoryInfo(dir).GetFiles("*-crash.txt").OrderByDescending(f => f.Name).Skip(10))
+                {
+                    try { old.Delete(); } catch { }
+                    try { File.Delete(Path.Combine(dir, old.Name.Replace("-crash.txt", "-game.log"))); } catch { }
+                }
+            }
+            catch { }
+            Updater.Log("crash report (OpenSmash): prepared for OpenSmash's upload: " + first);
+            return new Dictionary<string, object>
+            {
+                { "kind", kind }, { "send", true }, { "product", "arena" }, { "stamp", stamp },
+                { "crash_file", crashPath }, { "log_file", logPath },
+                { "exception", first }, { "stack", stack }, { "gpu", gpu },
+                { "version", Updater.Current.ToString(3) }, { "commit", Updater.Installed ? Updater.InstalledCommit() : null },
+                { "windows", Environment.OSVersion.Version.ToString() }, { "exit_code", exitCode.HasValue ? (object)exitCode.Value : null },
+            };
+        }
+
         /// <summary>a crash entry and the end of game.log to the server (the bucket "crashes", crash_report_add: kind crash), with the
         /// caps and the cleaning of every crash report. Any failure stays in launcher_update.log only.</summary>
         static bool Upload(string entry)
@@ -129,9 +192,7 @@ namespace Arena
                 string log = Path.Combine(Core.Build, "game.log");
                 string logText = File.Exists(log) ? Clean(Tail(log, MaxLog)) : null;
 
-                string first = entry.Split('\n')[0].Trim();
-                var stack = Regex.Match(entry, @"guest call stack[^\n]*\n((?:\s+f_[0-9a-f]+[^\n]*\n)+)");
-                var gpu = logText == null ? null : Regex.Match(logText, @"nvn_vk: using device \d+: ([^(\r\n]+)");
+                Fields(entry, logText, out string first, out string stackText, out string gpuText);
                 string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
                 string folder = "r/" + Account.Me.Id + "/" + stamp;
                 string crashPath = folder + "-crash.txt", logPath = logText == null ? null : folder + "-game.log";
@@ -141,8 +202,8 @@ namespace Arena
                 var args = new Dictionary<string, object>
                 {
                     { "p_version", Updater.Current.ToString(3) }, { "p_commit", Updater.Installed ? Updater.InstalledCommit() : null },
-                    { "p_exception", first }, { "p_stack", stack.Success ? stack.Groups[1].Value : null },
-                    { "p_gpu", gpu != null && gpu.Success ? gpu.Groups[1].Value.Trim() : null }, { "p_windows", Environment.OSVersion.Version.ToString() },
+                    { "p_exception", first }, { "p_stack", stackText },
+                    { "p_gpu", gpuText }, { "p_windows", Environment.OSVersion.Version.ToString() },
                     { "p_log_path", logPath }, { "p_crash_path", crashPath },
                 };
                 Account.Rest("POST", "/rest/v1/rpc/crash_report_add", new JavaScriptSerializer().Serialize(args));

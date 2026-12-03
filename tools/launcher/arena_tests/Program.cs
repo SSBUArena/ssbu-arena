@@ -54,6 +54,7 @@ namespace Arena.Tests
                 ExitTests();     // (fix/exit-report-0279) ExitTests.cs
                 ShowTests();     // (fix/launcher-show-null-0279) ShowTests.cs
                 OsTests();       // (os-light) OsTests.cs
+                OsV2Tests();     // (os-protocol-v2) OsV2Tests.cs
                 Capture();
                 Placement();
                 Parity();

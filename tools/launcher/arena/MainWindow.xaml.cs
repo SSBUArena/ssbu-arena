@@ -56,7 +56,7 @@ namespace Arena
                 // the launcher renews the game's online pass (13/11 22:07: a player's launcher stopped while the game was in a room,
                 // the lobby dropped the game 35 minutes later). SSBU_ARENA_PASS_GUARD=0: as before
                 bool keepForPass = PassGuard && game != null && Core.Ticket != null;
-                if ((Core.CloseToTray || keepForPass) && !quitting)      // (0.2.26) Settings > Launcher: the X leaves it in the notification area
+                if ((Core.CloseToTray || keepForPass) && !quitting && App.OsPage == null)      // (os-protocol-v2: a page for OpenSmash closes) (0.2.26) Settings > Launcher: the X leaves it in the notification area
                 {
                     e.Cancel = true;
                     SaveQuiet();
@@ -76,7 +76,7 @@ namespace Arena
             xinput = Core.XInputCount();
             if (Environment.GetEnvironmentVariable("SSBU_ARENA_CRASH_TEST") == "1")      // (test) the newest crash file sent as after a game
                 Task.Run(() => { for (int w = 0; w < 60 && !Account.SignedIn; w++) System.Threading.Thread.Sleep(500); bool sent = CrashReport.SendIfCrashed(DateTime.MinValue, out bool crashed); Updater.Log("crash test: crashed " + crashed + ", sent " + sent); });
-            Loaded += (s, e) => { StartOnlineCount(); MeasureRegions(); RunChecks(); SharedAtStart(); FindPads(); OpenFromArgs(); OpenReplayFromArgs(); ResumeAccount(); CheckUpdates(); if (App.PlayRanked) RequestAutoPlay("--play-ranked"); Task.Run(() => Core.MakeLoadingArt()); Task.Run(() => Core.MakeAvatars()).ContinueWith(t => FillAvatars(), TaskScheduler.FromCurrentSynchronizationContext()); };
+            Loaded += (s, e) => { StartOnlineCount(); MeasureRegions(); RunChecks(); SharedAtStart(); FindPads(); OpenFromArgs(); OsPageApply(); OpenReplayFromArgs(); ResumeAccount(); CheckUpdates(); if (App.PlayRanked) RequestAutoPlay("--play-ranked"); Task.Run(() => Core.MakeLoadingArt()); Task.Run(() => Core.MakeAvatars()).ContinueWith(t => FillAvatars(), TaskScheduler.FromCurrentSynchronizationContext()); };
             Scaled.SizeChanged += (s, e) => Rescale();
             SizeChanged += (s, e) => Rescale();
         }
@@ -645,7 +645,7 @@ namespace Arena
             }
         }
 
-        void Home_Click(object sender, RoutedEventArgs e) { TabHome.IsChecked = true; }
+        void Home_Click(object sender, RoutedEventArgs e) { if (App.OsPage == null) TabHome.IsChecked = true; }      // (os-protocol-v2: a page for OpenSmash has no Home)
         void Gear_Click(object sender, RoutedEventArgs e) { OpenSettings(SecPlayer); }
         void Configure_Click(object sender, RoutedEventArgs e) { OpenSettings(SecOnline); }
         void Profile_Click(object sender, RoutedEventArgs e) { OpenSettings(SecPlayer); }
@@ -706,6 +706,7 @@ namespace Arena
         // ---------------------------------------------------------------- play
         void Play_Click(object sender, RoutedEventArgs e)
         {
+            if (App.OsPage != null) return;      // (os-protocol-v2) a page for OpenSmash: no PLAY (MainWindow.OsPage.cs)
             if (!SaveQuiet()) return;
             if (Core.GameRunning()) { Show("Already running", "The game is already open.", null, ("OK", null, true)); return; }
             if (SharedEnsure(() => Play_Click(sender, e), true)) return;      // (shared game data) OpenSmash changed its files: linked again first
@@ -1113,7 +1114,7 @@ namespace Arena
         /// <summary>(0.2.66) ssbu_glslang.dll (the shader translator) could not be loaded: what to do, in plain words, from the
         /// game's message (runtime/nvn_vk_draw.c vk_glslang_load); null for any other failure. 0.2.64 / 0.2.65 shipped a copy that
         /// needed the Visual C++ Redistributable. SSBU_GLSLANG_HELP=0: the plain "exit code" message as before.</summary>
-        static string GlslangHelp(string[] tail)
+        internal static string GlslangHelp(string[] tail)      // (os-protocol-v2: internal, OsPlay.cs)
         {
             if (Environment.GetEnvironmentVariable("SSBU_GLSLANG_HELP") == "0") return null;
             string l = tail?.LastOrDefault(x => x.Contains("ssbu_glslang.dll cannot be loaded"));

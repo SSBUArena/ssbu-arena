@@ -26,6 +26,14 @@ namespace Arena
                 Shutdown(OsSetup.Run(os));
                 return;
             }
+            // (os-protocol-v2) the commands without a window: --play, --settings-get, --settings-set, --action, --uninstall
+            if (os.Mode == OsMode.Play || os.Mode == OsMode.SettingsGet || os.Mode == OsMode.SettingsSet || os.Mode == OsMode.Action || os.Mode == OsMode.Uninstall)
+            {
+                Shutdown(RunV2(os));
+                return;
+            }
+            // (os-protocol-v2) --page <page> --opensmash: one page of the window for OpenSmash (MainWindow.OsPage.cs)
+            if (e.Args.Contains("--page") && e.Args.Contains("--opensmash") && !OsPageStart(e.Args)) return;
             // (fix/wine-0279, SSBU_ARENA_WINE_CHECK) under Wine: said at once, before any window (WineCheck.cs)
             if (!WineCheck.StartOk(s => Updater.Log(s))) { Shutdown(os.Mode == OsMode.PlayRanked ? (int)OsCode.NotSupported : 0); return; }
             if (os.Mode == OsMode.PlayRanked && !PlayRankedStart(os)) return;
@@ -60,6 +68,53 @@ namespace Arena
             Handoff.FromEnvironment();
             Updater.Log("play-ranked: started by another launcher; online pass handed over: " + (Handoff.Active ? Handoff.From : "none (Arena's own sign-in)"));
             PlayEvent(OsProtocol.Event("play", "state", "launcher", "handoff", Handoff.Active ? Handoff.From : "none", "version", Updater.Current.ToString(3)));
+            return true;
+        }
+
+        /// <summary>(os-protocol-v2) the v2 commands without a window; their errors as v2 lines (OsProtocol.Error2)</summary>
+        static int RunV2(OsArgs os)
+        {
+            if (os.Error != null)
+            {
+                var o = new OsOut(null);
+                o.Emit(OsProtocol.Error2(OsCode.BadArguments, os.Error));
+                return (int)OsCode.BadArguments;
+            }
+            switch (os.Mode)
+            {
+                case OsMode.Play: return OsPlay.Run(os);
+                case OsMode.SettingsGet: return OsSettings.Get(new OsOut(os.StatusFile));
+                case OsMode.SettingsSet:
+                    {
+                        string input;
+                        try { input = Console.In.ReadToEnd(); } catch { input = null; }
+                        return OsSettings.Set(new OsOut(os.StatusFile), input);
+                    }
+                default: return OsActions.Run(os);
+            }
+        }
+
+        /// <summary>(os-protocol-v2) --page for OpenSmash: the page's name, held while the window is open (OsLocks.Page); no update check;
+        /// the ticket of --ticket-stdin taken as --play takes it</summary>
+        public static string OsPage;
+        static Mutex osPageLock;
+
+        bool OsPageStart(string[] args)
+        {
+            int i = Array.IndexOf(args, "--page");
+            OsPage = i + 1 < args.Length ? args[i + 1] : "settings";
+            if (Core.Repo == null || !System.IO.File.Exists(Core.Exe))
+            {
+                PlayEvent(OsProtocol.Error2(OsCode.NotInstalled, "SSBU Arena is not installed beside this SSBU-Arena.exe (or its game is not built yet)"));
+                Shutdown((int)OsCode.NotInstalled);
+                return false;
+            }
+            osPageLock = new Mutex(false, OsLocks.Page);
+            try { osPageLock.WaitOne(0); } catch (AbandonedMutexException) { }
+            Updater.ForceOff = true;
+            if (args.Contains("--ticket-stdin")) Handoff.FromStdin(TimeSpan.FromSeconds(3));
+            Handoff.FromEnvironment();
+            PlayEvent(OsProtocol.Event2("page", "state", "open", "page", OsPage, "handoff", Handoff.Active ? Handoff.From : "none", "version", Updater.Current.ToString(3)));
             return true;
         }
 

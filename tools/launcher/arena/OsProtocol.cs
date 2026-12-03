@@ -4,6 +4,12 @@
 //                  [--cleanup A|none] [--priority low|idle|normal] [--shortcuts] [--dry-run]
 //   SSBU-Arena.exe --os-status
 //   SSBU-Arena.exe --play-ranked [--ticket-stdin]
+// (os-protocol-v2) protocol 2 adds, all without a window (lines with "v":2; OsPlay.cs, OsSettings.cs, OsActions.cs):
+//   SSBU-Arena.exe --play [--ticket-stdin] [--offline] [--allow-original-menu]     PLAY without Arena's window
+//   SSBU-Arena.exe --settings-get | --settings-set                                  the settings' schema and values / a change (stdin)
+//   SSBU-Arena.exe --action repair-files|repair-code|prepare-shaders|delete-shaders|make-stages|install-codecs [--full]
+//   SSBU-Arena.exe --uninstall [--keep-saves] [--dry-run]
+//   SSBU-Arena.exe --page <page> --opensmash [--ticket-stdin]                       one page of Arena's window (App.xaml.cs)
 // This file holds what has no side effects (arguments, exit codes, the JSON lines, the progress and its estimate, the disk
 // rule, the lobby ticket's shape), so tools/launcher/arena_tests checks it without a window. The setup itself is OsSetup.cs,
 // the ticket hand-over Handoff.cs, the automatic PLAY MainWindow.PlayRanked.cs. The contract for OpenSmash's side:
@@ -16,6 +22,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 
 namespace Arena
 {
@@ -37,11 +45,19 @@ namespace Arena
         BuildFailed = 31,            // scripts/setup.py stopped (lift, compile, link, self-tests)
         NotInstalled = 40,           // --play-ranked / --os-status: no built SSBU Arena here
         LaunchFailed = 41,
+        // (os-protocol-v2) what --play meets where Arena's window shows a dialog; the line's "action" says what fixes it
+        OnlineSettings = 50,         // the online settings are not usable (Arena's window: "Online settings")
+        GameFiles = 51,              // game files missing or changed ("The game is not ready"): --action repair-files
+        Codecs = 52,                 // the opening movie's video codecs are missing: --action install-codecs
+        ArenaMenu = 53,              // Arena's menu files are missing: --action repair-files (or --play --allow-original-menu)
+        GameCode = 54,               // the game DLL was not built from this version's sources: --action repair-code
+        SharedData = 55,             // OpenSmash's game files cannot be used any more (moved, changed): --setup-from-opensmash
+        NoPass = 56,                 // online without a usable lobby ticket: a fresh one, then --play again
         NotSupported = 60,           // Wine / Proton / CrossOver
         Internal = 70,
     }
 
-    public enum OsMode { None, Setup, PlayRanked, Status }
+    public enum OsMode { None, Setup, PlayRanked, Status, Play, SettingsGet, SettingsSet, Action, Uninstall }
 
     /// <summary>the command line of the hand-off</summary>
     public sealed class OsArgs
@@ -49,12 +65,19 @@ namespace Arena
         public OsMode Mode;
         public string OpenSmash, InstallDir, StatusFile, Error;
         public bool NoUi, DryRun, Child, Shortcuts, TicketStdin;
+        public bool Offline, AllowOriginalMenu, KeepSaves, Full;      // (os-protocol-v2) --play / --uninstall / --action options
+        public string ActionName;                                        // (os-protocol-v2) --action <name>
         public int Jobs;
         public string Cleanup = "A";             // A = the lifted C removed after the build (scripts/setup.py GEN_POLICY); none
         public string Priority = "low";          // low = below normal (the player keeps playing), idle, normal
 
-        static readonly HashSet<string> Flags = new HashSet<string> { "--no-ui", "--quiet", "--dry-run", "--os-child", "--shortcuts", "--ticket-stdin" };
-        static readonly HashSet<string> Valued = new HashSet<string> { "--setup-from-opensmash", "--install-dir", "--status-file", "--jobs", "--cleanup", "--priority" };
+        static readonly HashSet<string> Flags = new HashSet<string> { "--no-ui", "--quiet", "--dry-run", "--os-child", "--shortcuts", "--ticket-stdin",
+                                                                      "--offline", "--allow-original-menu", "--keep-saves", "--full" };
+        static readonly HashSet<string> Valued = new HashSet<string> { "--setup-from-opensmash", "--install-dir", "--status-file", "--jobs", "--cleanup", "--priority", "--action" };
+        /// <summary>(os-protocol-v2) the commands without a value, and their mode</summary>
+        static readonly Dictionary<string, OsMode> Plain = new Dictionary<string, OsMode> {
+            { "--play-ranked", OsMode.PlayRanked }, { "--os-status", OsMode.Status }, { "--play", OsMode.Play }, { "--settings-get", OsMode.SettingsGet },
+            { "--settings-set", OsMode.SettingsSet }, { "--uninstall", OsMode.Uninstall } };
 
         /// <summary>Mode None when none of the hand-off's commands is there (the launcher's own arguments are not looked at);
         /// Error set when a hand-off command is there but something is wrong</summary>
@@ -62,17 +85,19 @@ namespace Arena
         {
             var a = new OsArgs();
             args = args ?? new string[0];
-            bool setup = args.Contains("--setup-from-opensmash"), play = args.Contains("--play-ranked"), status = args.Contains("--os-status");
-            if (!setup && !play && !status) return a;
+            bool setup = args.Contains("--setup-from-opensmash"), action = args.Contains("--action");
+            var plain = Plain.Where(kv => args.Contains(kv.Key)).Select(kv => kv.Value).ToList();
+            int n = (setup ? 1 : 0) + (action ? 1 : 0) + plain.Count;
+            if (n == 0) return a;
             a.NoUi = args.Contains("--no-ui") || args.Contains("--quiet");      // (also when something else is wrong: no message box then)
             a.Child = args.Contains("--os-child");
-            if ((setup ? 1 : 0) + (play ? 1 : 0) + (status ? 1 : 0) > 1) { a.Mode = setup ? OsMode.Setup : OsMode.Status; a.Error = "--setup-from-opensmash, --play-ranked and --os-status go one at a time"; return a; }
-            a.Mode = setup ? OsMode.Setup : play ? OsMode.PlayRanked : OsMode.Status;
+            if (n > 1) { a.Mode = setup ? OsMode.Setup : OsMode.Status; a.Error = "one command at a time: --setup-from-opensmash, --play-ranked, --os-status, --play, --settings-get, --settings-set, --action, --uninstall"; return a; }
+            a.Mode = setup ? OsMode.Setup : action ? OsMode.Action : plain[0];
             for (int i = 0; i < args.Length; i++)
             {
                 string k = args[i];
-                if (k == "--play-ranked" || k == "--os-status") continue;
-                if (a.Mode == OsMode.PlayRanked && (k == "--updated" || k == "--moved")) continue;      // (the launcher's own, after its self-update)
+                if (Plain.ContainsKey(k)) continue;
+                if ((a.Mode == OsMode.PlayRanked || a.Mode == OsMode.Play) && (k == "--updated" || k == "--moved")) continue;      // (the launcher's own, after its self-update)
                 if (Flags.Contains(k))
                 {
                     if (k == "--no-ui" || k == "--quiet") a.NoUi = true;
@@ -80,6 +105,10 @@ namespace Arena
                     else if (k == "--os-child") a.Child = true;
                     else if (k == "--shortcuts") a.Shortcuts = true;
                     else if (k == "--ticket-stdin") a.TicketStdin = true;
+                    else if (k == "--offline") a.Offline = true;
+                    else if (k == "--allow-original-menu") a.AllowOriginalMenu = true;
+                    else if (k == "--keep-saves") a.KeepSaves = true;
+                    else if (k == "--full") a.Full = true;
                     continue;
                 }
                 if (Valued.Contains(k))
@@ -90,6 +119,10 @@ namespace Arena
                     {
                         case "--setup-from-opensmash": a.OpenSmash = v; break;
                         case "--install-dir": a.InstallDir = v; break;
+                        case "--action":
+                            if (!OsProtocol.Actions.Contains(v)) { a.Error = "--action: one of " + string.Join(", ", OsProtocol.Actions); return a; }
+                            a.ActionName = v;
+                            break;
                         case "--status-file": a.StatusFile = v; break;
                         case "--jobs":
                             if (!int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out a.Jobs) || a.Jobs < 1 || a.Jobs > 64) { a.Error = "--jobs: a number from 1 to 64"; return a; }
@@ -113,7 +146,10 @@ namespace Arena
             }
             if (a.Mode == OsMode.Setup && string.IsNullOrWhiteSpace(a.OpenSmash)) a.Error = "--setup-from-opensmash needs OpenSmash Ultimate's folder";
             if (a.Mode != OsMode.Setup && (a.OpenSmash != null || a.InstallDir != null || a.Jobs > 0)) a.Error = "--install-dir and --jobs go with --setup-from-opensmash";
-            if (a.Mode != OsMode.PlayRanked && a.TicketStdin) a.Error = "--ticket-stdin goes with --play-ranked";
+            if (a.Mode != OsMode.PlayRanked && a.Mode != OsMode.Play && a.TicketStdin) a.Error = "--ticket-stdin goes with --play-ranked or --play";
+            if (a.Mode != OsMode.Play && (a.Offline || a.AllowOriginalMenu)) a.Error = "--offline and --allow-original-menu go with --play";
+            if (a.Mode != OsMode.Uninstall && a.KeepSaves) a.Error = "--keep-saves goes with --uninstall";
+            if (a.Mode != OsMode.Action && a.Full) a.Error = "--full goes with --action";
             return a;
         }
 
@@ -140,6 +176,13 @@ namespace Arena
     public static class OsProtocol
     {
         public const int Version = 1;
+        /// <summary>(os-protocol-v2) the hand-off protocol this exe speaks (--os-status "protocol"), and the oldest one it still answers
+        /// (every v1 command and line is unchanged). The release's arena-release.json carries both (scripts/arena_release.py).</summary>
+        public const int Protocol = 2, MinProtocol = 1;
+        /// <summary>(os-protocol-v2) the commands of this exe (--os-status "commands")</summary>
+        public static readonly string[] Commands = { "setup-from-opensmash", "os-status", "play-ranked", "play", "settings-get", "settings-set", "action", "page", "uninstall" };
+        /// <summary>(os-protocol-v2) --action names</summary>
+        public static readonly string[] Actions = { "repair-files", "repair-code", "prepare-shaders", "delete-shaders", "make-stages", "install-codecs" };
 
         static readonly Dictionary<OsCode, string> Names = new Dictionary<OsCode, string>
         {
@@ -149,7 +192,28 @@ namespace Arena
             { OsCode.InstallDirInvalid, "install_dir_invalid" }, { OsCode.DownloadFailed, "download_failed" }, { OsCode.ToolsFailed, "tools_failed" },
             { OsCode.InstallFailed, "install_failed" }, { OsCode.BuildFailed, "build_failed" }, { OsCode.NotInstalled, "not_installed" },
             { OsCode.LaunchFailed, "launch_failed" }, { OsCode.NotSupported, "not_supported" }, { OsCode.Internal, "internal_error" },
+            { OsCode.OnlineSettings, "online_settings" }, { OsCode.GameFiles, "game_files" }, { OsCode.Codecs, "codecs" }, { OsCode.ArenaMenu, "arena_menu" },
+            { OsCode.GameCode, "game_code" }, { OsCode.SharedData, "shared_data" }, { OsCode.NoPass, "no_pass" },
         };
+
+        /// <summary>(os-protocol-v2) what fixes an error of --play: an --action name, "settings" (the settings: --settings-get / --page
+        /// settings:online), "setup" (--setup-from-opensmash), "ticket" (a fresh lobby ticket, then --play again), or null</summary>
+        public static string ActionFor(OsCode c)
+        {
+            switch (c)
+            {
+                case OsCode.OnlineSettings: return "settings";
+                case OsCode.GameFiles: return "repair-files";
+                case OsCode.Codecs: return "install-codecs";
+                case OsCode.ArenaMenu: return "repair-files";
+                case OsCode.GameCode: return "repair-code";
+                case OsCode.SharedData: return "setup";
+                case OsCode.NoPass: return "ticket";
+                case OsCode.NotInstalled: return "setup";
+                case OsCode.GameRunning: return null;
+                default: return null;
+            }
+        }
 
         public static string Name(OsCode c) => Names.TryGetValue(c, out var n) ? n : "internal_error";
         public static IEnumerable<OsCode> AllCodes => Names.Keys;
@@ -158,6 +222,25 @@ namespace Arena
         public static Dictionary<string, object> Event(string ev, params object[] kv)
         {
             var d = new Dictionary<string, object> { { "v", Version }, { "ev", ev } };
+            for (int i = 0; i + 1 < kv.Length; i += 2) d[(string)kv[i]] = kv[i + 1];
+            return d;
+        }
+
+        /// <summary>(os-protocol-v2) an event of the v2 commands: {"v":2,"ev":ev, then the pairs in order}</summary>
+        public static Dictionary<string, object> Event2(string ev, params object[] kv)
+        {
+            var d = Event(ev, kv);
+            d["v"] = Protocol;
+            return d;
+        }
+
+        /// <summary>(os-protocol-v2) the last line of a failed v2 command: as Error, "v":2, and "action" when something fixes it</summary>
+        public static Dictionary<string, object> Error2(OsCode c, string msg, params object[] kv)
+        {
+            var d = Error(c, msg);
+            d["v"] = Protocol;
+            string act = ActionFor(c);
+            if (act != null) d["action"] = act;
             for (int i = 0; i + 1 < kv.Length; i += 2) d[(string)kv[i]] = kv[i + 1];
             return d;
         }
@@ -373,5 +456,65 @@ namespace Arena
 
         /// <summary>the lobby takes a NEW game only with a ticket issued in the last 2 hours (rb_lobby ticket_new_session_max_age)</summary>
         public bool FreshForNewGame(long now, long maxAge = 7200) => Issued == 0 ? Expiry - now > 8 * 3600 - maxAge : now - Issued <= maxAge;
+    }
+
+    /// <summary>(os-protocol-v2) one line OpenSmash writes on the standard input of --play / --play-ranked (--ticket-stdin). A line
+    /// that does not start with "{" is a lobby ticket (as in protocol 1). Otherwise one JSON object:
+    ///   {"cmd":"ticket","t":"..."}            the same as the bare line
+    ///   {"cmd":"mastery","lines":["mario 1234", ...]}   the player's mastery points, read by OpenSmash with its own session
+    ///                                          (my_opensmash_mastery / my_ranked), for build\cache\mastery.txt (Mastery.cs's format)
+    ///   {"cmd":"avatar","name":"mario"}        the account's picture (a fighter key or icon_N): the game's profile icon in the save
+    /// Anything else is ignored. Nothing of a line is ever logged (a ticket may be in it).</summary>
+    public sealed class PipeCommand
+    {
+        public string Kind;             // ticket | mastery | avatar | unknown | bad
+        public string Ticket, Avatar, Why;
+        public List<string> Lines;
+        public int Dropped;             // mastery lines refused (shape)
+        public const int MaxLines = 2000;
+
+        static PipeCommand Bad(string why) => new PipeCommand { Kind = "bad", Why = why };
+
+        public static PipeCommand Parse(string line)
+        {
+            line = (line ?? "").Trim();
+            if (line.Length == 0) return Bad("empty");
+            if (!line.StartsWith("{")) return new PipeCommand { Kind = "ticket", Ticket = line };
+            Dictionary<string, object> d;
+            try { d = new JavaScriptSerializer { MaxJsonLength = 1 << 20 }.Deserialize<Dictionary<string, object>>(line); }
+            catch { return Bad("not a JSON object"); }
+            if (d == null) return Bad("not a JSON object");
+            string cmd = d.TryGetValue("cmd", out var c) ? c as string : null;
+            switch (cmd)
+            {
+                case "ticket":
+                    return d.TryGetValue("t", out var t) && t is string ts && ts.Trim().Length > 0 ? new PipeCommand { Kind = "ticket", Ticket = ts.Trim() } : Bad("ticket without \"t\"");
+                case "mastery":
+                    {
+                        if (!d.TryGetValue("lines", out var l) || !(l is System.Collections.IEnumerable list) || l is string) return Bad("mastery without \"lines\"");
+                        var pc = new PipeCommand { Kind = "mastery", Lines = new List<string>() };
+                        foreach (var x in list)
+                        {
+                            string s = (x as string)?.Trim();
+                            if (s != null && MasteryLineOk(s) && pc.Lines.Count < MaxLines) pc.Lines.Add(s); else pc.Dropped++;
+                        }
+                        return pc;
+                    }
+                case "avatar":
+                    {
+                        string n = d.TryGetValue("name", out var a) ? (a as string)?.Trim() : null;
+                        return n != null && AvatarOk(n) ? new PipeCommand { Kind = "avatar", Avatar = n } : Bad("avatar: not a fighter key or icon_<n>");
+                    }
+                default:
+                    return new PipeCommand { Kind = "unknown", Why = cmd == null ? "no \"cmd\"" : "unknown cmd" };
+            }
+        }
+
+        /// <summary>a line of mastery.txt as the game reads it (runtime/online_mastery.c): "&lt;key&gt; &lt;values...&gt;", printable ASCII</summary>
+        public static bool MasteryLineOk(string l) =>
+            l.Length > 0 && l.Length <= 200 && l.All(ch => ch >= 0x20 && ch < 0x7f) && Regex.IsMatch(l, @"^[a-z][a-z0-9_]{0,22}( [^ ]+){1,16}$");
+
+        /// <summary>a fighter key (avatars\icons.txt) or icon_&lt;number&gt; (Core.ProfileIconOf)</summary>
+        public static bool AvatarOk(string n) => Regex.IsMatch(n ?? "", @"^[a-z0-9_]{1,32}$");
     }
 }

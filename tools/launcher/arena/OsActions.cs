@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// (os-protocol-v2) SSBU-Arena.exe --action <name> [--full] and --uninstall [--keep-saves] [--dry-run]: the buttons of Arena's
+// Settings > Game files without the window, for OpenSmash Ultimate's "SSBU Arena" settings. Each one does what the window's
+// button does, with the same functions (FileCheck, scripts\verify.py, scripts\install.py, GameCode, Core); lines with "v":2:
+// start, progress, info, then done (ok, result) or error (code, action), the same exit codes as the setup (OsProtocol.cs).
+//   repair-files     FileCheck.Check (sizes; --full: the contents too), then verify.py repair + install.py remake what is missing
+//                    or changed (MainWindow.FileCheck_Click / StartRepair). No list yet: it is made from the files as they are.
+//   repair-code      the game DLL built again (GameCode.PrepareRepair + install.py), when it does not match this version (--full:
+//                    also when it does)
+//   prepare-shaders  the shader preparation of PLAY, now (Core.StartPrepare)
+//   delete-shaders   the prepared shaders deleted (build\cache\vk): the next PLAY prepares them again
+//   make-stages      the stage backgrounds made from the game files (Core.MakeStages, about 240 MB)
+//   install-codecs   the opening movie's Microsoft Store packages (winget)
+//   --uninstall      SSBU Arena's install folder removed (and its build folder when it is elsewhere), never anything of
+//                    OpenSmash Ultimate (its folder is refused, links into it are removed as links, never followed);
+//                    --keep-saves keeps the saves folder (the replays are in it); --dry-run only says what it would remove
+// Every one needs SSBU Arena's window closed and, except install-codecs, its game closed.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace Arena
+{
+    static class OsActions
+    {
+        static string Ver => Updater.Current.ToString(3);
+
+        sealed class Stop : Exception
+        {
+            public readonly OsCode Code; public readonly object[] Kv;
+            public Stop(OsCode c, string msg, params object[] kv) : base(msg) { Code = c; Kv = kv; }
+        }
+
+        static OsOut o;
+
+        static void Progress(string phase, string title, object percent = null, string detail = null, object eta = null) =>
+            o.Emit(OsProtocol.Event2("progress", "phase", phase, "title", title, "percent", percent, "eta_s", eta, "detail", detail));
+        static void Info(string msg, params object[] kv)
+        {
+            var e = OsProtocol.Event2("info", "msg", msg);
+            for (int i = 0; i + 1 < kv.Length; i += 2) e[(string)kv[i]] = kv[i + 1];
+            o.Emit(e);
+        }
+        static int Done(string result, params object[] kv)
+        {
+            var e = OsProtocol.Event2("done", "ok", true, "code", 0, "result", result);
+            for (int i = 0; i + 1 < kv.Length; i += 2) e[(string)kv[i]] = kv[i + 1];
+            o.Emit(e);
+            return 0;
+        }
+
+        public static int Run(OsArgs a)
+        {
+            o = new OsOut(a.StatusFile);
+            string op = a.Mode == OsMode.Uninstall ? "uninstall" : a.ActionName;
+            try
+            {
+                if (a.Error != null) throw new Stop(OsCode.BadArguments, a.Error);
+                o.Emit(OsProtocol.Event2("start", "op", op, "arena", Ver, "pid", Process.GetCurrentProcess().Id));
+                if (Core.Repo == null || (a.Mode != OsMode.Uninstall && !File.Exists(Core.Exe)))
+                    throw new Stop(OsCode.NotInstalled, "SSBU Arena is not installed beside this SSBU-Arena.exe (or its game is not built yet)");
+                if (a.Mode != OsMode.Uninstall) try { o.Log = Installer.OpenLog(Path.Combine(Core.Build, @"logs\os_action.log")); } catch { }
+                using (var launcher = new Mutex(false, OsLocks.Launcher))
+                using (var setup = new Mutex(false, OsLocks.Setup))
+                {
+                    bool hold = false, mine = false;
+                    try
+                    {
+                        try { hold = launcher.WaitOne(0); } catch (AbandonedMutexException) { hold = true; }
+                        if (!hold) throw new Stop(OsCode.Busy, OsLocks.Exists(OsLocks.Play) ? "SSBU Arena is being played (--play): wait for the game to end"
+                                                               : "SSBU Arena's launcher is open: close it (also from the notification area), then try again");
+                        try { mine = setup.WaitOne(0); } catch (AbandonedMutexException) { mine = true; }
+                        if (!mine) throw new Stop(OsCode.Busy, "an SSBU Arena setup is running: wait for it to end");
+                        if (OsLocks.Exists(OsLocks.Page)) throw new Stop(OsCode.Busy, "a page of SSBU Arena's window is open: close it, then try again");
+                        if (a.ActionName != "install-codecs" && OsSetup.GameRunningHere(Core.Work)) throw new Stop(OsCode.GameRunning, "SSBU Arena's game is running: close it, then try again");
+                        Updater.Log("action (OpenSmash): " + op);
+                        switch (op)
+                        {
+                            case "uninstall": return Uninstall(a);
+                            case "repair-files": return RepairFiles(a);
+                            case "repair-code": return RepairCode(a);
+                            case "prepare-shaders": return PrepareShaders();
+                            case "delete-shaders": return DeleteShaders();
+                            case "make-stages": return MakeStages();
+                            case "install-codecs": return InstallCodecs();
+                        }
+                        throw new Stop(OsCode.BadArguments, "unknown action " + op);
+                    }
+                    finally
+                    {
+                        if (mine) try { setup.ReleaseMutex(); } catch { }
+                        if (hold) try { launcher.ReleaseMutex(); } catch { }
+                    }
+                }
+            }
+            catch (Stop s)
+            {
+                o.Emit(OsProtocol.Error2(s.Code, s.Message, s.Kv));
+                try { Updater.Log("action (OpenSmash) " + op + ": " + OsProtocol.Name(s.Code) + ": " + s.Message); } catch { }
+                return (int)s.Code;
+            }
+            catch (Exception e)
+            {
+                o.Emit(OsProtocol.Error2(OsCode.Internal, e.GetType().Name + ": " + e.Message));
+                try { Updater.Log("action (OpenSmash) " + op + ": internal error: " + e); } catch { }
+                return (int)OsCode.Internal;
+            }
+            finally { try { o.Log?.Dispose(); } catch { } }
+        }
+
+        // ------------------------------------------------------------ repair-files (MainWindow.FileCheck_Click / StartRepair)
+        static int RepairFiles(OsArgs a)
+        {
+            Core.Load();
+            Progress("check", "Checking the game files", 0);
+            Core.EnsureArenaMenu();      // (0.2.50) the Arena menu is not in the file list when the setup could not make it: made here
+            if (!FileCheck.HasList)
+            {
+                int n = FileCheck.Write();
+                Updater.Log("file check (OpenSmash): list made, " + n + " files");
+                return Done("list_made", "files", n, "msg", "No list of the files yet: made from the files as they are now. The next check compares against it.");
+            }
+            DateTime last = DateTime.MinValue;
+            var bad = FileCheck.Check(!a.Full, (i, n) =>
+            {
+                if ((DateTime.UtcNow - last).TotalSeconds < 1 && i != n) return;
+                last = DateTime.UtcNow;
+                Progress("check", "Checking the game files", n > 0 ? Math.Round(5.0 * i / n, 1) : 0, i + "/" + n);      // 0-5 %: the repair goes on from there
+            });
+            Updater.Log("file check (OpenSmash, " + (a.Full ? "full" : "sizes") + "): " + bad.Count + " problem(s)");
+            if (bad.Count == 0)
+            {
+                if (!Core.ArenaMenuOk) throw new Stop(OsCode.ArenaMenu, "The game files are fine, but the Arena menu could not be made (" + Core.ArenaMenuOffReason() + "). See build\\logs\\arena_menu.log.");
+                return Done("ok", "msg", "All the files are fine" + (a.Full ? "." : " (sizes; --full also reads their content)."));
+            }
+            var list = bad.Select(b => b.ToString()).ToList();
+            Info(bad.Count + " file(s) to repair", "problems", list.Take(50).ToList());
+            if (!FileCheck.CanRepair) throw new Stop(OsCode.GameFiles, "This copy has no setup (a portable copy): copy these files again from the copy it was made from.", "problems", list.Take(50).ToList());
+            string py = Installer.Python;
+            if (py == null) throw new Stop(OsCode.ToolsFailed, "The setup's Python is missing: run --setup-from-opensmash again.");
+            Progress("repair", "Marking the files to make again", 5);
+            var psi = new ProcessStartInfo(py, "-u scripts\\verify.py repair --build " + Installer.Q(Core.Build) + (a.Full ? "" : " --quick"))
+            { WorkingDirectory = Core.Repo, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using (var p = Process.Start(psi))
+            {
+                var err = p.StandardError.ReadToEndAsync();
+                string outp = p.StandardOutput.ReadToEnd();
+                p.WaitForExit();
+                string all = (outp + err.Result).Trim();
+                Updater.Log("verify.py repair (" + p.ExitCode + "):\n" + all);
+                try { o.Log?.WriteLine(all); } catch { }
+                if (p.ExitCode != 0) throw new Stop(OsCode.InstallFailed, "The repair stopped: " + all.Split('\n').LastOrDefault());
+            }
+            RunInstall(py, "Making the files again");
+            var after = FileCheck.Check(true, null);
+            if (after.Count > 0) throw new Stop(OsCode.GameFiles, after.Count + " file(s) are still missing or changed after the repair: " + string.Join("; ", after.Take(8)), "problems", after.Select(b => b.ToString()).Take(50).ToList());
+            return Done("repaired", "files", bad.Count);
+        }
+
+        // ------------------------------------------------------------ repair-code (MainWindow.CheckGameCode / RepairGameCode)
+        static int RepairCode(OsArgs a)
+        {
+            Core.Load(false);
+            string why = GameCode.Mismatch();
+            if (why == null && !a.Full) return Done("up_to_date", "msg", "The game DLL matches this version: nothing to build (--full builds it again anyway).");
+            if (why != null) Updater.Log("game code: " + why);
+            string py = Installer.Python;
+            if (py == null) throw new Stop(OsCode.ToolsFailed, "The setup's Python is missing: run --setup-from-opensmash again.");
+            if (!GameCode.PrepareRepair(out var err)) throw new Stop(OsCode.InstallFailed, "Could not prepare the repair: " + err);
+            Updater.Log("game code (OpenSmash): repair: the game DLL removed, compile / link run again");
+            RunInstall(py, "Building the game code again");
+            string still = GameCode.Mismatch();
+            if (still != null) throw new Stop(OsCode.GameCode, "The game DLL still does not match this version after the repair (" + still + "): run --setup-from-opensmash again.");
+            return Done("repaired");
+        }
+
+        /// <summary>scripts\install.py as the window's setup screen runs it for a repair (Installer.Arguments, the install's own
+        /// build folder), its "##ssbu" events as progress lines; a failure stops with install_failed / build_failed</summary>
+        static void RunInstall(string py, string title)
+        {
+            // (test 03/12) as the window's repair, plus: the shared game data named (install.py's "Find your game files" otherwise
+            // takes whatever game files it finds on the PC: on a PC with another extracted dump it moved a shared 13.0.5 install to
+            // that 13.0.4 dump and rebuilt everything) and no shortcuts (OpenSmash's install has none; the repair made the Desktop's
+            // "SSBU Arena" point to the repaired install)
+            string shared = null;
+            try { if (SharedData.InUse) shared = SharedData.LinkedFrom(); } catch { }
+            string args = Installer.Arguments(new SetupChoice { Location = Core.Build, Shared = shared }) + " --no-shortcuts";
+            if (shared != null && !args.Contains("--shared-data")) throw new Stop(OsCode.InstallFailed, "This install's setup cannot be told to keep OpenSmash Ultimate's game files: run --setup-from-opensmash instead.");
+            Updater.Log("action (OpenSmash): install.py " + args);
+            var prog = new OsProgress();
+            var sw = Stopwatch.StartNew();
+            var js = new JavaScriptSerializer { MaxJsonLength = 16 << 20 };
+            string failedStep = null, errMsg = null, errHint = null;
+            DateTime lastEmit = DateTime.MinValue;
+            double shown = 0;      // the bar never goes back (a step skipped after its progress shrinks its share)
+            Action<string> emit = detail =>
+            {
+                lastEmit = DateTime.UtcNow;
+                string st = prog.Current;
+                shown = Math.Max(shown, prog.Percent);
+                o.Emit(OsProtocol.Event2("progress", "phase", st == null ? "install" : OsProtocol.PhaseOf(st), "step", st, "title", st == null ? title : prog.Title,
+                                         "percent", shown, "eta_s", prog.EtaSeconds(sw.Elapsed.TotalSeconds), "detail", detail));
+            };
+            var psi = new ProcessStartInfo(py, args)
+            {
+                WorkingDirectory = Core.Repo, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+            };
+            ProcessEnv.Set(psi, "PYTHONIOENCODING", "utf-8");
+            int rc;
+            using (var p = new Process { StartInfo = psi })
+            {
+                p.ErrorDataReceived += (s, e) => { if (e.Data != null) try { lock (o) o.Log?.WriteLine(e.Data); } catch { } };
+                try { p.Start(); }
+                catch (Exception e) { throw new Stop(OsCode.ToolsFailed, "the setup's Python could not start: " + e.Message); }
+                p.BeginErrorReadLine();
+                string line;
+                while ((line = p.StandardOutput.ReadLine()) != null)
+                {
+                    if (!line.StartsWith("##ssbu ")) { try { lock (o) o.Log?.WriteLine(line); } catch { } continue; }
+                    Dictionary<string, object> ev;
+                    try { ev = js.Deserialize<Dictionary<string, object>>(line.Substring(7)); } catch { continue; }
+                    string kind = ev.TryGetValue("ev", out var k) ? k as string : null;
+                    string id = ev.TryGetValue("id", out var x) ? x as string : null;
+                    double now = sw.Elapsed.TotalSeconds;
+                    if (kind == "plan" && ev.TryGetValue("steps", out var stp) && stp is System.Collections.ArrayList list)
+                        prog.Plan(list.OfType<Dictionary<string, object>>().Select(d => Tuple.Create(d["id"] as string, d.TryGetValue("title", out var t) ? t as string : null,
+                                                                                                    d.TryGetValue("est_s", out var es) ? Convert.ToDouble(es) : 1.0)));
+                    else if (kind == "step" && id != null)
+                    {
+                        string state = ev.TryGetValue("state", out var sv) ? sv as string : "";
+                        double secs = ev.TryGetValue("secs", out var sc) && sc != null ? Convert.ToDouble(sc) : 0;
+                        prog.Step(id, state, secs, now);
+                        if (state == "fail") { failedStep = id; errMsg = ev.TryGetValue("msg", out var fm) ? fm as string : null; }
+                        if (state == "start" || state == "fail") emit(state == "fail" ? errMsg : null);
+                    }
+                    else if (kind == "progress" && id != null)
+                    {
+                        double done = ev.TryGetValue("done", out var dv) ? Convert.ToDouble(dv) : 0, total = ev.TryGetValue("total", out var tv) ? Convert.ToDouble(tv) : 0;
+                        bool est = !ev.TryGetValue("est", out var ev2) || !(ev2 is bool b) || b;
+                        prog.Progress(id, done, total, est, now);
+                        if ((DateTime.UtcNow - lastEmit).TotalSeconds >= 2) emit(est ? null : string.Format("{0:0}/{1:0}", done, total));
+                    }
+                    else if (kind == "error")
+                    {
+                        errMsg = ev.TryGetValue("msg", out var em) ? em as string : errMsg;
+                        errHint = ev.TryGetValue("hint", out var eh) ? eh as string : null;
+                    }
+                }
+                p.WaitForExit();
+                rc = p.ExitCode;
+            }
+            Updater.Log("action (OpenSmash): install.py ended (" + rc + ") in " + Math.Round(sw.Elapsed.TotalSeconds) + " s");
+            if (rc != 0)
+                throw new Stop(OsProtocol.InstallError(failedStep, errMsg), (errMsg ?? "the setup stopped (exit code " + rc + ")") + (string.IsNullOrEmpty(errHint) ? "" : " " + errHint) +
+                               " (log: " + Path.Combine(Core.Build, @"logs\os_action.log") + ")", "step", failedStep);
+        }
+
+        // ------------------------------------------------------------ shaders, stages, codecs
+        static int PrepareShaders()
+        {
+            Core.Load();
+            if (!Core.CanPrepare()) return Done("not_supported", "msg", "This build of the game cannot prepare its shaders outside the game yet: it prepares them itself at its first start.");
+            try { OsPlay.Prepare(o, false); }
+            catch (InvalidOperationException e) { throw new Stop(OsCode.LaunchFailed, e.Message, "hint", e.Message.Contains("ssbu_glslang.dll") ? "graphics" : null); }
+            return Done("prepared");
+        }
+
+        static int DeleteShaders()
+        {
+            Core.Load(false);
+            Progress("shaders", "Deleting the prepared shaders");
+            try { if (Directory.Exists(Core.VkCache)) Directory.Delete(Core.VkCache, true); }
+            catch (Exception e) { throw new Stop(OsCode.Internal, "Some files could not be deleted: " + e.Message); }
+            Core.ShaderStamp = "";
+            Core.NoAccountFile = true;
+            Core.Save();
+            return Done("deleted", "msg", "Shaders deleted: the next PLAY prepares them again.");
+        }
+
+        static int MakeStages()
+        {
+            Core.Load(false);
+            if (Core.StagesReady()) return Done("up_to_date");
+            Progress("stages", "Preparing the stage backgrounds from your game files");
+            if (!Core.MakeStages()) throw new Stop(OsCode.InstallFailed, "The stage backgrounds could not be prepared from the game files.");
+            return Done("made");
+        }
+
+        static int InstallCodecs()
+        {
+            Core.Load(false);
+            Progress("check", "Checking the video codecs");
+            Core.CheckFiles(out var missing);
+            if (missing.Count == 0) return Done("up_to_date");
+            foreach (var m in missing)
+            {
+                var p = m.Split('|');
+                Progress("codecs", "Installing " + p[1]);
+                Core.InstallCodec(p[0]);
+            }
+            Core.CheckFiles(out var still);
+            if (still.Count > 0) throw new Stop(OsCode.Codecs, "Not installed: " + string.Join(", ", still.Select(m => m.Split('|')[1])) + ". Install them from the Microsoft Store.", "missing", still.Select(m => m.Split('|')[1]).ToList());
+            return Done("installed", "packages", missing.Select(m => m.Split('|')[1]).ToList());
+        }
+
+        // ------------------------------------------------------------ uninstall
+        static string Full(string p) { try { return Paths.DirNoSlash(Path.GetFullPath(p)); } catch { return null; } }
+        static bool Inside(string p, string dir) => p != null && dir != null && (string.Equals(p, dir, StringComparison.OrdinalIgnoreCase) || p.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>why this folder must not be removed as SSBU Arena's, or null</summary>
+        static string Refuse(string dir, string os)
+        {
+            if (dir == null) return "no folder";
+            if (Path.GetPathRoot(dir).TrimEnd('\\').Equals(dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return "the top of a drive";
+            if (SharedData.IsOpenSmash(dir)) return "an OpenSmash Ultimate install";
+            if (os != null && (Inside(os, dir) || Inside(dir, os))) return "OpenSmash Ultimate's folder is inside it, or it is inside OpenSmash Ultimate's folder";
+            foreach (var sf in new[] { Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.Desktop, Environment.SpecialFolder.MyDocuments, Environment.SpecialFolder.ProgramFiles,
+                                       Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.Windows, Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData })
+            {
+                string f = Full(Environment.GetFolderPath(sf));
+                if (!string.IsNullOrEmpty(f) && Inside(f, dir)) return "a system or user folder (" + f + ") is inside it";
+            }
+            return null;
+        }
+
+        static int Uninstall(OsArgs a)
+        {
+            Core.Load(false);
+            string root = Full(Core.Repo), build = Full(Core.Build), self = Full(Updater.ExePath), saves = Full(Core.Saves);
+            string os = null;
+            try { os = Full(SharedData.LinkedFrom()); } catch { }
+            if (!File.Exists(Path.Combine(root, @"scripts\setup.py"))) throw new Stop(OsCode.InstallDirInvalid, root + " is not an SSBU Arena install (no scripts\\setup.py)");
+            string why = Refuse(root, os);
+            if (why != null) throw new Stop(OsCode.InstallDirInvalid, "SSBU Arena's folder " + root + " is not removed: " + why);
+            var targets = new List<string> { root };
+            if (!Inside(build, root))
+            {
+                string wb = Refuse(build, os);
+                if (wb != null || !(File.Exists(Path.Combine(build, "state.json")) || Directory.Exists(Path.Combine(build, "work"))))
+                    throw new Stop(OsCode.InstallDirInvalid, "SSBU Arena's build folder " + build + " is not removed: " + (wb ?? "it does not look like SSBU Arena's"));
+                targets.Add(build);
+            }
+            var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (a.KeepSaves && saves != null) keep.Add(saves);
+            bool savesInside = saves != null && targets.Any(t => Inside(saves, t));
+            Progress("uninstall", a.DryRun ? "Measuring what would be removed" : "Removing SSBU Arena", 0);
+            long bytes = 0; int files = 0, left = 0;
+            var leftList = new List<string>();
+            foreach (var t in targets)
+                Remove(t, keep, self, a.DryRun, ref bytes, ref files, ref left, leftList);
+            bool pathFile = false;
+            if (InstallPath.On)
+                try
+                {
+                    string f = InstallPath.File;
+                    string named = File.Exists(f) ? Full((File.ReadLines(f, Encoding.UTF8).FirstOrDefault() ?? "").Trim()) : null;
+                    if (named != null && Inside(named, root)) { pathFile = true; if (!a.DryRun) File.Delete(f); }
+                }
+                catch { }
+            double gb = Math.Round(bytes / 1073741824.0, 2);
+            var kept = keep.Where(Directory.Exists).ToList();
+            if (a.DryRun)
+                return Done("dry_run", "remove", targets, "files", files, "gb", gb, "kept", kept, "install_path_file", pathFile,
+                            "saves_outside", saves != null && !savesInside ? saves : null);
+            // this exe last: a hidden cmd removes it (and the folder when nothing was kept) once this process has ended
+            if (self != null && Inside(self, root) && File.Exists(self))
+            {
+                string cmd = "/d /c ping -n 3 127.0.0.1 >nul & del /f /q " + Installer.Q(self) + " & rmdir " + Installer.Q(Path.GetDirectoryName(self))
+                             + (Path.GetDirectoryName(self) != root ? " & rmdir " + Installer.Q(root) : "");
+                try { Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"), cmd) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() }); }
+                catch (Exception e) { leftList.Add(self + " (" + e.Message + ")"); }
+            }
+            Updater.Log("uninstall (OpenSmash): " + files + " files, " + gb + " GB" + (left > 0 ? ", " + left + " left" : ""));
+            return Done("removed", "removed", targets, "files", files, "gb", gb, "kept", kept, "left", leftList.Take(20).ToList(), "install_path_file", pathFile,
+                        "saves_outside", saves != null && !savesInside ? saves : null);
+        }
+
+        /// <summary>a folder's content removed, never following a link (a junction or symbolic link into OpenSmash's folder is removed as a
+        /// link); keep: folders left as they are (and their parents); self: this exe (removed after this process ends)</summary>
+        static void Remove(string dir, HashSet<string> keep, string self, bool dry, ref long bytes, ref int files, ref int left, List<string> leftList)
+        {
+            if (!Directory.Exists(dir)) return;
+            bool keepUnder = keep.Any(k => Inside(k, dir) && !string.Equals(k, dir, StringComparison.OrdinalIgnoreCase));
+            if (keep.Contains(dir)) return;
+            foreach (var e in Directory.EnumerateFileSystemEntries(dir).ToList())
+            {
+                string full = Full(e);
+                if (full == null || keep.Contains(full)) continue;
+                FileAttributes at;
+                try { at = File.GetAttributes(full); } catch { continue; }
+                try
+                {
+                    if ((at & FileAttributes.ReparsePoint) != 0)
+                    {
+                        if (!dry) { if ((at & FileAttributes.Directory) != 0) Directory.Delete(full, false); else File.Delete(full); }
+                        files++;
+                        continue;
+                    }
+                    if ((at & FileAttributes.Directory) != 0) { Remove(full, keep, self, dry, ref bytes, ref files, ref left, leftList); continue; }
+                    if (self != null && string.Equals(full, self, StringComparison.OrdinalIgnoreCase)) continue;
+                    long len = new FileInfo(full).Length;
+                    if (!dry)
+                    {
+                        if ((at & FileAttributes.ReadOnly) != 0) File.SetAttributes(full, at & ~FileAttributes.ReadOnly);
+                        File.Delete(full);
+                    }
+                    bytes += len; files++;
+                    if (files % 2000 == 0) Progress("uninstall", dry ? "Measuring what would be removed" : "Removing SSBU Arena", null, files + " files");
+                }
+                catch (Exception ex) { left++; if (leftList.Count < 20) leftList.Add(full + " (" + ex.GetType().Name + ")"); }
+            }
+            if (!dry && !keepUnder && !(self != null && Inside(self, dir)))
+                try { Directory.Delete(dir, false); } catch (Exception ex) { left++; if (leftList.Count < 20) leftList.Add(dir + " (" + ex.GetType().Name + ")"); }
+        }
+    }
+}

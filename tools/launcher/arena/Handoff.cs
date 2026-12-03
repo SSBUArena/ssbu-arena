@@ -13,6 +13,8 @@
 // one came, from where, and its expiry. Passwords and refresh tokens never cross: if SSBU Arena has its own session it is used
 // as always (a ticket handed over is then ignored), and with neither, Arena's own sign-in shows.
 // SSBU_ARENA_HANDOFF=0: no ticket is taken (Arena's own sign-in only).
+// (os-protocol-v2) a pipe line starting with "{" is a JSON command (OsProtocol.cs PipeCommand): {"cmd":"ticket","t":...} as a bare
+// line, {"cmd":"mastery","lines":[...]} and {"cmd":"avatar","name":...} kept here for --play (OsPlay.cs). Unknown ones are ignored.
 using System;
 using System.IO;
 using System.Threading;
@@ -89,13 +91,36 @@ namespace Arena
                     {
                         string line;
                         while ((line = r.ReadLine()) != null)
-                            if (line.Trim().Length > 0) Take(line, "pipe");
+                            if (line.Trim().Length > 0) Command(PipeCommand.Parse(line));
                     }
                 }
                 catch (Exception e) { Updater.Log("hand-over: standard input could not be read (" + e.GetType().Name + ")"); }
             }) { IsBackground = true, Name = "handoff-stdin" };
             t.Start();
             first.Wait(wait);
+        }
+
+        /// <summary>(os-protocol-v2) the mastery lines and the avatar OpenSmash sent last (null: none), and how many commands came</summary>
+        public static volatile System.Collections.Generic.List<string> MasteryLines;
+        public static volatile string Avatar;
+        static int commands;
+        public static int Commands => Volatile.Read(ref commands);
+
+        /// <summary>(os-protocol-v2) one line of the pipe: a ticket (bare or {"cmd":"ticket"}), mastery, avatar; anything else
+        /// is only logged by its kind (never its text)</summary>
+        public static void Command(PipeCommand c)
+        {
+            switch (c.Kind)
+            {
+                case "ticket": Take(c.Ticket, "pipe"); break;
+                case "mastery":
+                    MasteryLines = c.Lines;
+                    Updater.Log("hand-over: mastery from the pipe, " + c.Lines.Count + " line(s)" + (c.Dropped > 0 ? ", " + c.Dropped + " refused (shape)" : ""));
+                    break;
+                case "avatar": Avatar = c.Avatar; Updater.Log("hand-over: avatar from the pipe: " + c.Avatar); break;
+                default: Updater.Log("hand-over: a pipe line was ignored (" + c.Kind + ": " + c.Why + ")"); break;
+            }
+            Interlocked.Increment(ref commands);
         }
 
         /// <summary>a newer ticket than the one the game has (the renewal through the pipe), or null</summary>

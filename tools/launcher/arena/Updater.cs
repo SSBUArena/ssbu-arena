@@ -55,7 +55,9 @@ namespace Arena
             try { string a = Assembly.GetEntryAssembly()?.Location; if (!string.IsNullOrEmpty(a)) return a; } catch { }
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AppDomain.CurrentDomain.FriendlyName);
         }
-        public static bool Off => Mode == "off";
+        public static bool Off => Mode == "off" || ForceOff;
+        /// <summary>(os-protocol-v2) no update check in this process (a page opened for OpenSmash: App.OsPage)</summary>
+        public static bool ForceOff;
         /// <summary>a developer's git checkout: nothing is changed there unless SSBU_ARENA_UPDATE=force</summary>
         public static bool DevCopy => Core.Repo != null && Directory.Exists(Path.Combine(Core.Repo, ".git")) && Mode != "force";
         public static bool Installed => Core.Repo != null;
