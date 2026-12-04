@@ -918,6 +918,9 @@ static void prep_make(void) {                           /* main thread, rbn_star
         p->h[5] = prep_fnv(h0, &c[0][0], (int)sizeof c); }
     {   int dm_squad_made(void); uint8_t s[3] = {(uint8_t)g_sq_agreed, (uint8_t)dm_squad_made(), g_hs_mine_ok ? b[0x39] : 0}; p->h[6] = prep_fnv(h0, s, 3); }
     {   int dm_prep_layout_ok(void); p->h[7] = (uint32_t)dm_prep_layout_ok(); }
+    {   const char *e = getenv("SSBU_RB_NET_TEST_PREPFLIP");      /* (TEST ONLY) =<group 0..6>: this game's hash of that group changed (a forced mismatch) */
+        if (e && e[0] >= '0' && e[0] <= '6') { int k = e[0] - '0'; p->h[k] ^= 0x5a5a5a5au;
+            printf("[rbnet] prep check: TEST: this game's %s hash changed (SSBU_RB_NET_TEST_PREPFLIP)\n", k_pg_name[k]); } }
     InterlockedExchange(&g_prep_mine_ok, 1);
     printf("[rbnet] prep check: this game's hashes at the base state: rules %08x stage %08x match+0x500 %08x p1 %08x p2 %08x controls %08x squad %08x, other player's name and controls %s\n",
            p->h[0], p->h[1], p->h[2], p->h[3], p->h[4], p->h[5], p->h[6], p->h[7] ? "received" : "NOT RECEIVED");
