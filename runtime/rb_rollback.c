@@ -134,12 +134,12 @@ static double g_rbg_sched, *g_rbg_late; static int g_rbg_nlate, g_rbg_wrb_pend; 
  * frame period); a tick with a rollback, a stall for the other player or a time sync extra since the go before is not counted. A
  * "net pace" line every 600 real frames and a verdict in the match's report. SSBU_RB_TEST_FRAME_COST_US=<us>: this game spins that
  * long at every tick's start (test: a PC too slow for the game). */
-static RbPace g_pace; static int g_pace_on = -1, g_pace_behind; static double g_pace_t0, g_pace_cost_us = -1, g_pace_win_t;
+static RbPace g_pace; static int g_pace_skip, g_pace_on = -1, g_pace_behind; static double g_pace_t0, g_pace_cost_us = -1, g_pace_win_t;
 static long long g_pace_snap = -1, g_pace_timed, g_pace_late, g_pace_behind_n, g_pace_still0, g_pace_w_timed, g_pace_w_late, g_pace_w_behind, g_pace_w_real, g_pace_w_rb, g_pace_w_rerun, g_pace_w_stalls;
 static double g_pace_sum_ms, g_pace_w_sum, g_pace_w_rr_ms, g_pace_rr0;
 static void rbg_pace_reset(void) {
     if (g_pace_on < 0) { const char *e = getenv("SSBU_RB_PACE"); g_pace_on = !(e && e[0] == '0'); }
-    rb_pace_reset(&g_pace); g_pace_behind = 0; g_pace_snap = -1; g_pace_t0 = now_ms(); g_pace_win_t = g_pace_t0;
+    rb_pace_reset(&g_pace); g_pace_behind = 0; g_pace_snap = -1; g_pace_skip = 0; g_pace_t0 = now_ms(); g_pace_win_t = g_pace_t0;
     g_pace_timed = g_pace_late = g_pace_behind_n = 0; g_pace_sum_ms = 0;
     g_pace_w_timed = g_pace_w_late = g_pace_w_behind = g_pace_w_real = g_pace_w_rb = g_pace_w_rerun = g_pace_w_stalls = 0; g_pace_w_sum = g_pace_w_rr_ms = 0;
     g_pace_rr0 = g_pace_w_rr_ms = g_rbg_t_rerun + g_rbg_t_load;
@@ -154,12 +154,15 @@ static void rbg_pace_spin(void) {
 static void rbg_pace_go(double gap, double extra, long long real) {
     if (g_pace_on <= 0) return;
     long long snap = g_rbg_rb + g_rbg_stalls + g_rbg_n_gorb;       /* (rollbacks anywhere in the tick, stalls) */
-    if (g_pace_snap >= 0 && snap == g_pace_snap && extra <= 0 && gap > 0) {
+    int timed = 0;
+    if (g_pace_snap >= 0 && snap == g_pace_snap && extra <= 0 && gap > 0 && !g_pace_skip) timed = 1;
+    g_pace_skip = !(snap == g_pace_snap && extra <= 0);        /* (the tick after an excluded one runs short to catch up: not counted either) */
+    if (timed) {
         g_pace_timed++; g_pace_sum_ms += gap < RB_PACE_CLAMP_MS ? gap : RB_PACE_CLAMP_MS; { int l = rb_pace_frame(&g_pace, gap); g_pace_late += l; g_pace_w_late += l; }
         g_pace_w_timed++; g_pace_w_sum += gap < RB_PACE_CLAMP_MS ? gap : RB_PACE_CLAMP_MS;
     }
     g_pace_snap = snap;
-    g_pace_behind = rb_pace_behind(&g_pace); if (g_pace_behind) { g_pace_behind_n++; g_pace_w_behind++; }
+    g_pace_behind = rb_pace_behind(&g_pace); if (timed && g_pace_behind) { g_pace_behind_n++; g_pace_w_behind++; }
     if (real > 0 && real % 600 == 0) {
         double t = now_ms(), sec = (t - g_pace_win_t) / 1000, rr = g_rbg_t_rerun + g_rbg_t_load;
         if (sec > 0) LOG("r1: RB NET pace, real frame %lld, the last %.1f s: %.1f logic frames/s; %lld ticks timed, mean %.2f ms, late %lld (%.0f%%), behind at %lld of %lld ticks%s; %lld rollbacks (%.0f%% of the time in re-run passes and loads), %lld stalls\n",
@@ -171,11 +174,11 @@ static void rbg_pace_go(double gap, double extra, long long real) {
 static void rbg_pace_verdict(void) {
     if (g_pace_on <= 0 || g_pace_t0 <= 0 || g_rbg_last_go <= g_pace_t0 || !g_rbg_real) return;
     double sec = (g_rbg_last_go - g_pace_t0) / 1000, speed = (double)g_rbg_real / (sec * 60);
-    double own = g_rbg_real ? (double)g_pace_behind_n / g_rbg_real : 0, catch_share = (g_rbg_t_rerun + g_rbg_t_load - g_pace_rr0) / (sec * 1000);
+    double own = g_pace_timed ? (double)g_pace_behind_n / g_pace_timed : 0, catch_share = (g_rbg_t_rerun + g_rbg_t_load - g_pace_rr0) / (sec * 1000);
     int v = rb_pace_verdict(own, speed, catch_share);
     static const char *txt[] = { "this PC kept full speed", "this PC could not keep full speed", "this PC was not behind, yet the fight ran slow (waiting for the other player, or the connection, or the other PC)",
         "this PC was not behind, yet the fight ran slow, and a large share of its time went to re-run passes after rollbacks" };
-    LOG("r1: RB NET pace verdict (this PC only; the other PC's side is in its own log): %s. Behind at %.0f%% of its ticks (%lld of %lld timed ticks late, mean %.2f ms a tick), %.0f%% of its time in re-run passes and loads after rollbacks; "
+    LOG("r1: RB NET pace verdict (this PC only; the other PC's side is in its own log): %s. Behind at %.0f%% of its timed ticks (%lld of %lld timed ticks late, mean %.2f ms a tick), %.0f%% of its time in re-run passes and loads after rollbacks; "
         "%.1f logic frames/s (%.0f%% speed) over %.1f s\n", txt[v], 100 * own, g_pace_late, g_pace_timed, g_pace_timed ? g_pace_sum_ms / g_pace_timed : 0.0, 100 * catch_share, speed * 60, 100 * speed, sec);
 }
 static double g_gl_work, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra; static int g_gl_k;      /* (SSBU_RB_GAPLOG, test) this tick's parts */
