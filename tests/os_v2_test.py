@@ -221,7 +221,9 @@ def main():
         check('uninstall of an install inside an OpenSmash folder: refused', rc == 14 and 'inside an OpenSmash' in last(ls).get('msg', '')
               and os.path.isfile(os.path.join(in_os, 'scripts', 'setup.py')), out)
         shutil.rmtree(in_os)
-        nested = os.path.join(root, 'stuff', 'OpenSmash copy')
+        # (fix/uninstall-0281: inside build\, one of SSBU Arena's own folders; a folder of another name at the top is not SSBU Arena's
+        # and stays whole anyway: tests/uninstall_0281_test.py)
+        nested = os.path.join(root, 'build', 'stuff', 'OpenSmash copy')
         write(os.path.join(nested, 'tools', 'install_windowsmash.ps1'), '# fake\n')
         write(os.path.join(nested, 'dump', 'modules', 'm.txt'), 'module\n')
         rc, ls, out = run(exe, '--uninstall', '--keep-saves')

@@ -55,6 +55,7 @@ namespace Arena.Tests
                 ShowTests();     // (fix/launcher-show-null-0279) ShowTests.cs
                 OsTests();       // (os-light) OsTests.cs
                 OsV2Tests();     // (os-protocol-v2) OsV2Tests.cs
+                UninstallTests();      // (fix/uninstall-0281) UninstallTests.cs
                 Capture();
                 Placement();
                 Parity();

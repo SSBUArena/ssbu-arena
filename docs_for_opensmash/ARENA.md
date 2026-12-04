@@ -339,6 +339,10 @@ takes it. While it is open, `--os-status` says `launcher_open:true` and `--setti
 settings when it closes): read `--settings-get` again when the page process ends. `--play`, `--action` and
 `--setup-from-opensmash` also answer 3 `busy` while a page is open (0.2.81; before, the Controls page's controllers' test, the game's
 exe with `--pad-live`, was taken for a running game: the page said "The game is running" and `--play` got 4).
+The other way round too (0.2.81): `--page ... --opensmash` itself answers 3 `busy` (a v2 `error` line, exit 3, no window) while
+another page is open, a `--play` runs, a setup runs (`--setup-from-opensmash`, or an `--action` that runs it) or SSBU Arena's
+launcher window is open; `msg` says which. Before, a page opened during all of them (a repair from the page could run a second
+`install.py` on the same build).
 
 One line on standard output when the page opens:
 
@@ -353,17 +357,30 @@ and finally the exe itself (a few seconds after the process ended). **Never anyt
 folder is refused, a folder inside or around OpenSmash's is refused, and a link (junction) into OpenSmash's game files is
 removed as a link, never followed; an OpenSmash folder found inside SSBU Arena's is left whole (listed in `left`). A
 developer's git checkout is refused too. `--keep-saves` keeps the saves folder (the replays are in it). `--dry-run` only says what
-it would remove. Needs the window and the game closed.
+it would remove (the same keys and counts as the real run). Needs the window and the game closed.
+
+**Only what is SSBU Arena's is removed (0.2.81).** A folder whose every entry is SSBU Arena's (the release's files, what its setup
+made: `build`, `deps`, ..., the exe) is removed whole, as before. A folder that also holds other things (an install made right in
+`Downloads`, an exe put in `D:\Games` beside other games) or that is one of the user's own folders (Downloads, Desktop, Documents,
+OneDrive, ...) is "shared": only SSBU Arena's entries go (its made folders whole; the release's files one by one, each only when
+`build\update_manifest.json` lists it with the same SHA-256, plus the files the setup generates among them); everything else stays,
+listed in `not_arena`, and so does the folder itself. The same for a build folder elsewhere (`build_location.txt`): only the names
+SSBU Arena's setup, game and launcher write there; the folder itself only when nothing else is left in it. Keys added in 0.2.81
+(the old ones unchanged): `remove_entries` (dry run) / `removed_entries` (the top-level entries removed or emptied), `not_arena`
+(what stays because it is not SSBU Arena's, at most 50) and `not_arena_count`, `folders_kept` (the install or build folder that
+stays). Show `not_arena_count` when it is not 0 ("N other files were left in <folder>").
 
 ```json
 $ --uninstall --dry-run
-{"v":2,"ev":"start","op":"uninstall","arena":"0.2.80","pid":9228}
+{"v":2,"ev":"start","op":"uninstall","arena":"0.2.81","pid":9228}
 {"v":2,"ev":"progress","phase":"uninstall","title":"Measuring what would be removed","percent":0,"eta_s":null,"detail":null}
-{"v":2,"ev":"done","ok":true,"code":0,"result":"dry_run","remove":["D:\\Games\\SSBU Arena"],"files":10,"gb":0,"kept":[],"install_path_file":false,"saves_outside":null}
+{"v":2,"ev":"done","ok":true,"code":0,"result":"dry_run","remove":["D:\\Games\\SSBU Arena"],"remove_entries":["D:\\Games\\SSBU Arena\\build","D:\\Games\\SSBU Arena\\scripts"],"files":10,"gb":0,"kept":[],"install_path_file":false,"saves_outside":null,"not_arena":[],"not_arena_count":0,"folders_kept":[]}
 $ --uninstall --keep-saves
-{"v":2,"ev":"start","op":"uninstall","arena":"0.2.80","pid":10760}
+{"v":2,"ev":"start","op":"uninstall","arena":"0.2.81","pid":10760}
 {"v":2,"ev":"progress","phase":"uninstall","title":"Removing SSBU Arena","percent":0,"eta_s":null,"detail":null}
-{"v":2,"ev":"done","ok":true,"code":0,"result":"removed","removed":["D:\\Games\\SSBU Arena"],"files":8,"gb":0,"kept":["D:\\Games\\SSBU Arena\\build\\saves"],"left":[],"install_path_file":false,"saves_outside":null}
+{"v":2,"ev":"done","ok":true,"code":0,"result":"removed","removed":["D:\\Games\\SSBU Arena"],"removed_entries":["D:\\Games\\SSBU Arena\\build","D:\\Games\\SSBU Arena\\scripts"],"files":8,"gb":0,"kept":["D:\\Games\\SSBU Arena\\build\\saves"],"left":[],"install_path_file":false,"saves_outside":null,"not_arena":[],"not_arena_count":0,"folders_kept":["D:\\Games\\SSBU Arena"]}
+$ --uninstall          (an install made right in Downloads)
+{"v":2,"ev":"done","ok":true,"code":0,"result":"removed","removed":["C:\\Users\\me\\Downloads"],"removed_entries":["C:\\Users\\me\\Downloads\\build","C:\\Users\\me\\Downloads\\deps","C:\\Users\\me\\Downloads\\scripts","..."],"files":8231,"gb":3.1,"kept":[],"left":[],"install_path_file":true,"saves_outside":null,"not_arena":["C:\\Users\\me\\Downloads\\holiday.jpg","C:\\Users\\me\\Downloads\\tools\\my_tool.exe"],"not_arena_count":2,"folders_kept":["C:\\Users\\me\\Downloads"]}
 ```
 
 ## 4. Install folder and disk space
@@ -430,7 +447,7 @@ the previous state and read again a moment later.
 |---|---|---|---|
 | 0 | `ok` | done | Play |
 | 2 | `bad_arguments` | a wrong command line (or, `--settings-set`, standard input that is not a JSON object) | (a bug on the calling side) |
-| 3 | `busy` | another SSBU Arena setup runs, SSBU Arena's window (launcher or a `--page`) is open, or a `--play` runs (`msg` says which, since 0.2.81) | "Close SSBU Arena, then retry" |
+| 3 | `busy` | another SSBU Arena setup runs, SSBU Arena's window (launcher or a `--page`) is open, or a `--play` runs (`msg` says which, since 0.2.81; `--page` itself answers 3 too since 0.2.81) | "Close SSBU Arena, then retry" |
 | 4 | `game_running` | SSBU Arena's game is running (the controllers' test of a `--page settings:controls` is not a game: that page gives 3, since 0.2.81) | "Close the game, then retry" |
 | 10 | `opensmash_not_found` | not an OpenSmash install, or its game files are not set up yet | "Finish OpenSmash's setup first" |
 | 11 | `game_files_invalid` | OpenSmash's game data cannot be shared (modded data, the encrypted "save disk space" mode, incomplete or wrong bytes) | show `msg`; repair OpenSmash's game files |
@@ -449,7 +466,7 @@ the previous state and read again a moment later.
 | 52 | `codecs` | (v2, `--play`) only the opening movie's codecs are missing (`missing`) | `action:"install-codecs"` |
 | 53 | `arena_menu` | (v2, `--play`) only the Arena menu files are missing: the game would start on Smash's original menu | `action:"repair-files"`, or play with `--allow-original-menu` |
 | 54 | `game_code` | (v2, `--play`) the game DLL was not built from this version's files (online, it would not be paired) | `action:"repair-code"` |
-| 55 | `shared_data` | (v2, `--play`) OpenSmash's game files cannot be linked again (moved or removed) | `action:"setup"`: `--setup-from-opensmash` |
+| 55 | `shared_data` | (v2, `--play`) OpenSmash's game files cannot be linked again (moved or removed); damaged ones give 15 instead (0.2.81) | `action:"setup"`: `--setup-from-opensmash` |
 | 56 | `no_pass` | (v2, `--play`) online without a valid lobby ticket | `action:"ticket"`: get a fresh ticket and start again (or `--offline`) |
 | 60 | `not_supported` | Wine / Proton / CrossOver | hide the card |
 | 70 | `internal_error` | anything else | show `msg`; the log below |
@@ -460,7 +477,8 @@ Every v2 `error` line has `"action"`: what fixes it, or `null`. An `--action` na
 `install-codecs`), or `settings` (SSBU Arena's settings: 3.4 / 3.8), `setup` (`--setup-from-opensmash`), `ticket` (a fresh
 lobby ticket), `opensmash_files` (0.2.81, code 15: OpenSmash's own game files are damaged; dump them again in OpenSmash or give
 SSBU Arena the player's own game files; nothing SSBU Arena can repair). Code 15 also comes from `--setup-from-opensmash` (a v1
-line, with `action` and the details added) and from `--action repair-files` / `repair-code`. Example:
+line, with `action` and the details added), from `--action repair-files` / `repair-code` and from `--play` (0.2.81: when it links
+OpenSmash's changed game files again and finds them damaged; before, `--play` said 55 `shared_data` with `action:"setup"`). Example:
 
 ```json
 {"v":2,"ev":"error","ok":false,"code":54,"error":"game_code","msg":"The game DLL was not built from the files of this version (...). Repair builds it again (minutes).","action":"repair-code"}

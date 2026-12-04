@@ -114,8 +114,24 @@ namespace Arena
                 Shutdown((int)OsCode.NotInstalled);
                 return false;
             }
+            // (fix/uninstall-0281) 3 busy, as --play / --action / the setup answer, while another page, a --play, a setup (or an --action
+            // that runs it) or the launcher's window is open: the page lock is taken first (a setup that starts now sees it), then the
+            // others are looked at. Before, the result of WaitOne was ignored and a page opened during all of them (two install.py on
+            // the same build from a repair on the page; two windows writing the settings when they close).
             osPageLock = new Mutex(false, OsLocks.Page);
-            try { osPageLock.WaitOne(0); } catch (AbandonedMutexException) { }
+            bool held;
+            try { held = osPageLock.WaitOne(0); } catch (AbandonedMutexException) { held = true; }
+            string busy = OsRules.PageBusy(held, OsLocks.Exists(OsLocks.Play), OsLocks.Exists(OsLocks.Setup), OsLocks.Exists(OsLocks.Launcher));
+            if (busy != null)
+            {
+                if (held) try { osPageLock.ReleaseMutex(); } catch { }
+                try { osPageLock.Dispose(); } catch { }
+                osPageLock = null;
+                try { Updater.Log("page (OpenSmash): " + OsPage + " not opened: busy: " + busy); } catch { }
+                PlayEvent(OsProtocol.Error2(OsCode.Busy, busy));
+                Shutdown((int)OsCode.Busy);
+                return false;
+            }
             Updater.ForceOff = true;
             OsStd.KeepHere();      // (fix/0281) (a repair from the page runs install.py)
             if (args.Contains("--ticket-stdin")) Handoff.FromStdin(TimeSpan.FromSeconds(3));

@@ -13,7 +13,9 @@
 //   install-codecs   the opening movie's Microsoft Store packages (winget)
 //   --uninstall      SSBU Arena's install folder removed (and its build folder when it is elsewhere), never anything of
 //                    OpenSmash Ultimate (its folder is refused, links into it are removed as links, never followed);
-//                    --keep-saves keeps the saves folder (the replays are in it); --dry-run only says what it would remove
+//                    --keep-saves keeps the saves folder (the replays are in it); --dry-run only says what it would remove.
+//                    (fix/uninstall-0281) only what is SSBU Arena's: a folder that holds anything else (an install made right in
+//                    Downloads, D:\Games beside other games, a build folder chosen among other files) keeps the rest and itself
 // Every one needs SSBU Arena's window closed and, except install-codecs, its game closed.
 using System;
 using System.Collections.Generic;
@@ -361,10 +363,18 @@ namespace Arena
             if (a.KeepSaves && saves != null) keep.Add(saves);
             bool savesInside = saves != null && targets.Any(t => Inside(saves, t));
             Progress("uninstall", a.DryRun ? "Measuring what would be removed" : "Removing SSBU Arena", 0);
+            // (fix/uninstall-0281) only what is SSBU Arena's (UninstallPlan.cs): a folder that also holds other things keeps them and itself
+            var plans = targets.Select(t => t == root ? UninstallPlan.ForRoot(root, self, InstallFolder.ShellFolder(root, true) != null)
+                                                      : UninstallPlan.ForBuild(t, self, InstallFolder.ShellFolder(t, true) != null)).ToList();
             long bytes = 0; int files = 0, left = 0;
             var leftList = new List<string>();
-            foreach (var t in targets)
-                Remove(t, keep, self, a.DryRun, ref bytes, ref files, ref left, leftList);
+            foreach (var p in plans)
+                Apply(p, keep, self, a.DryRun, ref bytes, ref files, ref left, leftList);
+            var entries = plans.SelectMany(p => p.Entries()).ToList();
+            var notArena = plans.SelectMany(p => p.NotArena).ToList();
+            // a folder stays: it holds other things or is one of the user's own folders, or the saves are kept inside it
+            var foldersKept = plans.Where(p => p.Shared || keep.Any(k => Inside(k, p.Dir))).Select(p => p.Dir).ToList();
+            bool rootGoes = !foldersKept.Contains(root);
             bool pathFile = false;
             if (InstallPath.On)
                 try
@@ -376,20 +386,80 @@ namespace Arena
                 catch { }
             double gb = Math.Round(bytes / 1073741824.0, 2);
             var kept = keep.Where(Directory.Exists).ToList();
+            // (fix/uninstall-0281) added keys: entries (the top-level entries removed or emptied), not_arena (what stays because it is not
+            // SSBU Arena's; at most 50, not_arena_count all of them), folders_kept (the install / build folder that stays)
+            var more = new object[] { "not_arena", notArena.Take(50).ToList(), "not_arena_count", notArena.Count, "folders_kept", foldersKept };
             if (a.DryRun)
-                return Done("dry_run", "remove", targets, "files", files, "gb", gb, "kept", kept, "install_path_file", pathFile,
-                            "saves_outside", saves != null && !savesInside ? saves : null);
-            // this exe last: a hidden cmd removes it (and the folder when nothing was kept) once this process has ended
+                return Done("dry_run", new object[] { "remove", targets, "remove_entries", entries, "files", files, "gb", gb, "kept", kept, "install_path_file", pathFile,
+                                                      "saves_outside", saves != null && !savesInside ? saves : null }.Concat(more).ToArray());
+            // this exe last: a hidden cmd removes it (and its folder, and the install folder, when they are SSBU Arena's and empty) once
+            // this process has ended. rmdir without /s removes only an empty folder; never a folder that stays (Downloads, D:\Games...)
             if (self != null && Inside(self, root) && File.Exists(self))
             {
-                string cmd = "/d /c ping -n 3 127.0.0.1 >nul & del /f /q " + Installer.Q(self) + " & rmdir " + Installer.Q(Path.GetDirectoryName(self))
-                             + (Path.GetDirectoryName(self) != root ? " & rmdir " + Installer.Q(root) : "");
+                string selfDir = Full(Path.GetDirectoryName(self));
+                string cmd = "/d /c ping -n 3 127.0.0.1 >nul & del /f /q " + Installer.Q(self)
+                             + (!string.Equals(selfDir, root, StringComparison.OrdinalIgnoreCase) ? " & rmdir " + Installer.Q(selfDir) : "")
+                             + (rootGoes ? " & rmdir " + Installer.Q(root) : "");
                 try { Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"), cmd) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() }); }
                 catch (Exception e) { leftList.Add(self + " (" + e.Message + ")"); }
             }
-            Updater.Log("uninstall (OpenSmash): " + files + " files, " + gb + " GB" + (left > 0 ? ", " + left + " left" : ""));
-            return Done("removed", "removed", targets, "files", files, "gb", gb, "kept", kept, "left", leftList.Take(20).ToList(), "install_path_file", pathFile,
-                        "saves_outside", saves != null && !savesInside ? saves : null);
+            Updater.Log("uninstall (OpenSmash): " + files + " files, " + gb + " GB" + (left > 0 ? ", " + left + " left" : "")
+                        + (notArena.Count > 0 ? ", " + notArena.Count + " not SSBU Arena's kept" : "") + (foldersKept.Count > 0 ? ", folders kept: " + string.Join(", ", foldersKept) : ""));
+            return Done("removed", new object[] { "removed", targets, "removed_entries", entries, "files", files, "gb", gb, "kept", kept, "left", leftList.Take(20).ToList(),
+                                                  "install_path_file", pathFile, "saves_outside", saves != null && !savesInside ? saves : null }.Concat(more).ToArray());
+        }
+
+        /// <summary>(fix/uninstall-0281) a plan carried out (or only counted: dry): its whole entries with Remove (links as links, an
+        /// OpenSmash folder kept, the saves kept), its single files, its emptied folders; the folder itself only when it is not shared
+        /// and ends up empty</summary>
+        static void Apply(UninstallPlan p, HashSet<string> keep, string self, bool dry, ref long bytes, ref int files, ref int left, List<string> leftList)
+        {
+            foreach (var e in p.Whole)
+            {
+                string full = Full(e);
+                if (full == null || keep.Contains(full)) continue;
+                FileAttributes at;
+                try { at = File.GetAttributes(full); } catch { continue; }
+                try
+                {
+                    if ((at & FileAttributes.ReparsePoint) != 0)
+                    {
+                        if (!dry) { if ((at & FileAttributes.Directory) != 0) Directory.Delete(full, false); else File.Delete(full); }
+                        files++;
+                        continue;
+                    }
+                    if ((at & FileAttributes.Directory) != 0)
+                    {
+                        if (SharedData.IsOpenSmash(full)) { left++; if (leftList.Count < 20) leftList.Add(full + " (an OpenSmash Ultimate install: kept)"); continue; }
+                        Remove(full, keep, self, dry, ref bytes, ref files, ref left, leftList);
+                        continue;
+                    }
+                    DeleteFile(full, at, dry, ref bytes, ref files);
+                }
+                catch (Exception ex) { left++; if (leftList.Count < 20) leftList.Add(full + " (" + ex.GetType().Name + ")"); }
+            }
+            foreach (var f in p.Files)
+            {
+                try { DeleteFile(f, File.GetAttributes(f), dry, ref bytes, ref files); }
+                catch (Exception ex) { left++; if (leftList.Count < 20) leftList.Add(f + " (" + ex.GetType().Name + ")"); }
+            }
+            if (dry) return;
+            foreach (var d in p.Folders)
+                try { Directory.Delete(d, false); } catch (Exception ex) { left++; if (leftList.Count < 20) leftList.Add(d + " (" + ex.GetType().Name + ")"); }
+            if (!p.Shared && !keep.Any(k => Inside(k, p.Dir)) && !(self != null && Inside(self, p.Dir)))
+                try { Directory.Delete(p.Dir, false); } catch (Exception ex) { left++; if (leftList.Count < 20) leftList.Add(p.Dir + " (" + ex.GetType().Name + ")"); }
+        }
+
+        static void DeleteFile(string full, FileAttributes at, bool dry, ref long bytes, ref int files)
+        {
+            long len = new FileInfo(full).Length;
+            if (!dry)
+            {
+                if ((at & FileAttributes.ReadOnly) != 0) File.SetAttributes(full, at & ~FileAttributes.ReadOnly);
+                File.Delete(full);
+            }
+            bytes += len; files++;
+            if (files % 2000 == 0) Progress("uninstall", dry ? "Measuring what would be removed" : "Removing SSBU Arena", null, files + " files");
         }
 
         /// <summary>a folder's content removed, never following a link (a junction or symbolic link into OpenSmash's folder is removed as a
