@@ -68,6 +68,7 @@ namespace Arena
             }
             Move(PadSettingsBlock, C3AdvSticks); PadSettingsBlock.Margin = new Thickness(0, 6, 0, 0);
             Move(PadSettingsReset, C3AdvSticks);
+            Move(GcSwitchBox, C3AdvSticks); GcSwitchBox.Margin = new Thickness(0, 14, 0, 0);      // opt-in GameCube Switch scaling: below the stick settings in Advanced
             Move(PadPlayersBlock, C3AdvPlayers); PadPlayersBlock.Margin = new Thickness(0, 10, 0, 0);
             Move(PadStageBlock, C3AdvPlayers);
             Move(CtlEditor, C3AdvTags); CtlEditor.Margin = new Thickness(0, 8, 0, 0);

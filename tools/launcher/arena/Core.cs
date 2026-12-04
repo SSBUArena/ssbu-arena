@@ -127,6 +127,8 @@ namespace Arena
         public static string[] KeyboardKeys = SwBtn.KeyDefaults.ToArray();
         /// <summary>(0.2.78) [general] gamecube_style = pro: GameCube controllers play as Pro Controllers</summary>
         public static bool GcAsPro;
+        /// <summary>(opt-in, off by default) launcher.ini gc_switch = on: the GameCube adapter plays with the Nintendo Switch console's stick and trigger numbers (the game gets SSBU_GC_SWITCH=1, runtime/nnpad_gca.c)</summary>
+        public static bool GcSwitch;
         // (0.2.78) launcher.ini my_name_tag = <entry>:<name hash, hex> ("" = none): the name tag player 1 plays with without picking it
         // on the character select (the game gets its entry as SSBU_ARENA_MY_TAG, runtime/my_tag.c). The hash (NameTags.cs) ties the
         // setting to the tag's name: a tag deleted or renamed in the game since is not taken (the ini is ASCII: no name in it)
@@ -241,6 +243,7 @@ namespace Arena
             if (DelayAutoDefault) delayAutoDone = true;      // (written by Save: a 2 chosen from now on stays)
             RecMatchmaking = Get(L, "replay_matchmaking") != "off"; RecLdn = Get(L, "replay_ldn") != "off"; RecArena = Get(L, "replay_arena") != "off";
             RecLocal = Get(L, "replay_local") != "off";
+            GcSwitch = Get(L, "gc_switch") == "on";
             ShaderStamp = Get(L, "shaders") ?? "";
             MyNameTag = Regex.IsMatch(Get(L, "my_name_tag") ?? "", @"^\d{1,2}:[0-9a-f]{8}$") ? Get(L, "my_name_tag") : "";      // (0.2.78)
             OpenSmashPath = string.IsNullOrWhiteSpace(Get(L, "opensmash_path")) ? null : Get(L, "opensmash_path").Trim();
@@ -420,7 +423,7 @@ namespace Arena
                 "online = " + (Online ? "on" : "off"), "online_choice = 1",
                 "server = " + Server.Trim(), Regions.IniServer != null ? "online_server = " + Regions.IniServer : "# online_server = host:port   (a server set by hand: wins over the region)", "ping = " + (Ping ? "on" : "off"), OpenSmashPath != null ? "opensmash_path = " + OpenSmashPath : "# opensmash_path = <folder>   (OpenSmash Ultimate's folder or launcher exe, when the OpenSmash tab does not find it)", "shaders = " + ShaderStamp, "input_delay = " + (InputDelay == 0 ? "automatic" : InputDelay.ToString()), delayAutoDone ? "input_delay_auto = done" : "# input_delay_auto = done   (0.2.68: the old default 2 was moved to Auto once)", "crash_reports = " + (CrashReports ? "on" : "off"), "close_to_tray = " + (CloseToTray ? "on" : "off"), "complete_save = " + (CompleteSave ? "on" : "off"), "complete_save_choice = " + (CompleteSaveChosen ? "1" : "0"), "shader_load = " + new[] { "auto", "start", "loading" }[ShaderLoad], "stage_bg = " + new[] { "original", "off", "custom" }[StageBg],
                 "replay_matchmaking = " + (RecMatchmaking ? "on" : "off"), "replay_ldn = " + (RecLdn ? "on" : "off"), "replay_arena = " + (RecArena ? "on" : "off"),
-                "replay_local = " + (RecLocal ? "on" : "off"),
+                "replay_local = " + (RecLocal ? "on" : "off"), "gc_switch = " + (GcSwitch ? "on" : "off"),
                 MyNameTag != "" ? "my_name_tag = " + MyNameTag : "# my_name_tag = <entry>:<name hash>   (Settings > Controls: the name tag player 1 plays with)",
                 SharedData != "" ? "shared_data = " + SharedData : "# shared_data = on | off   (OpenSmash Ultimate's game files instead of a copy of Arena's own; asked once)",
                 SharedOldCopy != "" ? "shared_old_copy = " + SharedOldCopy : "# shared_old_copy = keep   (Arena's old copy in build\\dump is kept: not asked again)" }, Encoding.ASCII);
@@ -1173,6 +1176,7 @@ namespace Arena
             env["SSBU_LAUNCHER"] = Updater.Current.ToString(3);      // (0.2.50) the game logs whether the launcher started it (runtime/competitive.c)
             env["SSBU_USERDATA"] = Saves;
             env["SSBU_FONTS"] = Fonts;
+            if (GcSwitch) env["SSBU_GC_SWITCH"] = "1";      // opt-in (Settings > Controllers): off leaves it as the environment has it, the game default is off
             env["SSBU_LOOSE_FILES"] = Competitive ? "1" : "0";      // build\characters\competitive (runtime/loose_files.c)
             env["SSBU_RB_NET_DELAY"] = InputDelay == 0 ? "auto" : Math.Max(1, Math.Min(5, InputDelay)).ToString();      // (0.2.14) the player's choice; (0.2.38) always set, at least 1; (rb-8ms) "auto"
             if (StageBg > 0 && MakeStages()) env["SSBU_STAGE_BG"] = StageBg == 1 ? "off" : "custom";      // (0.2.20) runtime/loose_files.c: local graphics only
