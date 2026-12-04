@@ -746,7 +746,7 @@ static void rbg_step_body(Ctx *c) {
                 }
                 if (r == 0) { r = -1; d = 0x200; snprintf(why, sizeof why, "the other game went silent before its prep check came"); }
                 rbn_prep_done(r > 0, d, why);
-                LOG("r1: RB NET: prep check after %.0f ms: %s\n", now_ms() - tp, r > 0 ? "the same match on both games" : why);
+                LOG("r1: RB NET: prep check after %.0f ms: %s\n", now_ms() - tp, r > 0 ? (d ? why : "the same match on both games") : why);
                 if (r < 0 && rbn_prep_gate()) { rbg_prep_abort(i, why); return; }
             }
         }

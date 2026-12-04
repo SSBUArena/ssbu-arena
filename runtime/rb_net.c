@@ -265,6 +265,11 @@ typedef struct { uint8_t m0, m1, ver, flags; uint32_t mid; uint32_t h[PG_N]; } R
 #pragma pack(pop)
 static RbhPrep g_prep_mine, g_prep_peer; static volatile LONG g_prep_mine_ok, g_prep_peer_ok, g_prep_peer_abort, g_prep_peer_has_mine;
 static int g_prep_aborted; static uint32_t g_prep_diff; static char g_prep_text[160];
+/* (0.2.83) the groups that stop the match: rules, stage, p1 record, p2 record, controls, squad. match+0x500 (bit 2) and layout (bit 7)
+ * are log only: a local pair with the LAYOUT lost (and match+0x500 different) stayed in sync for 2,950 frames. SSBU_RB_PREP_BLOCK=<hex>
+ * sets the mask (ff: every group). The log-only differences of a match that is played go to the lobby too ("PM" flags 0). */
+#define PREP_BLOCK_DEF 0x7bu
+static uint32_t g_prep_info, g_prep_info_mid; static char g_prep_info_text[160];
 static void prep_rx(const RbhBlock *b, int n) {         /* the receive thread */
     if (n < (int)offsetof(RbhBlock, data) + (int)sizeof(RbhPrep) || b->len < sizeof(RbhPrep)) return;
     RbhPrep p; memcpy(&p, b->data, sizeof p);
@@ -889,11 +894,13 @@ static void hs_block_compare(void) {                    /* main thread (rbn_drai
 }
 /* ---- (0.2.83) the prep check (see RBH_PREP_OFF) */
 static int prep_gate_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_PREP_GATE"); v = !(e && e[0] == '0'); } return v; }
+static uint32_t prep_block(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_PREP_BLOCK"); v = e && *e ? (int)(strtoul(e, NULL, 16) & 0xff) : (int)PREP_BLOCK_DEF; } return (uint32_t)v; }
 static int prep_wait_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_PREP_WAIT_MS"); v = e && *e ? atoi(e) : 6000; if (v < 500) v = 500; } return v; }
 static uint32_t prep_fnv(uint32_t h, const uint8_t *p, int n) { for (int i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; } return h; }
 int rbn_prep_active(void) { return rbn_online_rb() && rbn_handshake_wanted() && !g_loop; }      /* the check runs for the game's own Online match (A3) only */
 static void prep_make(void) {                           /* main thread, rbn_start (after hs_block_capture) */
     RbhPrep *p = &g_prep_mine; memset(p, 0, sizeof *p);
+    g_prep_info = 0; g_prep_info_mid = 0; g_prep_info_text[0] = 0;
     p->m0 = 'P'; p->m1 = 'C'; p->ver = 1; p->mid = g_match_id;
     const uint8_t *b = g_hs_mine_blk; const uint32_t h0 = 2166136261u;
     if (g_hs_mine_ok) {
@@ -939,9 +946,10 @@ int rbn_prep_check(double waited_ms, uint32_t *diff, char *why, size_t n) {
     uint32_t d = 0;
     for (int k = 0; k < PG_N; k++) if (q.h[k] != g_prep_mine.h[k] || (k == 7 && (!q.h[k] || !g_prep_mine.h[k]))) d |= 1u << k;
     if (d) {
-        int o = 0; o += snprintf(why + o, n - (size_t)o, "prep mismatch:");
-        for (int k = 0; k < PG_N && o < (int)n - 24; k++) if (d >> k & 1) o += snprintf(why + o, n - (size_t)o, "%s %s", o > 14 ? "," : "", k == 7 ? (g_prep_mine.h[7] ? "layout not received there" : "layout not received here") : k_pg_name[k]);
-        *diff = d; return -1;
+        int o = 0; o += snprintf(why + o, n - (size_t)o, (d & prep_block()) ? "prep mismatch:" : "prep differences (log only):");
+        for (int k = 0, f = 0; k < PG_N && o < (int)n - 24; k++) if (d >> k & 1) o += snprintf(why + o, n - (size_t)o, "%s %s", f++ ? "," : "", k == 7 ? (g_prep_mine.h[7] ? "layout not received there" : "layout not received here") : k_pg_name[k]);
+        *diff = d;
+        if (d & prep_block()) return -1;                /* (both games compute d from the same two sets: the same decision) */
     }
     if (!g_prep_peer_has_mine && waited_ms < prep_wait_ms()) return 0;      /* (the other game decides on the same two sets: let it have ours) */
     return 1;
@@ -952,7 +960,10 @@ void rbn_prep_done(int ok, uint32_t diff, const char *why) {
     RbhPrep q; AcquireSRWLockExclusive(&g_hs_lock); q = g_prep_peer; ReleaseSRWLockExclusive(&g_hs_lock);
     if (g_prep_peer_ok) printf("[rbnet] prep check: the other game's hashes: rules %08x stage %08x match+0x500 %08x p1 %08x p2 %08x controls %08x squad %08x, name and controls there %s\n",
                                q.h[0], q.h[1], q.h[2], q.h[3], q.h[4], q.h[5], q.h[6], q.h[7] ? "received" : "NOT RECEIVED");
-    if (ok) printf("[rbnet] prep check: IDENTICAL on both games (%d groups): the match is played\n", PG_N);
+    if (ok && diff) {
+        g_prep_info = diff; g_prep_info_mid = g_match_id; snprintf(g_prep_info_text, sizeof g_prep_info_text, "%s", why);
+        printf("[rbnet] prep check: %s: these groups do not stop the match (blocking mask %02x): the match is played\n", why, prep_block());
+    } else if (ok) printf("[rbnet] prep check: IDENTICAL on both games (%d groups): the match is played\n", PG_N);
     else {
         g_prep_diff = diff; snprintf(g_prep_text, sizeof g_prep_text, "%s", why);
         if (!prep_gate_on()) printf("[rbnet] prep check: %s - played anyway (SSBU_RB_PREP_GATE=0: log only)\n", why);
@@ -967,6 +978,7 @@ void rbn_prep_done(int ok, uint32_t diff, const char *why) {
     fflush(stdout);
 }
 int rbn_prep_gate(void) { return prep_gate_on(); }
+uint32_t rbn_prep_info(uint32_t mid, const char **text) { if (text) *text = g_prep_info_text; return mid && mid == g_prep_info_mid ? g_prep_info : 0; }      /* log-only differences of a match that was played */
 uint32_t rbn_prep_diff(const char **text) { if (text) *text = g_prep_text; return g_prep_aborted ? g_prep_diff : 0; }
 int rbn_prep_peer_left(void) { return rbn_prep_active() && g_prep_peer_abort && !g_prep_aborted; }
 

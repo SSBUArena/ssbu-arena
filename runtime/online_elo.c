@@ -141,6 +141,9 @@ static void oe_send(uint32_t mid, int side, int winner, int end, int s0, int s1,
         *q++ = inf->rh_flags;
     }
     if (g_oe_pm_have) { *q++ = 'P'; *q++ = 'M'; *q++ = 1; *q++ = (uint8_t)(g_oe_pm_diff >> 8); *q++ = (uint8_t)g_oe_pm_diff; *q++ = 1; }      /* (0.2.83) */
+    else {  /* (0.2.83) a played match with log-only prep differences (layout, match+0x500): "PM" flags 0 = for the notes, not a void */
+        uint32_t rbn_prep_info(uint32_t mid, const char **text); uint32_t pi = rbn_prep_info(mid, NULL);
+        if (pi) { *q++ = 'P'; *q++ = 'M'; *q++ = 1; *q++ = (uint8_t)(pi >> 8); *q++ = (uint8_t)pi; *q++ = 0; } }
     InterlockedExchange(&g_oe_last_winner, winner == 0xFF ? -1 : winner); InterlockedExchange(&g_oe_last_side, side); InterlockedExchange(&g_oe_last_mid, (LONG)mid);
     InterlockedExchange64(&g_oe_last_chara, (LONG64)chara[side]);      /* (0.2.58) the fighter this game played: its rating moves (ranked per fighter) */
     char rh[40] = ""; if (inf->rh_have) snprintf(rh, sizeof rh, ", rule hash %08x", inf->rh);
