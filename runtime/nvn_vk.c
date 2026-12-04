@@ -288,6 +288,10 @@ static int vk_surface_soft(VkResult r) {
     fflush(stdout);
     return 1;
 }
+#ifdef _WIN32
+static int g_has_fse;                                 /* (M105) set by vkd_device_info when VK_EXT_full_screen_exclusive is enabled */
+static int g_inst_caps2;                              /* (M105) VK_KHR_get_surface_capabilities2 is enabled on the instance */
+#endif
 /* Returns 0 when there is nothing to present to (a minimised window has a zero-sized surface). */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
@@ -310,6 +314,14 @@ static int swapchain_create(void) {
     VkSwapchainCreateInfoKHR ci;
     memset(&ci, 0, sizeof ci);
     ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+#ifdef _WIN32
+    /* (M105) say that exclusive full screen is not wanted (a borderless window must stay a window: no black flash on focus change) */
+    VkSurfaceFullScreenExclusiveInfoEXT fse;
+    memset(&fse, 0, sizeof fse);
+    fse.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
+    fse.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+    if (g_has_fse) ci.pNext = &fse;                      /* only valid with the extension enabled on the device */
+#endif
     ci.surface = V.surface;
     {   /* (0.2.38) 4 with the rollback present queue: the picture on screen, two kept for their ticks, one being drawn */
         const char *e = getenv("SSBU_RB_PRESENTQ"); uint32_t want = e && atoi(e) <= 0 ? 3 : 4;
@@ -400,13 +412,14 @@ int nvn_vk_init(void *hwnd) {
     r = vkEnumerateInstanceExtensionProperties(NULL, &niext, iext);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) vk_fatal("vkEnumerateInstanceExtensionProperties", r);
 #ifdef _WIN32
-    const char *exts[4], *layers[1];
+    const char *exts[6], *layers[1];
 #else
     const char *exts[14], *layers[1];                 /* Linux build: SDL may name several surface extensions */
 #endif
     uint32_t next = 0, nlayers = 0;
 #ifdef _WIN32
     exts[next++] = "VK_KHR_surface"; exts[next++] = "VK_KHR_win32_surface";
+    if (has_name(iext, niext, "VK_KHR_get_surface_capabilities2")) { g_inst_caps2 = 1; exts[next++] = "VK_KHR_get_surface_capabilities2"; }   /* (M105) VK_EXT_full_screen_exclusive needs it */
     if (!has_name(iext, niext, "VK_KHR_surface") || !has_name(iext, niext, "VK_KHR_win32_surface")) { printf("nvn_vk: the Vulkan loader has no VK_KHR_surface / VK_KHR_win32_surface\n"); fflush(stdout); vk_unavailable(); }
 #else
     {   /* the surface extensions of SDL's video driver (X11 or Wayland) */

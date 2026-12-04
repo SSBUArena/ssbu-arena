@@ -201,6 +201,10 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     D.f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES; D.f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     D.f2.pNext = &D.f11; D.f11.pNext = &D.f12; D.f12.pNext = &D.f13; tail = &D.f13.pNext;
     D.exts[D.next++] = "VK_KHR_swapchain";
+#ifdef _WIN32
+    /* (M105) full-screen exclusive is switched off per swapchain (swapchain_create): a borderless window must stay a window */
+    if (g_inst_caps2 && has_name(dext, ndext, "VK_EXT_full_screen_exclusive") && !(getenv("SSBU_VK_FSE") && !atoi(getenv("SSBU_VK_FSE")))) { g_has_fse = 1; D.exts[D.next++] = "VK_EXT_full_screen_exclusive"; }
+#endif
 #define EXT(flag, name, st, stype) if (has_name(dext, ndext, name)) { D.flag = 1; D.exts[D.next++] = name; D.st.sType = stype; *tail = &D.st; tail = &D.st.pNext; }
     /* V_novids, TEST ONLY: SSBU_VK_TEST bit 512 = the device is taken as one without VK_EXT_vertex_input_dynamic_state
      * (an RX 550 / Polaris case on a GPU that has it): the extension is not enabled, the vertex layout goes into the key */
