@@ -154,9 +154,11 @@ static void rbg_pace_spin(void) {
 static void rbg_pace_go(double gap, double extra, long long real) {
     if (g_pace_on <= 0) return;
     long long snap = g_rbg_rb + g_rbg_stalls + g_rbg_n_gorb;       /* (rollbacks anywhere in the tick, stalls) */
-    int timed = 0;
-    if (g_pace_snap >= 0 && snap == g_pace_snap && extra <= 0 && gap > 0 && !g_pace_skip) timed = 1;
-    g_pace_skip = !(snap == g_pace_snap && extra <= 0);        /* (the tick after an excluded one runs short to catch up: not counted either) */
+    int timed = 0, clean = (snap == g_pace_snap && extra <= 0);
+    /* (after an excluded tick the ticks that follow run short to catch up, up to 3 periods' worth: a short gap is not counted until a
+     * full-length one comes) */
+    if (g_pace_snap >= 0 && clean && gap > 0 && !(g_pace_skip && gap < 15.0)) timed = 1;
+    if (!clean) g_pace_skip = 1; else if (gap >= 15.0) g_pace_skip = 0;
     if (timed) {
         g_pace_timed++; g_pace_sum_ms += gap < RB_PACE_CLAMP_MS ? gap : RB_PACE_CLAMP_MS; { int l = rb_pace_frame(&g_pace, gap); g_pace_late += l; g_pace_w_late += l; }
         g_pace_w_timed++; g_pace_w_sum += gap < RB_PACE_CLAMP_MS ? gap : RB_PACE_CLAMP_MS;
@@ -165,9 +167,9 @@ static void rbg_pace_go(double gap, double extra, long long real) {
     g_pace_behind = rb_pace_behind(&g_pace); if (timed && g_pace_behind) { g_pace_behind_n++; g_pace_w_behind++; }
     if (real > 0 && real % 600 == 0) {
         double t = now_ms(), sec = (t - g_pace_win_t) / 1000, rr = g_rbg_t_rerun + g_rbg_t_load;
-        if (sec > 0) LOG("r1: RB NET pace, real frame %lld, the last %.1f s: %.1f logic frames/s; %lld ticks timed, mean %.2f ms, late %lld (%.0f%%), behind at %lld of %lld ticks%s; %lld rollbacks (%.0f%% of the time in re-run passes and loads), %lld stalls\n",
+        if (sec > 0) LOG("r1: RB NET pace, real frame %lld, the last %.1f s: %.1f logic frames/s; %lld ticks timed, mean %.2f ms, late %lld (%.0f%%), behind (60-tick mean over the limit) at %lld of %lld timed ticks%s; %lld rollbacks (%.0f%% of the time in re-run passes and loads), %lld stalls\n",
             real, sec, (real - g_pace_w_real) / sec, g_pace_w_timed, g_pace_w_timed ? g_pace_w_sum / g_pace_w_timed : 0.0, g_pace_w_late, g_pace_w_timed ? 100.0 * g_pace_w_late / g_pace_w_timed : 0.0,
-            g_pace_w_behind, real - g_pace_w_real, g_pace_behind ? " (behind now)" : "", g_rbg_rb - g_pace_w_rb, 100.0 * (rr - g_pace_w_rr_ms) / (sec * 1000), g_rbg_stalls - g_pace_w_stalls);
+            g_pace_w_behind, g_pace_w_timed, g_pace_behind ? " (behind now)" : "", g_rbg_rb - g_pace_w_rb, 100.0 * (rr - g_pace_w_rr_ms) / (sec * 1000), g_rbg_stalls - g_pace_w_stalls);
         g_pace_win_t = t; g_pace_w_timed = g_pace_w_late = g_pace_w_behind = 0; g_pace_w_sum = 0; g_pace_w_real = real; g_pace_w_rb = g_rbg_rb; g_pace_w_stalls = g_rbg_stalls; g_pace_w_rr_ms = rr;
     }
 }
@@ -178,7 +180,7 @@ static void rbg_pace_verdict(void) {
     int v = rb_pace_verdict(own, speed, catch_share);
     static const char *txt[] = { "this PC kept full speed", "this PC could not keep full speed", "this PC was not behind, yet the fight ran slow (waiting for the other player, or the connection, or the other PC)",
         "this PC was not behind, yet the fight ran slow, and a large share of its time went to re-run passes after rollbacks" };
-    LOG("r1: RB NET pace verdict (this PC only; the other PC's side is in its own log): %s. Behind at %.0f%% of its timed ticks (%lld of %lld timed ticks late, mean %.2f ms a tick), %.0f%% of its time in re-run passes and loads after rollbacks; "
+    LOG("r1: RB NET pace verdict (this PC only; the other PC's side is in its own log): %s. Behind at %.0f%% of its timed ticks (a tick counts as behind while the mean of the last 60 timed ticks is over the limit); separately %lld of %lld timed ticks were late (a single tick over its limit), mean %.2f ms a tick; %.0f%% of its time in re-run passes and loads after rollbacks; "
         "%.1f logic frames/s (%.0f%% speed) over %.1f s\n", txt[v], 100 * own, g_pace_late, g_pace_timed, g_pace_timed ? g_pace_sum_ms / g_pace_timed : 0.0, 100 * catch_share, speed * 60, 100 * speed, sec);
 }
 static double g_gl_work, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra; static int g_gl_k;      /* (SSBU_RB_GAPLOG, test) this tick's parts */
