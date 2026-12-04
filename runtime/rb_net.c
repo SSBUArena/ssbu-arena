@@ -211,6 +211,9 @@ typedef struct { uint8_t type, proto; int16_t game_build; uint32_t exe_stamp; ui
 #pragma pack(pop)
 extern int g_game_build;                                /* hostrt.c */
 uint64_t ga(uint64_t addr_13_0_4);                      /* hostrt.c (GA) */
+#ifndef GA
+#define GA(a) ga(a)                                /* (hostrt.h; tools/port/ga_check.py looks for GA(...)) */
+#endif
 void host_fixed_random_reseed(uint64_t seed);           /* os_threads.c: nn::os::GenerateRandomBytes from the agreed seed on */
 void menu_notice(const char *text);                     /* menu.cpp (menu_stub.c: nothing) */
 void nvn_front_osk_redraw(void); long long nvn_front_presents(void);      /* nvn_gl.c: the last frame presented again (with the notice) */
@@ -241,6 +244,44 @@ static uint8_t pads_tag(void) {
 static long long g_hs_tx, g_hs_rx;
 #define RBH_BLK 0xa48                                   /* match block + 0 .. + 0x580 + 2 * 0x260 + 8 */
 static uint8_t g_hs_mine_blk[RBH_BLK], g_hs_peer_blk[RBH_BLK]; static int g_hs_mine_ok, g_hs_peer_got, g_hs_blk_done; static uint8_t g_hs_peer_have[RBH_BLK / 768 + 1];
+/* (0.2.83, ranked start) the PREP CHECK of a game's own Online match played with rollback (A3, rbn_online_rb): 24 of 415 native ranked
+ * matches (25/11 .. 04/12, all regions and versions) went out of sync at frames 4 .. 35 with checks agreed 0 .. 4: the two games had
+ * not built the same match (DESYNC_RANKED_0412.md). At the match's base state (rbn_start, the fight's ready-go) each game hashes, in
+ * groups, what both must have alike (PG_*) and sends the hashes as one more RBH_BLOCK chunk at offset RBH_PREP_OFF (past the match
+ * block: a game of 0.2.82 or before ignores it, b.off + b.len > RBH_BLK). The start barrier (rb_rollback.c) waits for the other
+ * game's hashes; when a group differs, the other game's hashes do not come, or a game did not get the other player's name and
+ * controls (LAYOUT, rbn_room_layout), the match is NOT played: both games leave it before its first frame (no PADS with a frame:
+ * the lobby never sees it start, so it voids it with no strike) and tell the lobby why (online_elo.c RESULT block "PM").
+ * The groups (match block offsets; players' records at + 0x580 + 0x260 * i): rules = + 0 melee mode, + 1, + 5 rule kind, + 0x15,
+ * + 0x20, + 0x39 (the squad bytes), + 0x48 time, + 0x4c stocks, + 0x54 items; stage = + 0x420 .. + 0x4d0; m500 = + 0x500 .. + 0x503
+ * (run r1's byte); p1 / p2 = record + 0 .. + 0xb (ui_chara, fighter kind, type), + 0x18 stocks, + 0x19 colour; controls = both
+ * players' control bytes in the controls object [0x71052c40f0] + 0x18 + 0x50 * i (0x2b each: what the fight reads); squad = the
+ * Battle Arena flags of the set-up; layout = this game got the other player's LAYOUT (1). The bytes the two games keep different by
+ * design (each game's own station view: record + 0xc, + 0x1c, + 0x48, + 0xa0 .. + 0xa5, the names, + 0x208, match block + 0xa4: field
+ * logs of A3 matches in sync) are left out. SSBU_RB_PREP_GATE (default 1): =0 the check is logged only (the match is played, as
+ * 0.2.82); SSBU_RB_PREP_WAIT_MS (default 6000): how long the barrier waits for the other game's hashes after it is in the match. */
+#define RBH_PREP_OFF RBH_BLK
+#define PG_N 8
+static const char *const k_pg_name[PG_N] = {"rules", "stage", "match+0x500", "p1 record", "p2 record", "controls", "squad", "layout"};
+#pragma pack(push, 1)
+typedef struct { uint8_t m0, m1, ver, flags; uint32_t mid; uint32_t h[PG_N]; } RbhPrep;      /* flags: 1 = the other game's hashes are here, 2 = this game leaves the match */
+#pragma pack(pop)
+static RbhPrep g_prep_mine, g_prep_peer; static volatile LONG g_prep_mine_ok, g_prep_peer_ok, g_prep_peer_abort, g_prep_peer_has_mine;
+static int g_prep_aborted; static uint32_t g_prep_diff; static char g_prep_text[160];
+/* (0.2.83) the groups that stop the match: rules, stage, p1 record, p2 record, controls, squad. match+0x500 (bit 2) and layout (bit 7)
+ * are log only: a local pair with the LAYOUT lost (and match+0x500 different) stayed in sync for 2,950 frames. SSBU_RB_PREP_BLOCK=<hex>
+ * sets the mask (ff: every group). The log-only differences of a match that is played go to the lobby too ("PM" flags 0). */
+#define PREP_BLOCK_DEF 0x7bu
+static uint32_t g_prep_info, g_prep_info_mid; static char g_prep_info_text[160];
+static void prep_rx(const RbhBlock *b, int n) {         /* the receive thread */
+    if (n < (int)offsetof(RbhBlock, data) + (int)sizeof(RbhPrep) || b->len < sizeof(RbhPrep)) return;
+    RbhPrep p; memcpy(&p, b->data, sizeof p);
+    if (p.m0 != 'P' || p.m1 != 'C' || p.ver != 1 || p.mid != g_match_id) return;
+    AcquireSRWLockExclusive(&g_hs_lock); g_prep_peer = p; ReleaseSRWLockExclusive(&g_hs_lock);
+    InterlockedExchange(&g_prep_peer_ok, 1);
+    if (p.flags & 1) InterlockedExchange(&g_prep_peer_has_mine, 1);
+    if (p.flags & 2) InterlockedExchange(&g_prep_peer_abort, 1);
+}
 static uint32_t exe_stamp(void) {
 #ifdef _WIN32
     const uint8_t *b = (const uint8_t *)GetModuleHandleA(NULL); if (!b) return 0;
@@ -404,6 +445,7 @@ static void hs_refuse(uint32_t echo, const char *why) {
  * player's layout (*other_has: it had one); 0 = not received (each game keeps what it has: the match may differ, logged). */
 /* (owner 2026-10-22) the message also carries the player's own name-tag controls: 0x2b bytes (profile + 0x24 .. + 0x4e) and the
  * option byte of its controller kind (debug_mode.c lwr_own_controls), in RbhMatch.ctx_hist (not used by a LAYOUT otherwise). */
+static int lay_test_none(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_NET_TEST_NOLAYOUT"); v = e && e[0] == '1'; } return v; }      /* (0.2.83, TEST ONLY) */
 int rbn_room_layout(const uint16_t mine[11], int has, const uint8_t mine_ctl[0x2d], uint16_t other[11], int *other_has, uint8_t other_ctl[0x2d]) {
     AcquireSRWLockExclusive(&g_hs_lock);
     hs_head(&g_lay_mine, RBH_LAYOUT); g_lay_mine.nonce = g_match_id; memcpy(g_lay_mine.m.layout[0], mine, sizeof g_lay_mine.m.layout[0]); g_lay_mine.m.has_layout[0] = (uint8_t)(has != 0);
@@ -415,11 +457,13 @@ int rbn_room_layout(const uint16_t mine[11], int has, const uint8_t mine_ctl[0x2
     ReleaseSRWLockExclusive(&g_hs_lock);
     double limit = (getenv("SSBU_RB_NET_ROOM_WAIT") ? atof(getenv("SSBU_RB_NET_ROOM_WAIT")) : 10.0) * 500.0;
     uint64_t t0 = GetTickCount64(), last = 0;
+    int nolay = lay_test_none();
+    if (nolay) { printf("[rbnet] room match: TEST: this game sends no name and controls (SSBU_RB_NET_TEST_NOLAYOUT=1): the other game's wait runs out\n"); fflush(stdout); }
     while (!g_lay_have_peer && GetTickCount64() - t0 < limit) {
-        if (GetTickCount64() - last >= 50) { last = GetTickCount64(); hs_send(&g_lay_mine, sizeof g_lay_mine); }
+        if (!nolay && GetTickCount64() - last >= 50) { last = GetTickCount64(); hs_send(&g_lay_mine, sizeof g_lay_mine); }
         Sleep(2);
     }
-    for (int k = 0; k < 3; k++) hs_send(&ans, sizeof ans);          /* (the other game may still wait: answers that do not ask for one back) */
+    for (int k = 0; k < 3 && !nolay; k++) hs_send(&ans, sizeof ans);          /* (the other game may still wait: answers that do not ask for one back) */
     int ok = g_lay_have_peer != 0;
     if (ok) { memcpy(other, g_lay_peer, sizeof g_lay_peer); *other_has = g_lay_peer_has; memcpy(other_ctl, g_lay_peer_ctl, sizeof g_lay_peer_ctl); }
     printf("[rbnet] room match: player name and controls (name tag text, profile controls): this game's player's sent, the other player's %s after %llu ms\n", ok ? "received" : "NOT RECEIVED (the match may differ)", (unsigned long long)(GetTickCount64() - t0));
@@ -434,6 +478,7 @@ static int hs_rx(const uint8_t *p, int n) {
         if (n < (int)offsetof(RbhBlock, data)) return 1;
         RbhBlock b; memset(&b, 0, sizeof b); memcpy(&b, p, (size_t)n < sizeof b ? (size_t)n : sizeof b);
         if (b.nonce == g_match_id && b.off + b.len <= RBH_BLK && b.len <= sizeof b.data) { AcquireSRWLockExclusive(&g_hs_lock); memcpy(g_hs_peer_blk + b.off, b.data, b.len); g_hs_peer_have[b.off / 768] = 1; ReleaseSRWLockExclusive(&g_hs_lock); }
+        else if (b.nonce == g_match_id && g_match_id && b.off == RBH_PREP_OFF) prep_rx(&b, n);      /* (0.2.83) the prep check (older games: off past RBH_BLK, ignored) */
         return 1;
     }
     if (n < (int)sizeof(RbhMsg)) return 1;
@@ -470,7 +515,7 @@ static int hs_rx(const uint8_t *p, int n) {
         if (m.nonce != g_match_id || !g_match_id || m.proto != RBH_PROTO) break;
         g_lay_peer_chara = m.m.chara[0]; g_lay_peer_colour = m.m.colour[0]; g_lay_peer_hdr = m.m.items;      /* (A3) */
         memcpy(g_lay_peer, m.m.layout[0], sizeof g_lay_peer); g_lay_peer_has = m.m.has_layout[0]; memcpy(g_lay_peer_ctl, m.m.ctx_hist, sizeof g_lay_peer_ctl); memcpy(g_lay_peer_sq, m.m.ctx_stage, sizeof g_lay_peer_sq); g_lay_peer_sq_ok = 1; g_lay_have_peer = 1;
-        if (g_lay_have_mine && !m.echo) hs_send(&g_lay_mine, sizeof g_lay_mine);
+        if (g_lay_have_mine && !m.echo && !lay_test_none()) hs_send(&g_lay_mine, sizeof g_lay_mine);
         break;
     case RBH_REFUSE:                                    /* about our wait, or from the other game's wait we deal with */
         if (!waiting || !((m.echo && m.echo == g_hs_nonce) || (g_hs_peer_nonce && m.nonce == g_hs_peer_nonce))) break;
@@ -728,7 +773,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
                     snprintf(g_hs_why, sizeof g_hs_why, "the room's match differs on the two games (player 1 %016llx here, %016llx there; rule kind %d / %d, stocks %d / %d)", (unsigned long long)mine->chara[0], (unsigned long long)g_hs_peer.m.chara[0], mine->rule_kind, g_hs_peer.m.rule_kind, mine->stock, g_hs_peer.m.stock);
                     g_hs_refused = 1; hs_refuse(g_hs_peer.nonce, g_hs_why);
                 } else {
-                    RbhMatch m = *mine; m.seed = hs_new_seed(); if (rbn_ba_mode()) m.pad0 |= 1;      /* (Battle Arena) the room maker's mode: a squad match */
+                    RbhMatch m = *mine; m.seed = hs_new_seed(); if (rbn_ba_mode() && !onl) m.pad0 |= 1;      /* (Battle Arena) the room maker's mode: a squad match; (0.2.83) never in the game's Online match (ranked: 1 on 1) */
                     hs_delay_want(&m); hs_delay_agree(&m, &g_hs_peer.m);
                     hs_head(&g_hs_prop, RBH_PROPOSE); g_hs_prop.echo = g_hs_peer.nonce; g_hs_prop.m = m; g_hs_have_prop = 1;
                 }
@@ -750,7 +795,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
             if (g_hs_have_prop) {
                 if (g_hs_prop.exe_stamp != exe_stamp()) printf("[rbnet] handshake: NOTE the other game's exe was linked at another time (stamp %08x here, %08x there): a different build may desync\n", exe_stamp(), g_hs_prop.exe_stamp);
                 *out = g_hs_prop.m; ok = 1;
-            } else if (now - last_tx >= 100 && net_rb_ready() && !(auto_ping_on() && g_delay_auto && auto_rule_delay() < 0 && now - t0 < (uint64_t)hs_rtt_wait_ms())) { last_tx = now;      /* (0.2.65) Auto: the ping first (at most 3 s; 0.2.80 v3: 10 round trips, at most 4 s) */ RbhMsg c; hs_head(&c, RBH_CHOICE); c.m = *mine; if (lwr && rbn_ba_mode()) c.m.pad0 |= 1; hs_delay_want(&c.m); hs_send(&c, sizeof c); }
+            } else if (now - last_tx >= 100 && net_rb_ready() && !(auto_ping_on() && g_delay_auto && auto_rule_delay() < 0 && now - t0 < (uint64_t)hs_rtt_wait_ms())) { last_tx = now;      /* (0.2.65) Auto: the ping first (at most 3 s; 0.2.80 v3: 10 round trips, at most 4 s) */ RbhMsg c; hs_head(&c, RBH_CHOICE); c.m = *mine; if (lwr && !onl && rbn_ba_mode()) c.m.pad0 |= 1; hs_delay_want(&c.m); hs_send(&c, sizeof c); }
         }
         if (ok) g_hs_waiting = 0;
         ReleaseSRWLockExclusive(&g_hs_lock);
@@ -804,7 +849,11 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         fflush(stdout);
     }
     if (g_delay_auto && g_delay_agreed) auto_v3_note("the handshake");      /* (0.2.80) once per match (no agreed delay: at rbn_start) */
-    g_sq_agreed = lwr && (out->pad0 & 1);
+    g_sq_agreed = lwr && !onl && (out->pad0 & 1);
+    /* (0.2.83) a Battle Arena mode left on (the Battle Arena tile or a Battle Arena room before; competitive.c resets it only for the
+     * classic quick match) made the gathering owner's proposal of a RANKED Online match a squad match: Squad Strike in a 1-on-1 ranked
+     * match, built by each game from the squad picks of the LAYOUT (or not, when it did not come). The Online match is never one now. */
+    if (onl && ((out->pad0 & 1) || rbn_ba_mode())) { printf("[squad] the game's Online match: a 1-on-1 match, never a squad match (the proposal's squad bit %d, this game's Battle Arena mode %d)\n", out->pad0 & 1, rbn_ba_mode()); fflush(stdout); }
     if (lwr && (g_sq_agreed || rbn_ba_mode())) { printf("[squad] room match: %s (room maker's Battle Arena mode %s, this game's %d)\n", g_sq_agreed ? "a Battle Arena squad match (Squad Strike, Tag Team, 3 fighters each, 1 stock each)" : "a 1-on-1 match: the room maker is not in Battle Arena", g_sq_agreed ? "on" : "off", rbn_ba_mode()); fflush(stdout); }
     g_hs_pending = 1; g_hs_pending_t = GetTickCount64();      /* (Arena) agreed: the fight's pads are the session's from now on (rbn_fight_pending) */
     g_hs_seed = out->seed; g_match_id = (uint32_t)(out->seed ^ (out->seed >> 32)) | 1u;
@@ -846,6 +895,98 @@ static void hs_block_compare(void) {                    /* main thread (rbn_drai
     else printf("[rbnet] match block check: %d ranges (%d bytes) differ (offsets from the match block; players at +0x580 + 0x260 * i):%s\n", ranges, bytes, line);
     fflush(stdout);
 }
+/* ---- (0.2.83) the prep check (see RBH_PREP_OFF) */
+static int prep_gate_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_PREP_GATE"); v = !(e && e[0] == '0'); } return v; }
+static uint32_t prep_block(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_PREP_BLOCK"); v = e && *e ? (int)(strtoul(e, NULL, 16) & 0xff) : (int)PREP_BLOCK_DEF; } return (uint32_t)v; }
+static int prep_wait_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_PREP_WAIT_MS"); v = e && *e ? atoi(e) : 6000; if (v < 500) v = 500; } return v; }
+static uint32_t prep_fnv(uint32_t h, const uint8_t *p, int n) { for (int i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; } return h; }
+int rbn_prep_active(void) { return rbn_online_rb() && rbn_handshake_wanted() && !g_loop; }      /* the check runs for the game's own Online match (A3) only */
+static void prep_make(void) {                           /* main thread, rbn_start (after hs_block_capture) */
+    RbhPrep *p = &g_prep_mine; memset(p, 0, sizeof *p);
+    g_prep_info = 0; g_prep_info_mid = 0; g_prep_info_text[0] = 0;
+    p->m0 = 'P'; p->m1 = 'C'; p->ver = 1; p->mid = g_match_id;
+    const uint8_t *b = g_hs_mine_blk; const uint32_t h0 = 2166136261u;
+    if (g_hs_mine_ok) {
+        static const int one[] = {0x00, 0x01, 0x05, 0x15, 0x20, 0x39}; uint32_t h = h0;
+        for (int k = 0; k < (int)(sizeof one / sizeof one[0]); k++) h = prep_fnv(h, b + one[k], 1);
+        h = prep_fnv(h, b + 0x48, 4); h = prep_fnv(h, b + 0x4c, 4); h = prep_fnv(h, b + 0x54, 4);
+        p->h[0] = h;
+        p->h[1] = prep_fnv(h0, b + 0x420, 0xb0);
+        p->h[2] = prep_fnv(h0, b + 0x500, 4);
+        for (int i = 0; i < 2; i++) { const uint8_t *r = b + 0x580 + 0x260 * i; p->h[3 + i] = prep_fnv(prep_fnv(h0, r, 0xc), r + 0x18, 2); }
+    }
+    {   uint64_t ctl = 0; SIZE_T got = 0; uint8_t c[2][0x2b]; memset(c, 0, sizeof c);
+        if (ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)GA(0x71052c40f0ULL), &ctl, 8, &got) && got == 8 && ctl)
+            for (int i = 0; i < 2; i++) ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)(ctl + 0x18 + 0x50ull * (uint64_t)i), c[i], 0x2b, &got);
+        p->h[5] = prep_fnv(h0, &c[0][0], (int)sizeof c); }
+    {   int dm_squad_made(void); uint8_t s[3] = {(uint8_t)g_sq_agreed, (uint8_t)dm_squad_made(), g_hs_mine_ok ? b[0x39] : 0}; p->h[6] = prep_fnv(h0, s, 3); }
+    {   int dm_prep_layout_ok(void); p->h[7] = (uint32_t)dm_prep_layout_ok(); }
+    {   const char *e = getenv("SSBU_RB_NET_TEST_PREPFLIP");      /* (TEST ONLY) =<group 0..6>: this game's hash of that group changed (a forced mismatch) */
+        if (e && e[0] >= '0' && e[0] <= '6') { int k = e[0] - '0'; p->h[k] ^= 0x5a5a5a5au;
+            printf("[rbnet] prep check: TEST: this game's %s hash changed (SSBU_RB_NET_TEST_PREPFLIP)\n", k_pg_name[k]); } }
+    InterlockedExchange(&g_prep_mine_ok, 1);
+    printf("[rbnet] prep check: this game's hashes at the base state: rules %08x stage %08x match+0x500 %08x p1 %08x p2 %08x controls %08x squad %08x, other player's name and controls %s\n",
+           p->h[0], p->h[1], p->h[2], p->h[3], p->h[4], p->h[5], p->h[6], p->h[7] ? "received" : "NOT RECEIVED");
+    fflush(stdout);
+}
+void rbn_prep_send(void) {                              /* main thread: this game's hashes (again) */
+    if (!g_prep_mine_ok || !g_match_id) return;
+    RbhBlock b; memset(&b, 0, sizeof b); b.type = RBH_BLOCK; b.proto = RBH_PROTO; b.game_build = (int16_t)g_game_build; b.exe_stamp = exe_stamp(); b.nonce = g_match_id;
+    b.off = RBH_PREP_OFF; b.len = (uint16_t)sizeof(RbhPrep); b.total = RBH_BLK;
+    RbhPrep p = g_prep_mine; p.flags = (uint8_t)((g_prep_peer_ok ? 1 : 0) | (g_prep_aborted ? 2 : 0));
+    memcpy(b.data, &p, sizeof p);
+    {   static int t = -1; if (t < 0) { const char *e = getenv("SSBU_RB_NET_TEST_NOPREP"); t = e && e[0] == '1'; }      /* (TEST ONLY) =1: the hashes never sent (the other game's wait runs out) */
+        if (t && !g_prep_aborted) return; }
+    hs_send(&b, (int)(offsetof(RbhBlock, data) + sizeof(RbhPrep)));
+}
+/* the start barrier (rb_rollback.c), main thread: 0 = not decided yet, 1 = the same match on both games, -1 = this game must leave it
+ * (*why: the groups that differ, for the log, the notice and the lobby). waited_ms: since the other game was in the match. */
+int rbn_prep_check(double waited_ms, uint32_t *diff, char *why, size_t n) {
+    *diff = 0; if (why && n) why[0] = 0;
+    if (!rbn_prep_active() || !g_prep_mine_ok) return 1;
+    if (g_prep_peer_abort) { *diff = 0x100; snprintf(why, n, "the other game left the match (its prep check failed)"); return -1; }
+    if (!g_prep_peer_ok) {
+        if (waited_ms < prep_wait_ms()) return 0;
+        *diff = 0x200; snprintf(why, n, "the other game's prep check did not come in %.1f s", waited_ms / 1000.0); return -1; }
+    RbhPrep q; AcquireSRWLockExclusive(&g_hs_lock); q = g_prep_peer; ReleaseSRWLockExclusive(&g_hs_lock);
+    uint32_t d = 0;
+    for (int k = 0; k < PG_N; k++) if (q.h[k] != g_prep_mine.h[k] || (k == 7 && (!q.h[k] || !g_prep_mine.h[k]))) d |= 1u << k;
+    if (d) {
+        int o = 0; o += snprintf(why + o, n - (size_t)o, (d & prep_block()) ? "prep mismatch:" : "prep differences (log only):");
+        for (int k = 0, f = 0; k < PG_N && o < (int)n - 24; k++) if (d >> k & 1) o += snprintf(why + o, n - (size_t)o, "%s %s", f++ ? "," : "", k == 7 ? (g_prep_mine.h[7] ? "layout not received there" : "layout not received here") : k_pg_name[k]);
+        *diff = d;
+        if (d & prep_block()) return -1;                /* (both games compute d from the same two sets: the same decision) */
+    }
+    if (!g_prep_peer_has_mine && waited_ms < prep_wait_ms()) return 0;      /* (the other game decides on the same two sets: let it have ours) */
+    return 1;
+}
+/* rb_rollback.c, once the barrier decided: the log line, and (leaving) what the other game and the lobby are told */
+void rbn_prep_done(int ok, uint32_t diff, const char *why) {
+    if (!rbn_prep_active() || !g_prep_mine_ok) return;
+    RbhPrep q; AcquireSRWLockExclusive(&g_hs_lock); q = g_prep_peer; ReleaseSRWLockExclusive(&g_hs_lock);
+    if (g_prep_peer_ok) printf("[rbnet] prep check: the other game's hashes: rules %08x stage %08x match+0x500 %08x p1 %08x p2 %08x controls %08x squad %08x, name and controls there %s\n",
+                               q.h[0], q.h[1], q.h[2], q.h[3], q.h[4], q.h[5], q.h[6], q.h[7] ? "received" : "NOT RECEIVED");
+    if (ok && diff) {
+        g_prep_info = diff; g_prep_info_mid = g_match_id; snprintf(g_prep_info_text, sizeof g_prep_info_text, "%s", why);
+        printf("[rbnet] prep check: %s: these groups do not stop the match (blocking mask %02x): the match is played\n", why, prep_block());
+    } else if (ok) printf("[rbnet] prep check: IDENTICAL on both games (%d groups): the match is played\n", PG_N);
+    else {
+        g_prep_diff = diff; snprintf(g_prep_text, sizeof g_prep_text, "%s", why);
+        if (!prep_gate_on()) printf("[rbnet] prep check: %s - played anyway (SSBU_RB_PREP_GATE=0: log only)\n", why);
+        else {
+            g_prep_aborted = 1;
+            snprintf(g_hs_why, sizeof g_hs_why, "the two games did not agree on the match: back to the queue");
+            InterlockedExchange(&g_hs_cancelled, 1);
+            printf("[rbnet] prep check: %s: the match is NOT played: this game leaves it before its first frame (no strike: the lobby voids a match that did not start)\n", why);
+            for (int k = 0; k < 5; k++) { rbn_prep_send(); Sleep(2); }
+        }
+    }
+    fflush(stdout);
+}
+int rbn_prep_gate(void) { return prep_gate_on(); }
+uint32_t rbn_prep_info(uint32_t mid, const char **text) { if (text) *text = g_prep_info_text; return mid && mid == g_prep_info_mid ? g_prep_info : 0; }      /* log-only differences of a match that was played */
+uint32_t rbn_prep_diff(const char **text) { if (text) *text = g_prep_text; return g_prep_aborted ? g_prep_diff : 0; }
+int rbn_prep_peer_left(void) { return rbn_prep_active() && g_prep_peer_abort && !g_prep_aborted; }
 
 /* ---------------------------------------------------------------- receive queue (net thread -> main) */
 #define RQ_N 1024
@@ -1095,6 +1236,7 @@ void rbn_start(long long f0) {
     rb_input_reset(2, g_local, g_delay);
     rb_ts_reset(16683);
     if (!g_loop && rbn_handshake_wanted()) { hs_block_capture(); hs_block_send(); }     /* the match block check */
+    if (rbn_prep_active()) { prep_make(); rbn_prep_send(); }      /* (0.2.83) the prep check */
     if (g_delay_auto && !g_delay_agreed) auto_v3_note("the match start");      /* (0.2.80) once per match (no agreed delay: this game's own) */
     printf("[rbnet] match %d (id %08x) start at frame %lld: local player %d, input delay %d frames (round trip %.1f ms, best %.1f ms)\n", g_match_n, g_match_id, f0, g_local + 1, g_delay,
            g_rtt_us > 0 ? g_rtt_us / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0);
@@ -1216,6 +1358,8 @@ void rbn_drain(long long cur) {
         return;
     }
     if (rbn_handshake_wanted()) hs_block_compare();
+    {   static ULONGLONG last; ULONGLONG now = GetTickCount64();      /* (0.2.83) the prep hashes again for the match's first seconds: the other game's barrier may still wait for them */
+        if (g_prep_mine_ok && !g_prep_aborted && cur < 600 && now - last >= 100) { last = now; rbn_prep_send(); } }
     {   int32_t ts[TSQ]; int nts;
         AcquireSRWLockExclusive(&g_rq_lock); nts = g_tsq_n; memcpy(ts, g_tsq, sizeof(int32_t) * (size_t)nts); g_tsq_n = 0; ReleaseSRWLockExclusive(&g_rq_lock);
         for (int k = 0; k < nts; k++) rb_ts_sample(ts[k]);
@@ -1409,6 +1553,7 @@ void rbn_match_reset(void) {
     memset(g_acc_n, 0, sizeof g_acc_n); memset(g_acc_var, 0, sizeof g_acc_var); memset(g_un, 0, sizeof g_un); memset(g_unl, 0, sizeof g_unl);
     g_padcheck_bad = 0; g_padcheck_first = -1; g_v3_frozen = 0; g_v3_noted = 0;      /* (0.2.80) the next match decides its delay again */
     AcquireSRWLockExclusive(&g_hs_lock); g_hs_mine_ok = 0; g_hs_blk_done = 0; memset(g_hs_peer_have, 0, sizeof g_hs_peer_have); ReleaseSRWLockExclusive(&g_hs_lock);
+    g_prep_mine_ok = g_prep_peer_ok = g_prep_peer_abort = g_prep_peer_has_mine = 0; g_prep_aborted = 0; g_prep_diff = 0; g_prep_text[0] = 0;      /* (0.2.83) */
     AcquireSRWLockExclusive(&g_rq_lock); g_rq_tail = g_rq_head; g_tsq_n = 0; ReleaseSRWLockExclusive(&g_rq_lock);
     InterlockedExchange64(&g_cur, 0);
     if (g_hs_cancelled) menu_notice(NULL);
