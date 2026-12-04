@@ -22,6 +22,7 @@
     <Compile Include="..\arena\LauncherRestart.cs" Link="LauncherRestart.cs" />
     <Compile Include="..\arena\OsProtocol.cs" Link="OsProtocol.cs" />
     <Compile Include="..\arena\OsSettingsSchema.cs" Link="OsSettingsSchema.cs" />
+    <Compile Include="..\arena\UninstallPlan.cs" Link="UninstallPlan.cs" />
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 </Project>

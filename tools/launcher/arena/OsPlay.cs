@@ -138,6 +138,11 @@ namespace Arena
                     Updater.Log("play (OpenSmash): shared data: " + bad + ": linking again");
                     var r = SharedData.Relink(SharedData.FindOpenSmash());
                     string still = r.Item1 ? SharedData.Problem() : r.Item2;
+                    // (fix/uninstall-0281) damaged game data (shared_gamedata.py Damaged): 15 opensmash_data_damaged with its details, action
+                    // "opensmash_files" (a new dump in OpenSmash or the player's own files), not 55 "setup" (the setup only finds the same)
+                    var dmg = SharedData.LastDamage;
+                    if (OsRules.PlayRelinkCode(r.Item1, still, dmg != null) == OsCode.OpenSmashDataDamaged)
+                        throw new Stop(OsCode.OpenSmashDataDamaged, still ?? "OpenSmash Ultimate's game data is damaged", OsProtocol.DamagedFields(dmg));
                     if (still != null) throw new Stop(OsCode.SharedData, "OpenSmash Ultimate's game files cannot be used: " + still);
                     Info("OpenSmash Ultimate had changed its game files: linked to them again (" + r.Item2 + ")");
                 }

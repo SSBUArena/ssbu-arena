@@ -569,6 +569,20 @@ namespace Arena
             : page ? "a page of SSBU Arena's window is open: close it, then try again"
             : "SSBU Arena's launcher is open: close it (also from the notification area), then try again";
 
+        /// <summary>(fix/uninstall-0281) --play after the shared game data was linked again: ok (Ok), damaged (15, SharedData.LastDamage
+        /// set by Relink: shared_gamedata.py Damaged), else 55 shared_data while a problem is left. 0.2.81's first candidates wrote
+        /// LastDamage and never read it: 55 action "setup", whose setup then answered 15 after minutes of checks.</summary>
+        public static OsCode PlayRelinkCode(bool relinked, string still, bool damaged) =>
+            !relinked && damaged ? OsCode.OpenSmashDataDamaged : still != null ? OsCode.SharedData : OsCode.Ok;
+
+        /// <summary>(fix/uninstall-0281) --page ... --opensmash: the text of 3 busy, or null when the page may open. pageHeld: this page took
+        /// the page lock (false: another page is open); play / setup / launcher: those locks exist (a --play, a setup or --action that
+        /// runs the setup, the launcher's window). A page used to open during all of them: a repair from the page and a setup ran two
+        /// install.py on the same build, or two windows each wrote the settings when they closed.</summary>
+        public static string PageBusy(bool pageHeld, bool play, bool setup, bool launcher) =>
+            play ? BusyText(true, false, false) : setup ? BusyText(false, true, false) : !pageHeld ? BusyText(false, false, true)
+            : launcher ? BusyText(false, false, false) : null;
+
         /// <summary>what a second launcher says when the launcher's mutex is held by OpenSmash Ultimate's --play or setup (there is no
         /// window to bring up: it used to close without a word); null: a launcher window is open, brought to the front as before</summary>
         public static string SecondLauncherText(bool play, bool setup) =>

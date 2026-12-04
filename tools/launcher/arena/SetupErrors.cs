@@ -137,9 +137,12 @@ namespace Arena
         }
 
         /// <summary>the name of the user's folder this is ("Downloads", "Desktop"...), or null (any other folder, or the check off)</summary>
-        public static string ShellFolder(string dir)
+        public static string ShellFolder(string dir) => ShellFolder(dir, false);
+
+        /// <summary>always: (fix/uninstall-0281) also with SSBU_ARENA_SHELL_FOLDER=0 (--uninstall never removes such a folder itself)</summary>
+        public static string ShellFolder(string dir, bool always)
         {
-            if (!ShellCheck || string.IsNullOrEmpty(dir)) return null;
+            if ((!always && !ShellCheck) || string.IsNullOrEmpty(dir)) return null;
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var named = new List<Tuple<string, string>>
             {
