@@ -13,10 +13,10 @@
  * at the match start, and the rule header of the match block the game built (+ 5 rule kind, + 0x48 time limit in frames, + 0x4c
  * stocks, + 0x54 item frequency) and the hazards switch (0x7105309985). Two games that played the official rule give
  * RR_OFFICIAL_HASH; any other value (a field forced differently, SSBU_RANKED_RULE_FORCE=0, another image) gives another hash.
- * (0.2.84, RR_VERSION 2) + the hazards flag the stage set-up 0x710178ab60 was really called with (its 4th argument): the game's
- * Online match builds its stage through callers that do NOT read the rule copies (0x7103302f28: a local value; 0x7101790f08:
- * the constant 1), so copies at 0 did not mean a stage without hazards (0.2.78 .. 0.2.83: hash edc75c77 with hazards ON).
- * RR_STAGE_UNSEEN (0xff) = the set-up was not seen in this fight: never the official hash. */
+ * (0.2.84, RR_VERSION 2) + the stage's own hazards flag, the stage block's + 0x10 (match block + 0x430). The game's Online
+ * match (melee mode 14) does not run the stage set-up 0x710178ab60 (which writes that flag from the hazards switch in other
+ * flows): its stage block is the host's, copied at the handshake, and it could hold 1 while the rule copies were at 0
+ * (0.2.78 .. 0.2.83: hash edc75c77 with hazards ON). debug_mode.c hs_apply sets it to 0 in a ranked fight; read after that. */
 #ifndef RANKED_RULE_H
 #define RANKED_RULE_H
 #include <stdint.h>
@@ -77,13 +77,12 @@ static const uint8_t RR_IMAGE[RR_LEN] = {
 #define RR_MB_STOCK  3u                 /* + 0x4c */
 #define RR_MB_ITEMS  0u                 /* + 0x54: item frequency, none */
 #define RR_HAZ       0u                 /* 0x7105309985: the hazards switch */
-#define RR_STAGE_HAZ 0u                 /* (0.2.84) the stage set-up's hazards argument */
-#define RR_STAGE_UNSEEN 0xffu           /* (0.2.84) the stage set-up was not seen */
+#define RR_STAGE_HAZ 0u                 /* (0.2.84) match block + 0x430: the stage's own hazards flag */
 
 typedef struct {
     uint8_t copy[3][RR_LEN];            /* the three rule copies' + 0x50 .. + 0x87, as read back */
     uint8_t mb_kind; uint32_t mb_time, mb_stock, mb_items; uint8_t hazards;
-    uint8_t stage_haz;                  /* (RR_VERSION 2) the hazards flag the stage set-up was called with (RR_STAGE_UNSEEN: not seen) */
+    uint8_t stage_haz;                  /* (RR_VERSION 2) match block + 0x430, the stage's own hazards flag */
 } RrPlayed;
 
 static inline uint32_t rr_fnv(uint32_t h, const void *p, size_t n) {
