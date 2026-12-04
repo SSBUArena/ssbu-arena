@@ -32,6 +32,7 @@
 #include "rb_input.c"
 #include "rb_wire.c"
 #include "rb_timesync.c"
+#include "rb_pace.c"
 #include "rb_autodelay.h"                               /* (0.2.80) the Auto delay rule v3 */
 #undef M
 #include "net_stats.h"                                  /* (R3 net3) NetMatch, MM_*: the lobby's opponent search (net_relay.c) */
