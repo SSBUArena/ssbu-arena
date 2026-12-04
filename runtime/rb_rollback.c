@@ -1046,7 +1046,11 @@ static void rbg_step_body(Ctx *c) {
         g_rbg_next += period;
     }
     double go = now_ms();
-    double pace_extra = g_gl_extra;                     /* (pace telemetry: this wait's time sync extra, before the log below clears it) */
+    /* (pace telemetry: the time sync extra computed at tick N lengthens the gap N -> N+1, so the gap ending at tick N
+     * is excluded when this wait's extra or the previous wait's extra was above 0; read before the log below clears it) */
+    static double pace_prev_extra;
+    double pace_extra = g_gl_extra > pace_prev_extra ? g_gl_extra : pace_prev_extra;
+    pace_prev_extra = g_gl_extra;
     {   /* (0.2.80 feat/rb-smooth, TEST ONLY) SSBU_RB_GAPLOG=<ms>: a line for every tick that began more than <ms> after the one before:
          * where the time went (the tick before's work and rollback length, the wait's parts, how late against the match clock) */
         static double thr = -1; static int nl; if (thr < 0) { const char *e = getenv("SSBU_RB_GAPLOG"); thr = e ? atof(e) : 0; }
