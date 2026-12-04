@@ -211,6 +211,9 @@ typedef struct { uint8_t type, proto; int16_t game_build; uint32_t exe_stamp; ui
 #pragma pack(pop)
 extern int g_game_build;                                /* hostrt.c */
 uint64_t ga(uint64_t addr_13_0_4);                      /* hostrt.c (GA) */
+#ifndef GA
+#define GA(a) ga(a)                                /* (hostrt.h; tools/port/ga_check.py looks for GA(...)) */
+#endif
 void host_fixed_random_reseed(uint64_t seed);           /* os_threads.c: nn::os::GenerateRandomBytes from the agreed seed on */
 void menu_notice(const char *text);                     /* menu.cpp (menu_stub.c: nothing) */
 void nvn_front_osk_redraw(void); long long nvn_front_presents(void);      /* nvn_gl.c: the last frame presented again (with the notice) */
@@ -913,7 +916,7 @@ static void prep_make(void) {                           /* main thread, rbn_star
         for (int i = 0; i < 2; i++) { const uint8_t *r = b + 0x580 + 0x260 * i; p->h[3 + i] = prep_fnv(prep_fnv(h0, r, 0xc), r + 0x18, 2); }
     }
     {   uint64_t ctl = 0; SIZE_T got = 0; uint8_t c[2][0x2b]; memset(c, 0, sizeof c);
-        if (ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)ga(0x71052c40f0ULL), &ctl, 8, &got) && got == 8 && ctl)
+        if (ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)GA(0x71052c40f0ULL), &ctl, 8, &got) && got == 8 && ctl)
             for (int i = 0; i < 2; i++) ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)(ctl + 0x18 + 0x50ull * (uint64_t)i), c[i], 0x2b, &got);
         p->h[5] = prep_fnv(h0, &c[0][0], (int)sizeof c); }
     {   int dm_squad_made(void); uint8_t s[3] = {(uint8_t)g_sq_agreed, (uint8_t)dm_squad_made(), g_hs_mine_ok ? b[0x39] : 0}; p->h[6] = prep_fnv(h0, s, 3); }
