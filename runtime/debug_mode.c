@@ -755,6 +755,9 @@ static int mytag_none_picked(uint64_t st) { uint32_t p = rd32(st + 0x214); retur
  * match each game sends its own player's 0x2b bytes + that byte; both games then hold both players' own controls. */
 #define LWR_CTL 0x2b
 static uint8_t g_lwr_ctl[2][LWR_CTL + 2];      /* + LWR_CTL: the option byte; + LWR_CTL + 1: 1 = the player's own controller is a GameCube one */ static int g_lwr_ctl_ok, g_lwr_ctl_applied;
+/* (0.2.83, rb_net.c prep check) the game's Online match (A3): 1 = this game got the other player's name and controls (LAYOUT) at
+ * player 2's record; 0 = not (each game built player 2's colour, controls, controller kind and match block + 0x500 from what it had) */
+int dm_prep_layout_ok(void) { return !g_hs_onlrb || g_lwr_ctl_ok; }
 static void lwr_own_controls(uint64_t st, uint8_t out[LWR_CTL + 2]) {
     uint32_t prof = rd32(st + 0x214), slot = rd32(st + 0x210);
     uint64_t p = rd8(st + 0x450) && rd32(st + 0x78) == 0 ? prof_ptr(prof) : GA(0x7105313518ULL);
@@ -921,9 +924,18 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
                     printf("[online] A3: match block + 0x500 here %08x, %s %08x%s\n", rd32(MELEE_INFO + 0x500), local ? "the host's" : "the joiner's", phdr, local == 1 && got && rd32(MELEE_INFO + 0x500) != phdr ? ": the host's taken" : "");
                     if (local == 1 && got) wr32(MELEE_INFO + 0x500, phdr);
                     uint64_t ch1 = rd64(st + 0x88); uint8_t was = rd8(st + 0x90), c1 = local == 1 || !got ? was : pcol, c0 = g_hs_m.colour[0];
-                    if (local == 0 && got && pc != ch1) printf("[online] A3: player 2's fighter: %016llx here, %016llx on its own game (the match may differ)\n", (unsigned long long)ch1, (unsigned long long)pc);
+                    /* (0.2.83) player 2's fighter on the gathering's owner's game comes from the game's netcode, on player 2's own game from
+                     * its own pick: when they differ the two games built two matches (a frame-4 desync). SSBU_ONLINE_RB_P2PICK (default 1):
+                     * the owner's game takes player 2's own pick (a fighter id, not Random); =0: kept (0.2.82; the prep check stops the match) */
+                    static int p2pick = -1; if (p2pick < 0) { const char *e = getenv("SSBU_ONLINE_RB_P2PICK"); p2pick = !(e && e[0] == '0'); }
+                    if (local == 0 && got && pc != ch1) {
+                        int ok = p2pick && (pc >> 56) == 0xc1 && (pc & 0xffffffffffull) != hash40("ui_chara_random");
+                        printf("[online] A3: player 2's fighter: %016llx here, %016llx on its own game: %s\n", (unsigned long long)ch1, (unsigned long long)pc,
+                               ok ? "its own game's pick taken (SSBU_ONLINE_RB_P2PICK)" : "kept (the prep check stops the match if the two records differ)");
+                        if (ok) { wr64(st + 0x88, pc); ch1 = pc; }
+                    }
                     if (ch1 == g_hs_m.chara[0] && c1 == c0) c1 = (uint8_t)((c0 + 1) & 7);
-                    printf("[online] A3: player 2's colour %u -> %u (%s; player 1 %u)\n", was, c1, local == 1 ? "this game's own pick" : got ? "its own game's pick" : "NOT RECEIVED: kept (the match may differ)", c0);
+                    printf("[online] A3: player 2's colour %u -> %u (%s; player 1 %u)\n", was, c1, local == 1 ? "this game's own pick" : got ? "its own game's pick" : "NOT RECEIVED: kept (the prep check stops this match)", c0);
                     wr8(st + 0x90, c1); fflush(stdout);
                 }
                 g_lwr_ctl_ok = got;
@@ -1140,8 +1152,8 @@ static void match_player_hook(Ctx *c, void *user) {
         if (rules && idx >= 0 && idx < 2 && online_nex_on() && rd8(MELEE_INFO) == 14 && c->x[30] != GA(0x71017911dcULL) && !nnldn_role()) {
             if (idx == 0) {
                 int comp_online_stage(void); void comp_online_rule_copy(void); comp_online_stage(); comp_online_rule_copy();
-                printf("[online] rules: the Online match: rule kind %u -> 1, time %u s -> 420, stocks %u -> 3, items %u -> 0, hazards %u -> 0 (SSBU_ONLINE_RULES)\n",
-                       rd8(st + 5), rd16(st + 8), rd8(st + 0xa), rd32(MELEE_INFO + 0x54), rd8(GA(0x7105309985ULL)));
+                printf("[online] rules: the Online match: rule kind %u -> 1, time %u s -> 420, stocks %u -> 3, items %u -> 0, hazards %u -> 0 (SSBU_ONLINE_RULES); match block + 0x15 %u, + 0x20 %u, + 0x39 %u (squad bytes, as the game set them)\n",
+                       rd8(st + 5), rd16(st + 8), rd8(st + 0xa), rd32(MELEE_INFO + 0x54), rd8(GA(0x7105309985ULL)), rd8(MELEE_INFO + 0x15), rd8(MELEE_INFO + 0x20), rd8(MELEE_INFO + 0x39));
                 if (rd8(MELEE_INFO + 5) == rd8(st + 5)) wr8(MELEE_INFO + 5, 1);
                 wr32(MELEE_INFO + 0x48, 420u * 60u); wr32(MELEE_INFO + 0x4c, 3); wr32(MELEE_INFO + 0x54, 0); wr8(GA(0x7105309985ULL), 0);
                 fflush(stdout);

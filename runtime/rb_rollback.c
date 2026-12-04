@@ -629,6 +629,19 @@ static void rbg_peer_gone_check(long long i) {
         ms / 1000.0, i, g_rbg_real, rbg_peer_gone_s());
     { int online_elo_peer_gone(long long real_frames); online_elo_peer_gone(g_rbg_real); }
 }
+/* (0.2.83, rb_net.c RBH_PREP_OFF) the prep check of the game's Online match (A3) failed: this match is NOT played. No rollback and no
+ * pads from here (the lobby never sees it start: it voids it, no strike; the RESULT "PM" block says why), the ring's base let go at the
+ * fight's end as after a match. The fight is ended the game's own way, the same on both games: player 1 is left one stock and walks
+ * off the stage (rbg_pad, as a match that was not agreed), then the game's Online flow goes on (results, the next search). */
+static int g_rbg_prep_abort; static double g_rbg_prep_sent;
+int rbn_prep_active(void), rbn_prep_check(double waited_ms, uint32_t *diff, char *why, size_t n), rbn_prep_gate(void), rbn_prep_peer_left(void);
+void rbn_prep_done(int ok, uint32_t diff, const char *why), rbn_prep_send(void);
+static void rbg_prep_abort(long long i, const char *why) {
+    g_rbg_prep_abort = 1; g_rbg_prep_sent = now_ms();
+    g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms();
+    { void online_elo_prep_void(long long real_frames); online_elo_prep_void(g_rbg_real); }
+    LOG("r1: RB NET: PREP CHECK FAILED at frame %lld (%s): this match is NOT played (no rollback, no pads sent: the lobby voids it); player 1 is left one stock and walks off the stage\n", i, why);
+}
 /* at the safe point (H2) of every pass while the fight runs (r1_ring.c rgs_step) */
 static void rbg_step_body(Ctx *c) {
     long long i = g_rgs_next;
@@ -668,6 +681,7 @@ static void rbg_step_body(Ctx *c) {
         return;
     }
     if (rbn_match_cancelled()) {                        /* (hs12) not agreed with the other game: no rollback; rbg_pad leaves this match */
+        if (g_rbg_prep_abort && now_ms() - g_rbg_prep_sent >= 100 && now_ms() - g_rbg_quit_t0 < 5000) { g_rbg_prep_sent = now_ms(); rbn_prep_send(); }      /* (0.2.83) */
         if (!g_rbg_in_match) { g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms(); LOG("r1: RB NET: this match was not agreed with the other game: no rollback, leaving it (player 1 walks off the stage)\n"); }
         return;
     }
@@ -723,12 +737,29 @@ static void rbg_step_body(Ctx *c) {
             rbn_hello(); rbn_choose_delay();
             if (i > rbn_delay()) LOG("r1: RB NET: WARNING: the base state is frame %lld, later than the input delay (%d): the other player's first pads may differ (desync risk)\n", i, rbn_delay());
             LOG("r1: RB NET: start barrier: the other game %s after %.0f ms\n", rbn_peer_started() ? "is in the match" : "DID NOT ANSWER (going on)", now_ms() - tb);
+            if (rbn_prep_active()) {                    /* (0.2.83) the prep check: the same match on both games, or not played */
+                double tp = now_ms(), lastp = 0; uint32_t d = 0; char why[160]; int r;
+                while ((r = rbn_prep_check(now_ms() - tp, &d, why, sizeof why)) == 0 && !rbn_peer_gone()) {
+                    if (now_ms() - lastp >= 100) { lastp = now_ms(); rbn_prep_send(); rbn_hello(); }
+                    rbn_drain(i);
+                    rbg_wait_until(now_ms() + 1.0);
+                }
+                if (r == 0) { r = -1; d = 0x200; snprintf(why, sizeof why, "the other game went silent before its prep check came"); }
+                rbn_prep_done(r > 0, d, why);
+                LOG("r1: RB NET: prep check after %.0f ms: %s\n", now_ms() - tp, r > 0 ? "the same match on both games" : why);
+                if (r < 0 && rbn_prep_gate()) { rbg_prep_abort(i, why); return; }
+            }
         }
         if (g_rbg_noring && rbn_loop()) {               /* (hs13) loop test: the bot's pads start at frame 1 (on a network frames 1..delay are empty on both sides) */
             double tw = now_ms(); while (rbn_confirmed() < 1 && now_ms() - tw < 5000) { rbn_drain(i); rbg_wait_until(now_ms() + 0.5); }
         }
         g_rbg_tick0 = now_ms(); g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now();
         return;
+    }
+    if (g_rbg_in_match == 1 && g_ra_phase != 2 && g_rgs_left <= 0 && rbn_prep_peer_left() && g_rbg_real < 600) {      /* (0.2.83) the other game's prep check failed after this one's passed */
+        const char *w = "the other game left the match (its prep check failed)";
+        rbn_prep_done(0, 0x100, w);
+        if (rbn_prep_gate()) { rbg_prep_abort(i, w); return; }
     }
     rbn_pass_hash(i);
     rbg_squad_settle(i);                                /* (Battle Arena) */
@@ -1070,6 +1101,7 @@ static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
             }
             if (el >= next_note) { next_note = el + 500;
                 char t[400]; snprintf(t, sizeof t, "No online match (%s).\nLeaving this match automatically (%.0f s): your fighter walks off the stage by itself,\nthen the game goes back to the character select. Your controls come back there.", rbn_hs_why(), el / 1000.0);
+                if (g_rbg_prep_abort) snprintf(t, sizeof t, "This match is not played: %s.\nIt does not count: no rating change, no strike.\nLeaving it automatically (%.0f s): player 1 walks off the stage, then the game goes on.", rbn_hs_why(), el / 1000.0);      /* (0.2.83) */
                 menu_notice(t); }
         }
         if (id == 0 && el < 20000) stick = -32767;
@@ -1104,6 +1136,12 @@ static void rbg_fight_off(void) {
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */
     if (g_rbg_in_match == 1) { void room_mastery_fight_end(long long real_frames); room_mastery_fight_end(g_rbg_real); }      /* (0.2.58) a room match's RESULT (mastery points, room_mastery.c) */
     if (g_rbg_in_match == 1) { rbg_report(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; }
+    else if (g_rbg_in_match == 2 && g_rbg_prep_abort) {      /* (0.2.83) the match the prep check stopped: its base let go, the Online records back */
+        r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;
+        { void nnhid_vib_match_end(void); nnhid_vib_match_end(); }
+        { void dm_room_restore(void); dm_room_restore(); }
+        LOG("r1: RB NET: the match the prep check stopped is over after %.1f s (player 1 walked off; not played, not counted)\n", (now_ms() - g_rbg_quit_t0) / 1000.0);
+    }
     else if (g_rbg_in_match == 3) LOG("r1: RB NET: the Local Wireless room fight is over\n");
     else LOG("r1: RB NET: the match that was not agreed is over after %.1f s (player 1 walked off)\n", (now_ms() - g_rbg_quit_t0) / 1000.0);
     if (g_rbg_in_match == 1) { void nnhid_vib_match_end(void); nnhid_vib_match_end(); }      /* (room fixes) the match's rumble mapping over (nnhid.c vib_port) */
@@ -1128,7 +1166,7 @@ static void rbg_fight_off(void) {
     g_rbg_wd_before = g_ra_wd_fired;
     g_rbg_pend = 0; g_rbg_gorb = 0; g_rbg_n_gorb = g_rbg_n_gobusy = 0;
     if (g_rbg_pg) LOG("r1: RB NET: the match whose other game went silent ended %.1f s after that (SSBU_ONLINE_PEER_GONE_S)\n", (now_ms() - g_rbg_pg_t0) / 1000.0);
-    g_rbg_pg = 0;
+    g_rbg_pg = 0; g_rbg_prep_abort = 0;
     rbn_match_reset();
 }
 static int cmp_f(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }

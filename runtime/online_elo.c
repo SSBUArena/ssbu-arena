@@ -116,10 +116,14 @@ static OeInfo oe_info_now(void) {                     /* (while the session stil
     if (oe_rule_hash_on()) f.rh_have = ranked_rule_last(&f.rh, &f.rh_flags);      /* (0.2.78) */
     return f;
 }
+/* (0.2.83, rb_net.c prep check) RESULT block "PM" 1, groups u16 (bit k = group k of the prep check differed; 0x100 the other game
+ * left, 0x200 its hashes did not come), flags u8 (1 = this game left the match before its first frame). After "RH"; an older lobby
+ * reads the 61 bytes (and "RH") and ignores the rest. Sent only by a match the prep check stopped (end 4, winner none). */
+static int g_oe_pm_have; static uint16_t g_oe_pm_diff;
 static void oe_send(uint32_t mid, int side, int winner, int end, int s0, int s1, long long real_frames, const OeInfo *inf) {
     uint32_t fin_f = inf->fin_f, fin_ck = inf->fin_ck, ag_f = inf->ag_f, ag_ck = inf->ag_ck; int desyncs = inf->desyncs;
     uint64_t chara[2] = {inf->chara[0], inf->chara[1]}, stage = inf->stage;
-    uint8_t b[61 + 8], *q = b; uint64_t gid = OE_TAG | mid;
+    uint8_t b[61 + 8 + 8], *q = b; uint64_t gid = OE_TAG | mid;
     *q++ = 1;
     for (int k = 7; k >= 0; k--) *q++ = (uint8_t)(gid >> (8 * k));
     *q++ = (uint8_t)side; *q++ = (uint8_t)winner; *q++ = (uint8_t)end;
@@ -136,6 +140,7 @@ static void oe_send(uint32_t mid, int side, int winner, int end, int s0, int s1,
         for (int k = 3; k >= 0; k--) *q++ = (uint8_t)(inf->rh >> (8 * k));
         *q++ = inf->rh_flags;
     }
+    if (g_oe_pm_have) { *q++ = 'P'; *q++ = 'M'; *q++ = 1; *q++ = (uint8_t)(g_oe_pm_diff >> 8); *q++ = (uint8_t)g_oe_pm_diff; *q++ = 1; }      /* (0.2.83) */
     InterlockedExchange(&g_oe_last_winner, winner == 0xFF ? -1 : winner); InterlockedExchange(&g_oe_last_side, side); InterlockedExchange(&g_oe_last_mid, (LONG)mid);
     InterlockedExchange64(&g_oe_last_chara, (LONG64)chara[side]);      /* (0.2.58) the fighter this game played: its rating moves (ranked per fighter) */
     char rh[40] = ""; if (inf->rh_have) snprintf(rh, sizeof rh, ", rule hash %08x", inf->rh);
@@ -161,6 +166,24 @@ static void CALLBACK oe_tie_fire(void *u, BOOLEAN fired) {
  * silent", this game the winner), and the other player's fighter is left one stock (rb_rollback.c walks it off the stage). The fight's
  * own end (online_elo_fight_end) sends the same claim again. */
 static uint32_t g_oe_gone_mid;
+/* (0.2.83, rb_rollback.c rbg_prep_abort) the prep check stopped this match before its first frame: RESULT winner none, end 4, with the
+ * "PM" block (which groups differed: the lobby voids the match, no strike, and keeps the groups in its results file), and player 1 is
+ * left one stock (rb_rollback.c walks it off the stage: the game ends the fight its own way, the same on both games). */
+int rbn_local_player(void); uint32_t rbn_prep_diff(const char **text);
+void online_elo_prep_void(long long real_frames) {
+    if (!online_rb_on() || !rbn_online_rb()) return;
+    {   uint64_t r = oe_info(0); uint32_t v;
+        if (r && oe_read(r + 0xd8, &v, 4) && v > 1 && v < 100) { wr32(r + 0xd8, 1); printf("[elo] the match is not played: player 1's stocks %u -> 1 (it walks off the stage)\n", v); } }
+    if (!online_elo_result_on()) { fflush(stdout); return; }
+    uint32_t mid = rbn_match_id(); int side = rbn_local_player() & 1;
+    if (!mid) return;
+    const char *txt = ""; uint32_t d = rbn_prep_diff(&txt);
+    OeInfo inf = oe_info_now();
+    g_oe_pm_have = 1; g_oe_pm_diff = (uint16_t)d;
+    printf("[elo] match %08x: the prep check stopped it (%s): RESULT \"not played\" (block PM %04x) to the lobby\n", mid, txt, (unsigned)d);
+    oe_send(mid, side, 0xFF, 4, 0, 0, real_frames, &inf);
+    g_oe_pm_have = 0;
+}
 int online_elo_peer_gone(long long real_frames) {
     if (!online_elo_result_on() || !online_rb_on() || !rbn_online_rb()) return 0;
     uint32_t mid = rbn_match_id(); int side = rbn_local_player() & 1, other = 1 - side;
