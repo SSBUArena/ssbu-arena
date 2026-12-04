@@ -134,12 +134,12 @@ static double g_rbg_sched, *g_rbg_late; static int g_rbg_nlate, g_rbg_wrb_pend; 
  * frame period); a tick with a rollback, a stall for the other player or a time sync extra since the go before is not counted. A
  * "net pace" line every 600 real frames and a verdict in the match's report. SSBU_RB_TEST_FRAME_COST_US=<us>: this game spins that
  * long at every tick's start (test: a PC too slow for the game). */
-static RbPace g_pace; static int g_pace_skip, g_pace_on = -1, g_pace_behind; static double g_pace_t0, g_pace_cost_us = -1, g_pace_win_t;
+static RbPace g_pace; static double g_pace_prev_extra; static int g_pace_skip, g_pace_on = -1, g_pace_behind; static double g_pace_t0, g_pace_cost_us = -1, g_pace_win_t;
 static long long g_pace_snap = -1, g_pace_timed, g_pace_late, g_pace_behind_n, g_pace_still0, g_pace_w_timed, g_pace_w_late, g_pace_w_behind, g_pace_w_real, g_pace_w_rb, g_pace_w_rerun, g_pace_w_stalls;
 static double g_pace_sum_ms, g_pace_w_sum, g_pace_w_rr_ms, g_pace_rr0;
 static void rbg_pace_reset(void) {
     if (g_pace_on < 0) { const char *e = getenv("SSBU_RB_PACE"); g_pace_on = !(e && e[0] == '0'); }
-    rb_pace_reset(&g_pace); g_pace_behind = 0; g_pace_snap = -1; g_pace_skip = 0; g_pace_t0 = now_ms(); g_pace_win_t = g_pace_t0;
+    rb_pace_reset(&g_pace); g_pace_behind = 0; g_pace_snap = -1; g_pace_skip = 0; g_pace_prev_extra = 0; g_pace_t0 = now_ms(); g_pace_win_t = g_pace_t0;
     g_pace_timed = g_pace_late = g_pace_behind_n = 0; g_pace_sum_ms = 0;
     g_pace_w_timed = g_pace_w_late = g_pace_w_behind = g_pace_w_real = g_pace_w_rb = g_pace_w_rerun = g_pace_w_stalls = 0; g_pace_w_sum = g_pace_w_rr_ms = 0;
     g_pace_rr0 = g_pace_w_rr_ms = g_rbg_t_rerun + g_rbg_t_load;
@@ -1048,9 +1048,8 @@ static void rbg_step_body(Ctx *c) {
     double go = now_ms();
     /* (pace telemetry: the time sync extra computed at tick N lengthens the gap N -> N+1, so the gap ending at tick N
      * is excluded when this wait's extra or the previous wait's extra was above 0; read before the log below clears it) */
-    static double pace_prev_extra;
-    double pace_extra = g_gl_extra > pace_prev_extra ? g_gl_extra : pace_prev_extra;
-    pace_prev_extra = g_gl_extra;
+    double pace_extra = g_gl_extra > g_pace_prev_extra ? g_gl_extra : g_pace_prev_extra;
+    g_pace_prev_extra = g_gl_extra;
     {   /* (0.2.80 feat/rb-smooth, TEST ONLY) SSBU_RB_GAPLOG=<ms>: a line for every tick that began more than <ms> after the one before:
          * where the time went (the tick before's work and rollback length, the wait's parts, how late against the match clock) */
         static double thr = -1; static int nl; if (thr < 0) { const char *e = getenv("SSBU_RB_GAPLOG"); thr = e ? atof(e) : 0; }
