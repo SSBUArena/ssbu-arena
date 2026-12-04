@@ -804,6 +804,26 @@ static int hs_layout(uint64_t st, uint16_t out[11]) {
     }
     return 0;
 }
+/* (0.2.84) a ranked fight's stage without hazards: the stage's hazards flag is the stage block's + 0x10 (match block + 0x430; the
+ * stage set-up 0x710178ab60 stores its w3 & 1 there: strb w10, [x9, #0x460], x9 = 0x71052c4180 + idx * 0xb0). The game's Online
+ * match (melee mode 14) does not call that set-up: its stage block is the host's (hs_apply's ctx_stage) and then the game's fight
+ * set-up copies a stage block once more (run h84w, write watch on + 0x430: 13.0.5 f_71016b9cd0 -> memcpy, after the player records,
+ * the flag back to 1). The host's could hold 1 (local runs: 01 in 2 of 4 ranked fights, PS2 included) while the rule copies said
+ * "hazards off" and the rule hash said "official". So both games set it to 0 after the handshake AND after the fight set-up (before
+ * the fight scene loads the stage); ranked_rule.c hashes it (RR_VERSION 2) at the base state, and the prep check's rules group carries
+ * that hash (not 0 there = the match is not played). The Online mode's waiting stage (melee mode 13) is never touched.
+ * SSBU_RANKED_HAZARDS=0 (test): only logged. */
+static void ranked_stage_hazards_off(const char *where) {
+    uint8_t mm = rd8(MELEE_INFO);
+    if (!((g_onl_setup14 && mm == 14) || (g_hs_quick && !g_hs_lwr && mm != 13))) return;
+    static int force = -1; if (force < 0) { const char *e = getenv("SSBU_RANKED_HAZARDS"); force = !(e && e[0] == '0'); }
+    uint8_t was = rd8(MELEE_INFO + 0x430);
+    if (force && was) wr8(MELEE_INFO + 0x430, 0);
+    printf("[online] rules: hazards %u -> %u (the stage block + 0x10, match block + 0x430, %s; stage %x, melee mode %u, %s)%s\n",
+           was, rd8(MELEE_INFO + 0x430), where, rd32(MELEE_INFO + 0x420), mm, g_onl_setup14 ? "the game's Online match" : "classic quick match",
+           force ? "" : ": NOT forced, SSBU_RANKED_HAZARDS=0 (test)");
+    fflush(stdout);
+}
 static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
     if (idx == 0) {
         RbhMatch me; memset(&me, 0, sizeof me);
@@ -849,23 +869,7 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
                 for (int k = 0; k < (int)sizeof g_hs_m.ctx_hist; k++) wr8(GA(0x71050c5ad0ULL) + (uint64_t)k, g_hs_m.ctx_hist[k]);
                 for (int k = 0; k < (int)sizeof g_hs_m.ctx_stage; k++) wr8(MELEE_INFO + 0x420 + (uint64_t)k, g_hs_m.ctx_stage[k]);
                 printf("[rbnet] handshake: the stage set-up's inputs taken from the host (here they differed: seed word %s, history %s, stage block %s)\n", d & 1 ? "yes" : "no", d & 2 ? "yes" : "no", d & 4 ? "yes" : "no"); }
-            /* (0.2.84) a ranked fight's stage without hazards. The stage's hazards flag is the stage block's + 0x10 (match block + 0x430:
-             * the stage set-up 0x710178ab60 stores its w3 & 1 there, strb w10, [x9, #0x460], x9 = 0x71052c4180 + idx * 0xb0). The game's
-             * Online match (melee mode 14) does not call that set-up: its stage block is the host's (ctx_stage, just above), and the
-             * host's could be 1 (local runs: 01 in 2 of 4 ranked fights, PS2 included) while the rule copies said "hazards off" and the
-             * rule hash said "official". Both games set it to 0 here, after the host's block and before the fight's first frame;
-             * ranked_rule.c hashes it (RR_VERSION 2) and the prep check's rules group carries that hash. The Online mode's waiting
-             * stage (melee mode 13) is not touched. SSBU_RANKED_HAZARDS=0 (test): only logged. */
-            {   uint8_t mm = rd8(MELEE_INFO);
-                if ((g_onl_setup14 && mm == 14) || (g_hs_quick && !g_hs_lwr && mm != 13)) {
-                    static int force = -1; if (force < 0) { const char *e = getenv("SSBU_RANKED_HAZARDS"); force = !(e && e[0] == '0'); }
-                    uint8_t was = rd8(MELEE_INFO + 0x430);
-                    if (force && was) wr8(MELEE_INFO + 0x430, 0);
-                    printf("[online] rules: hazards %u -> %u (the stage block + 0x10, match block + 0x430, after the host's stage block; stage %x, melee mode %u, %s)%s\n",
-                           was, rd8(MELEE_INFO + 0x430), rd32(MELEE_INFO + 0x420), mm, g_onl_setup14 ? "the game's Online match" : "classic quick match",
-                           force ? "" : ": NOT forced, SSBU_RANKED_HAZARDS=0 (test)");
-                    fflush(stdout);
-                } }
+            ranked_stage_hazards_off("after the host's stage block");
             /* the match's random seed: after this hook the game's set-up 0x71014d8620 stores the next value of the global
              * xorshift128 at 0x71052381c0 (4 words; advanced by the menus, so different on the two PCs) in match block
              * + 0x98 (at 0x71014d8f00..2c, when block + 0x9c is set), and the fight's script generators are seeded from it
@@ -1952,6 +1956,7 @@ static void fight_setup_hook(Ctx *c, void *user) {
         fflush(stdout);
     }
     g_orig_fight_setup(c);
+    if (g_hs_wanted && g_hs_ok && !g_hs_local) ranked_stage_hazards_off("after the fight set-up");      /* (0.2.84) the set-up copies a stage block again (see ranked_stage_hazards_off) */
     if (g_hs_onlrb && g_onl_restore) {                   /* (online-mm A3) */
         uint8_t a[8]; safe_read(MELEE_INFO + 0x500, a, 8);
         printf("[online] A3: fight set-up: match block + 0x500 .. + 0x507 %02x%02x%02x%02x%02x%02x%02x%02x -> %02x%02x%02x%02x%02x%02x%02x%02x\n", h500[0], h500[1], h500[2], h500[3], h500[4], h500[5], h500[6], h500[7], a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
