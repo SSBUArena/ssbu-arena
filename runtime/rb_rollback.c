@@ -146,8 +146,7 @@ static void rbg_pace_reset(void) {
 }
 static void rbg_pace_spin(void) {
     if (g_pace_cost_us < 0) { const char *e = getenv("SSBU_RB_TEST_FRAME_COST_US"); g_pace_cost_us = e && *e ? atof(e) : 0; if (g_pace_cost_us < 0) g_pace_cost_us = 0;
-        if (g_pace_cost_us > 0) LOG("r1: RB NET pace test: %.0f us spun at every tick (SSBU_RB_TEST_FRAME_COST_US)
-", g_pace_cost_us); }
+        if (g_pace_cost_us > 0) LOG("r1: RB NET pace test: %.0f us spun at every tick (SSBU_RB_TEST_FRAME_COST_US)\n", g_pace_cost_us); }
     if (g_pace_cost_us <= 0) return;
     double t = now_ms(); while (now_ms() - t < g_pace_cost_us / 1000) {}
 }
