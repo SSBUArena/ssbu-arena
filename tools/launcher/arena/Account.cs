@@ -2,7 +2,7 @@
 // SSBU Arena accounts (Supabase, the same project as ssbuarena.com): sign in through the website in the browser (its
 // CAPTCHA needs one: SignInWithBrowser) or with email and password where no CAPTCHA is asked, keep the session
 // (the refresh token, encrypted for this Windows user with DPAPI, in config\session.dat), read the player's profile and
-// ask for a lobby ticket. The ticket ("<user id>|<name>|<expiry>.<HMAC>") is signed by the database (public.lobby_ticket)
+// ask for a lobby ticket. The ticket ("<user id>|<name>|<expiry>|<issued>[|d=<Discord id>].<HMAC>", OsProtocol.cs TicketInfo) is signed by the database (public.lobby_ticket)
 // and checked by the SSBU Arena lobby: online play needs a signed-in player. The publishable key below
 // is meant for clients; what it can do is decided by Row Level Security and the database functions.
 using System;
