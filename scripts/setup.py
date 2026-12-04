@@ -1156,7 +1156,71 @@ def copy_ffmpeg(cx):
     return len(names)
 
 
+# (fix/resume-split-0281) a compile stopped half-way (the launcher's CANCEL or OpenSmash's cancel end the process tree; a PC
+# crash) could leave a script module's unit with one of its two objects: tools/lifter/build_opt.py compiles a split unit as
+# <module>\<unit>.obj (the optimised part), then <module>_big\<unit>_b.obj (the -O0 part). Stopped between the two (clang's
+# <unit>_b-<random>.obj.tmp left behind), <unit>.obj was newer than its sources, the build counted the unit as up to date and
+# linked the module without its -O0 half: "undefined symbol u_...", exit 31 at the nro step on every resume, until files
+# were deleted by hand. Before the compile and nro steps (no compiler runs then): a module unit with what a stopped compile
+# leaves (clang's *.obj.tmp / *.bc.tmp, llc's *.obj.part, the pipeline's *.fe.bc / *.opt.bc / *.a.ll / *.b.ll) loses both
+# its objects, and in a light install (cleanup A: a module unit's C in <module>_tu is removed as soon as both its objects are
+# made) a unit whose -O0 C is still there with <unit>.obj but no <unit>_b.obj loses its <unit>.obj: the build compiles both
+# again. The leftovers are removed, also the game's (its -O0 units are checked by build_opt.py cold_phase itself). Nothing
+# else changes: the same compiles, the same objects. SSBU_BUILD_RESUME_CHECK=0: off.
+LEFTOVER_ENDS = ('.obj.tmp', '.bc.tmp', '.obj.part', '.fe.bc', '.opt.bc', '.a.ll', '.b.ll')
+
+
+def leftover_unit(name):
+    """the compile unit a stopped compile's leftover file belongs to (g_c_005a_b-1a2b3c4d.obj.tmp -> g_c_005a), else None"""
+    if not name.endswith(LEFTOVER_ENDS):
+        return None
+    stem = name.split('.', 1)[0]
+    if name.endswith('.tmp'):
+        stem = stem.rsplit('-', 1)[0]                 # clang writes <output without extension>-<random><extension>.tmp
+    return (stem[:-2] if stem.endswith('_b') else stem) or None
+
+
+def drop_incomplete_units(cx):
+    """returns {module: [units made to compile again]}; removes the leftovers of a stopped compile (see above)"""
+    if os.environ.get('SSBU_BUILD_RESUME_CHECK', '1').strip() == '0':
+        return {}
+    game = os.path.join(cx.work, 'obj_eh_o1' if cx.posix else 'obj_r1')
+    nro = os.path.join(cx.work, 'obj_nro_eh_o2' if cx.posix else NRO_OBJ)
+    mods = [os.path.join(nro, n) for n in (sorted(os.listdir(nro)) if os.path.isdir(nro) else [])
+            if not n.endswith(('_big', '_tu')) and os.path.isdir(os.path.join(nro, n))]
+    light = cleanup_policy(cx) == 'A'
+    redo = {}
+    for d in [game] + mods:
+        big, tu = d + '_big', d + '_tu'
+        units, junk = set(), []
+        for folder in (d, big):
+            for n in os.listdir(folder) if os.path.isdir(folder) else []:
+                u = leftover_unit(n)
+                if u:
+                    units.add(u)
+                    junk.append(os.path.join(folder, n))
+        if d == game:
+            units = set()                             # (the game's objects: build_opt.py keeps its pairs whole itself)
+        elif light and os.path.isdir(tu):
+            for n in os.listdir(tu):
+                if (n.endswith('_b.c') and os.path.isfile(os.path.join(d, n[:-4] + '.obj'))
+                        and not os.path.isfile(os.path.join(big, n[:-4] + '_b.obj'))):
+                    units.add(n[:-4])
+        for p in junk + [os.path.join(x, u + e) for u in units for x, e in ((d, '.obj'), (big, '_b.obj'))]:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        if units:
+            redo[os.path.basename(d)] = sorted(units)
+    if redo:
+        say('  a compile was stopped half-way (cancel or a crash): compiled again: %s'
+            % '; '.join('%s %s' % (m, ', '.join(u)) for m, u in sorted(redo.items())))
+    return redo
+
+
 def step_compile(cx):
+    drop_incomplete_units(cx)
     if cx.posix:
         say('  up to %d compilers at once, sharing the RAM (logs/compile.log shows the progress)' % cx.jobs)
     # the script modules are built in the same queue (tools/lifter/build_opt.py RECOMP_WITH_NRO): no core waits for the
@@ -1174,6 +1238,7 @@ def step_compile(cx):
 
 
 def step_nro(cx):
+    drop_incomplete_units(cx)
     mods = [m for m in (cx.a.modules or 'all').split(',') if m]
     argv = [sys.executable, 'build_opt.py', 'nro', str(cx.jobs)] + ([] if mods == ['all'] else mods)
     cx.run('nro', argv, env=build_env(cx))
