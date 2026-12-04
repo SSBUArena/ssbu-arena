@@ -73,7 +73,7 @@ int rb_ts_count(void);                             /* samples since the last res
 #define RB_PACE_CLAMP_MS 50.0
 #define RB_PACE_SPAN 60
 #define RB_PACE_SPEED 0.95
-#define RB_PACE_BEHIND_SHARE 0.25
+#define RB_PACE_BEHIND_SHARE 0.10    /* (M109.5: was 0.25; two-PC round p8: slow laptop 17%, healthy PCs 0-4%) */
 #define RB_PACE_CATCH_SHARE 0.25
 typedef struct RbPace { uint8_t late[RB_PACE_SPAN]; double ms[RB_PACE_SPAN]; int n, next, nlate; } RbPace;
 void rb_pace_reset(RbPace *p);

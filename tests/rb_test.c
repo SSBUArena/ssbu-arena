@@ -169,8 +169,8 @@ int main(void) {
         CHECK(!rb_pace_behind(&p), "pace: behind after one stall (clamped)");
         for (int k = 0; k < RB_PACE_SPAN; k++) rb_pace_frame(&p, 19.0);
         CHECK(rb_pace_behind(&p), "pace: not behind at 19 ms");
-        CHECK(rb_pace_verdict(0.9, 0.6, 0) == RB_PACE_OURS && rb_pace_verdict(0.1, 0.5, 0.1) == RB_PACE_LINK &&
-              rb_pace_verdict(0.1, 0.5, 0.4) == RB_PACE_CATCH && rb_pace_verdict(0.9, 0.99, 0.4) == RB_PACE_FULL, "pace verdicts");
+        CHECK(rb_pace_verdict(0.9, 0.6, 0) == RB_PACE_OURS && rb_pace_verdict(0.05, 0.5, 0.1) == RB_PACE_LINK &&
+              rb_pace_verdict(0.05, 0.5, 0.4) == RB_PACE_CATCH && rb_pace_verdict(0.17, 0.87, 0.02) == RB_PACE_OURS && rb_pace_verdict(0.9, 0.99, 0.4) == RB_PACE_FULL, "pace verdicts");
     }
     printf("rb_test: %d rollbacks, %d frames simulated again, deepest %d frames; %s\n", s.rollbacks, s.rolled_frames, s.max_back, fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;
