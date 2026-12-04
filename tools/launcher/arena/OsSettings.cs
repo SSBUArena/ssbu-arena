@@ -105,6 +105,7 @@ namespace Arena
                 case "trigger_threshold": return Pct(Core.TriggerThreshold).ToString(CultureInfo.InvariantCulture);
                 case "rumble": return Bool(Core.Rumble);
                 case "rumble_strength": return Pct(Core.RumbleStrength).ToString(CultureInfo.InvariantCulture);
+                case "gc_switch": return Bool(Core.GcSwitch);
                 case "complete_save": return Bool(Core.CompleteSave);
                 case "saves_folder": return Core.Saves;
             }
@@ -142,6 +143,7 @@ namespace Arena
                 case "trigger_threshold": Core.TriggerThreshold = n / 100.0; pad = true; return;
                 case "rumble": Core.Rumble = on; pad = true; return;
                 case "rumble_strength": Core.RumbleStrength = n / 100.0; pad = true; return;
+                case "gc_switch": Core.GcSwitch = on; return;      // launcher.ini; the game reads SSBU_GC_SWITCH at its start
                 case "complete_save": if (on != Core.CompleteSave) Core.CompleteSaveChosen = true; Core.CompleteSave = on; return;      // (0.2.47) a choice: kept
             }
             int inv = Array.IndexOf(Inverts, id);
