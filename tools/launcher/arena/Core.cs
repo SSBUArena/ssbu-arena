@@ -550,17 +550,12 @@ namespace Arena
             catch (Exception e) { Updater.Log("online pass file: " + e.Message); return false; }
         }
         public static void DeleteTicketFile() { try { File.Delete(TicketFile); File.Delete(TicketFile + ".part"); } catch { } }
-        /// <summary>when to ask for the next pass: at half the life of this one ("id|name|expiry|issued.HMAC"; without the issue time:
-        /// 8 hours), at least 1 minute, and 2 minutes before it expires at the latest</summary>
+        /// <summary>when to ask for the next pass: at half the life of this one ("id|name|expiry|issued[|d=...].HMAC"; without the issue
+        /// time: 8 hours), at least 1 minute, and 2 minutes before it expires at the latest (fix/ticket-fields-0282: TicketInfo.RenewAfter,
+        /// so a ticket with extra fields is read like the others)</summary>
         public static TimeSpan TicketRenewAfter(string ticket)
         {
-            try
-            {
-                var p = ticket.Substring(0, ticket.LastIndexOf('.')).Split('|');
-                long exp = long.Parse(p[2]), iat = p.Length > 3 ? long.Parse(p[3]) : exp - 8 * 3600, now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                long at = Math.Min(iat + (exp - iat) / 2, exp - 120) - now;
-                return TimeSpan.FromSeconds(Math.Max(60, at));
-            }
+            try { return TicketInfo.RenewAfter(ticket, DateTimeOffset.UtcNow.ToUnixTimeSeconds()); }
             catch { return TimeSpan.FromMinutes(10); }
         }
 

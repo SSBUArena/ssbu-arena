@@ -446,31 +446,59 @@ namespace Arena
         }
     }
 
-    /// <summary>a lobby ticket as public.lobby_ticket makes it: "&lt;user id&gt;|&lt;name&gt;|&lt;expiry&gt;[|&lt;issued at&gt;].&lt;HMAC-SHA256 hex&gt;"
-    /// (unix seconds). Only its shape and times are checked here; the signature is the lobby's to check. Never logged.</summary>
+    /// <summary>a lobby ticket as public.lobby_ticket makes it: "&lt;user id&gt;|&lt;name&gt;|&lt;expiry&gt;[|&lt;issued at&gt;][|d=&lt;Discord id&gt;][|key=value...]
+    /// .&lt;HMAC-SHA256 hex&gt;" (unix seconds). (fix/ticket-fields-0282) Since 18/11 an account linked to Discord gets "|d=&lt;id&gt;" after the
+    /// issue time: any field after the expiry that is not a number is skipped here (as rb_lobby and ssbu_relay.ticket_fields do), and
+    /// the ticket is always kept and passed on WHOLE (the HMAC covers every field). Only its shape and times are checked here; the
+    /// signature is the lobby's to check. Never logged.</summary>
     public sealed class TicketInfo
     {
         public string Uid, Name;
         public long Expiry, Issued;
+        public const int MaxLength = 512, MaxFields = 8;
 
         public static TicketInfo Parse(string t, out string why)
         {
             why = null;
             t = (t ?? "").Trim();
             if (t.Length == 0) { why = "empty"; return null; }
-            if (t.Length > 512) { why = "too long"; return null; }
+            if (t.Length > MaxLength) { why = "too long"; return null; }
             int dot = t.LastIndexOf('.');
             if (dot <= 0 || t.Length - dot - 1 != 64 || !t.Substring(dot + 1).All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
             { why = "no signature"; return null; }
             var p = t.Substring(0, dot).Split('|');
-            if (p.Length != 3 && p.Length != 4) { why = "not a lobby ticket"; return null; }
+            if (p.Length < 3 || p.Length > MaxFields) { why = "not a lobby ticket"; return null; }
             if (p[0].Length < 8 || p[0].Length > 64 || !p[0].All(c => char.IsLetterOrDigit(c) || c == '-')) { why = "bad user id"; return null; }
             if (p[1].Trim().Length == 0 || p[1].Length > 64 || p[1].Any(char.IsControl)) { why = "bad name"; return null; }
             if (!long.TryParse(p[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long exp)) { why = "bad expiry"; return null; }
             long iat = 0;
-            if (p.Length == 4 && !long.TryParse(p[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out iat)) { why = "bad issue time"; return null; }
+            for (int i = 3; i < p.Length; i++)
+            {
+                if (p[i].Length == 0 || p[i].Length > 128 || p[i].Any(c => char.IsControl(c) || char.IsWhiteSpace(c))) { why = "bad field " + i; return null; }
+                if (i == 3 && p[i].All(c => c >= '0' && c <= '9'))
+                {
+                    if (!long.TryParse(p[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out iat)) { why = "bad issue time"; return null; }
+                }
+                else if (p[i].IndexOf('=') <= 0) { why = i == 3 ? "bad issue time" : "bad field " + i; return null; }      // extras are key=value
+            }
             return new TicketInfo { Uid = p[0], Name = p[1], Expiry = exp, Issued = iat };
         }
+
+        /// <summary>when to ask for the next pass: at half the life of this one (without the issue time: 8 hours), at least 1 minute,
+        /// and 2 minutes before it expires at the latest; a ticket of another shape: 10 minutes (Core.TicketRenewAfter)</summary>
+        public static TimeSpan RenewAfter(string ticket, long now)
+        {
+            var ti = Parse(ticket, out _);
+            if (ti == null) return TimeSpan.FromMinutes(10);
+            long exp = ti.Expiry, iat = ti.Issued != 0 ? ti.Issued : exp - 8 * 3600;
+            long at = Math.Min(iat + (exp - iat) / 2, exp - 120) - now;
+            return TimeSpan.FromSeconds(Math.Max(60, at));
+        }
+
+        /// <summary>(0.2.37) any online pass in a text (a log, a crash report) becomes "&lt;pass&gt;", extra fields (|d=...) included
+        /// (CrashReport.Clean)</summary>
+        public static string Scrub(string text) =>
+            text == null ? null : Regex.Replace(text, @"[0-9a-fA-F-]{36}\|[^|\r\n]{1,64}\|\d+(\|[^|\s]{1,128}){0,6}\.[0-9a-fA-F]{64}", "<pass>");
 
         /// <summary>usable now: at least minLeft seconds before it expires, and not issued in the future (beyond a clock skew)</summary>
         public bool Usable(long now, long minLeft = 120, long skew = 300) => Expiry - now >= minLeft && (Issued == 0 || Issued <= now + skew);

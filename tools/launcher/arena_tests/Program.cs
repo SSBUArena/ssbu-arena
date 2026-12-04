@@ -56,6 +56,7 @@ namespace Arena.Tests
                 OsTests();       // (os-light) OsTests.cs
                 OsV2Tests();     // (os-protocol-v2) OsV2Tests.cs
                 UninstallTests();      // (fix/uninstall-0281) UninstallTests.cs
+                TicketTests();         // (fix/ticket-fields-0282) TicketTests.cs
                 Capture();
                 Placement();
                 Parity();
