@@ -352,6 +352,7 @@ namespace Arena
             DelayBox.SelectedIndex = Core.InputDelay == 0 ? 5 : Math.Max(0, Math.Min(4, Core.InputDelay - 1));      // (rb-8ms) item 5 = Auto
             RecMmBox.IsChecked = Core.RecMatchmaking; RecLdnBox.IsChecked = Core.RecLdn; RecArenaBox.IsChecked = Core.RecArena;
             RecLocalBox.IsChecked = Core.RecLocal;
+            GcSwitchBox.IsChecked = Core.GcSwitch;
             FillRegions();
             WinBox.SelectedIndex = Core.WindowMode;
             SizeBox.SelectedIndex = Math.Max(0, SizeBox.Items.Cast<ComboBoxItem>().ToList().FindIndex(i => (string)i.Content == Core.WindowSize.Replace(" ", "")));      // (0.2.8) our sizes only
@@ -388,6 +389,7 @@ namespace Arena
             Core.InputDelay = DelayBox.SelectedIndex == 5 ? 0 : Math.Max(1, DelayBox.SelectedIndex + 1);
             Core.RecMatchmaking = RecMmBox.IsChecked == true; Core.RecLdn = RecLdnBox.IsChecked == true; Core.RecArena = RecArenaBox.IsChecked == true;
             Core.RecLocal = RecLocalBox.IsChecked == true;
+            Core.GcSwitch = GcSwitchBox.IsChecked == true;
             if (ServerBox.IsEnabled) Regions.Setting = Math.Max(0, ServerBox.SelectedIndex) - 1;      // (server region) 0 = Auto
             Core.WindowMode = Math.Max(0, WinBox.SelectedIndex);
             if (SizeBox.SelectedIndex != filledSize) Core.WindowSize = (SizeBox.SelectedItem as ComboBoxItem)?.Content as string ?? Core.WindowSize;      // (0.2.12) a size set in the game, not in this list, stays

@@ -1367,6 +1367,9 @@
                   <TextBlock Style="{StaticResource Small}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"
                              Text="For every controller, on this PC only. Changes apply in the game within a second, also while it runs."/>
                 </DockPanel>
+                <CheckBox x:Name="GcSwitchBox" Style="{StaticResource Switch}" Checked="Field_Changed" Unchecked="Field_Changed" Margin="0,18,0,0">
+                  <StackPanel><TextBlock Text="GameCube controller: 1:1 with the Switch" FontSize="16"/><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" MaxWidth="560" Margin="0,3,0,0" Text="Sticks and triggers play as on a Nintendo Switch (no dead zone). Off keeps Arena's own scaling. Only your own controller changes; your opponent needs nothing. Applies at the next game start."/></StackPanel>
+                </CheckBox>
                 <!-- (0.2.78) the physical button swaps: moved as they are into the Controls page's "Advanced: pad buttons" box (MainWindow.Controls.cs);
                      here with SSBU_ARENA_CONTROLS_V2=0 -->
                 <StackPanel x:Name="PadButtonsBlock">
