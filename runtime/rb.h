@@ -63,4 +63,24 @@ int32_t rb_ts_offset(void);                        /* the current estimate */
 void rb_ts_clear(void);                            /* (0.2.80) the samples dropped, the estimate kept (SSBU_RB_NET_TSFRESH) */
 int rb_ts_count(void);                             /* samples since the last reset / clear (at most 30) */
 
+/* ---------------------------------------------------------------- pace telemetry (rb_pace.c, local only: nothing goes on the wire) */
+/* Each normal tick is timed from one go to the next (the paced frame period); ticks with a rollback, a stall for the other
+ * player or a time sync extra are not counted. A PC is "behind" when the mean of its last RB_PACE_SPAN counted ticks (each at
+ * most RB_PACE_CLAMP_MS) is over RB_PACE_BEHIND_MS. Verdict at the match's end, speed first. */
+#define RB_PACE_FRAME_MS (1000.0 / 60)
+#define RB_PACE_LATE_MS (RB_PACE_FRAME_MS + 2.0)
+#define RB_PACE_BEHIND_MS (RB_PACE_FRAME_MS + 1.5)
+#define RB_PACE_CLAMP_MS 50.0
+#define RB_PACE_SPAN 60
+#define RB_PACE_SPEED 0.95
+#define RB_PACE_BEHIND_SHARE 0.25
+#define RB_PACE_CATCH_SHARE 0.25
+typedef struct RbPace { uint8_t late[RB_PACE_SPAN]; double ms[RB_PACE_SPAN]; int n, next, nlate; } RbPace;
+void rb_pace_reset(RbPace *p);
+int rb_pace_frame(RbPace *p, double ms);           /* one counted tick; 1 = late (past RB_PACE_LATE_MS) */
+double rb_pace_mean(const RbPace *p);
+int rb_pace_behind(const RbPace *p);
+enum { RB_PACE_FULL, RB_PACE_OURS, RB_PACE_LINK, RB_PACE_CATCH };
+int rb_pace_verdict(double own_behind, double speed, double catch_share);
+
 #endif
