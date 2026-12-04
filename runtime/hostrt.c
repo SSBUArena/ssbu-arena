@@ -83,6 +83,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x177aac8, 0x177a928}, /* stage set-up's wall clock read (nntime.c, SSBU_RB_FIXCLOCK); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1780440, 0x17802a0},     /* match controls set-up (debug_mode.c, room rollback: each player's own controls; 63 / 63 words) */
     {0x1788260, 0x17880c0},     /* player record builder (debug_mode.c) */
+    {0x178ab60, 0x178a9c0},     /* (0.2.84) stage set-up (debug_mode.c stage_setup_hook: a ranked fight without hazards); 13.0.5 dump: 45 / 48 words, same delta as the record builder */
     {0x17911dc, 0x17910fc},     /* return address of the room's waiting-stage record build (debug_mode.c; 43 / 43 words) */
     {0x179d0a0, 0x179d060},     /* the game's clear of the squad table (debug_mode.c); found on the 13.0.5 dump */
     {0x179e440, 0x179e400},     /* select screen table entry copy (debug_mode.c, R3 online: player 2's panel) */
@@ -318,6 +319,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x177aac8, 0x177aac8}, /* stage set-up's wall clock read (nntime.c, SSBU_RB_FIXCLOCK); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1780440, 0x1780440},     /* match controls set-up (debug_mode.c, room rollback: each player's own controls) */
     {0x1788260, 0x1788260},     /* player record builder (debug_mode.c) */
+    {0x178ab60, 0x178ab60},     /* (0.2.84) stage set-up (debug_mode.c); NOT checked on a 13.0.2 dump (none here): delta 0 of both neighbours 0x1788260 and 0x17911dc, fingerprint search as fallback */
     {0x17911dc, 0x17911dc},     /* return address of the room's waiting-stage record build (debug_mode.c) */
     {0x179d0a0, 0x179d0a0},     /* the game's clear of the squad table (debug_mode.c) */
     {0x179e440, 0x179e440},     /* select screen table entry copy (debug_mode.c, R3 online: player 2's panel) */

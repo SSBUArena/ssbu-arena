@@ -12,7 +12,11 @@
  * The hash (RrPlayed, rr_hash): 32-bit FNV-1a over a version byte, the three rule copies' settings blocks as the game holds them
  * at the match start, and the rule header of the match block the game built (+ 5 rule kind, + 0x48 time limit in frames, + 0x4c
  * stocks, + 0x54 item frequency) and the hazards switch (0x7105309985). Two games that played the official rule give
- * RR_OFFICIAL_HASH; any other value (a field forced differently, SSBU_RANKED_RULE_FORCE=0, another image) gives another hash. */
+ * RR_OFFICIAL_HASH; any other value (a field forced differently, SSBU_RANKED_RULE_FORCE=0, another image) gives another hash.
+ * (0.2.84, RR_VERSION 2) + the hazards flag the stage set-up 0x710178ab60 was really called with (its 4th argument): the game's
+ * Online match builds its stage through callers that do NOT read the rule copies (0x7103302f28: a local value; 0x7101790f08:
+ * the constant 1), so copies at 0 did not mean a stage without hazards (0.2.78 .. 0.2.83: hash edc75c77 with hazards ON).
+ * RR_STAGE_UNSEEN (0xff) = the set-up was not seen in this fight: never the official hash. */
 #ifndef RANKED_RULE_H
 #define RANKED_RULE_H
 #include <stdint.h>
@@ -21,7 +25,7 @@
 
 #define RR_OFF 0x50                 /* the settings block inside the game's rule struct */
 #define RR_LEN 0x38
-#define RR_VERSION 1                /* the hash's layout (bump it when RrPlayed or the image changes) */
+#define RR_VERSION 2                /* the hash's layout (bump it when RrPlayed or the image changes); 2 (0.2.84): + stage_haz */
 
 /* field offsets inside the block (memory + 0x50 + k = save entry + 0x10 + k) */
 enum {
@@ -73,10 +77,13 @@ static const uint8_t RR_IMAGE[RR_LEN] = {
 #define RR_MB_STOCK  3u                 /* + 0x4c */
 #define RR_MB_ITEMS  0u                 /* + 0x54: item frequency, none */
 #define RR_HAZ       0u                 /* 0x7105309985: the hazards switch */
+#define RR_STAGE_HAZ 0u                 /* (0.2.84) the stage set-up's hazards argument */
+#define RR_STAGE_UNSEEN 0xffu           /* (0.2.84) the stage set-up was not seen */
 
 typedef struct {
     uint8_t copy[3][RR_LEN];            /* the three rule copies' + 0x50 .. + 0x87, as read back */
     uint8_t mb_kind; uint32_t mb_time, mb_stock, mb_items; uint8_t hazards;
+    uint8_t stage_haz;                  /* (RR_VERSION 2) the hazards flag the stage set-up was called with (RR_STAGE_UNSEEN: not seen) */
 } RrPlayed;
 
 static inline uint32_t rr_fnv(uint32_t h, const void *p, size_t n) {
@@ -92,6 +99,7 @@ static inline uint32_t rr_hash(const RrPlayed *p) {
     h = rr_fnv(h, &p->mb_kind, 1);
     h = rr_fnv_u32(h, p->mb_time); h = rr_fnv_u32(h, p->mb_stock); h = rr_fnv_u32(h, p->mb_items);
     h = rr_fnv(h, &p->hazards, 1);
+    h = rr_fnv(h, &p->stage_haz, 1);
     return h;
 }
 /* the image with the time / rule kind a test asks for (competitive.c SSBU_QUICK_RULE_KIND / _TIME; < 0 = the official one) */
@@ -102,11 +110,11 @@ static inline void rr_image(uint8_t out[RR_LEN], int kind, int time_s) {
 }
 static inline void rr_official(RrPlayed *p) {
     for (int i = 0; i < 3; i++) memcpy(p->copy[i], RR_IMAGE, RR_LEN);
-    p->mb_kind = RR_MB_KIND; p->mb_time = RR_MB_TIME; p->mb_stock = RR_MB_STOCK; p->mb_items = RR_MB_ITEMS; p->hazards = RR_HAZ;
+    p->mb_kind = RR_MB_KIND; p->mb_time = RR_MB_TIME; p->mb_stock = RR_MB_STOCK; p->mb_items = RR_MB_ITEMS; p->hazards = RR_HAZ; p->stage_haz = RR_STAGE_HAZ;
 }
 static inline uint32_t rr_official_hash(void) { RrPlayed p; memset(&p, 0, sizeof p); rr_official(&p); return rr_hash(&p); }
 /* the official hash, pinned (tests/test_ranked_rule.c checks rr_official_hash() == this; arena-server lobby.conf ranked_rule_hash) */
-#define RR_OFFICIAL_HASH 0xedc75c77u    /* (rr_official_hash() of RR_IMAGE, RR_VERSION 1) */
+#define RR_OFFICIAL_HASH 0xed6b277eu    /* (rr_official_hash() of RR_IMAGE, RR_VERSION 2; RR_VERSION 1 of 0.2.78 .. 0.2.83 was 0xedc75c77) */
 
 /* the main values of a block, for the log line */
 static inline int rr_items_off(const uint8_t b[RR_LEN]) { for (int k = 0; k < RR_ITEM_BYTES; k++) if (b[RR_ITEMLIST + k]) return 0; return 1; }

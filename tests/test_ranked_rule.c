@@ -52,6 +52,7 @@ int main(void) {
         p.mb_stock = 2; eq("match block stocks", rr_hash(&p) != off, 1); p.mb_stock = RR_MB_STOCK;
         p.mb_items = 2; eq("match block items", rr_hash(&p) != off, 1); p.mb_items = RR_MB_ITEMS;
         p.hazards = 1; eq("hazards switch", rr_hash(&p) != off, 1); p.hazards = RR_HAZ;
+        p.stage_haz = 1; eq("stage set-up hazards (0.2.84)", rr_hash(&p) != off, 1); p.stage_haz = RR_STAGE_UNSEEN; eq("stage set-up not seen (0.2.84)", rr_hash(&p) != off, 1); p.stage_haz = RR_STAGE_HAZ;
         p.copy[1][RR_LAUNCH] = 15; eq("launch 1.5x in copy 1", rr_hash(&p) != off, 1); p.copy[1][RR_LAUNCH] = 10;
         /* the copies are hashed in order (copy 0 with launch 1.5 and copy 2 with launch 1.5 are different rules played) */
         RrPlayed q = p; q.copy[0][RR_LAUNCH] = 15; p.copy[2][RR_LAUNCH] = 15; eq("copy order", rr_hash(&p) != rr_hash(&q), 1);

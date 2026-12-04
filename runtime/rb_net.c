@@ -910,6 +910,15 @@ static void prep_make(void) {                           /* main thread, rbn_star
         static const int one[] = {0x00, 0x01, 0x05, 0x15, 0x20, 0x39}; uint32_t h = h0;
         for (int k = 0; k < (int)(sizeof one / sizeof one[0]); k++) h = prep_fnv(h, b + one[k], 1);
         h = prep_fnv(h, b + 0x48, 4); h = prep_fnv(h, b + 0x4c, 4); h = prep_fnv(h, b + 0x54, 4);
+        /* (0.2.84) + the rule outside the match block: the ranked rule hash of this game (ranked_rule.c: the three rule copies,
+         * the hazards switch 0x7105309985 and the hazards flag the stage set-up 0x710178ab60 was called with). Not the official
+         * rule (hazards on, the set-up not seen, a copy not forced) = this game's rules hash is made unique (its tick count and
+         * process id): the two games cannot agree, so the match is not played (fail closed, before its first frame, no strike) */
+        {   int ranked_rule_now(uint32_t *hash), ranked_rule_stage_hazards(void); uint32_t rh = 0; int off = ranked_rule_now(&rh);
+            h = prep_fnv(h, (const uint8_t *)&rh, 4);
+            printf("[rbnet] prep check: this game's ranked rule hash %08x (stage set-up hazards %d): %s\n", rh, ranked_rule_stage_hazards(),
+                   off ? "the official rule" : "NOT the official rule: the rules group cannot agree, the match is not played");
+            if (!off) { ULONGLONG t = GetTickCount64(); DWORD pid = GetCurrentProcessId(); h = prep_fnv(h, (const uint8_t *)&t, 8); h = prep_fnv(h, (const uint8_t *)&pid, 4); h ^= 0x0bad0000u; } }
         p->h[0] = h;
         p->h[1] = prep_fnv(h0, b + 0x420, 0xb0);
         p->h[2] = prep_fnv(h0, b + 0x500, 4);

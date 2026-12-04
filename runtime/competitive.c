@@ -80,6 +80,8 @@ int comp_online_stage(void) {
     volatile uint32_t *form = (volatile uint32_t *)(uintptr_t)(GA(0x71053097c0ull) + 0x20ull * cur + 8);
     uint64_t was = *id; uint32_t fwas = *form; int ok = 0; char nm[48];
     for (int k = 0; k < 6; k++) { snprintf(nm, sizeof nm, "ui_stage_%s", k_stages[k]); if ((was & 0xffffffffffull) == comp_h40(nm)) ok = 1; }
+    {   const char *t = getenv("SSBU_TEST_ONLINE_STAGE");      /* (TEST ONLY, 0.2.84) =<one of the 6>: that stage (both games of a test pair) */
+        if (t && *t) for (int k = 0; k < 6; k++) if (!strcmp(t, k_stages[k])) { snprintf(nm, sizeof nm, "ui_stage_%s", k_stages[k]); *id = 0x6900000000000000ull | comp_h40(nm); ok = 1; } }
     if (!ok) {
         uint64_t mix = was ^ (uint64_t)cur * 0x9e3779b97f4a7c15ull ^ *(volatile uint64_t *)(uintptr_t)(GA(0x71053097c0ull) + 0x20ull * cur + 0x10);
         mix ^= mix >> 29; mix *= 0xbf58476d1ce4e5b9ull; mix ^= mix >> 32;

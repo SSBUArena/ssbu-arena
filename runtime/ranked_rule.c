@@ -110,26 +110,41 @@ void ranked_rule_tick(void) {
     ranked_rule_keep();
 }
 
+/* ---- (0.2.84) the hazards flag the stage set-up 0x710178ab60 was called with in this fight (debug_mode.c stage_setup_hook):
+ * the value passed to the game (after the ranked forcing), RR_STAGE_UNSEEN until the set-up runs; reset at the fight scene's
+ * clean-up. In the hash (RR_VERSION 2) and in the prep check's rules group (rb_net.c). */
+static volatile LONG g_rr_stage_haz = RR_STAGE_UNSEEN, g_rr_stage_haz_in = RR_STAGE_UNSEEN;
+void ranked_rule_stage_hazards_set(int passed_in, int used) { InterlockedExchange(&g_rr_stage_haz_in, passed_in & 0xff); InterlockedExchange(&g_rr_stage_haz, used & 0xff); }
+void ranked_rule_stage_hazards_reset(void) { InterlockedExchange(&g_rr_stage_haz_in, RR_STAGE_UNSEEN); InterlockedExchange(&g_rr_stage_haz, RR_STAGE_UNSEEN); }
+int ranked_rule_stage_hazards(void) { return (int)g_rr_stage_haz; }
+/* the rule as the game holds it now (read only) */
+static void rr_read(RrPlayed *p) {
+    memset(p, 0, sizeof *p);
+    for (int i = 0; i < 3; i++) memcpy(p->copy[i], (const void *)(uintptr_t)(rr_copy(i) + RR_OFF), RR_LEN);
+    p->mb_kind = *(volatile uint8_t *)(uintptr_t)(RR_MB + 5);
+    p->mb_time = *(volatile uint32_t *)(uintptr_t)(RR_MB + 0x48); p->mb_stock = *(volatile uint32_t *)(uintptr_t)(RR_MB + 0x4c); p->mb_items = *(volatile uint32_t *)(uintptr_t)(RR_MB + 0x54);
+    p->hazards = *(volatile uint8_t *)(uintptr_t)RR_HAZ_SWITCH;
+    p->stage_haz = (uint8_t)g_rr_stage_haz;
+}
+/* (0.2.84) rb_net.c prep check: the hash of the rule this game holds now; 1 = the official one */
+int ranked_rule_now(uint32_t *hash) { RrPlayed p; rr_read(&p); *hash = rr_hash(&p); return *hash == rr_official_hash(); }
+
 /* ---- the hash of the rule played (rb_rollback.c: the rollback match's base state, main thread, read only) */
 static volatile LONG g_rr_hash_have; static volatile LONG g_rr_hash; static volatile LONG g_rr_hash_flags;
 void ranked_rule_match_start(void) {
     int comp_quickplay(void), rbn_online_rb(void);
     InterlockedExchange(&g_rr_hash_have, 0);
     if (!comp_quickplay() && !rbn_online_rb() && !rr_test()) return;          /* (rooms and local fights: not ranked) */
-    RrPlayed p; memset(&p, 0, sizeof p);
-    for (int i = 0; i < 3; i++) memcpy(p.copy[i], (const void *)(uintptr_t)(rr_copy(i) + RR_OFF), RR_LEN);
-    p.mb_kind = *(volatile uint8_t *)(uintptr_t)(RR_MB + 5);
-    p.mb_time = *(volatile uint32_t *)(uintptr_t)(RR_MB + 0x48); p.mb_stock = *(volatile uint32_t *)(uintptr_t)(RR_MB + 0x4c); p.mb_items = *(volatile uint32_t *)(uintptr_t)(RR_MB + 0x54);
-    p.hazards = *(volatile uint8_t *)(uintptr_t)RR_HAZ_SWITCH;
+    RrPlayed p; rr_read(&p);
     uint32_t h = rr_hash(&p), off = rr_official_hash();
     int forced = g_rr_active != 0, classic = comp_quickplay() != 0;
     InterlockedExchange(&g_rr_hash, (LONG)h); InterlockedExchange(&g_rr_hash_flags, (forced ? 1 : 0) | (classic ? 2 : 0)); InterlockedExchange(&g_rr_hash_have, 1);
     char t[220]; rr_describe(p.copy[1], t, sizeof t);
     int same01 = !memcmp(p.copy[0], p.copy[1], RR_LEN), same12 = !memcmp(p.copy[1], p.copy[2], RR_LEN), d = rr_first_diff(p.copy[1], RR_IMAGE);
-    printf("[ranked rule] match start (%s): rule hash %08x, the official %08x: %s; ranked rule %s; copy 1: %s%s; match block: kind %u, time %u frames, %u stocks, items %u; hazards switch %u\n",
+    printf("[ranked rule] match start (%s): rule hash %08x, the official %08x: %s; ranked rule %s; copy 1: %s%s; match block: kind %u, time %u frames, %u stocks, items %u; hazards switch %u; stage set-up hazards %u (the game's own %u)%s\n",
            classic ? "classic matchmaking" : "the game's Online match", h, off, h == off ? "the official rule" : "NOT the official rule",
            forced ? "forced (SSBU_RANKED_RULE_FORCE)" : "NOT forced", t, same01 && same12 ? "" : " (the three copies differ)",
-           p.mb_kind, p.mb_time, p.mb_stock, p.mb_items, p.hazards);
+           p.mb_kind, p.mb_time, p.mb_stock, p.mb_items, p.hazards, p.stage_haz, (unsigned)g_rr_stage_haz_in, p.stage_haz == RR_STAGE_UNSEEN ? ": 255 = the stage set-up was NOT seen" : "");
     if (h != off && d >= 0) printf("[ranked rule] match start: copy 1 differs from the official rule first at + 0x%x (%u, official %u)\n", RR_OFF + d, p.copy[1][d], RR_IMAGE[d]);
     fflush(stdout);
 }

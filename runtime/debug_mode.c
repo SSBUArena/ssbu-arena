@@ -651,10 +651,32 @@ static void dm_online_restore(void) {
 /* (0.2.17) the fight scene's clean-up 0x710134c690 (when the result screen is over): for a room's mode it uses the object at
  * 0x71052c3d08, which the scene's set-up makes only in such a mode; the set-up saw the local mode (below), so there is none and
  * the game crashed reading it (x8 null, + 8). The clean-up of a room's match that was played as a local one runs as a local one. */
+/* (0.2.84, SSBU_RANKED_HAZARDS, default 1; 0 = only logged) the stage set-up 0x710178ab60 (w1 the stage id, x2 the ui_stage id,
+ * w3 the hazards flag): in a ranked fight it gets w3 = 0 whatever its caller passes. Up to 0.2.83 only the rule copies' hazards
+ * byte was forced (0x7105309985 = copy 1 + 0x61, read by the Smash versus flow's call 0x7102311c94), but the game's Online match
+ * calls the set-up from callers that do not read it, so ranked matches could be built with hazards on while the rule hash said
+ * "official". The value passed (after this) goes into the rule hash (ranked_rule.h RR_VERSION 2) and the prep check. */
+static ImportFn g_orig_stage_setup;
+static void stage_setup_hook(Ctx *c, void *user) {
+    (void)user;
+    static int force = -1; if (force < 0) { const char *e = getenv("SSBU_RANKED_HAZARDS"); force = !(e && e[0] == '0'); }
+    int comp_quickplay(void), online_nex_on(void), nnldn_role(void), ranked_rule_active(void); void ranked_rule_stage_hazards_set(int passed_in, int used);
+    uint8_t mm = rd8(MELEE_INFO); uint32_t in = (uint32_t)c->x[3] & 0xff;
+    int ranked = comp_quickplay() || (online_nex_on() && mm == 14 && !nnldn_role());
+    if (ranked && force && in) c->x[3] = (c->x[3] & ~0xffull);
+    ranked_rule_stage_hazards_set((int)in, (int)(c->x[3] & 0xff));
+    static long n; if (ranked || ++n <= 12)
+        printf("%s hazards %u -> %u (the stage set-up 0x710178ab60, called from %llx: stage %x, ui_stage %016llx, melee mode %u, ranked fight: %s%s)\n",
+               ranked ? "[online] rules:" : "[stage] set-up:", in, (unsigned)(c->x[3] & 0xff), (unsigned long long)(c->x[30] - 4), (uint32_t)c->x[1], (unsigned long long)c->x[2], mm,
+               ranked ? "yes" : "no", ranked && !force ? ", NOT forced: SSBU_RANKED_HAZARDS=0" : ranked_rule_active() && !ranked ? ", ranked flow on, this fight not ranked" : "");
+    fflush(stdout);
+    g_orig_stage_setup(c);
+}
 static ImportFn g_orig_scene_clean;
 static volatile int g_room_clean;
 static void scene_clean_hook(Ctx *c, void *user) {
     (void)user;
+    { void ranked_rule_stage_hazards_reset(void); ranked_rule_stage_hazards_reset(); }      /* (0.2.84) the next fight's stage set-up is seen again */
     if (!g_room_clean) { g_orig_scene_clean(c); return; }
     g_room_clean = 0;
     uint8_t mode = rd8(MELEE_INFO);
@@ -2079,6 +2101,8 @@ void debug_mode_init(void) {
         if (getenv("SSBU_DEBUG_MATCH")) parse_match(getenv("SSBU_DEBUG_MATCH"));
         printf("debug match: hook on the player record builder %llx: id %d\n", FN_PLAYER_RECORD, hook_install(FN_PLAYER_RECORD, match_player_hook, NULL, &g_orig_player_record));
         if (g_hs_wanted) printf("debug match: hook on the fight scene's clean-up: id %d\n", hook_install(GA(0x710134c690ULL), scene_clean_hook, NULL, &g_orig_scene_clean));
+        {   const char *e = getenv("SSBU_STAGE_HOOK"); if (g_hs_wanted && !(e && e[0] == '0'))      /* (TEST) =0: not installed */
+            printf("[online] hook on the stage set-up 0x710178ab60: id %d (0.2.84: a ranked fight's stage without hazards)\n", hook_install(GA(0x710178ab60ULL), stage_setup_hook, NULL, &g_orig_stage_setup)); }
         if (g_hs_wanted) printf("debug match: hook on the match controls set-up %llx: id %d (R3 lwr: Local Wireless room matches, each player's own controls)\n", (unsigned long long)GA(0x7101780440ULL), hook_install(GA(0x7101780440ULL), controls_fill_hook, NULL, &g_orig_controls_fill));
     }
     if (g_hs_wanted || getenv("SSBU_SQ_TEST")) { int a = hook_install(GA(0x710157c100ULL), sq_init_hook, NULL, &g_orig_sq_init), b = hook_install(GA(0x7101589830ULL), sq_step_hook, NULL, &g_orig_sq_step), l = hook_install(GA(0x71006556b0ULL), sq_eload_hook, NULL, &g_orig_sq_eload), p = hook_install(GA(0x710158a360ULL), sq_put_hook, NULL, &g_orig_sq_put);      /* (Battle Arena) */
