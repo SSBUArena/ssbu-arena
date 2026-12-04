@@ -200,7 +200,6 @@ static void cfg_defaults(Cfg *c) {
     cfg_init_dev(&c->def);
     for (int t = 0; t < NTYPE; t++) cfg_init_dev(&c->type[t]);
     c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
-    if (gca_switch()) { c->type[3].dz = 0.0f; c->type[3].outer = 1.0f; c->type[3].trig = 46.5f / 150.0f; }      /* GameCube pads: the console has no dead or outer zone and presses the shield from 47 of 150 counts (nnpad_gca.c) */
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
 }
@@ -372,6 +371,11 @@ static float eff_f(const Dev *d, size_t off, float def) {
     float v = c ? *(const float *)((const char *)c + off) : -1.0f;
     (void)def;
     if (v < 0) v = *(const float *)((const char *)t + off);
+    if (v < 0 && d->gca && gca_switch()) {      /* the adapter's pads, nothing set by the user: the console has no dead or outer zone and presses the shield from 47 of 150 counts (nnpad_gca.c); kept out of the profile so it is never written to the ini */
+        if (off == offsetof(DevCfg, dz)) return 0.0f;
+        if (off == offsetof(DevCfg, outer)) return 1.0f;
+        if (off == offsetof(DevCfg, trig)) return 46.5f / 150.0f;
+    }
     return v >= 0 ? v : *(const float *)((const char *)&g_cfg.def + off);
 }
 #define EFF(d, field) eff_f(d, offsetof(DevCfg, field), 0)
