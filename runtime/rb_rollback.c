@@ -162,8 +162,7 @@ static void rbg_pace_go(double gap, double extra, long long real) {
     g_pace_behind = rb_pace_behind(&g_pace); if (g_pace_behind) { g_pace_behind_n++; g_pace_w_behind++; }
     if (real > 0 && real % 600 == 0) {
         double t = now_ms(), sec = (t - g_pace_win_t) / 1000, rr = g_rbg_t_rerun + g_rbg_t_load;
-        if (sec > 0) LOG("r1: RB NET pace, real frame %lld, the last %.1f s: %.1f logic frames/s; %lld ticks timed, mean %.2f ms, late %lld (%.0f%%), behind at %lld of %lld ticks%s; %lld rollbacks (%.0f%% of the time in re-run passes and loads), %lld stalls
-",
+        if (sec > 0) LOG("r1: RB NET pace, real frame %lld, the last %.1f s: %.1f logic frames/s; %lld ticks timed, mean %.2f ms, late %lld (%.0f%%), behind at %lld of %lld ticks%s; %lld rollbacks (%.0f%% of the time in re-run passes and loads), %lld stalls\n",
             real, sec, (real - g_pace_w_real) / sec, g_pace_w_timed, g_pace_w_timed ? g_pace_w_sum / g_pace_w_timed : 0.0, g_pace_w_late, g_pace_w_timed ? 100.0 * g_pace_w_late / g_pace_w_timed : 0.0,
             g_pace_w_behind, real - g_pace_w_real, g_pace_behind ? " (behind now)" : "", g_rbg_rb - g_pace_w_rb, 100.0 * (rr - g_pace_w_rr_ms) / (sec * 1000), g_rbg_stalls - g_pace_w_stalls);
         g_pace_win_t = t; g_pace_w_timed = g_pace_w_late = g_pace_w_behind = 0; g_pace_w_sum = 0; g_pace_w_real = real; g_pace_w_rb = g_rbg_rb; g_pace_w_stalls = g_rbg_stalls; g_pace_w_rr_ms = rr;
@@ -177,8 +176,7 @@ static void rbg_pace_verdict(void) {
     static const char *txt[] = { "this PC kept full speed", "this PC could not keep full speed", "this PC was not behind, yet the fight ran slow (waiting for the other player, or the connection, or the other PC)",
         "this PC was not behind, yet the fight ran slow, and a large share of its time went to re-run passes after rollbacks" };
     LOG("r1: RB NET pace verdict (this PC only; the other PC's side is in its own log): %s. Behind at %.0f%% of its ticks (%lld of %lld timed ticks late, mean %.2f ms a tick), %.0f%% of its time in re-run passes and loads after rollbacks; "
-        "%.1f logic frames/s (%.0f%% speed) over %.1f s
-", txt[v], 100 * own, g_pace_late, g_pace_timed, g_pace_timed ? g_pace_sum_ms / g_pace_timed : 0.0, 100 * catch_share, speed * 60, 100 * speed, sec);
+        "%.1f logic frames/s (%.0f%% speed) over %.1f s\n", txt[v], 100 * own, g_pace_late, g_pace_timed, g_pace_timed ? g_pace_sum_ms / g_pace_timed : 0.0, 100 * catch_share, speed * 60, 100 * speed, sec);
 }
 static double g_gl_work, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra; static int g_gl_k;      /* (SSBU_RB_GAPLOG, test) this tick's parts */
 /* (round 13, measure) THE ONLINE-LIKE ROLLBACK COST: the main thread's work in the frame period that holds a rollback, by where the
