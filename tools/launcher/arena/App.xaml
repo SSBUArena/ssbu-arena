@@ -317,7 +317,7 @@
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="GroupName" Value="side"/>
-        <Setter Property="Height" Value="42"/>
+        <Setter Property="Height" Value="40"/>
         <Setter Property="Template">
           <Setter.Value>
             <ControlTemplate TargetType="RadioButton">
