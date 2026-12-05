@@ -735,6 +735,35 @@ int nnpad_get(int player, NnPadState *out) {
     unlock();
     return r;
 }
+/* (M114) a ranked match reads this PC's input from player 1's device only. With two pads connected (e.g. a DualSense = player 1 and a
+ * GameCube adapter pad = player 2) the one the player holds can be on player 2: it drives the menus and is dead in the fight.
+ * g_primary = the player slot of the pad that last gave real input outside a match (nnhid.c notes it; frozen while a ranked match runs). */
+static volatile int g_primary = -1;
+void nnpad_note_active(int player, const NnPadState *st) {
+    static int said = -1;
+    if (player < 0 || player > 7 || !st) return;
+    if (st->buttons || abs(st->lx) > 16000 || abs(st->ly) > 16000 || abs(st->rx) > 16000 || abs(st->ry) > 16000) {
+        if (g_primary != player && said != player) { said = player; say("nn::pad: primary pad for a ranked match = player %d\n", player + 1); }
+        g_primary = player;
+    }
+}
+int nnpad_get_primary(NnPadState *out) {
+    int r = 0, p = g_primary;
+    if (!g_sdl_ok || p <= 0 || p > 7) return 0;          /* none noted, or player 1 itself */
+    nnpad_poll(0);
+    lock();
+    Dev *d = dev_of(p);
+    if (d && d->dropped) { NnPadState s; dev_state(d, &s); if (s.buttons) d->dropped = 0; }      /* as nnpad_present: a pad hidden by DisconnectNpad comes back with a press */
+    if (d && !d->dropped) { dev_state(d, out); if (d->gca) gca_sample(d->id); r = 1; }
+    unlock();
+    return r;
+}
+int nnpad_primary_slot(void) {
+    int p = g_primary, r = 0;
+    if (!g_sdl_ok || p <= 0 || p > 7) return 0;
+    lock(); { Dev *d = dev_of(p); if (d && !d->dropped) r = p; } unlock();
+    return r;
+}
 void nnpad_disconnect(int player) {
     Dev *d;
     lock();
