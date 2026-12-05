@@ -1001,7 +1001,7 @@ static void vib_apply_port(uint32_t id, int port);
 static void vib_map_track(int mapped) {                      /* the mapping's start (said once per match) and end: both ports' rumble stopped */
     if (mapped == g_vib_mapped) return;
     g_vib_mapped = mapped;
-    if (sdl_on()) { nnpad_rumble(0, 0, 0); nnpad_rumble(1, 0, 0); }
+    if (sdl_on()) { nnpad_rumble(0, 0, 0); nnpad_rumble(1, 0, 0); { int ps = nnpad_primary_slot(); if (ps > 1) nnpad_rumble(ps, 0, 0); } }      /* (M114) the primary pad may be on player 3+ */
     if (mapped) { int rbn_local_player(void); int lp = rbn_local_player();
         printf("hid: rollback match: the rumble of npad %d (player %d, this game's player) on port 1's controller, npad %d's (the other game's player) not played (SSBU_RB_VIB_PORT)\n", lp + 1, lp + 1, 2 - lp); }
     else printf("hid: rollback match over: each npad's rumble on its own port again\n");
