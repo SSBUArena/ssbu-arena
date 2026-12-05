@@ -22,6 +22,9 @@ int  nnpad_gc_native(void);                      /* controllers.ini gamecube_sty
 void nnpad_poll(int force);                      /* hot-plug, config reload; cheap when called often (at most once per ms) */
 int  nnpad_present(int player);                  /* a device is assigned to this player slot */
 int  nnpad_get(int player, NnPadState *out);     /* 0 = none */
+void nnpad_note_active(int player, const NnPadState *st);   /* a pad that gave real input in the menus becomes the "primary" one (ranked match: player 1's input) */
+int  nnpad_primary_slot(void);                   /* the primary pad's player slot when it is live and not player 1, else 0 (rumble) */
+int  nnpad_get_primary(NnPadState *out);         /* the primary pad's state; 0 = none (or it is player 1's pad already: use nnpad_get(0)) */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
 void nnpad_swap(int a, int b);                   /* SwapNpadAssignment */

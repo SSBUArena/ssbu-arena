@@ -658,8 +658,16 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     }
     int slot = g_source[id];
     if (sdl_on()) {
-        NnPadState ps;
-        if (nnpad_get((int)id, &ps)) {
+        NnPadState ps; int got;
+        int rbg_pad_synced(int id);
+        if (id == 0 && rbg_pad_synced(0)) {            /* (M114) a ranked match: player 1 = the pad last used in the menus, not whatever holds slot 1 */
+            got = nnpad_get_primary(&ps);
+            if (!got) got = nnpad_get(0, &ps);
+        } else {
+            got = nnpad_get((int)id, &ps);
+            if (got && !rbg_pad_synced(0) && !menu_input_blocked()) nnpad_note_active((int)id, &ps);
+        }
+        if (got) {
             wired = ps.wired;
             if (devices_live() && !menu_input_blocked()) {      /* U1: not while the settings menu is open (menu.cpp) */
                 buttons |= ps.buttons;
@@ -1023,7 +1031,7 @@ static void vib_apply_port(uint32_t id, int port) {        /* npad id's rumble v
         float lo = 0, hi = 0;
         for (int d = 0; d < 2; d++) if (g_vib[id][d].set) { if (g_vib[id][d].v[0] > lo) lo = g_vib[id][d].v[0]; if (g_vib[id][d].v[2] > hi) hi = g_vib[id][d].v[2]; }
         if (!devices_live()) lo = hi = 0;
-        nnpad_rumble(port, lo, hi);
+        { int rp = port; if (port == 0 && vib_map_active()) { int s = nnpad_primary_slot(); if (s > 0) rp = s; } nnpad_rumble(rp, lo, hi); }      /* (M114) a ranked match: the pad being played */
         return;
     }
     if (!x_set_state || !x_present(slot)) return;
