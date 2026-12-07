@@ -120,7 +120,7 @@ namespace Arena
             int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n);
             switch (id)
             {
-                case "input_delay": Core.InputDelay = v == "auto" ? 0 : Math.Max(1, Math.Min(5, n)); return;
+                case "input_delay": Core.InputDelay = v == "auto" ? 0 : Math.Max(1, Math.Min(Core.DelayMax, n)); return;      // (0.2.85) 1..7
                 case "region": Regions.Setting = Regions.ById(v); return;      // ("auto": -1)
                 case "ping": Core.Ping = on; return;
                 case "crash_reports": Core.CrashReports = on; return;

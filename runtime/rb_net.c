@@ -13,7 +13,9 @@
  *   SSBU_RB_NET_DELAY=<n>  input delay in frames (default: from the measured round trip, 1..5); "auto": from the ping, agreed
  *                          with the other game (SSBU_RB_AUTO_DELAY_PING, auto_ping_frames: 150 ms -> 4, at most 7; SSBU_RB_AUTO_DELAY_V2=0: 5, at most 6;
  *                          0.2.80 SSBU_RB_AUTO_DELAY_V3, default 1: from the 90th percentile of the pings, rb_autodelay.h, at most 8;
- *                          0.2.81 SSBU_RB_AUTO_DELAY_LESS1, default 1: that less one frame, at least 2: 80 ms -> 2, 150 ms -> 4)
+ *                          0.2.81 SSBU_RB_AUTO_DELAY_LESS1, default 1: that less one frame, at least 2: 80 ms -> 2, 150 ms -> 4;
+ *                          0.2.85 SSBU_RB_AUTO_DELAY_V4, default 1: the one-way trip plus ~2 frames, rb_autodelay.h rbad_v4_frames:
+ *                          46 ms -> 4, 87 ms -> 5, 132 ms -> 6, at most 7; fixed delays at most 7 too)
  *   SSBU_RB_NET_BOT=<seed> the local player's pads come from a test bot instead of the controller / input sequence
  *   SSBU_RB_NET_LOG=<file> one line per finalized frame: "f <frame> h <checksum>" (compare two games' files)
  *   SSBU_RB_NET_AHEAD=<n>  most frames this game runs ahead of the newest remote pad (default 7 = the ring depth)
@@ -61,7 +63,7 @@ int rbn_on(void) {
     g_local = 0;
     if (!g_loop && net_online() && net_mode() == 3) g_local = 1;      /* NET_MODE_JOIN */
     if ((e = getenv("SSBU_RB_NET_PLAYER"))) g_local = atoi(e) ? 1 : 0;
-    if ((e = getenv("SSBU_RB_NET_DELAY"))) { if (!_stricmp(e, "auto")) g_delay_auto = 1; else g_delay_cfg = atoi(e); }      /* (rb-8ms) "auto": hs_delay_agree */
+    if ((e = getenv("SSBU_RB_NET_DELAY"))) { if (!_stricmp(e, "auto")) g_delay_auto = 1; else { g_delay_cfg = atoi(e); if (g_delay_cfg > RBAD_V4_MAX) g_delay_cfg = RBAD_V4_MAX; } }      /* (0.2.85) at most 7 */      /* (rb-8ms) "auto": hs_delay_agree */
     if ((e = getenv("SSBU_RB_NET_BOT")) && *e) { g_bot = 1; g_bot_seed = (unsigned)strtoul(e, NULL, 0); }
     if ((e = getenv("SSBU_RB_NET_AHEAD")) && atoi(e) > 0) g_ahead = atoi(e);
     if ((e = getenv("SSBU_RB_NET_LOG")) && *e) g_hlog = fopen(e, "w");
@@ -602,10 +604,14 @@ static void hs_stage_rule(RbhMatch *m, const RbhMatch *peer) {
  * still play ONE delay, the larger of the two wishes (hs_delay_agree as before; a fixed player next to an Auto one is raised, never
  * lowered), so a 0.2.78 / 0.2.79 game (v2) next to a 0.2.80 one (v3) agrees the larger of its v2 and the v3 value. No change to
  * the handshake format (pad0 bits 3..7; RBH_PROTO stays 6). The round trips, the p90 and the delay are logged once per match. */
-static int auto_rule_delay(void), auto_rule_delay_ex(int final), auto_ping_on(void), auto_v2_on(void), auto_v3_on(void), auto_less1_on(void), hs_rtt_wait_ms(void);
+/* (0.2.85, SSBU_RB_AUTO_DELAY_V4, default 1; 0 = the 0.2.81 rule exactly, at most 7) Auto = rb_autodelay.h rbad_v4_frames: round((RTT_eff / 2
+ * + 3 ms) / 16.667 ms + 2), RTT_eff = p90 + (p90 - p50) / 2 of the same newest 20 round trips, at least 2, at most 7 (46 ms -> 4,
+ * 87 ms -> 5, 132 ms -> 6). Every delay is at most 7 (RBAD_V4_MAX): the Auto rules, SSBU_RB_NET_DELAY=<n>, SSBU_RB_NET_DELAY_MAX and
+ * the delay a host agrees (hs_delay_agree); a joiner takes the host's agreed value as it is, so both games always play one delay. */
+static int auto_rule_delay(void), auto_rule_delay_ex(int final), auto_ping_on(void), auto_v2_on(void), auto_v3_on(void), auto_less1_on(void), auto_v4_on(void), hs_rtt_wait_ms(void);
 static void auto_v3_note(const char *when);
 static int g_v3_frozen, g_v3_noted;                     /* (0.2.80) this match's v3 delay once decided (0 = not yet); its log line written */
-static long g_v3_snap[RBAD_V3_WINDOW], g_v3_snap_p90; static int g_v3_snap_n;      /* (0.2.80) the round trips and the p90 that decision was made from */
+static long g_v3_snap[RBAD_V3_WINDOW], g_v3_snap_p90, g_v3_snap_p50 = -1; static int g_v3_snap_n;      /* (0.2.80) the round trips and the p90 that decision was made from */
 static int auto_rtt_shown_ms(int final, int *samples, double *best_ms);
 static void hs_delay_want(RbhMatch *m) {                 /* this game's own wish into pad0 (CHOICE and the host's proposal) */
     int w = g_delay_auto ? auto_rule_delay_ex(1) : g_delay_cfg;
@@ -615,11 +621,13 @@ static void hs_delay_want(RbhMatch *m) {                 /* this game's own wish
 static void hs_delay_agree(RbhMatch *m, const RbhMatch *peer) {      /* host: m = the proposal (pad0 has the host's wish) */
     int mw = m->pad0 >> 4, ma = (m->pad0 & 0x08) != 0, pw = peer->pad0 >> 4, pa = (peer->pad0 & 0x08) != 0;
     int d = mw > pw ? mw : pw;
+    if (d > RBAD_V4_MAX) d = RBAD_V4_MAX;               /* (0.2.85) at most 7 (an older game's wish of 8 too: the joiner takes this value) */
     if (auto_ping_on() && (ma || pa)) {                 /* (0.2.65) never under the ping-based value of this connection */
         int n = 0; double best = -1; int rtt = auto_rtt_shown_ms(1, &n, &best), pd = auto_rule_delay_ex(1);
         printf("[rbnet] handshake: input delay Auto (%s): round trip %d ms (median of the last %d, best %.1f ms) -> %d frames from the ping%s\n",
                ma && pa ? "both games" : ma ? "this game" : "the other game", rtt, n < 5 ? n : 5, best, pd, pd > d ? ": raised to it" : "");
         if (pd > d) d = pd;
+        if (d > RBAD_V4_MAX) d = RBAD_V4_MAX;
     }
     m->pad0 &= 0x07;
     /* (0.2.52, SSBU_RB_NET_DELAY_AGREE_FIXED, default 1) both fixed: both games use the larger one too, so both show the same "<n>f"
@@ -845,6 +853,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         int n = 0; double best = -1; int rtt = auto_rtt_shown_ms(1, &n, &best);
         char own[48]; if (g_delay_auto) snprintf(own, sizeof own, "auto, %d from the ping", auto_rule_delay_ex(1)); else if (g_delay_cfg >= 0) snprintf(own, sizeof own, "fixed %d", g_delay_cfg); else snprintf(own, sizeof own, "from the round trip");
         printf("[rbnet] handshake: input delay %d frames on both games (agreed; this game %s; round trip %d ms, median of the last %d, best %.1f ms; Auto rule %s)\n", g_delay_agreed, own, rtt, n < 5 ? n : 5, best,
+               auto_v3_on() && auto_v4_on() ? "0.2.85 v4: one-way trip of p90 + half the spread, plus 2 frames, at least 2, at most 7 (SSBU_RB_AUTO_DELAY_V4=1)" :
                auto_v3_on() ? (auto_less1_on() ? "0.2.81 v3 less one: 90th percentile of the pings, at least 2, at most 8 (SSBU_RB_AUTO_DELAY_LESS1=1)" : "0.2.80 v3: 90th percentile of the pings, at most 8 (SSBU_RB_AUTO_DELAY_V3=1, SSBU_RB_AUTO_DELAY_LESS1=0)") : auto_v2_on() ? "0.2.68 ping less one, at most 7 (SSBU_RB_AUTO_DELAY_V2=1)" : auto_ping_on() ? "0.2.65 ping (SSBU_RB_AUTO_DELAY_PING=1, SSBU_RB_AUTO_DELAY_V2=0)" : "0.2.50 (SSBU_RB_AUTO_DELAY_PING=0)");
         fflush(stdout);
     }
@@ -1135,6 +1144,11 @@ static int auto_less1_on(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_DELAY_LESS1"); on = !(e && e[0] == '0'); }
     return on;
 }
+/* (0.2.85, SSBU_RB_AUTO_DELAY_V4, default 1; 0 = the 0.2.81 / 0.2.80 rule above, capped at 7) the Auto rule v4 (rb_autodelay.h) */
+static int auto_v4_on(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_DELAY_V4"); on = !(e && e[0] == '0'); }
+    return on;
+}
 static int hs_rtt_wait_ms(void) { return auto_v3_on() ? 4000 : 3000; }      /* the most an Auto CHOICE / proposal waits for its round trips */
 /* (0.2.80) the newest round trips (at most RBAD_V3_WINDOW, oldest first) into v (microseconds); returns how many */
 static int auto_v3_samples(long *v) {
@@ -1147,12 +1161,13 @@ static int auto_v3_samples(long *v) {
 static int auto_v3_rule(int final, int mx) {
     if (final && g_v3_frozen > 0) return g_v3_frozen;   /* decided once for this match */
     long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v);
-    long p90 = -1;
-    if (k >= RBAD_V3_MIN || (final && k > 0)) p90 = rbad_p90_us(v, k);
+    long p90 = -1, p50 = -1;
+    if (k >= RBAD_V3_MIN || (final && k > 0)) { p90 = rbad_p90_us(v, k); p50 = rbad_p50_us(v, k); }
     else if (final) { int r = g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us; p90 = r > 0 ? r : -1; }
     if (p90 < 0) return -1;
-    int d = auto_less1_on() ? rbad_v3_frames(p90, mx) : rbad_v3_0280_frames(p90, mx);      /* (0.2.81) v3 less one; 0.2.80: v3 */
-    if (final) { g_v3_frozen = d; g_v3_snap_n = k; g_v3_snap_p90 = p90; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
+    int d = auto_v4_on() ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), mx)      /* (0.2.85) v4 */
+          : auto_less1_on() ? rbad_v3_frames(p90, mx) : rbad_v3_0280_frames(p90, mx);      /* (0.2.81) v3 less one; 0.2.80: v3 */
+    if (final) { g_v3_frozen = d; g_v3_snap_n = k; g_v3_snap_p90 = p90; g_v3_snap_p50 = p50; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
     return d;
 }
 /* (0.2.80) one log line per match: the round trips the v3 rule looked at, their p90, this game's wish and the delay played */
@@ -1163,8 +1178,9 @@ static void auto_v3_note(const char *when) {
     const long *v = g_v3_snap; int k = g_v3_snap_n; long p90 = g_v3_snap_p90;      /* the round trips the decision was made from */
     char list[RBAD_V3_WINDOW * 8 + 8]; int o = 0; list[0] = 0;
     for (int i = 0; i < k && o < (int)sizeof list - 8; i++) o += snprintf(list + o, sizeof list - o, "%s%.1f", i ? " " : "", v[i] / 1000.0);
-    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms -> %d frames (this game's wish); this match plays %d (%s)\n",
-           auto_less1_on() ? "0.2.81 less one frame" : "0.2.80 rule", when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
+    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms (p50 %.1f, covered %.1f) -> %d frames (this game's wish); this match plays %d (%s)\n",
+           auto_v4_on() ? "0.2.85 v4: one-way + 2 frames" : auto_less1_on() ? "0.2.81 less one frame" : "0.2.80 rule", when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0,
+           g_v3_snap_p50 > 0 ? g_v3_snap_p50 / 1000.0 : -1.0, p90 > 0 ? rbad_v4_eff_us(g_v3_snap_p50, p90) / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
            g_delay_agreed > 0 ? "agreed with the other game: the larger wish" : "not agreed: this game's own");
     fflush(stdout);
 }
@@ -1202,7 +1218,7 @@ static int auto_ping_frames(double ms, int mx) {
 static int auto_rule_delay(void) { return auto_rule_delay_ex(0); }
 static int auto_rule_delay_ex(int final) {              /* (rb-8ms) SSBU_RB_NET_DELAY=auto: the rule above hs_delay_want; -1 = no round trip yet */
     static int mx = 0;
-    if (!mx) { const char *e = getenv("SSBU_RB_NET_DELAY_MAX"); mx = e && atoi(e) >= 1 ? (atoi(e) > 9 ? 9 : atoi(e)) : auto_v3_on() ? RBAD_V3_MAX : auto_v2_on() ? 7 : auto_ping_on() ? 6 : 5; }
+    if (!mx) { const char *e = getenv("SSBU_RB_NET_DELAY_MAX"); mx = e && atoi(e) >= 1 ? (atoi(e) > RBAD_V4_MAX ? RBAD_V4_MAX : atoi(e)) : auto_v3_on() ? RBAD_V4_MAX : auto_v2_on() ? 7 : auto_ping_on() ? 6 : 5; }      /* (0.2.85) at most 7 (was 8 / 9) */
     if (auto_v3_on()) return auto_v3_rule(final, mx);   /* (0.2.80) */
     if (auto_ping_on()) { int ms = auto_rtt_shown_ms(final, NULL, NULL); return ms < 0 ? -1 : auto_ping_frames(ms, mx); }
     int rtt = g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us;

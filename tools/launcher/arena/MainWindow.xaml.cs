@@ -349,7 +349,7 @@ namespace Arena
             OnlineBox.IsEnabled = Core.HasOnline;
             PingBox.IsChecked = Core.Ping;
             CrashBox.IsChecked = Core.CrashReports;
-            DelayBox.SelectedIndex = Core.InputDelay == 0 ? 5 : Math.Max(0, Math.Min(4, Core.InputDelay - 1));      // (rb-8ms) item 5 = Auto
+            DelayBox.SelectedIndex = Core.InputDelay == 0 ? Core.DelayMax : Math.Max(0, Math.Min(Core.DelayMax - 1, Core.InputDelay - 1));      // (rb-8ms) the last item = Auto; (0.2.85) items 0..6 = 1..7 frames, 7 = Auto
             RecMmBox.IsChecked = Core.RecMatchmaking; RecLdnBox.IsChecked = Core.RecLdn; RecArenaBox.IsChecked = Core.RecArena;
             RecLocalBox.IsChecked = Core.RecLocal;
             GcSwitchBox.IsChecked = Core.GcSwitch;
@@ -386,7 +386,7 @@ namespace Arena
             Core.Online = OnlineBox.IsChecked == true && Core.HasOnline;
             Core.Ping = PingBox.IsChecked == true;
             Core.CrashReports = CrashBox.IsChecked == true;
-            Core.InputDelay = DelayBox.SelectedIndex == 5 ? 0 : Math.Max(1, DelayBox.SelectedIndex + 1);
+            Core.InputDelay = DelayBox.SelectedIndex == Core.DelayMax ? 0 : Math.Max(1, Math.Min(Core.DelayMax, DelayBox.SelectedIndex + 1));
             Core.RecMatchmaking = RecMmBox.IsChecked == true; Core.RecLdn = RecLdnBox.IsChecked == true; Core.RecArena = RecArenaBox.IsChecked == true;
             Core.RecLocal = RecLocalBox.IsChecked == true;
             Core.GcSwitch = GcSwitchBox.IsChecked == true;

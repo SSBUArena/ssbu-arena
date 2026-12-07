@@ -1666,7 +1666,11 @@ static void send_join(void) {
 }
 
 /* ---------------------------------------------------------------- (0.2.68) the own side of the ping
- * SSBU_RB_PING_OWN_SIDE (default 2): the ping shown in an online rollback match (the overlay next to the delay frames and the
+ * (0.2.85, owner 07/12) the default is 0 again: the round trip between the two games (rb_net.c rbn_rtt_ms, the one the input delay
+ * is chosen from) under BOTH players, in every online rollback match (ranked too): the relay ping (~20 ms) said little and the
+ * other player's slot showed "--" (-1) since the lobby's "PR" list rarely had him. Each game measures the same path, so both
+ * screens show (about) the same number; 1 / 2 = the 0.2.68 own side below.
+ * SSBU_RB_PING_OWN_SIDE (default 2 from 0.2.68 to 0.2.84): the ping shown in an online rollback match (the overlay next to the delay frames and the
  * F2 numbers) is THIS game's round trip to the relay server, not the round trip between the two games. Every message of a
  * match goes through the lobby (relay only), so the round trip between the games is (about) the sum of both players' own
  * sides: 16 ms + 35 ms showed 51 to both players; now each one sees his own 16 or 35.
@@ -1683,7 +1687,7 @@ static void send_join(void) {
  * rb_net.c keep using the round trip between the two games (rb_net.c rbn_rtt_ms): only the number shown changes. */
 static int own_side_mode(void) {
     static int m = -1;
-    if (m < 0) { const char *e = getenv("SSBU_RB_PING_OWN_SIDE"); m = e && *e ? atoi(e) : 2; if (m < 0 || m > 2) m = 2; }
+    if (m < 0) { const char *e = getenv("SSBU_RB_PING_OWN_SIDE"); m = e && *e ? atoi(e) : 0; if (m < 0 || m > 2) m = 0;      /* (0.2.85) 0 by default */ }
     return m;
 }
 static double qpc_us(void) {
