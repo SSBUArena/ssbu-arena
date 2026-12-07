@@ -1554,6 +1554,7 @@ static int fibrun_refuse(int si, long long frame, int k, int bad) {
 }
 static long long g_rg_refused;                        /* (R3 pub1) loads refused: a thread still running after the hold */
 static int g_rg_refuse_run_max;                       /* (0.2.85) the longest run of refusals in a row (g_rg_refuse_run, r1_state.c: now); a load that goes through ends a run */
+static long long g_rg_forced_n, g_rg_forced_running;  /* (0.2.85, SSBU_RB_REFUSE_MAX) loads forced after the limit; of them with a thread still running after 500 ms */
 static long long g_rg_refuse_hist[4];                 /* (0.2.85) runs of refusals that ended: 1, 2, 3-4, 5 and more */
 static int g_rg_runfix = -1;                          /* SSBU_R1_RUNFIX (below) */
 static int rg_runfix(void) { if (g_rg_runfix < 0) { const char *e = getenv("SSBU_R1_RUNFIX"); g_rg_runfix = !(e && e[0] == '0'); } return g_rg_runfix; }
@@ -1874,7 +1875,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
         /* (0.2.85, stutter) a thread not back at its wait: the load is refused below anyway; before, a busy job fiber made this loop
          * wait for that thread once more each turn (up to 200 ms). SSBU_RB_REFUSE_EARLY=0: as 0.2.84 */
         {   static int re = -1; if (re < 0) { const char *e = getenv("SSBU_RB_REFUSE_EARLY"); re = !(e && e[0] == '0'); }
-            if (re && g_th_running && rg_runfix() && rgs_wanted()) break; }
+            if (re && g_th_running && rg_runfix() && rgs_wanted() && !rg_force_load()) break; }
         if (ra_fibers_quiet() || now_ms() - tq > 200) { if (g_ra_busy_fibers) LOG("r1: RING load: %d fibers still busy after 200 ms\n", g_ra_busy_fibers); break; }
         for (int i = 0; i < g_nth; i++) if (g_th[i].held) { ResumeThread(g_th[i].h); g_th[i].held = 0; }
         SwitchToThread();
@@ -1888,14 +1889,18 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
      * refused as if a thread were running (the timeline must not change). */
     {   static int tn = -1; static long long tc; int runfix = rg_runfix();
         if (tn < 0) { const char *e = getenv("SSBU_RB_NET_TEST_REFUSE"); tn = e ? atoi(e) : 0; }
-        int forced = tn > 0 && ++tc % tn == 0, fibbad = 0;
+        int frc = rgs_wanted() && rg_force_load();      /* (0.2.85, SSBU_RB_REFUSE_MAX) this load is not refused */
+        int forced = !frc && tn > 0 && ++tc % tn == 0, fibbad = 0;
         {   static int fr = -1; if (fr < 0) { const char *e = getenv("SSBU_RB_FIBREFUSE"); fr = !(e && e[0] == '0'); }      /* (rb-8ms 13/11, D2) r1_state.c fibers_precheck */
             /* at most 3 refusals in a row: then loaded as before (a fiber that can never be put back must not keep the wrong guess forever) */
-            if (fr && !g_th_running && !forced && rgs_wanted()) { fibbad = fibers_precheck(g->fib, g->nfib) + fibrt_bad(frame, 0);
+            if (fr && !frc && !g_th_running && !forced && rgs_wanted()) { fibbad = fibers_precheck(g->fib, g->nfib) + fibrt_bad(frame, 0);
                 if (fibbad && !fibrun_new()) { if (g_rg_fibstreak >= 3) { g_rg_fibforced++; LOG("r1: RING load of frame %lld (k %d): %d fibers cannot be put back whole, refused 3 times in a row: loaded anyway (%lld so far)\n", frame, k, fibbad, g_rg_fibforced); fibbad = 0; } }
                 else if (fibbad) fibbad = fibrun_refuse(si, frame, k, fibbad);      /* (0.2.78) SSBU_RB_FIBRUN_FORCE */
                 if (fibbad) { g_fib_pre = 0; g_rg_fibrefused++; g_rg_fibstreak++; } else { g_rg_fibstreak = 0; g_frt_f = -1; } } }
-        if ((runfix && g_th_running) || forced || fibbad) {
+        if (frc) { g_rg_forced_n++; if (g_th_running) g_rg_forced_running++;
+            if (g_rg_forced_n <= 20 || g_rg_forced_n % 100 == 0) LOG("r1: RING load of frame %lld (k %d) FORCED after %d refusals in a row (SSBU_RB_REFUSE_MAX): %s (%lld so far)\n",
+                frame, k, g_rg_refuse_run, g_th_running ? "a thread was still running after 500 ms, loaded anyway" : "every thread back at its wait", g_rg_forced_n); }
+        if (!frc && ((runfix && g_th_running) || forced || fibbad)) {
             unpark();
             Ctx *tc2; const char *nm2; HANDLE h2;                  /* the threads made after that frame (stop_born_threads) go on too */
             for (int i = g_ninfo; guest_thread_info(i, &tc2, &nm2, &h2); i++) if (h2 && GetThreadId(h2) != GetCurrentThreadId()) ResumeThread(h2);
