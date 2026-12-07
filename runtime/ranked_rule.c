@@ -17,7 +17,7 @@
  * main menu. Rooms and local / friendly fights are NOT forced (only the FS meter / item switch / hazards / morph / pause clears of
  * competitive.c apply there, as before). Both games of a match write the same image, so both simulate the same rule; a 0.2.77 and
  * a 0.2.78 game never meet (another game code: the lobby pairs only equal codes).
- * The Quickplay preferred rules (save 0x3c5e20, memory 0x7105305970) are NOT written: their bytes are not mapped yet (LOW) and they
+ * (0.2.84: see ranked_queue_enter at the end: the Quickplay preferred rules ARE now set at the queue entry.) Before: the Quickplay preferred rules (save 0x3c5e20, memory 0x7105305970) were NOT written: their bytes are not mapped yet (LOW) and they
  * only make the gathering's search key; rb_nex pairs two Arena games whatever the key, and the rule played is the image anyway.
  *
  * The hash: at the rollback match's start (rb_rollback.c, the base state, read only) ranked_rule_match_start reads the three copies
@@ -46,6 +46,7 @@ static uint8_t g_rr_img[RR_LEN];            /* the image written (RR_IMAGE, or w
 static uint8_t g_rr_saved[3][RR_LEN]; static volatile LONG g_rr_have;      /* the player's own blocks */
 static volatile LONG g_rr_writes;           /* copies written again by the keeper (for the log) */
 static SRWLOCK g_rr_lock = SRWLOCK_INIT;
+static void rq_prefs_keep(void), rq_prefs_back(void);      /* (0.2.84 rules at queue, below) */
 
 int ranked_rule_active(void) { return g_rr_active != 0; }
 /* (TEST ONLY) SSBU_RANKED_RULE_TEST=1: every fight is taken as a ranked one (the image kept from the start, never ended; the hash taken at
@@ -90,6 +91,7 @@ void ranked_rule_keep(void) {
                 memcpy((void *)(uintptr_t)(rr_copy(i) + RR_OFF), g_rr_img, RR_LEN);
                 if (InterlockedIncrement(&g_rr_writes) <= 8) { printf("[ranked rule] rule copy %d was changed (by the game or a ruleset): the ranked rule written again\n", i); fflush(stdout); }
             }
+    if (g_rr_active) rq_prefs_keep();         /* (0.2.84 rules at queue) */
     ReleaseSRWLockExclusive(&g_rr_lock);
 }
 /* the player's own rule back (the main menu) */
@@ -98,6 +100,7 @@ void ranked_rule_end(const char *why) {
     AcquireSRWLockExclusive(&g_rr_lock);
     if (g_rr_have) for (int i = 0; i < 3; i++) memcpy((void *)(uintptr_t)(rr_copy(i) + RR_OFF), g_rr_saved[i], RR_LEN);
     InterlockedExchange(&g_rr_have, 0);
+    rq_prefs_back();                          /* (0.2.84 rules at queue) the player's Quickplay preferred rules */
     ReleaseSRWLockExclusive(&g_rr_lock);
     printf("[ranked rule] %s: the player's own rule back on the three rule copies (%ld rewrites while the ranked rule was on)\n", why, (long)g_rr_writes);
     fflush(stdout);
@@ -149,5 +152,117 @@ void ranked_rule_match_start(void) {
 int ranked_rule_last(uint32_t *hash, uint8_t *flags) {
     if (!g_rr_hash_have) return 0;
     *hash = (uint32_t)g_rr_hash; *flags = (uint8_t)g_rr_hash_flags;
+    return 1;
+}
+
+/* ---- (0.2.84, SSBU_RANKED_RULES_AT_QUEUE, default 1; 0 = as before) the rules aligned when the player ENTERS the ranked search, before
+ * any matchmaking, and their hash told the lobby (net_relay.c RULES, arena-server rb_lobby.c ranked_rule_check).
+ * Every source the game's Online mode builds a ranked match from, in memory only:
+ *  - the three rule copies (settings block + 0x50 .. + 0x87, hazards switch + 0x61, morph + 0x63 included): ranked_rule_begin, done by
+ *    the caller right before (competitive.c), kept every 2 ms by ranked_rule_keep;
+ *  - the Quickplay preferred rules, memory 0x7105305970 (10 bytes, loaded from the save's 0x3c5e20 at the start): + 0 the "use my
+ *    preferred rules" switch (mnu_anyone_rule_set_help_on / _off), + 1 .. + 6 small enums, + 8 u16 stage forms (& 0x31e). With + 0
+ *    = 0 the game packs NO byte of them into the gathering's search key (0x7101696674: key 0x10000, the default) and the set-up reader
+ *    0x710168aeb4 takes its fixed values: the host's gathering is the same for every Arena player, whatever save he brings (an
+ *    OpenSmash save with "1 on 1, items on, hazards ..." preferences included). Written: the game's own default image (the base save's
+ *    00 02 01 02 02 02 01 00 / 0x21e, also what the Quickplay rule screen 0x7101ca3cd4 builds for an empty entry). The enums' meaning
+ *    is not mapped (save_research/SAVE_FORMAT.txt 3: LOW), so no "Arena" value of them is invented: the switch off makes them unused.
+ * The player's own bytes are saved at the first write and put back with his rule copies (ranked_rule_end, the main menu). The game
+ * copies the in-memory preferences into its save buffer when it writes its online section (0x71023717c8); if that happened during
+ * the ranked flow, the buffer's copy (save offset 0x3c5e20) gets the player's bytes back too, and the next save the game commits writes
+ * them to the disk again: his preferences are never kept changed. */
+#define RR_PREFS GA(0x7105305970ull)
+#define RR_PREFS_LEN 10
+static const uint8_t RR_PREFS_IMG[RR_PREFS_LEN] = {0x00, 0x02, 0x01, 0x02, 0x02, 0x02, 0x01, 0x00, 0x1e, 0x02};
+static uint8_t g_rq_saved[RR_PREFS_LEN]; static volatile LONG g_rq_have, g_rq_rewrites;
+int ranked_rules_at_queue_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RANKED_RULES_AT_QUEUE"); v = !(e && e[0] == '0'); } return v; }
+static int rr_mapped(uint64_t a, size_t n) {
+    MEMORY_BASIC_INFORMATION mi;
+    if (!a || !VirtualQuery((const void *)(uintptr_t)a, &mi, sizeof mi) || mi.State != MEM_COMMIT || !(mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE))) return 0;
+    return a + n <= (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize;
+}
+static uint8_t *rr_save_prefs(void) {      /* the save buffer's copy: [[0x7105313508]] + 0x3c5e20 (SAVE_FORMAT.txt 1); NULL if not mapped */
+    uint64_t a = GA(0x7105313508ull);
+    if (!rr_mapped(a, 8)) return NULL;
+    uint64_t p = *(volatile uint64_t *)(uintptr_t)a; if (!rr_mapped(p, 8)) return NULL;
+    uint64_t b = *(volatile uint64_t *)(uintptr_t)p; if (!rr_mapped(b + 0x3c5e20, RR_PREFS_LEN)) return NULL;
+    return (uint8_t *)(uintptr_t)(b + 0x3c5e20);
+}
+static void rr_hex(const uint8_t *b, char *out) { for (int k = 0; k < RR_PREFS_LEN; k++) sprintf(out + 3 * k, "%02x%s", b[k], k + 1 < RR_PREFS_LEN ? " " : ""); }
+static void rq_prefs_keep(void) {          /* (ranked_rule_keep, under g_rr_lock) */
+    if (!g_rq_have) return;
+    volatile uint8_t *m = (volatile uint8_t *)(uintptr_t)RR_PREFS;
+    for (int k = 0; k < RR_PREFS_LEN; k++) if (m[k] != RR_PREFS_IMG[k]) {
+        /* the game wrote them: its Online scene loads the save's preferences AFTER the queue entry (run qa1: + 7 was still the
+         * memory's 0xff at the entry). What it wrote is the player's own: kept for ranked_rule_end, then the image again. */
+        uint8_t got[RR_PREFS_LEN]; for (int j = 0; j < RR_PREFS_LEN; j++) got[j] = m[j];
+        memcpy(g_rq_saved, got, RR_PREFS_LEN);
+        for (int j = 0; j < RR_PREFS_LEN; j++) m[j] = RR_PREFS_IMG[j];
+        if (InterlockedIncrement(&g_rq_rewrites) <= 4) { char h[40]; rr_hex(got, h); printf("[ranked rule] the Quickplay preferred rules were changed by the game (%s, the save's: kept as the player's own): the ranked ones written again\n", h); fflush(stdout); }
+        break;
+    }
+}
+static void rq_prefs_back(void) {          /* (ranked_rule_end, under g_rr_lock) */
+    if (!InterlockedExchange(&g_rq_have, 0)) return;
+    memcpy((void *)(uintptr_t)RR_PREFS, g_rq_saved, RR_PREFS_LEN);
+    uint8_t *s = rr_save_prefs(); int in_save = 0;
+    if (s && !memcmp(s, RR_PREFS_IMG, RR_PREFS_LEN) && memcmp(g_rq_saved, RR_PREFS_IMG, RR_PREFS_LEN)) { memcpy(s, g_rq_saved, RR_PREFS_LEN); in_save = 1; }
+    char h[40]; rr_hex(g_rq_saved, h);
+    printf("[ranked rule] the player's own Quickplay preferred rules back in memory (%s)%s\n", h,
+           in_save ? "; the game's save buffer had the ranked ones (it wrote its online section meanwhile): the player's put back there too" : s ? "" : " (save buffer not found)");
+    fflush(stdout);
+}
+/* the queue hash: the rule this game WILL play as it stands at the queue entry: the three copies and the hazards switch as read back
+ * now, the match block's rule header and the stage's hazards flag as the runtime writes them at the match's set-up (debug_mode.c
+ * SSBU_ONLINE_RULES / SSBU_RANKED_HAZARDS: their official values while those are on; the values now if one is off), so a game that
+ * plays the official rule sends RR_OFFICIAL_HASH (ed6b277e) here as in its RESULT. */
+static uint32_t rq_hash(int *official) {
+    RrPlayed p; rr_read(&p);
+    const char *e = getenv("SSBU_ONLINE_RULES"); int rules = !(e && e[0] == '0');
+    e = getenv("SSBU_RANKED_HAZARDS"); int haz = !(e && e[0] == '0');
+    if (rules) { p.mb_kind = RR_MB_KIND; p.mb_time = RR_MB_TIME; p.mb_stock = RR_MB_STOCK; p.mb_items = RR_MB_ITEMS; }
+    if (haz) p.stage_haz = RR_STAGE_HAZ;
+    uint32_t h = rr_hash(&p);
+    *official = h == rr_official_hash();
+    return h;
+}
+/* competitive.c: the player enters the ranked search (path 1 the game's Online mode, 2 the classic matchmaking), right after
+ * ranked_rule_begin. Returns 1 = go on, 0 = the lobby refused the rules (ranked_rule_check = void): the caller shows text and goes
+ * back to the main menu. */
+int ranked_queue_enter(int path, char *text, int tn) {
+    int net_ranked_rules(uint32_t hash, int path, int version, int flags, int wait_ms, char *text, int tn);
+    if (text && tn) text[0] = 0;
+    if (!ranked_rules_at_queue_on()) return 1;
+    volatile uint8_t *m = (volatile uint8_t *)(uintptr_t)RR_PREFS;
+    uint8_t before[RR_PREFS_LEN]; for (int k = 0; k < RR_PREFS_LEN; k++) before[k] = m[k];
+    uint8_t c1[RR_LEN]; memcpy(c1, (const void *)(uintptr_t)(rr_copy(1) + RR_OFF), RR_LEN);
+    int wrote = 0;
+    if (ranked_rule_force_on() && g_rr_active) {
+        AcquireSRWLockExclusive(&g_rr_lock);
+        if (!g_rq_have) { memcpy(g_rq_saved, before, RR_PREFS_LEN); InterlockedExchange(&g_rq_rewrites, 0); InterlockedExchange(&g_rq_have, 1); }
+        for (int k = 0; k < RR_PREFS_LEN; k++) m[k] = RR_PREFS_IMG[k];
+        rr_write_all();
+        ReleaseSRWLockExclusive(&g_rr_lock);
+        wrote = 1;
+    }
+    int official; uint32_t h = rq_hash(&official);
+    {   const char *t = getenv("SSBU_TEST_RANKED_QUEUE_HASH");      /* (TEST ONLY) =<8 hex>: that hash is sent instead (the lobby's void check) */
+        if (t && *t) { h = (uint32_t)strtoul(t, NULL, 16); official = h == rr_official_hash(); printf("[ranked rule] TEST: queue hash %08x sent instead (SSBU_TEST_RANKED_QUEUE_HASH)\n", h); } }
+    char hb[40], ha[40], own[200], now[200];
+    rr_hex(before, hb); rr_hex((const uint8_t *)m, ha);
+    rr_describe(c1, own, sizeof own); rr_describe((const uint8_t *)(uintptr_t)(rr_copy(1) + RR_OFF), now, sizeof now);
+    printf("[ranked rule] queue entry (%s): Quickplay preferred rules %s -> %s%s; rule copy 1 before: %s; now: %s; hazards switch %u, morph %u; queue rule hash %08x (official %08x): %s\n",
+           path == 2 ? "classic matchmaking" : "the game's Online mode", hb, ha, wrote ? "" : " (NOT written: SSBU_RANKED_RULE_FORCE=0 or no keeper)", own, now,
+           *(volatile uint8_t *)(uintptr_t)RR_HAZ_SWITCH, *(volatile uint8_t *)(uintptr_t)(rr_copy(1) + RR_OFF + RR_MORPH), h, rr_official_hash(),
+           official ? "the official rule" : "NOT the official rule");
+    fflush(stdout);
+    const char *w = getenv("SSBU_RANKED_RULES_WAIT_MS"); int ms = w && atoi(w) > 0 ? atoi(w) : 1500;
+    char t[100] = "";
+    int v = net_ranked_rules(h, path, RR_VERSION, (wrote ? 1 : 0) | (official ? 2 : 0), ms, t, sizeof t);
+    printf("[ranked rule] queue entry: the lobby %s\n", v == 0 ? "accepted the rules (official)" : v == 1 ? "noted rules that are not the official ones (ranked_rule_check = log / off): the search goes on" :
+           v == 2 ? "REFUSED the rules (ranked_rule_check = void): back to the main menu" : v == -2 ? "is not connected: nothing sent" : "did not answer (an older lobby): the search goes on");
+    if (t[0]) printf("[ranked rule] queue entry: the lobby says: %s\n", t);
+    fflush(stdout);
+    if (v == 2) { if (text && tn) snprintf(text, (size_t)tn, "%s", t[0] ? t : "Your game's ranked rules are not the official ones: restart SSBU Arena / update it."); return 0; }
     return 1;
 }
