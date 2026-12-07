@@ -549,10 +549,39 @@ static void check_romfs(void) {
 /* (fix/arc-integrity-0278) the same stop from a game thread (nnfs.c: SSBU_ARC_EOF_STOP): the message on the console and in a box */
 void boot_data_fail(const char *msg) { fflush(stdout); romfs_fail(msg); }
 
+/* (0.2.85, stutter; found by Piaka11's testers) stdout was unbuffered (_IONBF): every printf became small writes on the thread that
+ * printed, the render thread's reports every 300 frames and its present-log lines too (~9 ms a report on a 2-core laptop through
+ * the launcher's "> game.log", 180-320 ms through a slow pipe). Now a 64 KB buffer (SSBU_STDOUT_BUF=<KB>, 0 = unbuffered as 0.2.84)
+ * and a small thread that writes it out every SSBU_STDOUT_FLUSH_MS (default 50): a line is in game.log at most ~50 ms after it was
+ * printed (the launcher reads game.log after the game ends, the benchmark's progress every second), and a death of the process that
+ * runs no handler loses at most that much. The ~500 places that already call fflush(stdout) (crash report, exits, r1's LOG, the
+ * online lines) still write at once; report_and_exit and the crash handler flush before the process ends. */
+#ifdef _WIN32
+static DWORD WINAPI stdout_flusher(void *p) { DWORD ms = (DWORD)(uintptr_t)p; for (;;) { Sleep(ms); fflush(stdout); } }
+#endif
+static void stdout_setup(void) {
+    const char *e = getenv("SSBU_STDOUT_BUF");
+    int kb = e && *e ? atoi(e) : 64;
+#ifdef _WIN32
+    if (kb > 0) {
+        const char *f = getenv("SSBU_STDOUT_FLUSH_MS");
+        int ms = f && *f ? atoi(f) : 50; if (ms < 5) ms = 5; if (ms > 1000) ms = 1000;
+        if (kb > 1024) kb = 1024;
+        if (setvbuf(stdout, NULL, _IOFBF, (size_t)kb * 1024) == 0) {
+            HANDLE th = CreateThread(NULL, 0, stdout_flusher, (void *)(uintptr_t)ms, 0, NULL);
+            if (th) { CloseHandle(th); return; }
+        }
+    }
+#else
+    (void)kb;
+#endif
+    setvbuf(stdout, NULL, _IONBF, 0);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--write-dump")) { int diag_dump_helper(int, char **); return diag_dump_helper(argc, argv); }   /* hostrt.c: minidump of the crashed game, written from outside */
     g_elf = argc > 1 ? argv[1] : "..\\binaries\\13.0.4\\main.elf";
-    setvbuf(stdout, NULL, _IONBF, 0);
+    stdout_setup();                                      /* (0.2.85) buffered + flushed every 50 ms by a helper (above); SSBU_STDOUT_BUF=0: unbuffered */
     print_build_identity();
     launch_defaults();
     { void hwwatch_start(void); hwwatch_start(); }      /* TEST ONLY: SSBU_HWWATCH (nvn_vk_wd.c) */

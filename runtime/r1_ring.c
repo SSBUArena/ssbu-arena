@@ -27,7 +27,7 @@
  * captured; every N real passes the state of k passes back is loaded (k = 1..K rotating) and those passes run again
  * with player 1's recorded pads, not presented (run-ahead's quiet phase); tests\rb_sim_cmp.py checks the real timeline
  * against a run without it and every re-run frame against the frame it replays. SSBU_RB_SIM_SKIP=<mask>: run-ahead's
- * kick-skip mask in re-run passes except the last one (experiment). SSBU_RB_PARK_MS (default 30): hold limit. */
+ * kick-skip mask in re-run passes except the last one (experiment). SSBU_RB_PARK_MS (default 5; 30 before 0.2.85): hold limit. */
 
 #define RG_MAXSLOT 16
 /* (Arena perf, TEST ONLY) SSBU_RB_AB=<mask>: A/B of the rollback-tick features in ONE run: rb_rollback.c sets the side per
@@ -108,7 +108,11 @@ static size_t g_rg_n1, g_rg_n2, g_rg_nx;               /* page counts: window 1,
 static uint8_t **g_rg_xa, **g_rg_xb;                   /* extras page e: its address, its flat (first save) bytes */
 static uint8_t *g_rg_pool; static uint32_t g_rg_bump, g_rg_pcom, *g_rg_free, g_rg_nfree;
 static uint8_t *g_rg_cbs; static int *g_rg_ncbs; static int g_rg_cb_ok = -1; extern long long g_wake_nolock;
-static double g_rg_park_ms = 30;
+/* (0.2.85, stutter; found by Piaka11's testers) the hold limit of a capture: a task worker busy in a job for longer than this
+ * makes the capture skipped (an older state stays in the ring: the next rollback starts one capture further back). At 30 ms
+ * the whole 30 ms was often spent and the capture skipped anyway: a ~35 ms frame, 15-20 a minute in online fights. 5 ms:
+ * those frames gone, rollbacks not deeper, no desync (their two-PC tests). SSBU_RB_PARK_MS=<ms>: another limit (30 = 0.2.84). */
+static double g_rg_park_ms = 5;
 static int g_rg_keep, g_rg_kept, g_rg_keep_on = -1; static long long g_rg_kept_n, g_rg_kept_same;   /* capture -> load at the same safe point: threads stay held */
 static long long g_rg_caps, g_rg_cap_fail, g_rg_loads, g_rg_overflow;
 static double g_rg_last[2];
@@ -1549,6 +1553,10 @@ static int fibrun_refuse(int si, long long frame, int k, int bad) {
     return bad;
 }
 static long long g_rg_refused;                        /* (R3 pub1) loads refused: a thread still running after the hold */
+static int g_rg_refuse_run, g_rg_refuse_run_max;      /* (0.2.85) refusals in a row (any reason) now / the longest run; a load that goes through ends a run */
+static long long g_rg_refuse_hist[4];                 /* (0.2.85) runs of refusals that ended: 1, 2, 3-4, 5 and more */
+static int g_rg_runfix = -1;                          /* SSBU_R1_RUNFIX (below) */
+static int rg_runfix(void) { if (g_rg_runfix < 0) { const char *e = getenv("SSBU_R1_RUNFIX"); g_rg_runfix = !(e && e[0] == '0'); } return g_rg_runfix; }
 static long long g_rg_rezero;                         /* (Arena) pages decommitted at the loaded frame, committed since: zeroed by the load */
 static long long g_rg_ldpg, g_rg_recommit, g_rg_rewake, g_rg_cvwake;           /* (R3 net3) pages to load, all loads (the written ones: g_cp_wrote); pages committed again by a load */
 /* (Battle Arena squad, run csh2, 2026-11-10: main waited > 5 min in the game's release of a weapon's resource handle, 0x7103737a10
@@ -1863,6 +1871,10 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
     }
     for (double tq = now_ms();;) {                        /* each thread at the wait it was held at in that capture, no job running */
         ra_hold_restore();
+        /* (0.2.85, stutter) a thread not back at its wait: the load is refused below anyway; before, a busy job fiber made this loop
+         * wait for that thread once more each turn (up to 200 ms). SSBU_RB_REFUSE_EARLY=0: as 0.2.84 */
+        {   static int re = -1; if (re < 0) { const char *e = getenv("SSBU_RB_REFUSE_EARLY"); re = !(e && e[0] == '0'); }
+            if (re && g_th_running && rg_runfix() && rgs_wanted()) break; }
         if (ra_fibers_quiet() || now_ms() - tq > 200) { if (g_ra_busy_fibers) LOG("r1: RING load: %d fibers still busy after 200 ms\n", g_ra_busy_fibers); break; }
         for (int i = 0; i < g_nth; i++) if (g_th[i].held) { ResumeThread(g_th[i].h); g_th[i].held = 0; }
         SwitchToThread();
@@ -1874,8 +1886,8 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
      * goes on, nothing was changed yet, the wrong guess stays pending (rb_rollback.c) and the next tick loads again (one frame
      * further back). SSBU_R1_RUNFIX=0: the old way (loaded anyway). SSBU_RB_NET_TEST_REFUSE=<n> (TEST ONLY): every n-th load is
      * refused as if a thread were running (the timeline must not change). */
-    {   static int runfix = -1, tn = -1; static long long tc;
-        if (runfix < 0) { const char *e = getenv("SSBU_R1_RUNFIX"); runfix = !(e && e[0] == '0'); e = getenv("SSBU_RB_NET_TEST_REFUSE"); tn = e ? atoi(e) : 0; }
+    {   static int tn = -1; static long long tc; int runfix = rg_runfix();
+        if (tn < 0) { const char *e = getenv("SSBU_RB_NET_TEST_REFUSE"); tn = e ? atoi(e) : 0; }
         int forced = tn > 0 && ++tc % tn == 0, fibbad = 0;
         {   static int fr = -1; if (fr < 0) { const char *e = getenv("SSBU_RB_FIBREFUSE"); fr = !(e && e[0] == '0'); }      /* (rb-8ms 13/11, D2) r1_state.c fibers_precheck */
             /* at most 3 refusals in a row: then loaded as before (a fiber that can never be put back must not keep the wrong guess forever) */
@@ -1887,13 +1899,14 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
             unpark();
             Ctx *tc2; const char *nm2; HANDLE h2;                  /* the threads made after that frame (stop_born_threads) go on too */
             for (int i = g_ninfo; guest_thread_info(i, &tc2, &nm2, &h2); i++) if (h2 && GetThreadId(h2) != GetCurrentThreadId()) ResumeThread(h2);
-            g_rg_refused++;
-            if (g_rg_refused <= 20 || g_rg_refused % 100 == 0) LOG("r1: RING load of frame %lld (k %d) REFUSED (%lld so far): %s; every thread goes on, the rollback is tried again next tick\n",
-                frame, k, g_rg_refused, forced ? "test switch SSBU_RB_NET_TEST_REFUSE" : fibbad ? "a fiber could not be put back whole (SSBU_RB_FIBREFUSE)" : "a thread still running guest code after 500 ms");
+            g_rg_refused++; if (++g_rg_refuse_run > g_rg_refuse_run_max) g_rg_refuse_run_max = g_rg_refuse_run;
+            if (g_rg_refused <= 20 || g_rg_refused % 100 == 0) LOG("r1: RING load of frame %lld (k %d) REFUSED (%lld so far, %d in a row): %s; every thread goes on, the rollback is tried again next tick\n",
+                frame, k, g_rg_refused, g_rg_refuse_run, forced ? "test switch SSBU_RB_NET_TEST_REFUSE" : fibbad ? "a fiber could not be put back whole (SSBU_RB_FIBREFUSE)" : "a thread not back at its wait (SSBU_RB_RUN_WAIT / SOCK_WAIT, or 500 ms)");
             g_rgp_seg = 1;
             return -1;
         }
     }
+    if (g_rg_refuse_run) { int r = g_rg_refuse_run; g_rg_refuse_hist[r == 1 ? 0 : r == 2 ? 1 : r <= 4 ? 2 : 3]++; g_rg_refuse_run = 0; }      /* (0.2.85) a run of refusals ends */
     ra_kd_drop();                                         /* (round 11, SSBU_RB_KICKDEFER) the thrown-away real pass's kept list kicks */
     double t1 = now_ms();
     { long long nvn_r1_posted(void); void nvn_vk_r1_load_cut(long long, long long); nvn_vk_r1_load_cut(g->posted, nvn_r1_posted()); }      /* (Arena) compute results of the abandoned submissions: not landed (nvn_vk_draw.c) */

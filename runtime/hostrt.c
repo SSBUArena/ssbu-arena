@@ -1531,7 +1531,11 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     }
     static volatile LONG owner;                     /* one report and one dump: a second thread that faults meanwhile waits for the exit */
     LONG me = (LONG)GetCurrentThreadId(), was = InterlockedCompareExchange(&owner, me, 0);
-    if (was == me) TerminateProcess(GetCurrentProcess(), 4);      /* a fault inside the report itself ends the process */
+    if (was == me) {                                /* a fault inside the report itself ends the process */
+        static volatile LONG flushed;               /* (0.2.85, stdout buffered) what the report printed so far, once (a fault inside this flush ends it at once) */
+        if (!InterlockedExchange(&flushed, 1)) fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), 4);
+    }
     if (was) {                                      /* not for ever: this thread may hold a lock that the report needs */
         Sleep((minidump_mode() & MD_FULL ? DUMP_WAIT_FULL_MS : DUMP_WAIT_MS) + 15000);
         TerminateProcess(GetCurrentProcess(), 4);
@@ -1993,8 +1997,9 @@ void audit_startup(void) {
 }
 
 /* (0.2.79) SSBU_LOG_FLUSH (default 1; 0 = as 0.2.78; SSBU_ARENA_EXIT_REPORT=0, the launcher's switch for its report of a game that died
- * without the crash handler, also = as 0.2.78): the game log is stdout, which cmd.exe sends to build\game.log; it is unbuffered from the
- * start of main (boot.c setvbuf _IONBF; r1's LOG flushes too), so each line is in the file (the system's cache) as soon as it is printed
+ * without the crash handler, also = as 0.2.78): the game log is stdout, which cmd.exe sends to build\game.log; it was unbuffered from the
+ * start of main until 0.2.84 (since 0.2.85 a 64 KB buffer written out every 50 ms by a helper, boot.c stdout_setup, and at every
+ * fflush(stdout); r1's LOG flushes too), so each line is in the file (the system's cache) at most ~50 ms after it is printed
  * and survives any death of the process (fast-fail, heap corruption, stack overflow, a kill). What a crash of Windows itself (a driver,
  * power) can still lose is the part not yet written to the disk: while an online fight runs (rb_rollback.c rbg_step, every pass), at most
  * once per second, a small helper thread is woken to write the log file to the disk (FlushFileBuffers). On the game's threads: one tick
