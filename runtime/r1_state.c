@@ -2513,6 +2513,9 @@ static int rb_wait_env(const char *name, int def) {
     return def;
 }
 static int g_rb_run_wait = -1, g_rb_sock_wait = -1;
+/* (0.2.85) after SSBU_RB_RUN_ESCALATE (default 2) refusals in a row the next loads wait as 0.2.84 (40 ms for both limits): a short
+ * limit must not keep a rollback away for many ticks (pair new1 on one PC: the sound thread made 24 refusals in a row at 10 ms) */
+static int g_rg_refuse_run;                           /* (r1_ring.c, below: refusals in a row now) */
 static void rb_waits_init(void) { if (g_rb_run_wait < 0) { g_rb_run_wait = rb_wait_env("SSBU_RB_RUN_WAIT", 10); g_rb_sock_wait = rb_wait_env("SSBU_RB_SOCK_WAIT", 5); } }
 /* restore: each thread at the SAME wait as at the save (the audio threads were never let go) */
 TT_DEFV(ra_hold_restore, (void), (), 3)
@@ -2527,8 +2530,10 @@ static void ra_hold_restore_tt(void) {
         double t0 = now_ms();
         rb_waits_init();
         /* (0.2.85) the socket thread: at most RUN_WAIT / SOCK_WAIT (the shorter) in all, also while it runs guest code */
-        int swcap = rgs_wanted() && sock_wait_mark(t->imp), rw = g_rb_run_wait, plim = 40;
-        if (swcap) { if (g_rb_sock_wait < rw) rw = g_rb_sock_wait; plim = rw; }
+        static int esc = -1; if (esc < 0) { const char *e = getenv("SSBU_RB_RUN_ESCALATE"); esc = e && *e ? atoi(e) : 2; }
+        int late = esc > 0 && g_rg_refuse_run >= esc;
+        int swcap = rgs_wanted() && sock_wait_mark(t->imp), rw = late && g_rb_run_wait < 40 ? 40 : g_rb_run_wait, plim = 40;
+        if (swcap && !late) { if (g_rb_sock_wait < rw) rw = g_rb_sock_wait; plim = rw; }
         for (;;) {
             if (ra_peek() && !waiting_import(t->c->in_import) && now_ms() - t0 <= plim) { SwitchToThread(); continue; }      /* (Arena perf) as in ra_hold_save */
             if (SuspendThread(t->h) == (DWORD)-1) break;

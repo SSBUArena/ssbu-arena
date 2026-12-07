@@ -1553,7 +1553,7 @@ static int fibrun_refuse(int si, long long frame, int k, int bad) {
     return bad;
 }
 static long long g_rg_refused;                        /* (R3 pub1) loads refused: a thread still running after the hold */
-static int g_rg_refuse_run, g_rg_refuse_run_max;      /* (0.2.85) refusals in a row (any reason) now / the longest run; a load that goes through ends a run */
+static int g_rg_refuse_run_max;                       /* (0.2.85) the longest run of refusals in a row (g_rg_refuse_run, r1_state.c: now); a load that goes through ends a run */
 static long long g_rg_refuse_hist[4];                 /* (0.2.85) runs of refusals that ended: 1, 2, 3-4, 5 and more */
 static int g_rg_runfix = -1;                          /* SSBU_R1_RUNFIX (below) */
 static int rg_runfix(void) { if (g_rg_runfix < 0) { const char *e = getenv("SSBU_R1_RUNFIX"); g_rg_runfix = !(e && e[0] == '0'); } return g_rg_runfix; }
