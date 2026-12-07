@@ -412,6 +412,7 @@ static int waiting_import(const char *s) { return s && (strstr(s, "Wait") || str
 static int sock_wait_mark(const char *s) { return s && !strncmp(s, "nn::socket wait", 15); }
 static int th_blocked(HANDLE h);                            /* (defined below) */
 static long long g_sockwait_holds, g_sockwait_refused;      /* (report) holds that took a thread at a socket wait; loads refused for one not back at its place */
+static long long g_sockwait_short;                    /* (0.2.85, report) of those: refused at the short limit (SSBU_RB_SOCK_WAIT) */
 /* restore_mode 0: hold every guest thread (except this one) once it is inside a waiting import, note where;
  * restore_mode 1: hold each once it waits at the SAME guest return address as at the save (500 ms at most) */
 static struct { HANDLE h; int timeouts; } g_tmo[256]; static int g_ntmo;
@@ -2495,6 +2496,33 @@ static int ra_hold_save(void) {
     return 1;
 }
 static void ra_release_save(void) { for (int i = 0; i < g_nth; i++) if (g_th[i].held && !ra_audio(g_th[i].name)) { ResumeThread(g_th[i].h); g_th[i].held = 0; } }
+/* (0.2.85, stutter) SSBU_RB_RUN_WAIT=<ms> (default 10; 40 before 0.2.85): during online rollback, a thread not back at its captured wait
+ * after this long makes the load refused (tried again next tick). Before 0.2.85 a 0 turned the limit off (the 500 ms wait below): now 0,
+ * or anything that is not a number 1 .. 500, is logged and the default used. A thread running guest code is still watched up to
+ * 40 ms first (the peek: the sound thread often comes back within it), as before; the limit applies after that. SSBU_RB_SOCK_WAIT=<ms> (default 5; 0.2.85, our version of
+ * Piaka11's change): for a thread captured at a socket wait of the virtual network (NEX's TransportBufferThread(recv)), the
+ * shorter of the two: when that thread is busy with a datagram the load waited 40 ms (the peek below did not look at RUN_WAIT) and was
+ * then refused anyway; now it is refused after ~5 ms and the next tick loads (as every refusal). SSBU_RB_SOCK_WAIT=40 with
+ * SSBU_RB_RUN_WAIT=40: as 0.2.84. */
+static int rb_wait_env(const char *name, int def) {
+    const char *e = getenv(name);
+    if (!e || !*e) return def;
+    char *end; long v = strtol(e, &end, 10);
+    if (end != e && *end == 0 && v >= 1 && v <= 500) return (int)v;
+    LOG("r1: %s=%s refused (a number of ms, 1 .. 500; 0 is no longer \"off\", the 500 ms wait): %d ms used\n", name, e, def);
+    return def;
+}
+static int g_rb_run_wait = -1, g_rb_sock_wait = -1;
+/* (0.2.85) after SSBU_RB_RUN_ESCALATE (default 2) refusals in a row the next loads wait as 0.2.84 (40 ms for both limits): a short
+ * limit must not keep a rollback away for many ticks (pair new1 on one PC: the sound thread made 24 refusals in a row at 10 ms) */
+static int g_rg_refuse_run;                           /* (r1_ring.c, below: refusals in a row now) */
+/* (0.2.85) a hard limit: after SSBU_RB_REFUSE_MAX (default 4; 0 = no limit, as 0.2.84) refusals in a row (any reason: a thread not back,
+ * a fiber, the test switch) the next load is FORCED: no RUN_WAIT / SOCK_WAIT limit (each thread gets the full 500 ms to come back to its
+ * wait, as before RUN_WAIT existed), no early refusal, no fiber or test refusal, and it is loaded even if a thread is still running
+ * after the 500 ms (as SSBU_R1_RUNFIX=0 / FIBREFUSE after 3 refusals). So a run of refusals is never longer than this number. */
+static int rg_refuse_max(void) { static int n = -1; if (n < 0) { const char *e = getenv("SSBU_RB_REFUSE_MAX"); n = e && *e ? atoi(e) : 4; if (n < 0) n = 0; } return n; }
+static int rg_force_load(void) { int n = rg_refuse_max(); return n > 0 && g_rg_refuse_run >= n; }
+static void rb_waits_init(void) { if (g_rb_run_wait < 0) { g_rb_run_wait = rb_wait_env("SSBU_RB_RUN_WAIT", 10); g_rb_sock_wait = rb_wait_env("SSBU_RB_SOCK_WAIT", 5); } }
 /* restore: each thread at the SAME wait as at the save (the audio threads were never let go) */
 TT_DEFV(ra_hold_restore, (void), (), 3)
 static void ra_hold_restore_tt(void) {
@@ -2506,8 +2534,14 @@ static void ra_hold_restore_tt(void) {
         t->cok = 0;
         if (!t->parked) continue;
         double t0 = now_ms();
+        rb_waits_init();
+        /* (0.2.85) the socket thread: at most RUN_WAIT / SOCK_WAIT (the shorter) in all, also while it runs guest code */
+        static int esc = -1; if (esc < 0) { const char *e = getenv("SSBU_RB_RUN_ESCALATE"); esc = e && *e ? atoi(e) : 2; }
+        int late = esc > 0 && g_rg_refuse_run >= esc, frc = rg_force_load();
+        int swcap = rgs_wanted() && sock_wait_mark(t->imp), rw = late && g_rb_run_wait < 40 ? 40 : g_rb_run_wait, plim = 40;
+        if (swcap && !late) { if (g_rb_sock_wait < rw) rw = g_rb_sock_wait; plim = rw; }
         for (;;) {
-            if (ra_peek() && !waiting_import(t->c->in_import) && now_ms() - t0 <= 40) { SwitchToThread(); continue; }      /* (Arena perf) as in ra_hold_save */
+            if (ra_peek() && !waiting_import(t->c->in_import) && now_ms() - t0 <= plim) { SwitchToThread(); continue; }      /* (Arena perf) as in ra_hold_save */
             if (SuspendThread(t->h) == (DWORD)-1) break;
             if (t->c->import_from == t->from && t->c->in_import == t->imp && th_blocked(t->h)) { t->held = 1; t->same = 1; t->rsp = g_tb_rsp; t->rip = g_tb_rip; t->cok = 1; break; }
             /* (R3 hs11) the sound thread sindou::update alternates SleepThread / WaitEvent; at a ring load it sometimes waits for an
@@ -2518,14 +2552,14 @@ static void ra_hold_restore_tt(void) {
                 if (aw && rgs_wanted() && ra_audio(t->name) && now_ms() - t0 > 5 && waiting_import(t->c->in_import) && th_blocked(t->h)) { t->held = 1; t->rsp = g_tb_rsp; t->rip = g_tb_rip; t->cok = 1; g_th_audio_other++; break; } }
             /* (Arena) during online rollback a thread still RUNNING guest code makes the load refused anyway (r1_ring.c pub1
              * rule); on a 4-core PC the sound thread often runs on for the whole 500 ms (a half-second freeze each time, 20 in a
-             * match on an i7-6700K). Such a thread is given up after SSBU_RB_RUN_WAIT ms (default 40): the same refusal, sooner. */
-            {   static int rw = -1; if (rw < 0) { const char *e = getenv("SSBU_RB_RUN_WAIT"); rw = e ? atoi(e) : 40; }
+             * match on an i7-6700K). Such a thread is given up after SSBU_RB_RUN_WAIT ms (default 10 since 0.2.85, 40 before): the same refusal, sooner. */
+            {   /* (0.2.85) rw: SSBU_RB_RUN_WAIT, for the socket thread at most SSBU_RB_SOCK_WAIT (above); never 0 */
                 /* (SSBU_RB_SOCKWAIT) a thread held at a socket wait in the capture, or now at one but not at its captured place, after
                  * RUN_WAIT ms: refused as a running one (without the marker that wait was "running guest code": the same refusal as
                  * before, not the 500 ms wait for a thread blocked at another wait) */
                 int sw = sock_wait_mark(t->imp) || sock_wait_mark(t->c->in_import);
-                if (rgs_wanted() && rw > 0 && now_ms() - t0 > rw && (sw || !(waiting_import(t->c->in_import) && th_blocked(t->h)))) {
-                    t->held = 1; g_th_mismatch++; g_th_running++; if (sw) g_sockwait_refused++;
+                if (!frc && rgs_wanted() && now_ms() - t0 > rw && (sw || !(waiting_import(t->c->in_import) && th_blocked(t->h)))) {
+                    t->held = 1; g_th_mismatch++; g_th_running++; if (sw) g_sockwait_refused++; if (swcap) g_sockwait_short++;
                     static int said_rw; if (said_rw++ < 5) LOG("r1: hold for a load: thread %s %s after %d ms: the load is refused now\n", t->name ? t->name : "?",
                         sw ? "not back at its place (a socket wait at the capture or now)" : "still running guest code", rw);
                     break; } }

@@ -4744,10 +4744,12 @@ swap: ;
     if (frame % 600 == 0) { printf("nvn_vk: images made per NVN texture format (format:count):"); for (int i = 0; i < 256; i++) if (g_fmt_hist[i]) printf(" 0x%x:%u", i, g_fmt_hist[i]); printf("\n"); }
     R.frame_draws = R.frame_skipped = R.frame_clears = 0;
     {   /* Round 17: a present job that took long, in parts (default: 4 ms and more, at most 400 lines a run;
-         * SSBU_VK_PRESENTLOG=<ms>, 0 = off). tp[3] is 0 when no swapchain image could be acquired. */
+         * SSBU_VK_PRESENTLOG=<ms>, 0 = off). tp[3] is 0 when no swapchain image could be acquired.
+         * (0.2.85, stutter) default 12 ms (was 4): the lines are printed on the render thread, inside the frame; 12 ms still shows
+         * every present job that can cost a refresh. */
         static int lim = -1, nl;
         LONG64 t_end = tk();
-        if (lim < 0) { const char *e = getenv("SSBU_VK_PRESENTLOG"); lim = e ? atoi(e) : 4; }
+        if (lim < 0) { const char *e = getenv("SSBU_VK_PRESENTLOG"); lim = e ? atoi(e) : 12; }
         if (lim > 0 && tp[3] && nl < 400) {
             LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
             double k = 1000.0 / (double)fq.QuadPart;
