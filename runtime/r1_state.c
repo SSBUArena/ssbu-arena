@@ -3336,12 +3336,19 @@ void r1_on_commit(void *p, size_t n) {
  * COMMITTED and their bytes as they are (nothing written: the ring sees no change); a page map notes them (bit 0: given back now,
  * bit 1: given back at least once in this match). When the game commits such pages again (AllocateMemoryPages) they are cleared
  * first, as a fresh commit gives zero pages (also after a load that brought back a frame from before an earlier clear: bit 1).
- * At the match's end the pages still given back are decommitted for real (=2: kept committed until the game takes them again).
- * Outside a rollback match, outside window 1, or with the run list full: decommitted as before. SSBU_RB_DCDEFER=0: off (as 0.2.76). */
+ * At the match's end the pages still given back stay committed until the game takes them again (=1: decommitted for real, 0.2.77-0.2.84).
+ * Outside a rollback match, outside window 1, or with the run list full: decommitted as before. SSBU_RB_DCDEFER=0: off (as 0.2.76).
+ * (0.2.85, field crashes 2f645036 / 412f4f16 of 0.2.83, ssbu_game_r1.dll +1051b4c7 / +e8382a9) DEFAULT 2. With =1 the decommit at the
+ * match's end hit pages the game still used: a fiber's guest stack given back at net frame 4377 (or 882) and brought back in use by a
+ * ring load (the page is in an extra of the state, copied whole at each capture), never given back again in the frames that counted:
+ * the bit stayed on, dfr_flush decommitted it and the next switch to that fiber read a decommitted page (2-13 s after the match).
+ * =2 keeps those pages committed with the bytes the game sees; a later AllocateMemoryPages over them clears them (bit 1), as the
+ * fresh commit after a real decommit would: same contents for the game in every case, without the fault. Cost: the pages still
+ * given back at the end stay committed (12.6 / 21.8 MB in the two crash logs) until the game takes them again. */
 void r1_wrote(uint64_t a, uint64_t n);
 static uint8_t *g_dfr; static uint32_t (*g_dfr_run)[2]; static size_t g_dfr_nrun, g_dfr_cap; static SRWLOCK g_dfr_lock = SRWLOCK_INIT; static int g_dfr_on = -1;
 static long long g_dfr_calls, g_dfr_pg, g_dfr_zero, g_dfr_zcalls, g_dfr_flushpg, g_dfr_full, g_dfr_now, g_dfr_peak;
-static int dfr_mode(void) { if (g_dfr_on < 0) { const char *e = getenv("SSBU_RB_DCDEFER"); g_dfr_on = e && *e ? atoi(e) : 1; } return g_dfr_on; }
+static int dfr_mode(void) { if (g_dfr_on < 0) { const char *e = getenv("SSBU_RB_DCDEFER"); g_dfr_on = e && *e ? atoi(e) : 2; } return g_dfr_on; }
 static int dfr_pages(void *p, size_t n, size_t *i0, size_t *i1) {         /* the pages of window 1 the range covers (whole pages only) */
     uint8_t *a = (uint8_t *)p;
     if (!g_win1 || !n || a < g_win1 || a >= g_win1 + g_wn1 || ((uintptr_t)a & (PG - 1)) || (n & (PG - 1)) || n > (size_t)(g_win1 + g_wn1 - a)) return 0;

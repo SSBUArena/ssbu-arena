@@ -129,12 +129,36 @@ static void mp_note(int i, uint64_t bytes, LARGE_INTEGER t0) {
     }
 }
 static void mp_init(void) { const char *e = getenv("SSBU_MEM_KEEP"), *s = getenv("SSBU_MEMSTAT"); g_mp_stat = s && atoi(s); g_mp_keep = e && atoi(e); }
+/* (0.2.85, field crashes c5801405 / b132f321 of 0.2.80 / 0.2.82: "GUEST TRAP: guest called abort() (0x71037ca688)" at start-up)
+ * 13.0.5 0x71037ca664 calls nn::os::AllocateMemoryPages and calls abort() when it does not return 0 (the only way to that abort). Our
+ * VirtualAlloc(MEM_COMMIT) had failed: on those PCs during the start-up's 661 MB code prefetch, so most likely the commit limit
+ * (RAM + page file) was reached for a moment. Now a failed commit is logged with its error and the memory state, and tried again
+ * for up to ~3 s when the error says "no memory" (1455 commit limit, 8, 1450): the abort comes only if it still fails. */
+static int mp_commit_failed(void *p, size_t n) {
+    static volatile LONG nlog;
+    DWORD err = GetLastError(); int tries = 0, ok = 0;
+    if (err == ERROR_COMMITMENT_LIMIT || err == ERROR_NOT_ENOUGH_MEMORY || err == ERROR_NO_SYSTEM_RESOURCES || err == ERROR_OUTOFMEMORY)
+        for (tries = 1; tries <= 60 && !ok; tries++) { Sleep(50); ok = VirtualAlloc(p, (SIZE_T)n, MEM_COMMIT, PAGE_READWRITE) != NULL; }
+    if (InterlockedIncrement(&nlog) <= 20 || !ok) {
+        MEMORYSTATUSEX ms; ms.dwLength = sizeof ms; GlobalMemoryStatusEx(&ms);
+        printf("nn::os: AllocateMemoryPages %p + %zx: commit FAILED (error %lu%s); %s after %d tries; RAM free %llu of %llu MB, commit free %llu of %llu MB (RAM + page file)\n",
+               p, n, (unsigned long)err, err == ERROR_COMMITMENT_LIMIT ? ": the page file is too small" : err == ERROR_INVALID_ADDRESS ? ": not reserved" : "",
+               ok ? "committed" : "STILL FAILING: the game aborts now (close other programs, or let Windows manage the page file size)", tries > 0 ? tries - 1 : 0,
+               (unsigned long long)(ms.ullAvailPhys >> 20), (unsigned long long)(ms.ullTotalPhys >> 20), (unsigned long long)(ms.ullAvailPageFile >> 20), (unsigned long long)(ms.ullTotalPageFile >> 20));
+        fflush(stdout);
+    }
+    return ok;
+}
 static void os_AllocateMemoryPages(Ctx *c) {
     LARGE_INTEGER t0;
     if (g_mp_keep < 0) mp_init();
     QueryPerformanceCounter(&t0);
     uint64_t n = A1;
-    int ok = VirtualAlloc(P(0), (SIZE_T)A1, MEM_COMMIT, PAGE_READWRITE) != NULL;
+    static int tfail = -1; static volatile LONG tn; if (tfail < 0) { const char *e = getenv("SSBU_TEST_COMMITFAIL"); tfail = e ? atoi(e) : 0; }
+    int ok;
+    if (tfail > 0 && InterlockedIncrement(&tn) == tfail) { ok = 0; SetLastError(ERROR_COMMITMENT_LIMIT); }      /* (TEST) the n-th commit "fails" once */
+    else ok = VirtualAlloc(P(0), (SIZE_T)A1, MEM_COMMIT, PAGE_READWRITE) != NULL;
+    if (!ok) ok = mp_commit_failed(P(0), (size_t)A1);   /* (0.2.85) the game aborts on a failed commit: retried, logged */
     { void r1_dc_defer_commit(void *, size_t); if (ok) r1_dc_defer_commit(P(0), (size_t)A1); }      /* (0.2.77, SSBU_RB_DCDEFER) pages given back and kept committed: zeroed, as a fresh commit */
     { void r1_on_commit(void *, size_t); r1_on_commit(P(0), (size_t)A1); }      /* R1 (r1_state.c): nothing without SSBU_R1_MARK */
     mp_note(0, n, t0);
