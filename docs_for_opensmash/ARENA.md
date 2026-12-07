@@ -194,7 +194,7 @@ OpenSmash release. Real output of a test install, shortened (`...` = more of the
 
 The settings today (SSBU Arena 0.2.81): `input_delay`, `region`, `ping`, `crash_reports`; `record_ranked`, `record_rooms`,
 `record_arena`, `record_local`; `window`, `window_size`, `aspect`, `stage_bg`, `shader_load`, `shader_wait`, `fps`; `volume`;
-`keyboard`, `deadzone`, `outer_zone`, `trigger_threshold`, `rumble`, `rumble_strength`, `invert_lx`, `invert_ly`,
+`keyboard`, `deadzone`, `outer_zone`, `trigger_threshold`, `rumble`, `rumble_strength`, `gc_switch`, `invert_lx`, `invert_ly`,
 `invert_rx`, `invert_ry`, `controls` (page); `complete_save`, `saves_folder` (path); the actions `repair_files`,
 `repair_code`, `prepare_shaders`, `delete_shaders`, `make_stages`, `install_codecs`; the pages `replays_page`,
 `bench_page`, `help_page`. Do not hard-code this list: draw what `--settings-get` returns, and ignore a `type` you do not know.

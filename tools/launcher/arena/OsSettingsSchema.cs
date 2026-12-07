@@ -87,6 +87,8 @@ namespace Arena
             B("controllers", "invert_ly", "Invert left stick (vertical)", null, "live"),
             B("controllers", "invert_rx", "Invert right stick (horizontal)", null, "live"),
             B("controllers", "invert_ry", "Invert right stick (vertical)", null, "live"),
+            B("controllers", "gc_switch", "GameCube controller: 1:1 with the Switch",
+              "Sticks and triggers play as on a Nintendo Switch (no dead zone). Off keeps Arena's own scaling. Only your own controller changes; your opponent needs nothing. Set the GameCube adapter's switch to Wii U: in PC mode this option does nothing."),
             Pg("controllers", "controls", "Controls and name tags", "Click an action, press a button; the keyboard's keys; name tags. Opens SSBU Arena's own page.", "settings:controls"),
 
             B("saves", "complete_save", "Everything already unlocked",

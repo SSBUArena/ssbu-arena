@@ -73,6 +73,7 @@ namespace Arena.Tests
             Check(OsSettingsSchema.Normalize(dz, 12, out _) == "12" && OsSettingsSchema.Normalize(dz, "12.6", out _) == "13", "normalize: slider (number, text)");
             Check(OsSettingsSchema.Normalize(dz, 41, out var why) == null && why == "out_of_range", "normalize: slider out of range");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("rumble_strength"), 102, out _) == "100", "normalize: slider on its step (5)");
+            Check(OsSettingsSchema.Find("gc_switch") is SettingDef gcs && gcs.Type == "bool" && gcs.Group == "controllers" && gcs.Applies == "next_start", "schema: gc_switch is a next-start bool in controllers");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), 3, out _) == "3" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "AUTO", out _) == "auto", "normalize: choice (number, case)");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "9", out why) == null && why == "not_a_choice", "normalize: not a choice");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), 7, out _) == "7" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "8", out why) == null && why == "not_a_choice", "normalize: (0.2.85) input delay up to 7, 8 is not a choice");
