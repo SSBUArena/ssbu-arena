@@ -16,7 +16,10 @@ What Arena makes in its own folder (<build>\\dump_shared, about 90 MB):
 Checks before anything is used (any failure: nothing is made, the normal install goes on):
     - the folder is an OpenSmash install (tools\\install_windowsmash.ps1, dump\\modules) and its game data is the vanilla
       cfg (romfs_vanilla.cfg, never a mods map) in the layered form, not encrypted in place (no romfs.crypt)
-    - every file the map names lies inside that OpenSmash folder (nothing else on the PC is read)
+    - the layer map lies inside that OpenSmash folder; (0.2.85) the files it names (the base / update NCAs) may lie outside it
+      too (OpenSmash's layered cfg can name the NCAs in an emulator's NAND, e.g. ...\\user\\nand\\user\\Contents\\registered\\
+      <id>.nca): each one must be a regular file on a local drive, no link / junction / reparse point anywhere on its path, no
+      device or network path; it is only ever opened for reading and the layer map checks it as the inside ones
     - (SSBU_SHARED_UNVERIFIED=refuse, or SSBU_SHARED_STRICT=0) the update's blocks were all confirmed by OpenSmash's installer
       (romfs.unverified.txt absent or empty). By default that file alone is no reason to refuse: OpenSmash's installer goes on
       with it ("the install goes on": a merged base, what most players have), and the data.arc checks below say whether the bytes
@@ -43,6 +46,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import struct
 import sys
 import time
@@ -151,6 +155,49 @@ def inside(path, folder):
     return p == f or p.startswith(f.rstrip('\\/') + os.sep)
 
 
+_REPARSE = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+
+
+def _is_link(p):
+    """a symbolic link, a junction or any other reparse point (Windows), else False; an unreadable entry counts as a link"""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, 'st_file_attributes', 0) & _REPARSE)
+
+
+def source_ok(p, root):
+    """(0.2.85) a data file the layered cfg names (a base / update NCA): inside the OpenSmash folder as before (it must exist and
+    be a file), or OUTSIDE it (OpenSmash's light install can name the NCAs in an emulator's NAND, D:\\Games\\...\\user\\nand\\
+    user\\Contents\\registered\\<id>.nca: Arena code 11 refused them). Outside, it is only taken when it is a regular file on a
+    drive letter (no \\\\server\\share, \\\\?\\ or \\\\.\\ path), with no symbolic link, junction or other reparse point on the file
+    or on any folder of its path; it is only ever opened for reading, and the layer map checks it the same way as the inside
+    files (the layers' sources, data.arc's header and table, the build's SHA-256 pieces). NotUsable with the reason, else None."""
+    if inside(p, root):
+        if not os.path.isfile(p):
+            raise NotUsable('%s is missing' % p)
+        return None
+    a = os.path.abspath(p)
+    if a.startswith('\\\\') or a.startswith('//') or (os.name == 'nt' and not (len(a) > 2 and a[1] == ':' and a[0].isalpha())):
+        raise NotUsable('%s is outside the OpenSmash folder on a network or device path: not read' % p)
+    if not os.path.lexists(a):
+        raise NotUsable('%s is missing' % p)
+    d = a
+    while True:                                   # the file and every folder above it, up to the drive
+        if _is_link(d):
+            raise NotUsable('%s is outside the OpenSmash folder behind a link or junction (%s): not read' % (p, d))
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    if not stat.S_ISREG(os.lstat(a).st_mode):
+        raise NotUsable('%s is outside the OpenSmash folder and not a regular file: not read' % p)
+    return None
+
+
 # ---------------------------------------------------------------------------------------------------------- finding
 def remembered_opensmash():
     """The project folder OpenSmash's launcher remembers (%LOCALAPPDATA%\\OpenSmash\\project_folder.txt), or None."""
@@ -208,11 +255,12 @@ class RomImage:
             raise NotUsable('%s names a mods map (%s): only the vanilla game data is shared' % (cfg, lines[1]))
         self.map = self._local(lines[1], mod)
         self.paths = [self._local(p, mod) for p in lines[2:]]
-        for p in [self.map] + self.paths:
-            if not inside(p, root):
-                raise NotUsable('%s is outside the OpenSmash folder: not read' % p)
-            if not os.path.isfile(p):
-                raise NotUsable('%s is missing' % p)
+        if not inside(self.map, root):
+            raise NotUsable('%s is outside the OpenSmash folder: not read' % self.map)
+        if not os.path.isfile(self.map):
+            raise NotUsable('%s is missing' % self.map)
+        for p in self.paths:                    # (0.2.85) the NCAs may lie outside (an emulator's NAND): read only, checked
+            source_ok(p, root)
         with open(self.map, 'rb') as f:
             d = f.read()
         if d[:8] != LAYER_MAGIC:
@@ -271,6 +319,8 @@ class RomImage:
     @staticmethod
     def _local(p, mod):
         """a path of the cfg; a moved folder: the file of the same name in this dump\\modules (as hle_fs.c does)"""
+        if p.startswith('\\\\') or p.startswith('//'):     # (0.2.85) a network / device path: not even looked at (source_ok refuses it)
+            return p
         if os.path.isfile(p):
             return os.path.abspath(p)
         alt = os.path.join(mod, os.path.basename(p.replace('\\', '/')))

@@ -1,6 +1,17 @@
 /* rb_autodelay.h - (0.2.80) the Auto input delay rule of online rollback matches, game-free (rb_net.c includes it; the unit
  * test tests/test_auto_delay.c too). No game content.
  *
+ * 0.2.85 rule v4 (SSBU_RB_AUTO_DELAY_V4, default 1; 0 = the 0.2.81 rule below exactly, still capped at 7), owner 07/12:
+ * "about the one-way trip plus ~2 frames, no less one, at most 7":
+ *   RTT_eff = RTT_p90 + (RTT_p90 - RTT_p50) / 2          (a ping that jumps around counts more: half its spread again)
+ *   delay   = round((RTT_eff / 2 + 3 ms) / 16.667 ms + 2), at least 2, at most 7 (SSBU_RB_NET_DELAY_MAX lowers the most, 1..7)
+ *   Bands of RTT_eff: under 10.7 ms 2 | 10.7-44 ms 3 | 44-77.3 ms 4 | 77.3-110.7 ms 5 | 110.7-144 ms 6 | 144 ms and more 7.
+ *   Why (Piaka11's ranked matches, 0.2.84): Auto chose 2 at 55-87 ms (~20 % of the frames rolled back); fixed 4 at 46 ms: one
+ *   rollback every 10 s; fixed 5 at a steady 132 ms: 48-87 rollbacks a match, 1-2 frames; fixed 4 at a jumping 107-120 ms:
+ *   550-725 rollbacks ~6 frames deep (stutters). A frame of delay covers 33.3 ms of round trip, so one rule cannot give 4 at both
+ *   46 and 87 ms: the bands are centred so that 46 -> 4, 87 -> 5, 110 -> 5, 132 -> 6, and the spread pushes a jumping ping up.
+ *   Mixed versions: both games play ONE delay, the larger wish (rb_net.c hs_delay_agree); next to a 0.2.81..0.2.84 game (v3 less
+ *   one) the v4 wish is the larger one, so both play the v4 delay.
  * 0.2.81 rule = v3 less one frame (SSBU_RB_AUTO_DELAY_LESS1, default 1; 0 = the 0.2.80 v3 below exactly):
  *   delay = ceil((RTT_p90 / 2 + 3 ms) / 16.667 ms) - 1, at least 2, at most 8 (SSBU_RB_NET_DELAY_MAX overrides the most, 1..9);
  *   1 when RTT_p90 is under 15 ms (unchanged). Examples: 80 ms (p90 ~86) -> 2 (0.2.80: 3); 150 ms (p90 ~156) -> 4 (0.2.80: 5);
@@ -53,6 +64,32 @@ static int rbad_v3_frames(long p90_us, int mx) {
     if (mx < 1) mx = 1;
     if (p90_us < RBAD_V3_LAN_US) return 1;
     int d = rbad_v3_0280_frames(p90_us, 1000) - 1;
+    if (d < 2) d = 2;
+    return d > mx ? mx : d;
+}
+/* (0.2.85) the median (nearest rank: the ceil(0.5 n)-th smallest) of n round trips in microseconds; -1 if n < 1 */
+static long rbad_p50_us(const long *v, int n) {
+    if (n < 1) return -1;
+    long s[64]; if (n > 64) { v += n - 64; n = 64; }
+    for (int i = 0; i < n; i++) s[i] = v[i];
+    for (int i = 1; i < n; i++) for (int j = i; j > 0 && s[j] < s[j - 1]; j--) { long t = s[j]; s[j] = s[j - 1]; s[j - 1] = t; }
+    return s[(n + 1) / 2 - 1];
+}
+#define RBAD_V4_MAX 7                                   /* (0.2.85) the most frames, Auto and fixed (the launcher's list ends at 7 too) */
+#define RBAD_V4_PLUS 2                                  /* frames on top of the one-way trip */
+/* (0.2.85) the round trip the v4 rule covers: the p90 plus half of its distance from the median (p50 < 0 or above p90: the p90) */
+static long rbad_v4_eff_us(long p50_us, long p90_us) {
+    if (p90_us < 0) return -1;
+    if (p50_us < 0 || p50_us > p90_us) return p90_us;
+    return p90_us + (p90_us - p50_us) / 2;
+}
+/* (0.2.85) the v4 delay for a covered round trip (rbad_v4_eff_us) in microseconds; mx = the most (1..). In integers:
+ * round((eff / 2 + 3 ms) * 60 / 1 s + 2) = floor(((eff + 6 ms) * 30 + 2.5 s) / 1 s) */
+static int rbad_v4_frames(long eff_us, int mx) {
+    if (mx < 1) mx = 1;
+    if (eff_us < 0) eff_us = 0;
+    long long t = ((long long)eff_us + 2 * RBAD_V3_MARGIN_US) * 30 + (RBAD_V4_PLUS * 1000000LL + 500000);
+    int d = (int)(t / 1000000);
     if (d < 2) d = 2;
     return d > mx ? mx : d;
 }

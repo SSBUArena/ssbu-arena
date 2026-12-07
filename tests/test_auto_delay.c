@@ -5,7 +5,9 @@
  * its bands, the 0.2.81 rule = the 0.2.80 v3 less one (at least 2), the 0.2.80 v3 >= v2 (the 0.2.68 rule as documented in
  * rb_net.c), and the table of pings 20..200 ms with jitter 5 ms ("cable")
  * and 15 ms ("Wi-Fi"): 20 round trips = ping + jitter x the 20 quantiles of a normal distribution (jitter = its standard
- * deviation), so RTT_p90 = ping + 1.15 x jitter. Exit 0 = all passed; the table is printed. */
+ * deviation), so RTT_p90 = ping + 1.15 x jitter. Exit 0 = all passed; the table is printed.
+ * (0.2.85) also the v4 rule (rbad_v4_frames / rbad_v4_eff_us / rbad_p50_us): edges, bands, never under 0.2.81, and the table of
+ * pings 20..200 ms x jitter 3 / 10 / 20 ms printed for HANDOFF_0285_DELAY_OVERLAY.md. */
 #include <stdio.h>
 #include "../runtime/rb_autodelay.h"
 
@@ -23,6 +25,13 @@ static int v2_frames(int ms, int mx) {
 /* the quantiles of the standard normal distribution at (i + 0.5) / 20, i = 0..19 */
 static const double Z20[20] = {-1.9600, -1.4395, -1.1503, -0.9346, -0.7554, -0.5978, -0.4538, -0.3186, -0.1891, -0.0627,
                                 0.0627, 0.1891, 0.3186, 0.4538, 0.5978, 0.7554, 0.9346, 1.1503, 1.4395, 1.9600};
+
+/* (0.2.85) 20 round trips = ping + jitter x Z20 (at least 0.5 ms): their median and p90 */
+static void v4_window(int ping, int jit, long *p50, long *p90) {
+    long v[20]; for (int k = 0; k < 20; k++) { double x = ping + jit * Z20[k]; v[k] = (long)((x < 0.5 ? 0.5 : x) * 1000 + 0.5); }
+    *p50 = rbad_p50_us(v, 20); *p90 = rbad_p90_us(v, 20);
+}
+static int v4_at(int ping, int jit) { long a, b; v4_window(ping, jit, &a, &b); return rbad_v4_frames(rbad_v4_eff_us(a, b), RBAD_V4_MAX); }
 
 int main(void) {
     /* the 90th percentile, nearest rank */
@@ -105,6 +114,57 @@ int main(void) {
                p15 / 1000.0, d15, v2_frames(ping[i], 7), n15);
         char w[64]; snprintf(w, sizeof w, "cable %d ms", ping[i]); eq(w, d5, want_cable[i]);
         snprintf(w, sizeof w, "Wi-Fi %d ms", ping[i]); eq(w, d15, want_wifi[i]);
+    }
+    /* (0.2.85) the v4 rule: round((eff / 2 + 3 ms) / 16.667 ms + 2), eff = p90 + (p90 - p50) / 2, at least 2, at most 7 */
+    eq("v4 eff: no median", rbad_v4_eff_us(-1, 80000), 80000);
+    eq("v4 eff: median above p90", rbad_v4_eff_us(90000, 80000), 80000);
+    eq("v4 eff: half the spread", rbad_v4_eff_us(100000, 120000), 130000);
+    eq("v4 eff: none", rbad_v4_eff_us(-1, -1), -1);
+    { long v[5] = {50, 10, 40, 20, 30}; eq("p50 of 5", rbad_p50_us(v, 5), 30); }
+    { long v[4] = {40, 10, 30, 20}; eq("p50 of 4 = the 2nd smallest", rbad_p50_us(v, 4), 20); }
+    eq("v4: 0 ms (same PC): 2", rbad_v4_frames(0, 7), 2);
+    eq("v4: 10.666 ms", rbad_v4_frames(10666, 7), 2);
+    eq("v4: 10.667 ms", rbad_v4_frames(10667, 7), 3);
+    eq("v4: 43.999 ms", rbad_v4_frames(43999, 7), 3);
+    eq("v4: 44 ms", rbad_v4_frames(44000, 7), 4);
+    eq("v4: 46 ms (Piaka11: fixed 4 smooth)", rbad_v4_frames(46000, 7), 4);
+    eq("v4: 60 ms", rbad_v4_frames(60000, 7), 4);
+    eq("v4: 77.333 ms", rbad_v4_frames(77333, 7), 4);
+    eq("v4: 77.334 ms", rbad_v4_frames(77334, 7), 5);
+    eq("v4: 87 ms", rbad_v4_frames(87000, 7), 5);
+    eq("v4: 110 ms", rbad_v4_frames(110000, 7), 5);
+    eq("v4: 110.667 ms", rbad_v4_frames(110667, 7), 6);
+    eq("v4: 132 ms (Piaka11: fixed 5 smooth)", rbad_v4_frames(132000, 7), 6);
+    eq("v4: 143.999 ms", rbad_v4_frames(143999, 7), 6);
+    eq("v4: 144 ms", rbad_v4_frames(144000, 7), 7);
+    eq("v4: 400 ms: at most 7", rbad_v4_frames(400000, 7), 7);
+    eq("v4: 150 ms, SSBU_RB_NET_DELAY_MAX 3", rbad_v4_frames(150000, 3), 3);
+    eq("v4: max 0 read as 1", rbad_v4_frames(50000, 0), 1);
+    {   int last = 0, below = 0;
+        for (long us = 0; us <= 400000; us += 250) { int d = rbad_v4_frames(us, 7);
+            if (d < last) { eq("v4 monotonic at us", us, -1); break; } last = d;
+            if (us >= 15000 && d < rbad_v3_frames(us, 7)) below++; }
+        eq("v4 never under the 0.2.81 rule (15..400 ms)", below, 0); }
+    /* (0.2.85) the table for the handoff: ping (the median) x jitter -> 0.2.81 (v3 less one) and v4; the same 20 normal quantiles */
+    {   static const int pg[] = {20, 30, 46, 55, 60, 70, 80, 87, 100, 110, 115, 120, 132, 150, 180, 200};
+        static const int jt[] = {3, 10, 20};
+        printf("\nv4 table: ping (median) | jitter 3 ms: p90 eff old new | jitter 10 ms: p90 eff old new | jitter 20 ms: p90 eff old new\n");
+        for (int i = 0; i < (int)(sizeof pg / sizeof pg[0]); i++) {
+            printf("%4d ms", pg[i]);
+            for (int j = 0; j < 3; j++) {
+                long p90, p50; v4_window(pg[i], jt[j], &p50, &p90);
+                long eff = rbad_v4_eff_us(p50, p90);
+                printf(" | %6.1f %6.1f  %d  %d", p90 / 1000.0, eff / 1000.0, rbad_v3_frames(p90, RBAD_V3_MAX), rbad_v4_frames(eff, RBAD_V4_MAX));
+            }
+            printf("\n");
+        }
+        /* the owner's checks: 46..60 steady -> 4, 110..132 -> 5..6, a jumping ping is pushed up */
+        eq("v4 table: 46 ms steady -> 4", v4_at(46, 3), 4);
+        eq("v4 table: 60 ms steady -> 4", v4_at(60, 3), 4);
+        { int d = v4_at(110, 3); eq("v4 table: 110 ms steady -> 5..6", d >= 5 && d <= 6, 1); }
+        { int d = v4_at(132, 3); eq("v4 table: 132 ms steady -> 5..6", d >= 5 && d <= 6, 1); }
+        { int a = v4_at(100, 3), b = v4_at(100, 15); eq("v4 table: 100 ms jumping (15 ms) above steady", b > a, 1); }
+        eq("v4 table: 113 ms jumping (15 ms) -> 6 or 7 (fixed 4 stuttered there)", v4_at(113, 15) >= 6, 1);
     }
     if (fails) { printf("%d FAILED\n", fails); return 1; }
     printf("all passed\n");
