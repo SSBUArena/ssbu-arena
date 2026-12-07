@@ -48,10 +48,17 @@ def main():
     base_path, update_path, out = args[:3]
     firmware = sys.argv[sys.argv.index('--firmware') + 1] if '--firmware' in sys.argv else None
     base, update = rx.Nca(rx.open_package(base_path)), rx.Nca(rx.open_package(update_path))
+    # (0.2.85, install errors 2269fb2c / 2934a69d: DLC packages given as base and update ended in a bare StopIteration) only the
+    # game's own title (01006A800016E000, its update E800) is accepted; anything else stops here with a message that says what it is
+    bad = [m for m in (rx.check_game_title(base, 'base game', base_path), rx.check_game_title(update, 'update', update_path)) if m]
+    if bad:
+        for m in bad:
+            print('NOT THE GAME: %s' % m)
+        return 3
     def patch(n):                                     # an update's program NCA has a patch (BKTR) RomFS; the game's has not
         try:
             return n.section(0)['crypto'] == 4
-        except StopIteration:
+        except LookupError:
             return False
     if patch(base) and not patch(update):            # given the other way round (both carry the game's program id)
         print('base and update were given the other way round: swapped')

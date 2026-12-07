@@ -199,6 +199,32 @@ def open_package(path):
     return Xci(path) if is_xci else Nsp(path)
 
 
+GAME_TITLES = (0x01006A800016E000, 0x01006A800016E800)      # Super Smash Bros. Ultimate: the game and its update (program id)
+
+
+class NoSection(LookupError):
+    """An NCA without the section asked for (dump_folder.py's patch() catches it)."""
+
+
+def title_note(tid):
+    """Plain words for a title id that is not the game's: a DLC of the game, or another title."""
+    if tid in GAME_TITLES:
+        return 'title %016X (Super Smash Bros. Ultimate)' % tid
+    if (tid & ~0xFFF) == 0x01006A800016F000:          # the game's add-on content: 01006A800016F001 ...
+        return ('title %016X is a DLC of Super Smash Bros. Ultimate, not the game: give the base game (title 01006A800016E000) '
+                'and the update (title 01006A800016E800), not a DLC package' % tid)
+    return ('title %016X is not Super Smash Bros. Ultimate: give the base game (title 01006A800016E000) and the update '
+            '(title 01006A800016E800)' % tid)
+
+
+def check_game_title(nca, label, path):
+    """None if `nca` is the game's (title 01006A800016E000 / E800), else the message that says what the file is."""
+    tid = nca.title_id()
+    if tid in GAME_TITLES:
+        return None
+    return 'the %s file %s: %s' % (label, os.path.basename(path), title_note(tid))
+
+
 class Nca:
     def __init__(self, nsp):
         need_keys()
@@ -236,7 +262,16 @@ class Nca:
                                       'fs': fs, 'type': fs[2], 'crypto': fs[4], 'ctr': fs[0x140:0x148][::-1]})
 
     def section(self, fs_type):
-        return next(s for s in self.sections if s['type'] == fs_type)
+        for s in self.sections:
+            if s['type'] == fs_type:
+                return s
+        # (0.2.85, install errors 2269fb2c / 2934a69d) a DLC package given as the game: its NCA has no ExeFS (type 1); the bare
+        # StopIteration said nothing. NoSection is a LookupError (callers that test for a section catch it), with the title.
+        raise NoSection('%s has no %s section: %s' % (self.name, 'ExeFS' if fs_type == 1 else 'RomFS' if fs_type == 0 else 'type %d' % fs_type,
+                                                       title_note(self.title_id())))
+
+    def title_id(self):
+        return struct.unpack('<Q', self.header[0x210:0x218])[0]
 
     def read(self, sec, offset, size, ctr_val=None):
         """Decrypted read of `size` bytes at section-relative `offset`."""

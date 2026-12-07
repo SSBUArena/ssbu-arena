@@ -1070,6 +1070,10 @@ def step_dump(cx):
     rc, tail = stream(cmd, env=env, hb=lambda: ('dump', time.time() - PROG.t0.get('dump', time.time()), EST['dump']), prefix='   ')
     if rc:
         why = [l.strip() for l in (tail or []) if l.strip()][-3:]      # the extractor's own last lines: the real reason
+        dlc = [l.strip()[len('NOT THE GAME: '):] for l in (tail or []) if l.strip().startswith('NOT THE GAME: ')]
+        if dlc:                                                     # (0.2.85) a DLC (or another title) given as the game: dump_folder.py says which
+            raise Stop('these are not the game files: %s' % ' | '.join(d.strip() for d in dlc),
+                       'Choose the base game (title 01006A800016E000) and the update (title 01006A800016E800). The DLC packages are not needed.')
         raise Stop('the game files could not be unpacked (code %d): %s' % (rc, ' | '.join(why)),
                    'Check that prod.keys belongs to the same console as the game files, and that base and update are the same game.')
     if os.path.isdir(out) and not dump_ok(out):
