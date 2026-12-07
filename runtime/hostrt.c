@@ -76,6 +76,9 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x16d78d0, 0x16d7730}, /* fight netcode (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16e0000, 0x16dfe60}, /* fight netcode's clock reads, end of the range (debug_mode.c), inside a function; 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16ea430, 0x16ea290}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
+    {0x1705310, 0x1705170}, /* penalty record writer (online_penalty.c); 13.0.5 dump 2026-12-04: the code 0x1705000..0x1706400 the same at -0x1a0 (masked), its 8 callers line up; OpenSmash's main+0x1705170 */
+    {0x1705d80, 0x1705be0}, /* online ban check (online_penalty.c); 13.0.5 dump 2026-12-04: OpenSmash's 16-word signature 48d077dac9b83857 at both, the 6 callers line up */
+    {0x1705f00, 0x1705d60}, /* online ban's end (online_penalty.c); 13.0.5 dump 2026-12-04: OpenSmash's 16-word signature bceb56e125fe8cf1 at both, its 2 callers line up */
     {0x17547f0, 0x1754650}, /* controls object's queue (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1754990, 0x17547f0}, /* controls object's queue pop (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1754d80, 0x1754be0}, /* controller slot set (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -311,6 +314,9 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x16d78d0, 0x16d78d0}, /* fight netcode (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16e0000, 0x16e0000}, /* fight netcode's clock reads, end of the range (debug_mode.c), inside a function; 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16ea430, 0x16ea430},     /* Battle Arena squad (debug_mode.c) */
+    {0x1705310, 0x1705310}, /* penalty record writer (online_penalty.c): NOT checked on a 13.0.2 dump (none at hand 2026-12-04): delta 0 as all code below 0x17f4ac0; online_penalty.c checks the fingerprint at run time (ga_code_check) and hooks nothing if it differs */
+    {0x1705d80, 0x1705d80}, /* online ban check (online_penalty.c): the same, not checked on a 13.0.2 dump; ga_code_check at run time */
+    {0x1705f00, 0x1705f00}, /* online ban's end (online_penalty.c): the same, not checked on a 13.0.2 dump; ga_code_check at run time */
     {0x17547f0, 0x17547f0}, /* controls object's queue (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1754990, 0x1754990}, /* controls object's queue pop (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1754d80, 0x1754d80}, /* controller slot set (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
@@ -599,6 +605,27 @@ uint64_t ga(uint64_t a) {
     printf("\nGA: the 13.0.4 code address %llx has no %s counterpart in hostrt.c (its g_code_ table) and its code was not found: stopping\n", (unsigned long long)a, b->name);
     report_and_exit(8);
     return a;
+}
+/* (online_penalty.c) ga_code_check(GA(a)): 1 = the code at that address of the build that runs has the 13.0.4 fingerprint of a
+ * (ga_sig_13_0_4.inc), 0 = it has not, -1 = no fingerprint (or not an address GA() gave). For a hook that replaces a game
+ * function: checked once before it is installed, so an entry of a build's table that was not checked on that build's dump
+ * (13.0.2) leaves the game as it is instead of hooking the wrong code. */
+int ga_code_check(uint64_t r) {
+    if (g_game_build < 0 || r < GUEST_BASE) return -1;
+    uint64_t ro = r - GUEST_BASE, o = ro;
+    if (g_game_build != GAME_13_0_4) {               /* (the 13.0.4 address GA() turned into r: its table entry or the search) */
+        const GameBuild *b = &g_builds[g_game_build]; int got = 0;
+        for (size_t i = 0; i < b->ncode && !got; i++) if (b->code[i][1] == ro) { o = b->code[i][0]; got = 1; }
+        for (LONG i = 0; i < g_ga_nfound && !got; i++) if (g_ga_found[i].r == ro) { o = g_ga_found[i].o; got = 1; }
+        if (!got) return -1;
+    }
+    int lo = 0, hi = (int)(sizeof g_ga_sig / sizeof g_ga_sig[0]) - 1, k = -1;
+    while (lo <= hi) { int mid = (lo + hi) / 2; if (g_ga_sig[mid].a == o) { k = mid; break; } if (g_ga_sig[mid].a < o) lo = mid + 1; else hi = mid - 1; }
+    if (k < 0) return -1;
+    while (!g_image_ready) Sleep(1);
+    int64_t at = (int64_t)ro - 4 * (int64_t)g_ga_sig[k].back;
+    if (at < 0 || (uint64_t)at + 4ull * g_ga_sig[k].n > g_main.text_size) return 0;
+    return ga_hash((uint64_t)at, g_ga_sig[k].n) == g_ga_sig[k].h;
 }
 /* (issue #6, 2026-11-09) Run-ahead (r1_state.c) and the online rollback (rb_net.c) save and restore the whole game state at
  * places of the main loop found and tested on 13.0.4. On 13.0.5 a player's run-ahead crashed a few seconds into every fight
