@@ -1161,6 +1161,19 @@ static void match_player_hook(Ctx *c, void *user) {
                    (int)rd32(st + 0x210), (int)rd32(st + 0x214), rd8(st + 0x450), rd8(st + 0x451), rd8(st + 0xa4));
             fflush(stdout);
         } }
+    {   /* (TEST ONLY, 07/12 fix/ranked-fighter-forms) SSBU_TEST_ONLINE_FIGHTERS=<p1 key>,<p2 key> (e.g. ptrainer,mario): the game's Online
+         * match (melee mode 14) is played with these fighters (panel state + 0x88 before its record is built). Give BOTH games of a test
+         * pair the same value. Unset: nothing. */
+        const char *e = getenv("SSBU_TEST_ONLINE_FIGHTERS"); int online_nex_on(void);
+        if (e && *e && idx >= 0 && idx < 2 && online_nex_on() && rd8(MELEE_INFO) == 14 && c->x[30] != GA(0x71017911dcULL)) {
+            char k[2][32] = {"", ""}; const char *cm = strchr(e, ',');
+            if (cm) { snprintf(k[0], sizeof k[0], "%.*s", (int)(cm - e) < 31 ? (int)(cm - e) : 31, e); snprintf(k[1], sizeof k[1], "%s", cm + 1); }
+            if (k[idx][0]) {
+                char nm[64]; snprintf(nm, sizeof nm, "ui_chara_%s", k[idx]); uint64_t was_ch = rd64(st + 0x88);
+                wr64(st + 0x88, 0xc100000000000000ull | hash40(nm));
+                printf("[online] TEST fighter: player %d: ui_chara %016llx -> %016llx (%s, SSBU_TEST_ONLINE_FIGHTERS)\n", idx + 1, (unsigned long long)was_ch, (unsigned long long)rd64(st + 0x88), nm); fflush(stdout);
+            }
+        } }
     {   /* (0.2.52, SSBU_ONLINE_RULES, default 1) the game's Online match (melee mode 14, the match's own builder, not a Local Wireless
          * room's) is played with SSBU Arena's competitive rules whatever the players' preferred rules (the gathering's): stock, 3 stocks,
          * 7 minutes, no items, no hazards, one of the 6 stages in its normal form (competitive.c comp_online_stage; FS meter, stage morph

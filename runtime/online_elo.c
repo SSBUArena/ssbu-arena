@@ -106,13 +106,25 @@ void online_elo_sample(long long real_frames) {        /* rb_rollback.c, once pe
     for (int i = 0; i < 2; i++) { uint64_t r = oe_info(i); uint32_t v; if (r && oe_read(r + 0xd8, &v, 4) && v < 100) { g_oe_stocks[i] = (int)v; g_oe_seen = 1; } }
     /* the fighters: the match block's records (0x71052c41b0 + 0x580 + 0x260 i, + 0 the ui_chara; debug_mode.c MI_PLAYER - 8): in the game's
      * own Online mode the handshake carries only player 1's choice, the match block has both (the game's own set-up) */
-    for (int i = 0; i < 2; i++) { uint64_t ch = 0; if (oe_read(GA(0x71052c41b0ULL) + 0x580 + 0x260ull * (uint64_t)i, &ch, 8) && (ch >> 56) == 0xc1) g_oe_chara[i] = ch; }
+    for (int i = 0; i < 2; i++) { uint64_t ch = 0; if (oe_read(GA(0x71052c41b0ULL) + 0x580 + 0x260ull * (uint64_t)i, &ch, 8) && (ch >> 56) == 0xc1) {
+        if (g_oe_chara[i] && g_oe_chara[i] != ch) {      /* (07/12) a form change (Pokemon Trainer's switch, Pyra <-> Mythra) seen in the record */
+            static int n; if (n++ < 40) { printf("[elo] player %d's fighter in the match block: %016llx -> %016llx at frame %lld (a form change: the RESULT names the fighter chosen)\n", i + 1, (unsigned long long)g_oe_chara[i], (unsigned long long)ch, real_frames); fflush(stdout); } }
+        g_oe_chara[i] = ch; } }
 }
+/* (07/12, fix/ranked-fighter-forms) SSBU_ONLINE_RESULT_FIGHTER (default 1; 0 = as before: the match block's id as it is): the RESULT names the
+ * fighter CHOSEN, never a form: Squirtle / Ivysaur / Charizard -> Pokemon Trainer, Pyra / Mythra (ui_chara_flame_first / light_first, the
+ * forms) -> ui_chara_element, Popo / Nana -> Ice Climbers (online_mastery.c online_mastery_canon_chara). The lobby does the same (rb_fighters.h
+ * rbf_canon_chara), also for older games. */
+static int oe_canon_on(void) { static int v = -1; if (v < 0) v = env_on("SSBU_ONLINE_RESULT_FIGHTER", 1); return v; }
+uint64_t online_mastery_canon_chara(uint64_t ch);
 /* the RESULT body (61 bytes after the cookie, rb_ranked.c) sent to the lobby (net_relay.c repeats it every second until a verdict) */
 static OeInfo oe_info_now(void) {                     /* (while the session still holds the match: before rb_rollback.c's rbn_match_reset) */
     OeInfo f; memset(&f, 0, sizeof f);
     rbn_result_info(&f.fin_f, &f.fin_ck, &f.ag_f, &f.ag_ck, &f.desyncs, f.chara, &f.stage);
     for (int i = 0; i < 2; i++) if (g_oe_chara[i]) f.chara[i] = g_oe_chara[i];      /* (what this game's match block holds: both players) */
+    if (oe_canon_on()) for (int i = 0; i < 2; i++) {      /* (07/12) the fighter chosen, not the form */
+        uint64_t c = online_mastery_canon_chara(f.chara[i]);
+        if (c != f.chara[i]) { printf("[elo] RESULT: player %d's fighter %016llx -> %016llx (the fighter chosen, SSBU_ONLINE_RESULT_FIGHTER)\n", i + 1, (unsigned long long)f.chara[i], (unsigned long long)c); f.chara[i] = c; } }
     if (oe_rule_hash_on()) f.rh_have = ranked_rule_last(&f.rh, &f.rh_flags);      /* (0.2.78) */
     return f;
 }
