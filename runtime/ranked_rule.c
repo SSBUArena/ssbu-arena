@@ -193,8 +193,12 @@ static void rq_prefs_keep(void) {          /* (ranked_rule_keep, under g_rr_lock
     if (!g_rq_have) return;
     volatile uint8_t *m = (volatile uint8_t *)(uintptr_t)RR_PREFS;
     for (int k = 0; k < RR_PREFS_LEN; k++) if (m[k] != RR_PREFS_IMG[k]) {
+        /* the game wrote them: its Online scene loads the save's preferences AFTER the queue entry (run qa1: + 7 was still the
+         * memory's 0xff at the entry). What it wrote is the player's own: kept for ranked_rule_end, then the image again. */
+        uint8_t got[RR_PREFS_LEN]; for (int j = 0; j < RR_PREFS_LEN; j++) got[j] = m[j];
+        memcpy(g_rq_saved, got, RR_PREFS_LEN);
         for (int j = 0; j < RR_PREFS_LEN; j++) m[j] = RR_PREFS_IMG[j];
-        if (InterlockedIncrement(&g_rq_rewrites) <= 4) { printf("[ranked rule] the Quickplay preferred rules were changed (by the game): written again\n"); fflush(stdout); }
+        if (InterlockedIncrement(&g_rq_rewrites) <= 4) { char h[40]; rr_hex(got, h); printf("[ranked rule] the Quickplay preferred rules were changed by the game (%s, the save's: kept as the player's own): the ranked ones written again\n", h); fflush(stdout); }
         break;
     }
 }
