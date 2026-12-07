@@ -28,6 +28,9 @@ static int comp_nopause(void) { if (g_comp_nopause < 0) { const char *e = getenv
 /* (0.2.78, ranked_rule.c SSBU_RANKED_RULE_FORCE) the one official ranked rule on the three rule copies while a ranked match flow is on */
 int ranked_rule_force_on(void), ranked_rule_active(void);
 void ranked_rule_begin(const char *why, int classic, int kind, int time_s), ranked_rule_keep(void), ranked_rule_end(const char *why), ranked_rule_tick(void);
+int ranked_queue_enter(int path, char *text, int tn);      /* (0.2.84) ranked_rule.c: the rules aligned + their hash told the lobby at the queue entry */
+void menu_popup(const char *title, const char *text);
+static int g_rq_entered;                     /* (0.2.84) ranked_queue_enter done for this press of the tile (cleared at the main menu) */
 static volatile LONG g_comp_keeper;          /* (0.2.78) 1 = comp_keep runs (it keeps the ranked rule and ends it at the main menu) */
 static int comp_rr_on(void) { return ranked_rule_force_on() && g_comp_keeper; }
 
@@ -284,6 +287,14 @@ static int comp_quick_begin(void) {           /* 1 = the quick match starts (the
     g_quick_have = 1;
     comp_rule_dump("the player's own");
     if (comp_rr_on()) ranked_rule_begin("Online Ranked (classic matchmaking)", 1, g_quick_kind, g_quick_time);      /* (0.2.78) the whole settings block */
+    {   char t[100];      /* (0.2.84) the preferred rules aligned, the hash told the lobby; refused (ranked_rule_check = void): no search */
+        if (!ranked_queue_enter(2, t, sizeof t)) {
+            if (ranked_rule_active()) ranked_rule_end("the lobby refused the rules");
+            g_quick_have = 0;
+            printf("competitive UI: Online Ranked: the lobby refused this game's rules: %s\n", t); fflush(stdout);
+            menu_popup("Online Ranked", t);
+            return 0;
+        } }
     {   void rbn_ba_set_mode(int m); rbn_ba_set_mode(0); }      /* (Battle Arena) a quick match is never a squad match */
     InterlockedExchange(&g_quick, 1);
     InterlockedExchange(&g_quick_skip_rules, 1);       /* (comp_rule_state) */
@@ -324,8 +335,15 @@ static void comp_scene(Ctx *c, void *user) {
     if (ui && ui[0] == '1') {
         if ((s >> 24) == 0x01 && g_quick) comp_quick_end("back at the main menu");
         if ((s >> 24) == 0x01) comp_online_rule_back();      /* (0.2.52) */
-        if ((s >> 24) == 0x01) g_native_asked = 0;
+        if ((s >> 24) == 0x01) { g_native_asked = 0; g_rq_entered = 0; }
         if (s == SEQ_ONLINE_ANYONE && comp_quick_native() && comp_native_usable() && comp_rr_on()) ranked_rule_begin("Online Ranked (the game's own Online mode)", 0, -1, -1);      /* (0.2.78) */
+        if (s == SEQ_ONLINE_ANYONE && comp_quick_native() && comp_native_usable() && !g_rq_entered) {      /* (0.2.84) the queue entry, once per press */
+            char t[100]; g_rq_entered = 1;
+            if (!ranked_queue_enter(1, t, sizeof t)) {
+                printf("competitive UI: Online Ranked: the lobby refused this game's rules: %s (back to the main menu)\n", t); fflush(stdout);
+                menu_popup("Online Ranked", t);
+                *seq = 0x01000000u; s = *seq;
+            } }
         if (s == SEQ_ONLINE_ANYONE && comp_quick_native() && comp_native_usable()) { static int said; if (!said++) { printf("competitive UI: Online Ranked -> the game's own Online mode (SSBU_QUICK_NATIVE=1, probe)\n"); fflush(stdout);
                 /* (online-mm 15/11, PROBE) SSBU_QUICK_NATIVE_WATCH=1: a hardware write watch on the current sequence (debug_mode.c debug_watch:
                  * every thread, the guest functions of each write): who sends the Online mode back to the main menu */

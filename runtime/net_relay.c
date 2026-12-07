@@ -80,6 +80,7 @@ enum { T_JOIN = 1, T_WELCOME, T_REJECT, T_PING, T_PONG, T_DATA, T_LEAVE, T_LIST,
 enum { T_ROOMS = 17, T_ROOM_INFO, T_ROOMS_END };      /* O1 room browser */
 enum { T_MATCH = 20, T_MATCH_STATE };                 /* O2 matchmaking */
 enum { T_RESULT = 22, T_VERDICT = 23 };               /* (0.2.53) a ranked Online match's result (online_elo.c) and the lobby's verdict (rb_ranked.c) */
+enum { T_RULES = 24, T_RULES_STATE = 25 };            /* (0.2.84) the rules at the ranked queue entry (ranked_rule.c ranked_queue_enter, rb_lobby.c) */
 #define PROTO 1
 #define NAME_LEN 32
 #define BUILD_LEN 40
@@ -1219,6 +1220,39 @@ static void rk_verdict(const uint8_t *b, int n) {      /* (client thread) a VERD
     g_rk_shown_gid = gid; g_rk_shown_key = key;
     online_elo_verdict(gid, v, w, why, text, has_el ? b + 76 : NULL, has_el ? n - 76 : 0);
 }
+/* (0.2.84, rules at queue) when the player enters the ranked search the game tells the lobby the hash of the rule it will play:
+ *  24 RULES        client: cookie u64, op u8 (1 = entering the ranked queue), path u8 (1 the game's Online mode, 2 classic),
+ *                          version u8 (ranked_rule.h RR_VERSION), hash u32, flags u8 (1 the rule was written, 2 the game finds it official)
+ *  25 RULES_STATE  lobby:  hash u32, verdict u8 (0 official, 1 not official but noted (ranked_rule_check log / off), 2 refused (void)),
+ *                          text[96] (a message for the player, NUL padded)
+ * Sent every 250 ms until the answer or the wait ends. An older lobby ignores type 24 (no answer: the search goes on); a newer lobby
+ * that never got RULES from a game (an older game) takes it as "unknown" (rb_lobby.c). */
+static volatile LONG g_rq_on, g_rq_verdict = -1; static uint32_t g_rq_hash; static uint8_t g_rq_path, g_rq_ver, g_rq_flags; static uint64_t g_rq_tx;
+static char g_rq_text[97];
+static void rq_tick(uint64_t t) {                       /* (client thread, joined) */
+    if (!g_rq_on || t - g_rq_tx < 250) return;
+    uint8_t p[4 + 8 + 3 + 4 + 1];
+    hdr(p, T_RULES); s64(p + 4, g_cookie); p[12] = 1; p[13] = g_rq_path; p[14] = g_rq_ver; s32(p + 15, g_rq_hash); p[19] = g_rq_flags;
+    tx(p, (int)sizeof p, &g_lobby); g_rq_tx = t;
+}
+static void rq_state(const uint8_t *b, int n) {        /* (client thread) a RULES_STATE body */
+    if (!g_rq_on || n < 5 || g32(b) != g_rq_hash) return;
+    int k = n - 5 < 96 ? n - 5 : 96; memcpy(g_rq_text, b + 5, (size_t)k); g_rq_text[k] = 0;
+    InterlockedExchange(&g_rq_verdict, b[4] > 2 ? 1 : b[4]);
+    InterlockedExchange(&g_rq_on, 0);
+}
+/* ranked_rule.c: returns the lobby's verdict (0 / 1 / 2), -1 no answer in wait_ms (an older lobby), -2 not connected */
+int net_ranked_rules(uint32_t hash, int path, int version, int flags, int wait_ms, char *text, int tn) {
+    if (text && tn) text[0] = 0;
+    if (!net_rb_ready()) return -2;
+    g_rq_hash = hash; g_rq_path = (uint8_t)path; g_rq_ver = (uint8_t)version; g_rq_flags = (uint8_t)flags; g_rq_tx = 0; g_rq_text[0] = 0;
+    InterlockedExchange(&g_rq_verdict, -1); InterlockedExchange(&g_rq_on, 1);
+    for (int w = 0; w < wait_ms && g_rq_verdict < 0; w += 20) Sleep(20);
+    InterlockedExchange(&g_rq_on, 0);
+    int v = (int)g_rq_verdict;
+    if (v >= 0 && text && tn) snprintf(text, (size_t)tn, "%s", g_rq_text);
+    return v;
+}
 static void mm_tick(uint64_t t) {                       /* (client thread, joined) */
     static int test = -1;
     if (test < 0) { const char *e = getenv("SSBU_MATCH_TEST"); test = e && e[0] == '1'; if (test) { say("match: TEST: searching by itself (SSBU_MATCH_TEST=1)"); net_match_find(); } }
@@ -1815,6 +1849,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         if (g_joined && t - (uint64_t)g_rooms_wanted < 5000 && t - g_rooms_sent >= 2000) rooms_ask(t);     /* O1: while someone looks */
         if (g_joined) mm_tick(t);                                                                         /* O2 */
         if (g_joined) rk_tick(t);                                                                         /* (0.2.53) a ranked RESULT */
+        if (g_joined) rq_tick(t);                                                                         /* (0.2.84) the rules at the queue */
         struct sockaddr_in from;
         int flen = sizeof from;
         int n = recvfrom(g_sock, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &flen);
@@ -1856,6 +1891,9 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_MATCH_STATE:
             if (n >= 4 + 49 && g_joined) mm_state(buf + 4, ms_now());
+            break;
+        case T_RULES_STATE:                              /* (0.2.84) */
+            if (n >= 4 + 5 && g_joined) rq_state(buf + 4, n - 4);
             break;
         case T_VERDICT:                                  /* (0.2.53) */
             if (n >= 4 + 76 && g_joined) rk_verdict(buf + 4, n - 4);
