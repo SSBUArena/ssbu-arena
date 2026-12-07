@@ -876,10 +876,10 @@
       <!-- ============================================================ SETTINGS -->
       <Grid x:Name="PageSettings" Visibility="Collapsed">
         <Grid.ColumnDefinitions><ColumnDefinition Width="250"/><ColumnDefinition Width="22"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Border Style="{StaticResource Panel}" Padding="14,24">
+        <Border Style="{StaticResource Panel}" Padding="14,14,14,10">
           <DockPanel>
-            <TextBlock DockPanel.Dock="Top" Text="SETTINGS" Style="{StaticResource SectionTitle}" FontSize="34" Margin="16,0,0,18"/>
-            <Button x:Name="SettingsBack" DockPanel.Dock="Bottom" Style="{StaticResource Link}" Margin="16,0,0,4" HorizontalAlignment="Left" Click="Home_Click">
+            <TextBlock DockPanel.Dock="Top" Text="SETTINGS" Style="{StaticResource SectionTitle}" FontSize="34" Margin="16,0,0,8"/>
+            <Button x:Name="SettingsBack" DockPanel.Dock="Bottom" Style="{StaticResource Link}" Margin="16,0,0,0" HorizontalAlignment="Left" Click="Home_Click">
               <StackPanel Orientation="Horizontal">
                 <Path Data="{StaticResource IcoBack}" Style="{StaticResource Ico}" Width="16" Height="13"/>
                 <TextBlock Text="Back to home" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Margin="10,0,0,0" FontSize="16"/>
