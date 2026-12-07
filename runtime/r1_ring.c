@@ -1118,6 +1118,7 @@ static uint32_t *g_lb_list; static size_t g_lb_n, g_lb_cap;
 static volatile LONG64 g_lb_next, g_lb_left, g_lb_copied, g_lb_by_fault, g_lb_by_hook, g_lb_workers, g_lb_commit_fail;
 static long long g_lb_kept;                               /* pages a load left as they were (still pending: their base value) */
 static volatile LONG g_lb_active;
+static volatile LONG g_lb_vehon;      /* (0.2.85, match-start crash) only lb_veh is on, while lb_start protects the pages */
 static HANDLE g_lb_go;
 static double g_lb_t0, g_lb_hold_ms; static long long g_lb_frame;
 static uint8_t *lb_page(uint32_t id) { return id < g_rg_n1 ? g_win1 + (size_t)id * PG : (uint8_t *)(uintptr_t)(WIN2 + (size_t)(id - g_rg_n1) * PG); }
@@ -1201,7 +1202,7 @@ static LONG CALLBACK lb_veh(EXCEPTION_POINTERS *e) {
     uint32_t id;
     if (!lb_id((const uint8_t *)(uintptr_t)e->ExceptionRecord->ExceptionInformation[1], &id)) return EXCEPTION_CONTINUE_SEARCH;
     uint8_t s = g_lb_st[id];
-    if (g_lb_active && (s == LB_PENDING || s == LB_BUSY)) {
+    if ((g_lb_active || g_lb_vehon) && (s == LB_PENDING || s == LB_BUSY)) {
         double t0 = lb_us();
         if (lb_take(id)) InterlockedIncrement64(&g_lb_by_fault);
         LONG64 d = (LONG64)(lb_us() - t0); InterlockedAdd64(&g_lbs_flt_us, d); InterlockedIncrement64(&g_lbs_flt_n);
@@ -1310,20 +1311,28 @@ static void lb_start(long long frame, double hold_t0) {
     g_lb_next = 0; g_lb_left = (LONG64)g_lb_n; g_lb_copied = g_lb_by_fault = g_lb_by_hook = 0; g_lb_kept = 0; g_lb_frame = frame;
     g_lbs_work_us = g_lbs_prot_us = g_lbs_prot_n = g_lbs_flt_us = g_lbs_flt_max_us = g_lbs_flt_n = g_lbs_busy_n = 0;
     size_t eager = 0, runs = 0, bad = 0;
+    /* (0.2.85, match-start crash; SSBU_LB_EARLY, default 1; 0 = the old order) the match-start crash: the fault handler was enabled (g_lb_active) only after the VirtualProtect
+     * loop, so a write that faulted on an already read-only page inside the loop was not served by lb_veh and crashed. Only the fault handler goes up
+     * early (g_lb_vehon): lb_open and the ring's other g_lb_active users must not see the pass before every listed page is read-only (lb_open could
+     * take a page the loop has not protected yet, and the loop would make it read-only again). The loop only moves forward, so a fault can only hit a
+     * page already read-only, which lb_take handles. lb_add marked every listed page LB_PENDING already; g_lb_t0 only feeds the log. */
+    static int early = -1; if (early < 0) { const char *e = getenv("SSBU_LB_EARLY"); early = !(e && e[0] == '0'); }
+    if (early) { g_lb_t0 = t0; g_lb_hold_ms = 0; g_lb_vehon = 1; MemoryBarrier(); }
     for (size_t j = 0; j < g_lb_n; ) {                    /* runs of consecutive pages inside plain read-write ranges (collect): one call each */
         size_t r = j + 1;
         while (r < g_lb_n && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (g_lb_list[j] < g_rg_n1)) r++;
         DWORD old;
         if (!VirtualProtect(lb_page(g_lb_list[j]), (r - j) * PG, PAGE_READONLY, &old)) {      /* (should not happen) taken now */
             bad++;
-            for (size_t q = j; q < r; q++) { uint32_t id = g_lb_list[q]; uint8_t *p = lb_page(id), *sh = lb_shadow(id); if (memcmp(sh, p, PG)) memcpy(sh, p, PG); g_lb_st[id] = LB_DONE; g_lb_left--; eager++; }
+            for (size_t q = j; q < r; q++) { uint32_t id = g_lb_list[q]; uint8_t *p = lb_page(id), *sh = lb_shadow(id); if (memcmp(sh, p, PG)) memcpy(sh, p, PG); g_lb_st[id] = LB_DONE; if (early) InterlockedDecrement64(&g_lb_left); else g_lb_left--; eager++; }
         }
         runs++; j = r;
     }
     double t1 = now_ms();
     g_lb_t0 = t1; g_lb_hold_ms = t1 - hold_t0;
-    if (g_lb_left == 0) { LOG("r1: LAZY BASE (frame %lld): nothing pending (%zu pages taken during the hold)\n", frame, eager); return; }
-    g_lb_active = 1;
+    if (early && g_lb_left != 0) MemoryBarrier();
+    if (g_lb_left == 0) { if (early) g_lb_vehon = 0; LOG("r1: LAZY BASE (frame %lld): nothing pending (%zu pages taken during the hold)\n", frame, eager); return; }
+    if (early) { g_lb_active = 1; MemoryBarrier(); g_lb_vehon = 0; } else g_lb_active = 1;
     InterlockedExchange64(&g_lb_workers, g_lb_nth);
     ReleaseSemaphore(g_lb_go, g_lb_nth, NULL);
     LOG("r1: LAZY BASE (frame %lld): %lld pages pending (read-only in %.1f ms, %zu runs%s), %zu taken during the hold, %zu host stack pages left writable; %d copy threads behind the game; the PC's free RAM %.0f MB\n", frame, (long long)g_lb_left, t1 - t0, runs, bad ? ", SOME REFUSED: taken" : "", eager, g_lb_ns, g_lb_nth, lb_avail_mb());
