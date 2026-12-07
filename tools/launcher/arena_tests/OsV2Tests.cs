@@ -75,6 +75,7 @@ namespace Arena.Tests
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("rumble_strength"), 102, out _) == "100", "normalize: slider on its step (5)");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), 3, out _) == "3" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "AUTO", out _) == "auto", "normalize: choice (number, case)");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "9", out why) == null && why == "not_a_choice", "normalize: not a choice");
+            Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), 7, out _) == "7" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "8", out why) == null && why == "not_a_choice", "normalize: (0.2.85) input delay up to 7, 8 is not a choice");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), true, out _) == "true" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), "off", out _) == "false", "normalize: bool");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), "maybe", out why) == null && why == "not_a_bool", "normalize: not a bool");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("saves_folder"), "C:\\x", out why) == null && why == "read_only", "normalize: a path is read only");
