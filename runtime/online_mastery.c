@@ -76,7 +76,10 @@ static const char *const MS_NAMES[][2] = {
 /* a fighter's other ui_chara_db rows -> its key (the select screen's own rows are the keys above) */
 static const char *const MS_PARTS[][2] = {{"popo", "ice_climber"}, {"nana", "ice_climber"}, {"pzenigame", "ptrainer"}, {"pfushigisou", "ptrainer"},
     {"plizardon", "ptrainer"}, {"ptrainer_low", "ptrainer"}, {"eflame", "element"}, {"elight", "element"}, {"eflame_first", "element"},
-    {"elight_first", "element"}, {"eflame_only", "element"}, {"elight_only", "element"}};
+    {"elight_first", "element"}, {"eflame_only", "element"}, {"elight_only", "element"},
+    /* (07/12, fix/ranked-fighter-forms) what the match block REALLY holds for Pyra / Mythra (the lobby's results: ui_chara_flame_first /
+     * ui_chara_light_first, no "e"): unknown until now, so no mastery and no rating for Pyra / Mythra */
+    {"flame_first", "element"}, {"light_first", "element"}};
 const char *mastery_name(const char *key) {
     for (int i = 0; i < MS_NF; i++) if (!strcmp(MS_NAMES[i][0], key)) return MS_NAMES[i][1];
     return key;
@@ -99,6 +102,19 @@ static const char *ms_key_of_chara(uint64_t ch) {      /* a ui_chara id (0xc1 <<
     for (int i = 0; i < MS_NF; i++) if (h[i] == w) return MS_NAMES[i][0];
     for (int i = 0; i < (int)(sizeof MS_PARTS / sizeof MS_PARTS[0]); i++) if (h[MS_NF + i] == w) return MS_PARTS[i][1];
     return NULL;
+}
+
+/* (07/12, fix/ranked-fighter-forms) a form of a fighter (Squirtle / Ivysaur / Charizard, Pyra / Mythra, Popo / Nana) -> the id of the
+ * fighter chosen (ui_chara_ptrainer, ui_chara_element, ui_chara_ice_climber), for the RESULT sent to the lobby (online_elo.c); any other
+ * id unchanged */
+uint64_t online_mastery_canon_chara(uint64_t ch) {
+    if ((ch >> 56) != 0xc1) return ch;
+    uint64_t w = ch & 0xFFFFFFFFFFull; char t[64];
+    for (int i = 0; i < (int)(sizeof MS_PARTS / sizeof MS_PARTS[0]); i++) {
+        snprintf(t, sizeof t, "ui_chara_%s", MS_PARTS[i][0]);
+        if (ms_hash40(t) == w) { snprintf(t, sizeof t, "ui_chara_%s", MS_PARTS[i][1]); return 0xC100000000000000ull | ms_hash40(t); }
+    }
+    return ch;
 }
 
 /* ---- the player's points per fighter */
