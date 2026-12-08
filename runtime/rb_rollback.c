@@ -204,6 +204,8 @@ static void rbg_wait_until_i(double t) {                  /* a high-resolution t
     }
 }
 static void rbg_fd_note(const char *where, long long i);
+static void rbg_herolog(const char *why, long long i);
+static long long g_rbg_hl_force;                        /* (diagnosis, SSBU_RB_HEROLOG=2) see rbg_herolog */
 static int rbg_rollback(Ctx *c, long long i, int m) {
     long long target = m - 1, best = -1;
     for (int s = 0; s < g_rg_count; s++) { long long f = rg_slot(s)->frame; if (f <= target && f > best) best = f; }
@@ -240,6 +242,7 @@ static int rbg_rollback(Ctx *c, long long i, int m) {
     g_rbg_rb++; g_rbg_k[k < RG_MAXSLOT + 1 ? k : RG_MAXSLOT + 1]++; g_rbg_rerun += k; g_rbg_tick_k += k;
     InterlockedExchange(&g_rbg_last_k, k); if (k > g_rbg_max_k) InterlockedExchange(&g_rbg_max_k, k);
     if (g_rbg_rb <= 20 || g_rbg_rb % 200 == 0 || g_rbg_detail > 0) LOG("r1: RB NET: rollback %lld at frame %lld: wrong guess at %d, state of frame %lld loaded in %.3f ms, %d frames again\n", g_rbg_rb, i, m, best, now_ms() - t0, k);
+    rbg_herolog("L", best);
     return 1;
 }
 /* (hs15, TEST ONLY) SSBU_RB_NET_TEST_SCHED=<frame>:<state>,... : at the real safe point of that frame, a rollback that loads
@@ -248,6 +251,11 @@ static int rbg_sched(long long i, int m) {
     static int sn = -1; static long long sf[64], sl[64];
     if (sn < 0) { sn = 0; const char *e = getenv("SSBU_RB_NET_TEST_SCHED"); while (e && *e && sn < 64) { long long a, b; if (sscanf(e, "%lld:%lld", &a, &b) != 2) break; sf[sn] = a; sl[sn] = b; sn++; e = strchr(e, ','); if (e) e++; } }
     for (int q = 0; q < sn; q++) if (sf[q] == i) { sf[q] = -1; LOG("r1: RB NET TEST_SCHED: rollback at frame %lld to the state of frame %lld\n", i, sl[q]); if (m <= 0 || m > sl[q] + 1) m = (int)(sl[q] + 1); }
+    if (g_rbg_hl_force > 0 && i >= g_rbg_hl_force) {   /* (diagnosis, SSBU_RB_HEROLOG=2) once: back to before Hero's command table was made */
+        long long st = g_rbg_hl_force - 6; g_rbg_hl_force = -1;
+        LOG("r1: HEROLOG FORCED rollback at frame %lld to a state at or before frame %lld (the command table was made in a real pass just before)\n", i, st);
+        if (st > 0 && (m <= 0 || m > st + 1)) m = (int)(st + 1);
+    }
     return m;
 }
 #include "rb_bench.c"                                   /* (rb-8ms round 12, TEST ONLY) SSBU_BENCH: the standard bench (one process, the six stages) */
@@ -450,6 +458,41 @@ static void rbg_genlog(long long i) {
     uint64_t g = GA(0x71052381b0ull);
     LOG("r1: GENLOG frame %lld %s: %08x %08x %08x %08x | %08x %08x %08x %08x\n", i, g_ra_phase == 2 ? "rerun" : "real", rd32(g), rd32(g + 4), rd32(g + 8), rd32(g + 12), rd32(g + 16), rd32(g + 20), rd32(g + 24), rd32(g + 28));
 }
+/* (diagnosis, HERO_CRASH_0812) SSBU_RB_HEROLOG=1: Hero's (lua2cpp_brave at 0x7201c00000) static local of f_7201c34900: guard
+ * 0x7201ed9448 and lib::L2CValue 0x7201ed9408 (type, pointer) and the first 0x48 bytes of the table it points to, at every safe point
+ * (real and re-run passes) when any of it changed, and after every ring load. The crash family f_7103734590 copies an element of that
+ * table. SSBU_RB_HEROLOG_AT=<guard hex>,<value hex>: other addresses (the module loaded elsewhere). Off by default. */
+static int g_rbg_hl = -1; static uint64_t g_rbg_hl_g = 0x7201ed9448ull, g_rbg_hl_v = 0x7201ed9408ull; static uint8_t g_rbg_hl_last[16 + 8 + 0x48 + 32];
+static int rbg_hl_ok(uint64_t a, size_t n) {
+    MEMORY_BASIC_INFORMATION m;
+    if (a < 0x10000 || a > 0x7fffffff0000ull || !VirtualQuery((void *)(uintptr_t)a, &m, sizeof m)) return 0;
+    if (m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !m.Protect) return 0;
+    return a + n <= (uint64_t)(uintptr_t)m.BaseAddress + m.RegionSize;
+}
+static void rbg_herolog(const char *why, long long i) {
+    if (g_rbg_hl < 0) { const char *e = getenv("SSBU_RB_HEROLOG"); g_rbg_hl = e ? atoi(e) : 0;
+        e = getenv("SSBU_RB_HEROLOG_AT"); if (e) { g_rbg_hl_g = strtoull(e, NULL, 16); e = strchr(e, ','); if (e) g_rbg_hl_v = strtoull(e + 1, NULL, 16); } }
+    if (!g_rbg_hl || !rbg_hl_ok(g_rbg_hl_g, 8) || !rbg_hl_ok(g_rbg_hl_v, 16)) return;
+    uint8_t cur[sizeof g_rbg_hl_last]; memset(cur, 0, sizeof cur);
+    memcpy(cur, (void *)(uintptr_t)g_rbg_hl_v, 16); memcpy(cur + 16, (void *)(uintptr_t)g_rbg_hl_g, 8);
+    uint64_t p = *(uint64_t *)(cur + 8); int tok = p && rbg_hl_ok(p, 0x48);
+    if (tok) memcpy(cur + 24, (void *)(uintptr_t)p, 0x48);
+    uint64_t vb = tok ? *(uint64_t *)(cur + 24 + 8) : 0; int vok = vb && rbg_hl_ok(vb, 32);      /* (+8: the table's array part, if it is a vector) */
+    if (vok) memcpy(cur + 24 + 0x48, (void *)(uintptr_t)vb, 32);
+    if (why[0] != 'L' && !memcmp(cur, g_rbg_hl_last, sizeof cur)) return;
+    if (g_rbg_hl >= 2 && why[0] == 'S' && g_ra_phase != 2 && !g_rbg_hl_force && !g_rbg_hl_last[16] && cur[16]) g_rbg_hl_force = i;
+    memcpy(g_rbg_hl_last, cur, sizeof cur);
+    char t[512]; int at = 0; const uint64_t *q = (const uint64_t *)(cur + 24);
+    for (int k = 0; k < 9 && tok; k++) at += snprintf(t + at, sizeof t - at, " %llx", (unsigned long long)q[k]);
+    if (vok) { const uint64_t *w = (const uint64_t *)(cur + 24 + 0x48); at += snprintf(t + at, sizeof t - at, " | [+8][0..1] %llx %llx %llx %llx", (unsigned long long)w[0], (unsigned long long)w[1], (unsigned long long)w[2], (unsigned long long)w[3]); }
+    {   uint64_t o = g_rbg_hl_v - 0x7100000000ull; int pm = pm2 && *pm2 ? (*pm2)[o >> 12] : -1, ph = g_m2h ? g_m2h[o >> 12] : -1, lv = -1, lg = -1;
+        if (g_l2 && rbg_hl_ok((uint64_t)(uintptr_t)(g_l2 + (o >> 6)), 1)) lv = g_l2[o >> 6];
+        if (g_l2 && rbg_hl_ok((uint64_t)(uintptr_t)(g_l2 + ((g_rbg_hl_g - 0x7100000000ull) >> 6)), 1)) lg = g_l2[(g_rbg_hl_g - 0x7100000000ull) >> 6];
+        at += snprintf(t + at, sizeof t - at, " | marks: page dll %d other %d, line value %d guard %d (lines %d)", pm, ph, lv, lg, g_lines); }
+    LOG("r1: HEROLOG %s frame %lld pass %s left %d: guard %016llx value type %llx ptr %llx table%s%s\n", why, i,
+        g_ra_phase == 2 ? "rerun" : "real", g_ra_phase == 2 ? g_rgs_left : 0, (unsigned long long)*(uint64_t *)(cur + 16),
+        (unsigned long long)*(uint64_t *)cur, (unsigned long long)p, tok ? ":" : " (not readable)", t);
+}
 static void rbg_skipf_init(void) {
     rbg_cbg_init();
     rbg_lv_init();
@@ -651,6 +694,7 @@ static void rbg_prep_abort(long long i, const char *why) {
 static void rbg_step_body(Ctx *c) {
     long long i = g_rgs_next;
     rbg_genlog(i);
+    rbg_herolog("S", i);
     rbg_fd_note(g_ra_phase == 2 ? "safe point after a re-run pass" : "safe point after a real pass", i);
     g_rbg_refused_tick = 0;
     if (g_rbg_defcap >= 0 && g_rbg_defcap != i) { g_rbg_defcap = -1; g_rbg_dc_drop++; }      /* (rb-8ms, RECAP=7) never made (no wait came): dropped */
