@@ -1358,6 +1358,8 @@ int r1_ring_rebase(long long frame, Ctx *c) {
     g_rg_ntl = 0;
     tq[1] = now_ms();
     collect(c);
+    {   int nb = blk2_add_ranges();                       /* (0.2.85, HERO_CRASH_0812) the modules loaded since the first save: swept from here */
+        if (nb) LOG("r1: RING rebase: %d blocks of window 2 (modules loaded after the first save) added to the sweep (SSBU_RB_BLK2)\n", nb); }
     tq[2] = now_ms();
     size_t nwin = g_rg_n1 + g_rg_n2, copied = 0, dropped = 0, freed = 0;
     uint8_t *in = calloc(nwin, 1);

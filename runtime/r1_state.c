@@ -1685,12 +1685,34 @@ static void blk1_rebuild(void) {
     g_blk1_n = 0; for (size_t b = 0; b < nb; b++) if (g_blk1[b]) g_blk1_list[g_blk1_n++] = (uint32_t)b;
     g_blk1_dirty = 0;
 }
+/* (0.2.85, HERO_CRASH_0812) THE WINDOW-2 BLOCK LIST AT A REBASE. The sweeps (captures, loads) visit window 2 only in the blocks of
+ * g_blk2_list, built once at the first save of the process. With the first save at the room's waiting stage (SSBU_RB_PREWARM), the
+ * script modules of the match's fighters (nn::ro, loaded after it) had no block there: their marked writes (.data / .bss: static
+ * locals and their guards) were never captured nor loaded. A load put the heap back but not the module's statics: Hero's command
+ * table (lua2cpp_brave f_7201c34900, guard 0x7201ed9448, lib::L2CValue 0x7201ed9408) kept pointing to heap memory given back by the
+ * load: crash family f_7103734590. Called by r1_ring_rebase after collect() (threads held; no allocation): the blocks of every
+ * window-2 range of the state are added. SSBU_RB_BLK2=0: off (the old list). Returns the blocks added. */
+static uint8_t *g_blk2; static int g_blk2_fix = -1;
+static int blk2_add_ranges(void) {
+    if (g_blk2_fix < 0) { const char *e = getenv("SSBU_RB_BLK2"); g_blk2_fix = !(e && e[0] == '0'); }
+    if (!g_blk2_fix || !g_blk2 || !g_blk2_list) return 0;
+    size_t nb2 = (size_t)(WN2 >> 18); int added = 0;
+    for (int i = 0; i < g_nr; i++) {
+        uintptr_t a = (uintptr_t)g_r[i].a;
+        if (a < WIN2 || a >= WIN2 + WN2) continue;
+        for (size_t q = (size_t)((a - WIN2) >> 18); q <= (size_t)((a + g_r[i].n - 1 - WIN2) >> 18) && q < nb2; q++) if (!g_blk2[q]) { g_blk2[q] = 1; added++; }
+    }
+    if (added) { size_t n = 0; for (size_t q = 0; q < nb2; q++) if (g_blk2[q]) g_blk2_list[n++] = (uint32_t)q; g_blk2_n = n; }
+    return added;
+}
 static void blk1_init(void) {                           /* mark_setup, threads held */
     if (g_full_sweep < 0) g_full_sweep = getenv("SSBU_R1_FULL_SWEEP") != NULL;
     if (g_full_sweep || g_blk1 || !g_win1) return;
     uint8_t *b = calloc((size_t)(g_wn1 >> 18) + 1, 1);
     if (!b) return;                                     /* (hs13) out of memory: the whole map is swept (slower, the same pages) */
-    {   /* window 2 (image + modules, 8 GB): the 64-page blocks of the first save's ranges there (nothing is committed there in a fight) */
+    {   /* window 2 (image + modules, 8 GB): the 64-page blocks of the first save's ranges there (nothing is committed there in a fight).
+         * (0.2.85, HERO_CRASH_0812) the block map and a list of room for every block are kept: blk2_add_ranges() adds the blocks of the
+         * modules loaded after the first save (the match's fighters when the first save was made at the waiting stage) at each rebase */
         size_t nb2 = (size_t)(WN2 >> 18); uint8_t *b2 = calloc(nb2, 1); size_t k = 0;
         if (!b2) { free(b); return; }
         for (int i = 0; i < g_nr; i++) {
@@ -1699,11 +1721,11 @@ static void blk1_init(void) {                           /* mark_setup, threads h
             for (size_t q = (size_t)((a - WIN2) >> 18); q <= (size_t)((a + g_r[i].n - 1 - WIN2) >> 18) && q < nb2; q++) b2[q] = 1;
         }
         for (size_t q = 0; q < nb2; q++) k += b2[q];
-        g_blk2_list = malloc((k + 1) * sizeof *g_blk2_list); g_blk2_n = 0;
+        g_blk2_list = malloc((nb2 + 1) * sizeof *g_blk2_list); g_blk2_n = 0;
         if (!g_blk2_list) { free(b2); free(b); return; }
         g_blk1 = b;
         for (size_t q = 0; q < nb2; q++) if (b2[q]) g_blk2_list[g_blk2_n++] = (uint32_t)q;
-        free(b2);
+        g_blk2 = b2;
     }
     for (int i = 0; i < g_nr; i++) if (g_r[i].a >= g_win1 && g_r[i].a < g_win1 + g_wn1) blk1_add((size_t)(g_r[i].a - g_win1) >> 12, (size_t)(g_r[i].a + g_r[i].n - g_win1) >> 12);
 }
