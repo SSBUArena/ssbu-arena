@@ -340,8 +340,30 @@ def link_module(e, gen, obj, bindir, sources, compiled, times):
         r = build.link_dll(objs, dll, os.path.join(obj, 'link.rsp'), implib=False, fltused=True)
         if r.returncode:
             print((r.stdout + r.stderr)[-4000:])
-            if not build.drop_damaged_objects(r.stdout + r.stderr):
-                print('could not link %s (is a game exe still running and holding it open?)' % dll)
+            # (fix/build-interrupted-objects) lifted C with zeros in it (the PC stopped right after the lift) compiles into
+            # empty objects: the module is lifted again (its table.c is the lift's stamp), its units then compiled again
+            bad = [n for n in sources if build.text_damaged(os.path.join(gen, n))] if 'undefined symbol' in r.stdout + r.stderr else []
+            if bad:
+                lifted, gone = [n for n in sources if n.startswith('c_')], 0
+                for n in bad + ['table.c']:
+                    if n in lifted:              # the unit holding it (compile_jobs' groups): its two objects
+                        i = lifted.index(n) - lifted.index(n) % max(1, unity)
+                        grp = lifted[i:i + max(1, unity)]
+                        n = ('g_' + grp[0]) if len(grp) > 1 else n
+                    for p in (os.path.join(obj, n[:-2] + '.obj'), os.path.join(big, n[:-2] + '_b.obj')):
+                        if os.path.isfile(p):
+                            os.remove(p)
+                            gone += 1
+                try:
+                    os.remove(os.path.join(gen, 'table.c'))
+                except OSError:
+                    pass
+                print('%s: %d lifted C file(s) hold zeros where their text should be (%s; written just before the PC stopped): '
+                      'the module is lifted again by the next build' % (name, len(bad), ', '.join(bad[:4])), flush=True)
+                if gone:
+                    print('%d damaged object file(s) removed (compiled from that C): they are compiled again' % gone, flush=True)
+            if not build.drop_damaged_objects(r.stdout + r.stderr, objs=objs) and not bad:
+                print(build.link_failed_note(r.stdout + r.stderr, dll))
             return 1
         linked = True
         for ext in ('.lib', '.exp') if LIB_EXT == '.dll' else ():      # nothing links against a module DLL

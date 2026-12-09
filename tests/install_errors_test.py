@@ -89,6 +89,54 @@ with tempfile.TemporaryDirectory() as d:
     with contextlib.redirect_stdout(io.StringIO()):
         check('damaged objects: a plain link error removes nothing', build.drop_damaged_objects('lld-link: error: undefined symbol: foo', cwd=d) == 0)
 
+    # (fix/build-interrupted-objects) objects with zeros where the drive lost their data (a PC stop just after the compile)
+    import struct
+
+    def coff(code=b'\xc3' * 8192):
+        """a minimal x64 COFF object: one code section, the symbols .text and f_1, an empty string table"""
+        sec = b'.text\0\0\0' + struct.pack('<IIIIIIHHI', 0, 0, len(code), 60, 0, 0, 0, 0, 0x60500020)
+        syms = (b'.text\0\0\0' + struct.pack('<IhHBB', 0, 1, 0, 3, 0) +
+                b'f_1\0\0\0\0\0' + struct.pack('<IhHBB', 0, 1, 0x20, 2, 0))
+        hdr = struct.pack('<HHIIIHH', 0x8664, 1, 0, 60 + len(code), 2, 0, 0)
+        return hdr + sec + code + syms + struct.pack('<I', 4)
+
+    def put(name, data):
+        p = os.path.join(d, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f:
+            f.write(data)
+        return p
+    good = coff()
+    page = bytearray(good)
+    page[4096:8192] = bytes(4096)                       # a 4 KB page of its code
+    sym = bytearray(good)
+    sym[60 + 8192 + 18:60 + 8192 + 36] = bytes(18)      # its second symbol
+    check('crash damage: a sound object is not', not build.crash_damaged(put('ok.obj', good)))
+    check('crash damage: zeros from the start', build.crash_damaged(put('z.obj', bytes(len(good)))))
+    check('crash damage: a page of code zeros', build.crash_damaged(put('p.obj', bytes(page))))
+    check('crash damage: a symbol zeros', build.crash_damaged(put('s.obj', bytes(sym))))
+    check('crash damage: an empty file is left to the linker', not build.crash_damaged(put('e.obj', b'')))
+    check('crash damage: an ELF object is not judged', not build.crash_damaged(put('x.o', b'\x7fELF' + bytes(200))))
+    m = os.path.join('obj_nro', 'lua2cpp_item')
+    zb = put(os.path.join(m + '_big', 'g_c_0000_b.obj'), bytes(page))
+    zo = put(os.path.join(m, 'g_c_0000.obj'), good)
+    z2 = put(os.path.join(m, 'g_c_0008.obj'), bytes(len(good)))
+    ok2 = put(os.path.join(m, 'table.obj'), good)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        n = build.drop_damaged_objects('lld-link: error: obj_nro/lua2cpp_item_big/g_c_0000_b.obj:  should not refer to special section 0\n'
+                                       'lld-link: error: undefined symbol: f_7207ecc640\n', cwd=d, objs=[zo, z2, ok2])
+    check('special section 0: the object and its optimised half removed', not os.path.exists(zb) and not os.path.exists(zo))
+    check('crash damage at the link: the all-zero object removed, the sound one kept', not os.path.exists(z2) and os.path.exists(ok2))
+    check('crash damage at the link: counted and marked', n == 2 and install.DAMAGED_MARK in buf.getvalue())
+    t = text = put('c_0011.c', b'/* generated */\n#include "funcs.h"\nvoid f_1(Ctx *c) {\n}\n')
+    check('lifted C: a sound file is not damaged', not build.text_damaged(text))
+    check('lifted C: zeros are', build.text_damaged(put('c_0012.c', bytes(9000))))
+    check('lifted C: an empty file is', build.text_damaged(put('c_0013.c', b'')))
+    check('lifted C: a zero tail is', build.text_damaged(put('c_0014.c', open(t, 'rb').read() * 300 + bytes(4096))))
+    check('link note: undefined symbols are not a game exe', 'still running' not in build.link_failed_note('lld-link: error: undefined symbol: f_1', 'x.dll'))
+    check('link note: a file in use is', 'still running' in build.link_failed_note('lld-link: error: failed to write the output file: permission denied', 'x.dll'))
+
 # (fix/setup-0279) a missing module of SSBU Arena's own scripts is the sources stop, not "ModuleNotFoundError: No module named ..."
 with tempfile.TemporaryDirectory() as d:
     old_repo = install.REPO
@@ -135,6 +183,28 @@ with tempfile.TemporaryDirectory() as d:
         del os.environ['SSBU_SOURCES_MODULE']
     finally:
         install.REPO = old_repo
+
+# setup.py Ctx.run: a failed step's message keeps the damaged-objects line install.py retries on, even when 98 module lines
+# come after it (the one queue; test install 2026-12-09)
+import setup  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    cx = object.__new__(setup.Ctx)
+    cx.logs, cx.work = os.path.join(d, 'logs'), d
+    child = ('import sys; print("1 %s (zeroed: c_0137.obj): they are compiled again"); '
+             '[print("lua2cpp_m%%d: 20 C files, 0 compiled (up to date)" %% i) for i in range(98)]; sys.exit(1)'
+             % install.DAMAGED_MARK)
+    try:
+        cx.run('compile', [sys.executable, '-c', child], env=dict(os.environ))
+        msg = ''
+    except setup.Fail as e:
+        msg = str(e)
+    check('setup run: the damaged-objects line goes along in a long failure', install.DAMAGED_MARK in msg and 'lua2cpp_m97' in msg)
+    try:
+        cx.run('compile', [sys.executable, '-c', 'import sys; print("x" * 3000); sys.exit(1)'], env=dict(os.environ))
+    except setup.Fail as e:
+        msg = str(e)
+    check('setup run: no mark, no line added', install.DAMAGED_MARK not in msg)
+    check('setup run: the marks are install.py\'s', setup.KEEP_MARKS == (install.DAMAGED_MARK, install.UNSTABLE_MARK))
 
 print('%d failed' % fails if fails else 'all passed')
 sys.exit(1 if fails else 0)
