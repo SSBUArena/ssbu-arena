@@ -621,7 +621,7 @@ static int room_after_on(void) {
 }
 /* One local source: the keyboard (if it belongs to player slot id) and the device of slot id, merged as one player's pad.
  * raw = 1: a device the game disconnected (DisconnectNpad) counts too (the online match's local pad, below). */
-typedef struct { uint64_t buttons; int lx, ly, rx, ry, wired; unsigned trig_l, trig_r, gc_l, gc_r; } PadRead;
+typedef struct { uint64_t buttons; int lx, ly, rx, ry, wired, present; unsigned trig_l, trig_r, gc_l, gc_r; } PadRead;      /* present: a keyboard or a device is there */
 static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
     static const struct { int vk, bit; } map[] = {
         {'Z', BTN_A}, {'X', BTN_B}, {'C', BTN_X}, {'V', BTN_Y}, {'Q', BTN_L}, {'E', BTN_R}, {'A', BTN_ZL}, {'S', BTN_ZR},
@@ -631,8 +631,10 @@ static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
     uint64_t buttons = 0;
     int lx = 0, ly = 0, rx = 0, ry = 0, wired = 1;
     unsigned trig_l = 0, trig_r = 0, gc_l = 0, gc_r = 0;
+    int present = 0;
     if (!(g_x_synth == 1 && id == 0) && !(g_x_synth == 2 && id == 1) &&
         ((int)id == g_keyboard_player || ((int)id == script_id() && scripted_run()))) {    /* keyboard, and the test scripts on player 1 */
+        present = 1;
         for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (key_for(id, map[i].vk, map[i].bit)) buttons |= 1ull << map[i].bit;
         lx = (key_for(id, VK_RIGHT, 18) - key_for(id, VK_LEFT, 16)) * STICK_MAX;
         ly = (key_for(id, VK_UP, 17) - key_for(id, VK_DOWN, 19)) * STICK_MAX;
@@ -653,7 +655,7 @@ static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
     if (sdl_on()) {
         NnPadState ps;
         if (raw ? nnpad_get_any((int)id, &ps) : nnpad_get((int)id, &ps)) {
-            wired = ps.wired;
+            wired = ps.wired; present = 1;
             if (devices_live() && !menu_input_blocked()) {      /* U1: not while the settings menu is open (menu.cpp) */
                 buttons |= ps.buttons;
                 if (ps.lx || ps.ly) { lx = ps.lx; ly = ps.ly; }
@@ -677,8 +679,9 @@ static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
         if (g->lx || g->ly) { lx = g->lx < -STICK_MAX ? -STICK_MAX : g->lx; ly = g->ly < -STICK_MAX ? -STICK_MAX : g->ly; }
         rx = g->rx < -STICK_MAX ? -STICK_MAX : g->rx;
         ry = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
-        wired = !g_x[slot].wireless;
+        wired = !g_x[slot].wireless; present = 1;
     }
+    o->present = present;
     o->buttons = buttons; o->lx = lx; o->ly = ly; o->rx = rx; o->ry = ry; o->wired = wired;
     o->trig_l = trig_l; o->trig_r = trig_r; o->gc_l = gc_l; o->gc_r = gc_r;
 }
@@ -695,6 +698,7 @@ static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
  * change, nor does the protocol. Re-run passes skip it (their pads are the recorded ones). =0: port 1's own devices, as 0.2.85. */
 static int g_any_on = -1, g_any_src, g_any_said;
 static uint64_t g_any_prevb[8];
+static unsigned char g_any_seen[8];
 static unsigned g_any_prevst[8];
 static int pad_any_on(void) {
     if (g_any_on < 0) { const char *e = getenv("SSBU_RB_PAD_ANY"); g_any_on = !(e && e[0] == '0'); printf("hid: online rollback matches: the local player's pad from %s (SSBU_RB_PAD_ANY)\n", g_any_on ? "every local controller and the keyboard (sticks of the one used last)" : "port 1's controller only (as 0.2.85)"); fflush(stdout); }
@@ -703,11 +707,13 @@ static int pad_any_on(void) {
 int nnhid_pad_any_port(void) { return pad_any_on() ? g_any_src : 0; }      /* vib_port: the rumble of this game's player goes to the device it plays with */
 static void pad_any_note(int p, const PadRead *r) {         /* an edge of use of local source p makes it the one used last */
     if (p < 0 || p > 7) return;
+    if (!r->present) { g_any_seen[p] = 0; return; }
     unsigned st = (unsigned)(abs(r->lx) > STICK_MAX / 2) | (unsigned)(abs(r->ly) > STICK_MAX / 2) << 1 | (unsigned)(abs(r->rx) > STICK_MAX / 2) << 2 |
                   (unsigned)(abs(r->ry) > STICK_MAX / 2) << 3 | (unsigned)(r->gc_l > 0x7fff / 2) << 4 | (unsigned)(r->gc_r > 0x7fff / 2) << 5;
     uint64_t nb = r->buttons & ~g_any_prevb[p];
     unsigned ns = st & ~g_any_prevst[p];
     g_any_prevb[p] = r->buttons; g_any_prevst[p] = st;
+    if (!g_any_seen[p]) { g_any_seen[p] = 1; return; }      /* a source's first look is no use of it (a device plugged in with a stick or a lever held) */
     if (!(nb || ns) || p == g_any_src) return;
     int was = g_any_src; g_any_src = p;
     int rbg_pad_synced(int id), r1_on(void);
