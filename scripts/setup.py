@@ -105,6 +105,10 @@ def nro_dir(cx):
 
 
 # ---------------------------------------------------------------------------------------------- helpers
+# lines of a failed step that install.py acts on (its DAMAGED_MARK and UNSTABLE_MARK): Ctx.run keeps them in the message
+KEEP_MARKS = ('damaged object file(s) removed', 'UNSTABLE MEMORY OR CPU')
+
+
 class Fail(Exception):
     pass
 
@@ -192,7 +196,8 @@ class Ctx:
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('RECOMP_', 'SSBU_'))}
         # (fix/setup-0278) the switches of tools/lifter/build_opt.py's build checks pass (each =0: as 0.2.77)
-        env.update({k: os.environ[k] for k in ('SSBU_BUILD_TOOL_GONE', 'SSBU_BUILD_UNSTABLE') if k in os.environ})
+        # (fix/build-interrupted-objects) SSBU_BUILD_RESUME_CHECK=0 also turns off build_opt.py's checks of an interrupted compile
+        env.update({k: os.environ[k] for k in ('SSBU_BUILD_TOOL_GONE', 'SSBU_BUILD_UNSTABLE', 'SSBU_BUILD_RESUME_CHECK') if k in os.environ})
         env['PYTHONIOENCODING'] = 'utf-8'
         env['PYTHONUNBUFFERED'] = '1'
         env['RECOMP_BIN'] = self.bin             # where the tools find main.elf and sdk.elf
@@ -236,7 +241,12 @@ class Ctx:
             f.seek(max(start, os.path.getsize(path) - (256 << 10)))
             tail = f.read().decode('utf-8', 'replace')
         if p.returncode not in ok:
-            raise Fail('%s failed (exit %s) after %s; see %s\n%s' % (' '.join(argv[:3]), p.returncode, fmt(time.time() - t0), path, tail[-1500:]))
+            # (fix/build-interrupted-objects) the lines install.py acts on (its retry after damaged objects were removed, the
+            # unstable-PC stop) go along even when later output (98 module lines of the one queue) pushes them out of the last
+            # 1500 characters: seen on a test install 2026-12-09, the retry did not start
+            keep = [l for l in tail[:-1500].splitlines() if any(k in l for k in KEEP_MARKS)]
+            raise Fail('%s failed (exit %s) after %s; see %s\n%s%s' % (' '.join(argv[:3]), p.returncode, fmt(time.time() - t0), path,
+                                                                     ''.join(l + '\n' for l in keep[-8:]), tail[-1500:]))
         return tail
 
 

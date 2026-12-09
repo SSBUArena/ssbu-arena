@@ -184,5 +184,27 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         install.REPO = old_repo
 
+# setup.py Ctx.run: a failed step's message keeps the damaged-objects line install.py retries on, even when 98 module lines
+# come after it (the one queue; test install 2026-12-09)
+import setup  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    cx = object.__new__(setup.Ctx)
+    cx.logs, cx.work = os.path.join(d, 'logs'), d
+    child = ('import sys; print("1 %s (zeroed: c_0137.obj): they are compiled again"); '
+             '[print("lua2cpp_m%%d: 20 C files, 0 compiled (up to date)" %% i) for i in range(98)]; sys.exit(1)'
+             % install.DAMAGED_MARK)
+    try:
+        cx.run('compile', [sys.executable, '-c', child], env=dict(os.environ))
+        msg = ''
+    except setup.Fail as e:
+        msg = str(e)
+    check('setup run: the damaged-objects line goes along in a long failure', install.DAMAGED_MARK in msg and 'lua2cpp_m97' in msg)
+    try:
+        cx.run('compile', [sys.executable, '-c', 'import sys; print("x" * 3000); sys.exit(1)'], env=dict(os.environ))
+    except setup.Fail as e:
+        msg = str(e)
+    check('setup run: no mark, no line added', install.DAMAGED_MARK not in msg)
+    check('setup run: the marks are install.py\'s', setup.KEEP_MARKS == (install.DAMAGED_MARK, install.UNSTABLE_MARK))
+
 print('%d failed' % fails if fails else 'all passed')
 sys.exit(1 if fails else 0)
