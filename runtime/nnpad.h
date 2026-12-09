@@ -22,6 +22,7 @@ int  nnpad_gc_native(void);                      /* controllers.ini gamecube_sty
 void nnpad_poll(int force);                      /* hot-plug, config reload; cheap when called often (at most once per ms) */
 int  nnpad_present(int player);                  /* a device is assigned to this player slot */
 int  nnpad_get(int player, NnPadState *out);     /* 0 = none */
+int  nnpad_get_any(int player, NnPadState *out); /* (0.2.86) the same, also for a device the game disconnected (DisconnectNpad): the online match's local pad (nnhid.c) */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
 void nnpad_swap(int a, int b);                   /* SwapNpadAssignment */
@@ -61,6 +62,7 @@ typedef struct {
     uint32_t (*led)(uint32_t id);
     void (*gc_state)(uint32_t id, uint64_t *buttons, uint32_t trig[2], uint32_t *attr);   /* NpadGcState as the game reads it */
     void (*gc_erm)(uint32_t id, uint64_t command);                                        /* SendVibrationGcErmCommand with a GameCube handle */
+    void (*rb_any)(int on);                                                               /* (0.2.86) port 1 built as in an online rollback match (SSBU_RB_PAD_ANY) */
 } NnHidHooks;
 int  nnpad_selftest(const NnHidHooks *h);         /* number of failed checks; only virtual devices count while it runs */
 

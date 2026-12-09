@@ -528,6 +528,7 @@ static int id_supported(uint32_t id) {
     for (int i = 0; i < g_supported_id_count; i++) if (g_supported_ids[i] == id) return 1;
     return 0;
 }
+static int g_any_merging, g_any_force;                       /* (0.2.86) port 1 is built from every local source now (SSBU_RB_PAD_ANY, fill_pad); force: the pad self-test */
 /* Is a controller connected as this npad id? Player 1 always exists in scripted runs (the script is its pad). */
 static int player_connected(uint32_t id) {
     hid_setup();
@@ -540,6 +541,7 @@ static int player_connected(uint32_t id) {
     if (g_x_synth == 2 && id == 1) return x_present(g_source[id]);      /* self-test: player 2 is the test pad, whatever the keyboard player is */
     if (id == 0 && scripted_run()) return 1;
     { int r1_net_on(void); if (id == 1 && r1_net_on()) return 1; }      /* R3 online rollback (SSBU_RB_NET): port 2 is the other game's player */
+    if (id == 0 && g_any_merging) return 1;                  /* (0.2.86) an online rollback match: port 1 is this game's player, whatever controller it plays with (SSBU_RB_PAD_ANY) */
     if ((int)id == g_keyboard_player) return 1;
     if (sdl_on()) return nnpad_present((int)id);
     return x_present(g_source[id]);
@@ -553,10 +555,20 @@ static volatile LONG g_test_vk, g_test_polls;
 static volatile LONG64 g_test_seen;
 void nnhid_test_key(int vk) { InterlockedExchange(&g_test_polls, 0); InterlockedExchange64(&g_test_seen, 0); InterlockedExchange(&g_test_vk, vk); }
 long nnhid_test_result(uint64_t *buttons) { *buttons = (uint64_t)g_test_seen; return g_test_polls; }
+/* (0.2.86, TEST ONLY) SSBU_TEST_RB_PAD_SLOT=<2..8>: while an online rollback match is on, the test scripts (SSBU_SEQ ...) are the
+ * pad of player <n>'s slot instead of player 1's, as a player whose controller sits in another slot of the launcher (port 1 then
+ * holds nothing): the case of the 0.2.85 reports. Returns the slot (0-based) the scripts drive now; 0 = player 1, as always. */
+static int g_test_pad_slot = -2;
+static int script_id(void) {
+    if (g_test_pad_slot == -2) { const char *e = getenv("SSBU_TEST_RB_PAD_SLOT"); int v = e && *e ? atoi(e) - 1 : 0; g_test_pad_slot = v >= 1 && v <= 7 ? v : 0;
+        if (g_test_pad_slot) { printf("hid: TEST: in an online rollback match the input sequence is player %d's controller, port 1 holds nothing (SSBU_TEST_RB_PAD_SLOT)\n", g_test_pad_slot + 1); fflush(stdout); } }
+    if (g_test_pad_slot > 0) { int r1_on(void), rbg_pad_synced(int); if (r1_on() && rbg_pad_synced(0)) return g_test_pad_slot; }
+    return 0;
+}
 /* Player 1 gets the test scripts (SSBU_PRESS / SSBU_SCRIPT / SSBU_SEQ); the keyboard's player gets the real keys. */
 static int key_for(uint32_t id, int vk, int kbidx) {         /* vk = the fixed key of the test scripts; kbidx = which configurable binding (controllers.ini) the real keyboard uses */
     int down = 0;
-    if (id == 0) down = scripted(vk) || script_key(vk) || seq_key(vk);
+    if ((int)id == script_id()) down = scripted(vk) || script_key(vk) || seq_key(vk);
     /* U1 (menu.cpp): while the settings menu is open the real keyboard is its own */
     if (!down && (int)id == g_keyboard_player && !menu_input_blocked()) {
         int real = sdl_on() ? nnpad_kb_vk(kbidx) : vk;
@@ -607,30 +619,10 @@ static int room_after_on(void) {
     static ULONGLONG lim; if (!lim) { const char *e = getenv("SSBU_RB_ROOM_AFTER_S"); int s = e && *e ? atoi(e) : 1800; lim = (ULONGLONG)(s > 0 ? s : 1800) * 1000; }
     LONG64 t = g_room_after_t0; return t && GetTickCount64() - (ULONGLONG)t < lim;
 }
-/* kind: 0 = a style the controller is not reported in (zeroed), 1 = NpadFullKeyState (Pro Controller, 0x28 bytes), 2 = NpadGcState (0x30 bytes:
- * the same first 0x24 bytes, then analog trigger L at +0x24 and R at +0x28, 0..0x7fff; the layout follows libnx / suyu, NOT VERIFIED on a console). */
-static void fill_pad(uint64_t out, uint32_t id, int kind) {
-    size_t size = kind == 2 ? 0x30 : 0x28;
-    { void r1_wrote(uint64_t, uint64_t); r1_wrote(out, size); }   /* R1: marked (nothing without SSBU_R1_MARK) */
-    memset((void *)(uintptr_t)out, 0, size);
-    wr64(out, (uint64_t)InterlockedIncrement64(&g_sampling));
-    {   /* (research, SSBU_HID_POLLLOG=1) which npad ids / state kinds the game reads, counted and printed every ~5 s */
-        static int on = -1; static long cnt[3][34]; static ULONGLONG t0;
-        if (on < 0) on = getenv("SSBU_HID_POLLLOG") != NULL;
-        if (on) { uint32_t i = id < 33 ? id : 33; cnt[kind < 3 ? kind : 0][i]++;
-            ULONGLONG now = GetTickCount64(); if (!t0) t0 = now;
-            if (now - t0 >= 5000) { t0 = now; char line[400]; int n = 0;
-                for (int k = 0; k < 3; k++) for (int j = 0; j < 34; j++) if (cnt[k][j]) { n += snprintf(line + n, sizeof line - (size_t)n, " id %x kind %d: %ld;", j, k, cnt[k][j]); cnt[k][j] = 0; if (n > 360) break; }
-                printf("hid polls (5 s):%s\n", line); fflush(stdout); } } }
-    if (id > 7 || !kind) return;                              /* the other styles are never filled */
-    unsigned trig_l = 0, trig_r = 0, gc_l = 0, gc_r = 0;   /* (gc_l / gc_r: a GameCube controller's analog triggers, any style) */
-    static long long l1_ticks;                               /* L1: fight-frame ticks seen at player 1's polls (SSBU_L1 report) */
-    int r1_on(void), r1_poll(int ticks); void r1_pad(uint64_t *b, int *lx, int *ly, int *rx, int *ry);    /* R1 (r1_state.c, SSBU_R1 only) */
-    if (id == 0) { int fight_seq_ticks(void); int nt = fight_seq_ticks();
-                   if (r1_on() && r1_poll(mark_seen("fight") ? nt : 0)) nt = 0;                  /* R1 re-run: the sequence waits, the recorded values are given (R1 run-ahead: the speculative poll) */
-                   fight_shot_poll(nt); if (mark_seen("fight")) l1_ticks += nt;
-                   for (int n = nt; n > 0; n--) seq_tick(); }     /* S11: 1 per poll; SSBU_DETERMINISTIC in a fight: per fight frame (fighter_sdk\fighter_host.c) */
-    if (!player_connected(id)) return;
+/* One local source: the keyboard (if it belongs to player slot id) and the device of slot id, merged as one player's pad.
+ * raw = 1: a device the game disconnected (DisconnectNpad) counts too (the online match's local pad, below). */
+typedef struct { uint64_t buttons; int lx, ly, rx, ry, wired, present; unsigned trig_l, trig_r, gc_l, gc_r; } PadRead;      /* present: a keyboard or a device is there */
+static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
     static const struct { int vk, bit; } map[] = {
         {'Z', BTN_A}, {'X', BTN_B}, {'C', BTN_X}, {'V', BTN_Y}, {'Q', BTN_L}, {'E', BTN_R}, {'A', BTN_ZL}, {'S', BTN_ZR},
         {VK_RETURN, BTN_PLUS}, {VK_BACK, BTN_MINUS}, {'J', BTN_LEFT}, {'I', BTN_UP}, {'L', BTN_RIGHT}, {'K', BTN_DOWN},
@@ -638,8 +630,11 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     };
     uint64_t buttons = 0;
     int lx = 0, ly = 0, rx = 0, ry = 0, wired = 1;
+    unsigned trig_l = 0, trig_r = 0, gc_l = 0, gc_r = 0;
+    int present = 0;
     if (!(g_x_synth == 1 && id == 0) && !(g_x_synth == 2 && id == 1) &&
-        ((int)id == g_keyboard_player || (id == 0 && scripted_run()))) {    /* keyboard, and the test scripts on player 1 */
+        ((int)id == g_keyboard_player || ((int)id == script_id() && scripted_run()))) {    /* keyboard, and the test scripts on player 1 */
+        present = 1;
         for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (key_for(id, map[i].vk, map[i].bit)) buttons |= 1ull << map[i].bit;
         lx = (key_for(id, VK_RIGHT, 18) - key_for(id, VK_LEFT, 16)) * STICK_MAX;
         ly = (key_for(id, VK_UP, 17) - key_for(id, VK_DOWN, 19)) * STICK_MAX;
@@ -659,8 +654,8 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     int slot = g_source[id];
     if (sdl_on()) {
         NnPadState ps;
-        if (nnpad_get((int)id, &ps)) {
-            wired = ps.wired;
+        if (raw ? nnpad_get_any((int)id, &ps) : nnpad_get((int)id, &ps)) {
+            wired = ps.wired; present = 1;
             if (devices_live() && !menu_input_blocked()) {      /* U1: not while the settings menu is open (menu.cpp) */
                 buttons |= ps.buttons;
                 if (ps.lx || ps.ly) { lx = ps.lx; ly = ps.ly; }
@@ -684,8 +679,90 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
         if (g->lx || g->ly) { lx = g->lx < -STICK_MAX ? -STICK_MAX : g->lx; ly = g->ly < -STICK_MAX ? -STICK_MAX : g->ly; }
         rx = g->rx < -STICK_MAX ? -STICK_MAX : g->rx;
         ry = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
-        wired = !g_x[slot].wireless;
+        wired = !g_x[slot].wireless; present = 1;
     }
+    o->present = present;
+    o->buttons = buttons; o->lx = lx; o->ly = ly; o->rx = rx; o->ry = ry; o->wired = wired;
+    o->trig_l = trig_l; o->trig_r = trig_r; o->gc_l = gc_l; o->gc_r = gc_r;
+}
+/* (0.2.86, players of 0.2.85: "the controller works everywhere, but in a ranked match the buttons do nothing") an online rollback
+ * match takes this game's player's pad from port 1 only (rb_rollback.c rbg_pad: the pad of npad 0 of a real pass is the one sent
+ * and played): the game's Online flow binds this game's player to controller slot 0 (debug_mode.c "fight set-up ... controller slot
+ * 0"), a room's to port 1 too. The menus take any controller, so a player whose controller was player 2 or 3 in controllers.ini
+ * (the launcher's Player 1 another pad, or the keyboard on "auto" took player 1 because the pad / the GameCube adapter showed up after
+ * the first 1.5 s) chose a fighter, then could not move it; the keyboard on player 2 the same. SSBU_RB_PAD_ANY (default 1): while
+ * such a match is on, port 1's pad of this game is built from EVERY local source (each player slot's controller and the keyboard):
+ * the buttons of all of them together, the sticks and the analog triggers of the one used last (a new press, or a stick or a
+ * GameCube trigger pushed past half: tracked in the menus too, so the match starts with the controller that chose the fighter).
+ * The result is still ONE pad per frame, the one rbg_pad sends and both games play: the rollback's input and its determinism do not
+ * change, nor does the protocol. Re-run passes skip it (their pads are the recorded ones). =0: port 1's own devices, as 0.2.85. */
+static int g_any_on = -1, g_any_src, g_any_said;
+static uint64_t g_any_prevb[8];
+static unsigned char g_any_seen[8];
+static unsigned g_any_prevst[8];
+static int pad_any_on(void) {
+    if (g_any_on < 0) { const char *e = getenv("SSBU_RB_PAD_ANY"); g_any_on = !(e && e[0] == '0'); printf("hid: online rollback matches: the local player's pad from %s (SSBU_RB_PAD_ANY)\n", g_any_on ? "every local controller and the keyboard (sticks of the one used last)" : "port 1's controller only (as 0.2.85)"); fflush(stdout); }
+    return g_any_on;
+}
+int nnhid_pad_any_port(void) { return pad_any_on() ? g_any_src : 0; }      /* vib_port: the rumble of this game's player goes to the device it plays with */
+static void pad_any_note(int p, const PadRead *r) {         /* an edge of use of local source p makes it the one used last */
+    if (p < 0 || p > 7) return;
+    if (!r->present) { g_any_seen[p] = 0; return; }
+    unsigned st = (unsigned)(abs(r->lx) > STICK_MAX / 2) | (unsigned)(abs(r->ly) > STICK_MAX / 2) << 1 | (unsigned)(abs(r->rx) > STICK_MAX / 2) << 2 |
+                  (unsigned)(abs(r->ry) > STICK_MAX / 2) << 3 | (unsigned)(r->gc_l > 0x7fff / 2) << 4 | (unsigned)(r->gc_r > 0x7fff / 2) << 5;
+    uint64_t nb = r->buttons & ~g_any_prevb[p];
+    unsigned ns = st & ~g_any_prevst[p];
+    g_any_prevb[p] = r->buttons; g_any_prevst[p] = st;
+    if (!g_any_seen[p]) { g_any_seen[p] = 1; return; }      /* a source's first look is no use of it (a device plugged in with a stick or a lever held) */
+    if (!(nb || ns) || p == g_any_src) return;
+    int was = g_any_src; g_any_src = p;
+    int rbg_pad_synced(int id), r1_on(void);
+    int in_match = r1_on() && rbg_pad_synced(0);
+    if (in_match && sdl_on() && pad_any_on()) nnpad_rumble(was, 0, 0);      /* the rumble follows the player's hands */
+    if (g_any_said < 40 || in_match) { if (g_any_said < 200) { g_any_said++;
+        printf("hid: the controller used last is player %d's%s%s\n", p + 1, p == g_keyboard_player ? " (or the keyboard)" : "", in_match ? " (online rollback match on: this game's player plays with it)" : ""); fflush(stdout); } }
+}
+static void pad_any_merge(int kind, PadRead *r) {           /* r = port 1's own sources, read already */
+    PadRead s[8]; uint64_t all = r->buttons;
+    s[0] = *r; pad_any_note(0, &s[0]);
+    for (int p = 1; p < 8; p++) { read_slot((uint32_t)p, kind, 1, &s[p]); pad_any_note(p, &s[p]); all |= s[p].buttons; }
+    *r = s[g_any_src];
+    r->buttons = all;
+}
+/* kind: 0 = a style the controller is not reported in (zeroed), 1 = NpadFullKeyState (Pro Controller, 0x28 bytes), 2 = NpadGcState (0x30 bytes:
+ * the same first 0x24 bytes, then analog trigger L at +0x24 and R at +0x28, 0..0x7fff; the layout follows libnx / suyu, NOT VERIFIED on a console). */
+static void fill_pad(uint64_t out, uint32_t id, int kind) {
+    size_t size = kind == 2 ? 0x30 : 0x28;
+    { void r1_wrote(uint64_t, uint64_t); r1_wrote(out, size); }   /* R1: marked (nothing without SSBU_R1_MARK) */
+    memset((void *)(uintptr_t)out, 0, size);
+    wr64(out, (uint64_t)InterlockedIncrement64(&g_sampling));
+    {   /* (research, SSBU_HID_POLLLOG=1) which npad ids / state kinds the game reads, counted and printed every ~5 s */
+        static int on = -1; static long cnt[3][34]; static ULONGLONG t0;
+        if (on < 0) on = getenv("SSBU_HID_POLLLOG") != NULL;
+        if (on) { uint32_t i = id < 33 ? id : 33; cnt[kind < 3 ? kind : 0][i]++;
+            ULONGLONG now = GetTickCount64(); if (!t0) t0 = now;
+            if (now - t0 >= 5000) { t0 = now; char line[400]; int n = 0;
+                for (int k = 0; k < 3; k++) for (int j = 0; j < 34; j++) if (cnt[k][j]) { n += snprintf(line + n, sizeof line - (size_t)n, " id %x kind %d: %ld;", j, k, cnt[k][j]); cnt[k][j] = 0; if (n > 360) break; }
+                printf("hid polls (5 s):%s\n", line); fflush(stdout); } } }
+    if (id > 7 || !kind) return;                              /* the other styles are never filled */
+    unsigned trig_l = 0, trig_r = 0, gc_l = 0, gc_r = 0;   /* (gc_l / gc_r: a GameCube controller's analog triggers, any style) */
+    static long long l1_ticks;                               /* L1: fight-frame ticks seen at player 1's polls (SSBU_L1 report) */
+    int r1_on(void), r1_poll(int ticks); void r1_pad(uint64_t *b, int *lx, int *ly, int *rx, int *ry);    /* R1 (r1_state.c, SSBU_R1 only) */
+    if (id == 0) { int fight_seq_ticks(void); int nt = fight_seq_ticks();
+                   if (r1_on() && r1_poll(mark_seen("fight") ? nt : 0)) nt = 0;                  /* R1 re-run: the sequence waits, the recorded values are given (R1 run-ahead: the speculative poll) */
+                   fight_shot_poll(nt); if (mark_seen("fight")) l1_ticks += nt;
+                   for (int n = nt; n > 0; n--) seq_tick(); }     /* S11: 1 per poll; SSBU_DETERMINISTIC in a fight: per fight frame (fighter_sdk\fighter_host.c) */
+    int rbg_pad_synced(int id), r1_ra_phase(void);
+    int merge = id == 0 && ((r1_on() && rbg_pad_synced(0)) || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
+    if (id == 0 && merge != g_any_merging) { g_any_merging = merge;
+        if (merge) { printf("hid: online rollback match: this game's player plays with every local controller and the keyboard; sticks of player %d's (used last) (SSBU_RB_PAD_ANY)\n", g_any_src + 1); fflush(stdout); } }
+    if (!player_connected(id)) return;
+    PadRead pr; read_slot(id, kind, 0, &pr);
+    if (merge && r1_ra_phase() != 2) pad_any_merge(kind, &pr);
+    else if (id == 0 || !g_any_merging) pad_any_note((int)id, &pr);                /* (in the match the merge notes every slot, raw) */
+    uint64_t buttons = pr.buttons;
+    int lx = pr.lx, ly = pr.ly, rx = pr.rx, ry = pr.ry, wired = pr.wired;
+    trig_l = pr.trig_l; trig_r = pr.trig_r; gc_l = pr.gc_l; gc_r = pr.gc_r;
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     static int gct = -1; if (gct < 0) { const char *e = getenv("SSBU_RB_GCTRIG"); gct = !(e && e[0] == '0'); }
     int rbg_pad_synced(int id);                          /* rb_rollback.c: this port's pad is the same on both games (online rollback match) */
@@ -986,14 +1063,14 @@ static int vib_port(uint32_t id) {
     if (id > 1 || !vib_map_active()) return (int)id;
     {   int rbn_online_rb(void);                         /* (online-mm A3) the game's Online match: this game's player has controller slot 0 on both games (debug_mode.c SSBU_ONLINE_RB_SLOT) */
         static int onl_slot = -1; if (onl_slot < 0) { const char *e = getenv("SSBU_ONLINE_RB_SLOT"); onl_slot = !(e && e[0] == '0'); }
-        if (rbn_online_rb() && onl_slot) return id == 0 ? 0 : -1; }
-    return (int)id == rbn_local_player() ? 0 : -1;
+        if (rbn_online_rb() && onl_slot) return id == 0 ? nnhid_pad_any_port() : -1; }
+    return (int)id == rbn_local_player() ? nnhid_pad_any_port() : -1;      /* (0.2.86) the device this game's player plays with (SSBU_RB_PAD_ANY; 0 = port 1 as before) */
 }
 static void vib_apply_port(uint32_t id, int port);
 static void vib_map_track(int mapped) {                      /* the mapping's start (said once per match) and end: both ports' rumble stopped */
     if (mapped == g_vib_mapped) return;
     g_vib_mapped = mapped;
-    if (sdl_on()) { nnpad_rumble(0, 0, 0); nnpad_rumble(1, 0, 0); }
+    if (sdl_on()) { nnpad_rumble(0, 0, 0); nnpad_rumble(1, 0, 0); if (nnhid_pad_any_port() > 1) nnpad_rumble(nnhid_pad_any_port(), 0, 0); }
     if (mapped) { int rbn_local_player(void); int lp = rbn_local_player();
         printf("hid: rollback match: the rumble of npad %d (player %d, this game's player) on port 1's controller, npad %d's (the other game's player) not played (SSBU_RB_VIB_PORT)\n", lp + 1, lp + 1, 2 - lp); }
     else printf("hid: rollback match over: each npad's rumble on its own port again\n");
@@ -1369,8 +1446,9 @@ static void th_gc_erm(uint32_t id, uint64_t command) {
     memset(&c, 0, sizeof c); c.x[0] = (uint64_t)(uintptr_t)&handle; c.x[1] = (uint64_t)(uintptr_t)&command;
     hid_SendVibrationGcErmCommand(&c);
 }
+static void th_rb_any(int on) { g_any_force = on; }
 int nnhid_pad_selftest(void) {
-    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm};
+    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm, th_rb_any};
     return nnpad_selftest(&h);
 }
 

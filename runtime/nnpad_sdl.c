@@ -735,6 +735,16 @@ int nnpad_get(int player, NnPadState *out) {
     unlock();
     return r;
 }
+int nnpad_get_any(int player, NnPadState *out) {
+    int r = 0;
+    if (!g_sdl_ok || player < 0 || player > 7) return 0;
+    nnpad_poll(0);
+    lock();
+    Dev *d = dev_of(player);
+    if (d) { dev_state(d, out); if (d->gca) gca_sample(d->id); r = 1; }
+    unlock();
+    return r;
+}
 void nnpad_disconnect(int player) {
     Dev *d;
     lock();
@@ -1275,6 +1285,38 @@ int nnpad_selftest(const NnHidHooks *h) {
         h->state(5, &btn, st, &attr); ok = btn & 1; h->state(2, &btn, st, &attr); ok = ok && !(btn & 1) && h->style(2) == 0;
         SDL_SetJoystickVirtualButton(js[5], SDL_GAMEPAD_BUTTON_EAST, false);
         check(ok, "pad 6 replugged while player 3 is also free: it returns to ITS slot (player 6), not the first free one");
+    }
+
+    /* ---- (0.2.86) an online rollback match: port 1 (this game's player) takes every local controller (SSBU_RB_PAD_ANY) */
+    if (h->rb_any) {
+        int ok;
+        for (int i = 0; i < 8; i++) if (js[i]) vj_clear(js[i], SDL_GAMEPAD_BUTTON_COUNT, 6);
+        settle();
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state(0, &btn, st, &attr);
+        check(!(btn & 1), "no match: player 4's A is not player 1's (as before)");
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); settle(); h->state(3, &btn, st, &attr);
+        h->rb_any(1);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state(0, &btn, st, &attr);
+        ok = (btn & 1) && attr != 0;
+        SDL_SetJoystickVirtualAxis(js[3], SDL_GAMEPAD_AXIS_LEFTX, 32767); settle(); h->state(0, &btn, st, &attr);
+        ok = ok && st[0] == 32767 && (btn & 1);
+        check(ok, "online rollback match: player 4's controller (A, stick right) drives port 1, the player's own port");
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_SOUTH, true); settle(); h->state(0, &btn, st, &attr);
+        ok = (btn & 3) == 3 && st[0] == 0;
+        check(ok, "online rollback match: a press on player 1's controller makes it the one used last: its stick (at rest) wins, the buttons of both count");
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_SOUTH, false); SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false);
+        SDL_SetJoystickVirtualAxis(js[3], SDL_GAMEPAD_AXIS_LEFTX, 0); settle(); h->state(0, &btn, st, &attr);
+        ok = btn == 0 && st[0] == 0;
+        nnpad_disconnect(3);                               /* the game's DisconnectNpad on npad 4: the device still counts for this game's player */
+        SDL_SetJoystickVirtualAxis(js[3], SDL_GAMEPAD_AXIS_LEFTX, -32768); settle(); h->state(0, &btn, st, &attr);
+        ok = ok && st[0] == -32767;
+        check(ok, "online rollback match: all released -> nothing; a controller the game disconnected still moves the player (stick left)");
+        SDL_SetJoystickVirtualAxis(js[3], SDL_GAMEPAD_AXIS_LEFTX, 0); SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle(); nnpad_present(3);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); settle();
+        h->rb_any(0);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state(0, &btn, st, &attr);
+        check(!(btn & 1), "match over: port 1 is player 1's controller only again");
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); settle();
     }
 
     /* ---- remap from the ini, layout labels, hot reload */
