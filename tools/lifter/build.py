@@ -283,25 +283,147 @@ def nocrt_fltused(libdir):
 # an antivirus or a crash): "lld-link: error: obj_r1/c_0473.obj: unknown file type" (4 reports of 0.2.73 / 0.2.74). Its date is
 # newer than its source, so every Resume linked it again and stopped the same way.
 DAMAGED_RE = re.compile(r'(?:lld-link|ld\.lld|LINK)\s*:\s*(?:error|fatal error)[^:]*:\s*(.+?\.(?:obj|o)):\s*(?:unknown file type|file is too small|'
-                        r'invalid or corrupt|not a COFF|truncated|bad file|invalid data)'
+                        r'invalid or corrupt|not a COFF|truncated|bad file|invalid data|'
+                        # (fix/build-interrupted-objects) a symbol table with zeros in it: "<obj>:  should not refer to special
+                        # section 0" (the symbol's name, here empty, between the colon and "should")
+                        r'(?:\S*\s+)?should not refer to special section|getSectionName failed|Invalid data was encountered)'
                         r'|^\s*(\S.*?\.obj)\s*:\s*fatal error LNK11(?:07|36)', re.I | re.M)      # (MSVC link.exe: path first)
 
 
-def drop_damaged_objects(output, cwd=None):
+# (fix/build-interrupted-objects) an object written seconds before the PC stopped (a crash, a forced power-off, a hard reset):
+# NTFS keeps its name, size and date (they are journaled) but some or all of its 4 KB pages never reached the drive and read
+# back as zeros. lld-link takes an object that is zeros from its start as an EMPTY object, with no error of its own: "undefined
+# symbol" for everything it held; zeros in its symbol table give "<obj>:  should not refer to special section 0"; zeros in its
+# code link without a word and crash in the game. Its date is newer than its source, so every later build kept it (a report of
+# 0.2.85, 2026-12-09: four builds stopped by the PC, then the link failed the same way on every Resume). An object that never
+# had a 4 KB page of zeros in those places (a COFF header, the section table, a symbol, the string table, a code section) is
+# one the drive lost part of.
+_ZERO_PAGE = bytes(4096)
+
+
+def _zero_page_in(d, start, end):
+    """a 4 KB page of the file (offsets aligned to 4096, as the cache writes them) inside [start, end) that is all zeros"""
+    p = (start + 4095) // 4096 * 4096
+    while p + 4096 <= end:
+        if d[p:p + 4096] == _ZERO_PAGE:
+            return True
+        p += 4096
+    return False
+
+
+def crash_damaged(path):
+    """True when the x64 COFF object at path has zeros where an object always has data (see above). False for a sound
+    object, a file that is not an x64 COFF object (ELF, an import library: not judged) and a file that cannot be read."""
+    try:
+        with open(path, 'rb') as f:
+            d = f.read()
+    except OSError:
+        return False
+    n = len(d)
+    if not n:
+        return False                                    # (empty: lld-link says "unknown file type" itself, DAMAGED_RE)
+    if not any(d[:64]):
+        return True                                     # zeros from its start: a COFF header never is
+    if n < 20 or d[:4] == b'\0\0\xff\xff':
+        return False                                    # (bigobj / import object: not judged)
+    import struct
+    machine, nsec, _, symptr, nsym, opthdr, _ = struct.unpack_from('<HHIIIHH', d, 0)
+    if machine != 0x8664:
+        return False
+    sec = 20 + opthdr
+    if sec + 40 * nsec > n:
+        return True
+    for i in range(nsec):
+        h = d[sec + 40 * i:sec + 40 * i + 40]
+        if not any(h):
+            return True                                 # a section header has at least a name
+        size, ptr = struct.unpack_from('<II', h, 16)
+        flags = struct.unpack_from('<I', h, 36)[0]
+        if ptr and size:
+            if ptr + size > n:
+                return True
+            if flags & 0x20 and _zero_page_in(d, ptr, ptr + size):         # IMAGE_SCN_CNT_CODE
+                return True
+    if not nsym:
+        return False
+    strtab = symptr + 18 * nsym
+    if strtab + 4 > n:
+        return True
+    strsize = struct.unpack_from('<I', d, strtab)[0]
+    if strsize < 4 or strtab + strsize > n or _zero_page_in(d, strtab + 4, strtab + strsize):
+        return True
+    zero18, i = bytes(18), 0
+    while i < nsym:
+        e = d[symptr + 18 * i:symptr + 18 * i + 18]
+        if e == zero18:
+            return True                                 # (an aux record may be zeros; a symbol never is)
+        i += 1 + e[17]
+    return False
+
+
+def text_damaged(path):
+    """True for a generated C file (or header) that is empty or holds zeros in its first or last 4 KB: written just before
+    the PC stopped (see crash_damaged). clang -w compiles such a file without a word into an EMPTY object (zeros are
+    whitespace to it), which then lacks every function of the file."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(4096)
+            f.seek(max(0, os.path.getsize(path) - 4096))
+            tail = f.read(4096)
+    except OSError:
+        return False
+    return not head or b'\0' in head or b'\0' in tail
+
+
+def unit_partner(p):
+    """<dir>_big\\<unit>_b.obj (the -O0 half of a split unit, build_opt.py) -> <dir>\\<unit>.obj, its optimised half: a
+    module's compile (build_nro.compile_jobs) decides from that one whether the unit is compiled again. Else None."""
+    d, name = os.path.split(p)
+    if d.endswith('_big') and name.endswith('_b.obj'):
+        return os.path.join(d[:-4], name[:-6] + '.obj')
+    return None
+
+
+def link_failed_note(output, target):
+    """the line after a failed link: what the linker's words point to (not always a game exe holding the file open)"""
+    t = output or ''
+    if re.search(r'undefined symbol|unresolved external', t, re.I):
+        return ('could not link %s: symbols the objects should define are missing (an object file without the code it should '
+                'hold: an earlier build stopped by a PC crash or forced power-off can leave such files)' % target)
+    if re.search(r'permission denied|access is denied|being used by another process|cannot open (?:output )?file|failed to write|'
+                 r'could not open .*\.(?:dll|lib|exe)', t, re.I):
+        return 'could not link %s (is a game exe still running and holding it open?)' % target
+    return 'could not link %s: see the linker\'s lines above' % target
+
+
+def drop_damaged_objects(output, cwd=None, objs=None):
     """The objects the linker called damaged (DAMAGED_RE) are removed, so the compile step makes them again; prints
-    "N damaged object file(s) removed" (install.py runs the build once more when it sees it). Returns how many."""
-    n = 0
-    for m in DAMAGED_RE.finditer(output or ''):
-        p = (m.group(1) or m.group(2)).strip().strip('"')
-        p = p if os.path.isabs(p) else os.path.join(cwd or os.getcwd(), p)
+    "N damaged object file(s) removed" (install.py runs the build once more when it sees it). Returns how many.
+    objs (fix/build-interrupted-objects): the link's objects; those crash_damaged finds are removed too (an all-zero object
+    gives only "undefined symbol"). The optimised half of a removed -O0 half (unit_partner) goes with it."""
+    n, gone = 0, []
+    found = [(m.group(1) or m.group(2)).strip().strip('"') for m in DAMAGED_RE.finditer(output or '')]
+    found = [p if os.path.isabs(p) else os.path.join(cwd or os.getcwd(), p) for p in found]
+    if objs and output:
+        seen = set(os.path.normcase(os.path.abspath(p)) for p in found)
+        found += [o for o in objs if os.path.normcase(os.path.abspath(o)) not in seen and crash_damaged(o)]
+    for p in found:
         try:
             if os.path.isfile(p):
                 os.remove(p)
                 n += 1
+                gone.append(os.path.basename(p))
+        except OSError:
+            pass
+        q = unit_partner(p)
+        try:
+            if q and os.path.isfile(q):
+                os.remove(q)
         except OSError:
             pass
     if n:
-        print('%d damaged object file(s) removed (cut short or emptied: a stopped compile, an antivirus): they are compiled again' % n, flush=True)
+        print('%d damaged object file(s) removed (cut short, emptied or zeroed: a stopped compile, a PC crash, an antivirus: %s): '
+              'they are compiled again' % (n, ', '.join(gone[:6]) + (' ...' if len(gone) > 6 else '')), flush=True)
     return n
 
 
@@ -391,8 +513,8 @@ def build_game_dll():
     if r.returncode == 0:
         print('linked %s: %.0f MB in %.0fs%s' % (dll, os.path.getsize(dll) / 1048576.0, time.time() - t0, ' (lld-link, no C runtime)' if NOCRT else ''))
     else:
-        if not drop_damaged_objects(r.stdout + r.stderr):
-            print('could not link %s (is a game exe still running and holding it open?)' % GAME_DLL)
+        if not drop_damaged_objects(r.stdout + r.stderr, objs=objs):
+            print(link_failed_note(r.stdout + r.stderr, GAME_DLL))
     return r.returncode
 
 

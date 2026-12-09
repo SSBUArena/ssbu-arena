@@ -1180,7 +1180,139 @@ WITH_NRO = os.environ.get('RECOMP_WITH_NRO', '') not in ('', '0')
 NRO_SECS_PER_BYTE = 1.5e-6
 
 
+# ---- (fix/build-interrupted-objects) a compile that did not end ------------------------------------------------------
+# <work>\_compile_running.txt is written when a compile starts (main, nro) and removed when it ends, failed or not. Still there
+# at the start of the next one, the last compile did not end: the window was closed, the process ended, or the PC stopped (a
+# crash, a forced power-off, a hard reset). After a stop of the PC the files written in its last seconds can hold zeros in
+# place of their data, with a date newer than their sources, and the build kept them (build.crash_damaged; a report of
+# 0.2.85, 2026-12-09: four builds stopped by the PC, then "undefined symbol" and "should not refer to special section 0" on
+# every Resume). So first the files that compile wrote (dated from its start on) are checked: the objects with zeros where
+# an object always has data are removed (a split unit's two halves both), the DLLs it linked are removed (linked again from
+# the objects, seconds), a module whose lifted C holds zeros is lifted again (its table.c is the lift's stamp), a game file
+# whose -O0 part holds zeros is compiled again. Sound files stay. The game's lifted C (the lift step, before the compile) is
+# checked on every compile (game_c_check). SSBU_BUILD_RESUME_CHECK=0: off.
+RUNNING = os.path.join(HERE, '_compile_running.txt')
+RESUME_CHECK = os.environ.get('SSBU_BUILD_RESUME_CHECK', '1').strip() != '0'
+_running = []
+
+
+def _newer(folder, since, ends):
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        p = os.path.join(folder, n)
+        try:
+            if n.endswith(ends) and os.path.isfile(p) and os.path.getmtime(p) >= since:
+                out.append(p)
+        except OSError:
+            pass
+    return out
+
+
+def _remove(p):
+    try:
+        os.remove(p)
+        return True
+    except OSError:
+        return False
+
+
+def interrupted_check():
+    """(the outermost compile of this process) the files of a compile that did not end, checked; then this one's mark"""
+    if _running or not RESUME_CHECK:
+        return False
+    _running.append(1)
+    try:
+        since = os.path.getmtime(RUNNING) - 2
+    except OSError:
+        since = None
+    if since is not None:
+        t0 = time.time()
+        suffix = os.environ.get('RECOMP_NRO_SUFFIX', '_eh')
+        nro_obj = os.path.join(HERE, 'obj_nro' + suffix)
+        nro_gen = os.path.join(HERE, 'gen_nro' + os.environ.get('RECOMP_NRO_GEN_SUFFIX', suffix))
+        mods = sorted(n for n in (os.listdir(nro_obj) if os.path.isdir(nro_obj) else [])
+                      if not n.endswith(('_big', '_tu')) and os.path.isdir(os.path.join(nro_obj, n)))
+        dirs = [build.OBJ, build.OBJ + '_big', build.OBJ + '_data'] + [os.path.join(nro_obj, m + x) for m in mods for x in ('', '_big')]
+        objs = [p for d in dirs for p in _newer(d, since, ('.obj',))]
+        bad = [p for p in objs if build.crash_damaged(p)]
+        for p in bad:
+            _remove(p)
+            q = build.unit_partner(p)
+            if q:
+                _remove(q)
+        # a game file whose -O0 part (left for its group's -O0 unit, cold_unit) holds zeros: the file is compiled again
+        parts = [p for p in _newer(build.OBJ + '_tu', since, ('_b.c',)) if build.text_damaged(p)]
+        for p in parts:
+            _remove(p)
+            _remove(os.path.join(build.OBJ, os.path.basename(p)[:-4] + '.obj'))
+        relift = []
+        for m in sorted(os.listdir(nro_gen)) if os.path.isdir(nro_gen) else []:
+            g = os.path.join(nro_gen, m)
+            if any(build.text_damaged(p) for p in _newer(g, since, ('.c', '.h'))):
+                relift.append(m)
+                _remove(os.path.join(g, 'table.c'))
+        dlls = _newer(os.path.join(HERE, 'nro_bin' + suffix), since, ('.dll', '.so', '.dylib'))
+        game_dll = os.path.join(HERE, build.GAME_DLL)
+        if os.path.isfile(game_dll) and os.path.getmtime(game_dll) >= since:
+            dlls.append(game_dll)
+        dlls = [p for p in dlls if _remove(p)]
+        print('the last compile did not end (the window closed, the process ended, or the PC stopped): of the %d object '
+              'file(s) it wrote %d held zeros (data the drive never got)%s%s%s, %d DLL(s) it linked are linked again; %.0fs'
+              % (len(objs), len(bad), (': ' + ', '.join(os.path.basename(p) for p in bad[:6]) + (' ...' if len(bad) > 6 else '')) if bad else '',
+                 ('; %d game -O0 part(s) with zeros: their files are compiled again' % len(parts)) if parts else '',
+                 ('; lifted C with zeros in %s: lifted again' % ', '.join(relift[:6])) if relift else '',
+                 len(dlls), time.time() - t0), flush=True)
+    try:
+        with open(RUNNING, 'w') as f:
+            f.write('%s %d\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), os.getpid()))
+    except OSError:
+        pass
+    return True
+
+
+def interrupted_end(own):
+    """the compile ended (well or not): its mark removed (own: what interrupted_check answered)"""
+    if own:
+        del _running[:]
+        _remove(RUNNING)
+
+
+def game_c_check():
+    """(fix/build-interrupted-objects) the game's lifted C (written by setup.py's lift step) with zeros in a file, the lift
+    stopped by the PC: those files would compile into empty objects. Their objects are removed and work\\gen_removed.json
+    (setup.py GEN_REMOVED) makes the next setup run lift the game again before it compiles. Returns the damaged files."""
+    if not RESUME_CHECK or not os.path.isdir(build.GEN):
+        return []
+    bad = sorted(n for n in os.listdir(build.GEN) if n.endswith(('.c', '.h')) and build.text_damaged(os.path.join(build.GEN, n)))
+    if not bad:
+        return []
+    gone = sum(_remove(os.path.join(build.OBJ, n[:-2] + '.obj')) for n in bad if n.endswith('.c'))
+    rec = os.path.join(HERE, 'gen_removed.json')
+    if not os.path.exists(rec):
+        with open(rec, 'w', encoding='utf-8') as f:
+            json.dump({'level': 'damaged', 'removed': [], 'damaged': bad[:50], 'at': time.strftime('%Y-%m-%d %H:%M')}, f, indent=1)
+    print('the lifted C of the game: %d file(s) hold zeros where their text should be (%s; written just before the PC stopped): '
+          'the next run of the setup lifts the game again first' % (len(bad), ', '.join(bad[:4])), flush=True)
+    if gone:
+        print('%d damaged object file(s) removed (compiled from that C): they are compiled again' % gone, flush=True)
+    return bad
+
+
 def cmd_main(jobs):
+    own = interrupted_check()
+    try:
+        if game_c_check():
+            return 1
+        return _cmd_main(jobs)
+    finally:
+        interrupted_end(own)
+
+
+def _cmd_main(jobs):
     build.compile_one = compile_one_main
     _jobs[0] = jobs
     limit_memory(jobs)
@@ -1472,6 +1604,14 @@ def run_clang_nro(job):
 
 
 def cmd_nro(jobs, names, retry=True):
+    own = interrupted_check()          # (inside cmd_main's queue: main's check and mark stand)
+    try:
+        return _cmd_nro(jobs, names, retry)
+    finally:
+        interrupted_end(own)
+
+
+def _cmd_nro(jobs, names, retry=True):
     build_nro.run_clang = run_clang_nro
     build_nro.unity = UNITY
     if SPLIT_LINES:

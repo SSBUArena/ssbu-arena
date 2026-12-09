@@ -38,6 +38,7 @@ runtime/fake_openlist.h
 tools/lifter/difftest_gen.c
 tools/lifter/eh_tests.h
 tools/lifter/quad_tests.h
+tools/lifter/_compile_running.txt
 
 # fighter sources generated from the game's script modules
 fighters/
