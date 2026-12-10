@@ -1366,6 +1366,7 @@ namespace Arena
             // (0.2.12) the in-game menu (F1) writes graphics.ini: its choices shown here, and kept by the next PLAY
             try { Core.LoadGfx(); bool was = loading; loading = true; FillSettings(); loading = was; } catch { }
             ReplaysAfterGame();         // (MainWindow.Replays.cs) the cap on local files, the upload of new online matches
+            if (!App.PlayRanked) System.Threading.Tasks.Task.Run(() => RbTelemetry.SendPending());      // (rb-delay-telemetry) the matches' delay lines, one call
             RankedAfterGame();          // (0.2.53) the elo of the matches just played (MainWindow.Ranked.cs)
             HideTray();
             FromTray();

@@ -1177,6 +1177,7 @@ static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
     }
 }
 static void rbg_report(void);
+static void rbg_telemetry(void);                       /* (10/12, rb-delay-telemetry) below */
 /* (hs12) r1_ring.c rgs_step, every safe point while no fight is on: the end of a match (once): its report, the ring
  * emptied, the session reset for the next match (whose first safe point makes the ring's base again: r1_ring_rebase) */
 static void dfr_flush(void);                            /* (0.2.77) r1_state.c SSBU_RB_DCDEFER */
@@ -1184,7 +1185,7 @@ static void rbg_fight_off(void) {
     if (!g_rbg_in_match) return;
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */
     if (g_rbg_in_match == 1) { void room_mastery_fight_end(long long real_frames); room_mastery_fight_end(g_rbg_real); }      /* (0.2.58) a room match's RESULT (mastery points, room_mastery.c) */
-    if (g_rbg_in_match == 1) { rbg_report(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; }
+    if (g_rbg_in_match == 1) { rbg_report(); rbg_telemetry(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; }
     else if (g_rbg_in_match == 2 && g_rbg_prep_abort) {      /* (0.2.83) the match the prep check stopped: its base let go, the Online records back */
         r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;
         { void nnhid_vib_match_end(void); nnhid_vib_match_end(); }
@@ -1234,6 +1235,31 @@ static void rbg_dist(const char *what, const float *v, int n, const unsigned cha
     if (m) { qsort(w, (size_t)m, sizeof *w, cmp_f);
         LOG("r1: RB NET TIMING %s: %d, mean %.2f median %.2f p90 %.2f p99 %.2f max %.2f ms; over 16.67 ms: %.0f (%.2f%%)\n", what, m, s / m, w[m / 2], w[m * 9 / 10], w[m * 99 / 100], w[m - 1], over, 100.0 * over / m); }
     free(w);
+}
+#include "rb_tel.h"
+void rbn_tel_write(RbTelRb *r);                        /* rb_net.c */
+/* (10/12, rb-delay-telemetry) the match's rollbacks, their depth, the stalls and the stutters (time between real passes) for its
+ * telemetry line (rb_net.c rbn_tel_write, rb_tel.h); before the counters are reset. Nothing measured anew: the report's numbers. */
+static void rbg_telemetry(void) {
+    if (g_rbg <= 0 || !g_rbg_real) return;
+    RbTelRb r; memset(&r, 0, sizeof r);
+    r.real_frames = g_rbg_real; r.rollbacks = g_rbg_rb; r.frames_again = g_rbg_rerun; r.impossible = g_rbg_miss; r.stalls = g_rbg_stalls; r.stall_ms = g_rbg_stall_ms;
+    for (int k = 1; k <= 7; k++) r.depth[k] = g_rbg_k[k];
+    for (int k = 8; k <= RG_MAXSLOT + 1; k++) r.depth[8] += g_rbg_k[k];      /* 8 frames and more */
+    r.gap_p50 = r.gap_p99 = r.gap_max = r.work_rb_p50 = r.work_rb_p99 = -1;
+    if (g_rbg_gap && g_rbg_ng > 0) {
+        float *v = malloc((size_t)g_rbg_ng * sizeof *v);
+        if (v) { long long n = g_rbg_ng;
+            for (long long j = 0; j < n; j++) { v[j] = g_rbg_gap[j]; r.gaps_over_25 += v[j] > 25.0f; r.gaps_over_50 += v[j] > 50.0f; }
+            qsort(v, (size_t)n, sizeof *v, rbt_cmpf); r.gaps_n = n; r.gap_p50 = rbt_fq(v, n, 0.5); r.gap_p99 = rbt_fq(v, n, 0.99); r.gap_max = v[n - 1]; free(v); }
+    }
+    if (g_rbg_work && g_rbg_wk && g_rbg_nw > 0) {
+        float *v = malloc((size_t)g_rbg_nw * sizeof *v); long long n = 0, over = 0;
+        if (v) { for (int j = 0; j < g_rbg_nw; j++) if (g_rbg_wk[j]) { v[n++] = g_rbg_work[j]; over += g_rbg_work[j] > 1000.0f / 60.0f; }
+            if (n) { qsort(v, (size_t)n, sizeof *v, rbt_cmpf); r.work_rb_p50 = rbt_fq(v, n, 0.5); r.work_rb_p99 = rbt_fq(v, n, 0.99); r.work_rb_over_pct = 100.0 * over / n; }
+            r.work_rb_n = n; free(v); }
+    }
+    rbn_tel_write(&r);
 }
 static void rbg_report(void) {
     if (g_rbg <= 0 || (!g_rg_ready && !g_rbg_noring) || !g_rbg_real) return;
