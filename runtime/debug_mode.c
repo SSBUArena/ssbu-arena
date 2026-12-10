@@ -1966,18 +1966,65 @@ static void net_end_hook(Ctx *c, void *user) {
  * Any other error, from anywhere else or at any other time, is queued as before. 13.0.4 only (raw addresses, tools/port/
  * ga_check.py ONLY_1304): on 13.0.5 / 13.0.2 the hook is not installed and the game's error stays (the notice still shows). */
 static ImportFn g_orig_errq;
+/* (10/12 night) The hold (rb_quitnote.h rbn_qn_hold): such an error that comes BEFORE the notice is decided (the station handler
+ * queues it at once when the other station is already gone: OpenSmash 0.45 s after the end) is kept here, not queued. The game's
+ * thread looks at it at each safe point (errq_held_tick, r1_ring.c rgs_step: the main loop, as the fight netcode that queued it)
+ * and drops it once "Opponent disconnected" is shown, or queues it then, on a copy of its context, as the game would have: the
+ * notice given up, the other game heard again, this game's own link in doubt, no decision in time. Nothing waits. */
+typedef struct { uint64_t q, w2, w3, lr; int code; long long at, armed; unsigned long tid; } ErrqHeld;
+static ErrqHeld g_errq_held[4]; static volatile LONG g_errq_nheld; static SRWLOCK g_errq_lock = SRWLOCK_INIT;
 static void errq_hook(Ctx *c, void *user) {
     (void)user; uint64_t lr = c->x[30]; int code = (int)(int32_t)(uint32_t)c->x[1];
     int from_end = (lr >= 0x71016cd070ULL && lr < 0x71016cd774ULL) || lr == 0x71016cfdacULL || lr == 0x71016cfde4ULL || lr == 0x71016cbe3cULL;
-    int rbn_quit_drop_error(int code, int from_fight_end);
-    if (from_end && rbn_quit_drop_error(code, from_end)) {
+    int rbn_quit_error(int code, int from_fight_end, long long *armed_out);
+    long long armed = 0;
+    int v = from_end ? rbn_quit_error(code, from_end, &armed) : 0;
+    if (v == 1) {
         printf("[online] the game's connection error after the match (code %d, w2 %u w3 %u, from %llx) not queued: the opponent disconnected after the match's normal end (SSBU_QUIT_NOERR)\n",
                code, (unsigned)(c->x[2] & 0xff), (unsigned)(c->x[3] & 0xff), (unsigned long long)lr); fflush(stdout);
         return;
     }
+    if (v == 2) {
+        int k, dup = 0;
+        AcquireSRWLockExclusive(&g_errq_lock);
+        k = g_errq_nheld;
+        for (int i = 0; i < k; i++) if (g_errq_held[i].code == code && g_errq_held[i].w3 == (c->x[3] & 0xff)) dup = 1;      /* (the queue takes a code + type once) */
+        if (!dup && k < 4) { ErrqHeld *h = &g_errq_held[k]; h->q = c->x[0]; h->code = code; h->w2 = c->x[2] & 0xff; h->w3 = c->x[3] & 0xff; h->lr = lr;
+                             h->at = (long long)GetTickCount64(); h->armed = armed; h->tid = GetCurrentThreadId(); g_errq_nheld = k + 1; }
+        ReleaseSRWLockExclusive(&g_errq_lock);
+        if (dup || k < 4) {
+            printf("[online] the game's connection error (code %d, w2 %u w3 %u, from %llx) %.2f s after the match's end, before the notice is decided: held (thread %lu; SSBU_QUIT_NOERR)\n",
+                   code, (unsigned)(c->x[2] & 0xff), (unsigned)(c->x[3] & 0xff), (unsigned long long)lr, ((long long)GetTickCount64() - armed) / 1000.0, GetCurrentThreadId()); fflush(stdout);
+            return;
+        }
+    }
     {   static int n; if (n++ < 20) { printf("[online] the game queues a network error: code %d, w2 %u w3 %u, from %llx%s\n", code, (unsigned)(c->x[2] & 0xff), (unsigned)(c->x[3] & 0xff),
                                              (unsigned long long)lr, from_end ? " (its fight netcode, the other station gone)" : ""); fflush(stdout); } }
     g_orig_errq(c);
+}
+void errq_held_tick(Ctx *c) {                           /* r1_ring.c rgs_step, every safe point (the game's main thread) */
+    if (!g_errq_nheld) return;
+    int rbn_quit_held(long long held_at, long long armed);
+    ErrqHeld out[4]; int act[4], m = 0, k = 0;
+    AcquireSRWLockExclusive(&g_errq_lock);
+    for (int i = 0; i < g_errq_nheld; i++) {
+        int r = rbn_quit_held(g_errq_held[i].at, g_errq_held[i].armed);
+        if (!r) g_errq_held[k++] = g_errq_held[i];
+        else { out[m] = g_errq_held[i]; act[m++] = r; }
+    }
+    g_errq_nheld = k;
+    ReleaseSRWLockExclusive(&g_errq_lock);
+    for (int j = 0; j < m; j++) {
+        printf("[online] the held error (code %d, w2 %u w3 %u, held %.2f s, thread %lu; this thread %lu): %s\n", out[j].code, (unsigned)out[j].w2, (unsigned)out[j].w3,
+               ((long long)GetTickCount64() - out[j].at) / 1000.0, out[j].tid, GetCurrentThreadId(),
+               act[j] == 1 ? "dropped: \"Opponent disconnected\" shown (SSBU_QUIT_NOERR)" : "queued now, as the game would have (the notice given up, the other game heard again, or no decision in time)");
+        fflush(stdout);
+        if (act[j] != 2 || !g_orig_errq) continue;
+        Ctx t = *c;                                     /* (a copy: the safe point's own registers stay as they are) */
+        t.x[0] = out[j].q; t.x[1] = (uint64_t)(uint32_t)out[j].code; t.x[2] = out[j].w2; t.x[3] = out[j].w3; t.x[30] = out[j].lr;
+        t.x[31] = (c->x[31] - 0x4000) & ~15ull;         /* (below the caller's frame) */
+        g_orig_errq(&t);
+    }
 }
 static void fight_setup_hook(Ctx *c, void *user) {
     (void)user;
