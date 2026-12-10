@@ -435,6 +435,16 @@ void display_fit(int sw, int sh, int dw, int dh, int out[4]) {      /* the large
         if (memcmp(last, out, sizeof last) && said++ < 20) { memcpy(last, out, sizeof last); printf("display: picture %dx%d at %d,%d in %dx%d\n", out[2], out[3], out[0], out[1], dw, dh); fflush(stdout); }
     }
 }
+/* (rb-8ms 13/11, OpenSmash survey 2 N7) SSBU_KEEP_AWAKE (default 1, 0 = as before): the display and the PC stay awake while the
+ * calling thread (the game window's, for the process's life) runs: a long fight played with a controller only gave Windows no
+ * input and the screen went dark. An application request (it ends with the thread), no system setting is changed. Called by
+ * both window threads (Win32 below, SDL on Linux / macOS); it was first only in the SDL one, so Windows never asked. */
+static void keep_awake_request(void) {
+    const char *e = getenv("SSBU_KEEP_AWAKE");
+    int on = !(e && e[0] == '0');
+    if (on) SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    printf("display: keep awake %s (SSBU_KEEP_AWAKE)\n", on ? "on" : "off"); fflush(stdout);
+}
 #ifdef _WIN32
 static void sizing_keep_aspect(HWND h, WPARAM edge, RECT *r) {
     RECT frame = {0, 0, 0, 0};
@@ -603,6 +613,7 @@ static char g_title[96];
 
 static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
+    keep_awake_request();
     WNDCLASSA wc;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = wndproc;
@@ -743,12 +754,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
-    {   /* (rb-8ms 13/11, OpenSmash survey 2 N7) SSBU_KEEP_AWAKE (default 1, 0 = as before): the display and the PC stay awake while
-         * this thread (the game window's, for the process's life) runs: a long fight played with a controller only gave Windows no
-         * input and the screen went dark. An application request (it ends with the thread), no system setting is changed. */
-        const char *e = getenv("SSBU_KEEP_AWAKE");
-        if (!(e && e[0] == '0')) SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
-    }
+    keep_awake_request();
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { printf("display: SDL video cannot start: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
     const GfxOptions *go = gfx_options();
     int cw = go->width, ch = go->height;
