@@ -1184,6 +1184,7 @@ static void rbg_fight_off(void) {
     if (!g_rbg_in_match) return;
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */
     if (g_rbg_in_match == 1) { void room_mastery_fight_end(long long real_frames); room_mastery_fight_end(g_rbg_real); }      /* (0.2.58) a room match's RESULT (mastery points, room_mastery.c) */
+    if (g_rbg_in_match == 1 && !g_rbg_pg) { int online_elo_end_kind(void); void rbn_quit_notice_arm(int kind); rbn_quit_notice_arm(online_elo_end_kind()); }      /* (10/12, SSBU_QUIT_NOTICE, rb_net.c) the other game closing after this end: a notice */
     if (g_rbg_in_match == 1) { rbg_report(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; }
     else if (g_rbg_in_match == 2 && g_rbg_prep_abort) {      /* (0.2.83) the match the prep check stopped: its base let go, the Online records back */
         r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;

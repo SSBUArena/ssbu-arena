@@ -212,7 +212,10 @@ int online_elo_peer_gone(long long real_frames) {
     oe_send(mid, side, side, 3, st[0], st[1], real_frames, &inf);
     return 1;
 }
+static int g_oe_end_kind = 3;                          /* (SSBU_QUIT_NOTICE, rb_net.c) the last fight end: 1 RESULT sent, this game won; 2 RESULT sent (or a tie's pending); 3 none */
+int online_elo_end_kind(void) { return g_oe_end_kind; }
 void online_elo_fight_end(long long real_frames) {     /* rb_rollback.c rbg_fight_off, before the session forgets the match */
+    g_oe_end_kind = 3;
     { void online_mastery_fake_end(void); online_mastery_fake_end(); }      /* (22/11, TEST: SSBU_MASTERY_FAKE only) online_mastery.c */
     if (!online_elo_result_on() || !online_rb_on() || !rbn_online_rb()) { g_oe_seen = 0; return; }
     {   int last[2] = {-1, -1};                         /* one more read: the very end */
@@ -241,6 +244,7 @@ void online_elo_fight_end(long long real_frames) {     /* rb_rollback.c rbg_figh
                     const char *e = getenv("SSBU_ONLINE_TIE_WAIT_S"); int ws = e && *e ? atoi(e) : 10; if (ws < 1) ws = 1;
                     g_oe_tie.mid = mid; g_oe_tie.side = side; g_oe_tie.s0 = s0; g_oe_tie.s1 = s1; g_oe_tie.frames = real_frames; g_oe_tie.inf = oe_info_now();
                     InterlockedExchange(&g_oe_tie_pend, 1);
+                    g_oe_end_kind = 2;
                     if (g_oe_tie_timer) { DeleteTimerQueueTimer(NULL, g_oe_tie_timer, NULL); g_oe_tie_timer = NULL; }      /* (an older one: fired already, or finds nothing pending) */
                     if (!CreateTimerQueueTimer(&g_oe_tie_timer, NULL, oe_tie_fire, NULL, (DWORD)ws * 1000, 0, WT_EXECUTEONLYONCE)) { g_oe_tie_timer = NULL; oe_tie_fire(NULL, TRUE); }
                     else { printf("[elo] match %08x: the tie goes to the lobby as the result if no other fight of the match runs within %d s (SSBU_ONLINE_TIE_RESULT)\n", mid, ws); fflush(stdout); }
@@ -251,6 +255,7 @@ void online_elo_fight_end(long long real_frames) {     /* rb_rollback.c rbg_figh
     }
     if (g_oe_tie_mid && g_oe_tie_mid != mid) g_oe_tie_mid = 0;
     { OeInfo inf = oe_info_now(); oe_send(mid, side, winner, end, s0, s1, real_frames, &inf); }
+    g_oe_end_kind = winner == side ? 1 : 2;
     g_oe_seen = 0; g_oe_stocks[0] = g_oe_stocks[1] = -1; g_oe_chara[0] = g_oe_chara[1] = 0;
 }
 

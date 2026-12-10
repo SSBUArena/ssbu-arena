@@ -592,6 +592,7 @@ static const char *at_text(const struct sockaddr_in *a, char *buf) {          /*
 static int fresh(const Peer *q, uint64_t t) { return q->state == PS_DIRECT && t - q->last_ack < FRESH_MS; }
 
 uint32_t net_my_ip(void) { return g_joined ? g_ip : 0; }
+long long net_lobby_heard_ms(void) { uint64_t p = g_last_pong; return g_cfg > 0 && g_joined && p ? (long long)(ms_now() - p) : -1; }      /* (SSBU_QUIT_NOTICE, rb_net.c) ms since the lobby last answered, -1 = not joined */
 int net_lobby_gone(void) { return g_cfg > 0 && !g_joined && ms_now() - g_unjoined_since > GONE_AFTER_MS; }
 
 static void tx_now(const void *p, int n, const struct sockaddr_in *to) { sendto(g_sock, (const char *)p, n, 0, (const struct sockaddr *)to, sizeof *to); }
