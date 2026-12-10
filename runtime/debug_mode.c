@@ -1238,6 +1238,7 @@ static void match_player_hook(Ctx *c, void *user) {
         g_sq_copy_ok[idx] = safe_read(st, g_sq_copy[idx], sizeof g_sq_copy[idx]);
         if (idx == 1 && g_sq_st[0] == g_sq_st[1]) { static int said; if (!said++) { printf("[squad] both players' records are built from one panel state object (%llx): each player's own copy is used\n", (unsigned long long)st); fflush(stdout); } }
     }
+    const uint64_t x2_in = c->x[2];                     /* (0.2.87) the record's Mii slot as the game passed it (record + 0xa7): x2 after the call is the builder's scratch */
     g_orig_player_record(c);
     if (mytag_st) wr32(mytag_st + 0x214, mytag_was);      /* (0.2.78) only this record (record + 0x40) takes my name tag: the state keeps no pick of ours */
     if (g_hs_wanted && g_hs_ok && !g_hs_local && g_hs_onlrb && idx >= 0 && idx < 2) g_onl_conv_ok[idx] = safe_read(rec, g_onl_conv[idx], sizeof g_onl_conv[idx]);      /* (A3) as built for the fight */
@@ -1247,7 +1248,13 @@ static void match_player_hook(Ctx *c, void *user) {
         static uint8_t tst[0x480] __attribute__((aligned(16))), trec[0x280] __attribute__((aligned(16)));
         uint64_t save[32]; memcpy(save, c->x, sizeof save);
         memcpy(tst, g_onl_orig[idx], sizeof g_onl_orig[idx]); memset(trec, 0, sizeof trec);
-        c->x[0] = (uint64_t)(uintptr_t)tst; c->x[1] = (uint64_t)idx; c->x[2] = save[2]; c->x[3] = (uint64_t)(uintptr_t)trec;
+        /* (0.2.87, Mii crash) w2 = the player's slot in the game's Mii table (133 entries; the builder stores the Mii's CharInfo there with
+         * vector::at when the fighter is a Mii). save[2] is x2 AFTER the first builder call (its scratch): with a Mii it was out of range on
+         * 3 of 3 Mii Swordfighter Online matches of 0.2.86 (std::out_of_range "vector" -> abort() on both games, at the fight set-up),
+         * and below 133 it overwrote another slot of the table. SSBU_ONLINE_RB_MIISLOT=0: the old value (save[2]). */
+        static int miislot = -1; if (miislot < 0) { const char *e = getenv("SSBU_ONLINE_RB_MIISLOT"); miislot = !(e && e[0] == '0'); }
+        c->x[0] = (uint64_t)(uintptr_t)tst; c->x[1] = (uint64_t)idx; c->x[2] = miislot ? x2_in : save[2]; c->x[3] = (uint64_t)(uintptr_t)trec;
+        {   static int said; if (said++ < 4) { printf("[online] A3: player %d: the results' record built with Mii slot %llu (as the game passed it; x2 after the build %llx; SSBU_ONLINE_RB_MIISLOT=%d)\n", idx + 1, (unsigned long long)x2_in, (unsigned long long)save[2], miislot); fflush(stdout); } }
         g_orig_player_record(c);
         memcpy(c->x, save, sizeof save);
         memcpy(g_onl_rec[idx], trec, sizeof g_onl_rec[idx]); g_onl_rec_ok[idx] = 1; g_onl_rec_at[idx] = rec;
