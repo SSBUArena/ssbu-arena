@@ -35,6 +35,7 @@
 #include "rb_wire.c"
 #include "rb_timesync.c"
 #include "rb_autodelay.h"                               /* (0.2.80) the Auto delay rule v3 */
+#include "rb_tel.h"                                     /* (10/12) one telemetry line per match (rb-delay-telemetry) */
 #undef M
 #include "net_stats.h"                                  /* (R3 net3) NetMatch, MM_*: the lobby's opponent search (net_relay.c) */
 
@@ -1022,6 +1023,10 @@ static void rtt_hist_add(long rtt) { LONG k = InterlockedIncrement(&g_rtt_hist_n
 static long long g_rtt_n; static double g_rtt_sum;      /* (under g_rq_lock) */
 #define TSQ 64
 static int32_t g_tsq[TSQ]; static int g_tsq_n;          /* clock-offset samples waiting for the main thread (under g_rq_lock) */
+/* (10/12, rb-delay-telemetry, rb_tel.h) this match's telemetry: the transit of each of the other player's pads, the round trips
+ * measured during the match, the delay side. SSBU_RB_TELEMETRY=0: nothing collected or written (the old way exactly). */
+static RbTelHist g_tel; static RbTelDelay g_tel_d; static int g_tel_on = -1, g_tel_live; static ULONGLONG g_tel_t0;
+static int tel_on(void) { if (g_tel_on < 0) { const char *e = getenv("SSBU_RB_TELEMETRY"); g_tel_on = !(e && e[0] == '0'); } return g_tel_on; }
 /* (hs14) the mode byte at the end of every PADS message (after the match tag): bit 7 = this game plays the match WITHOUT the
  * ring (delay-based, r1_ring.c g_rg_nomem), bits 0..6 = the delay that covers the one-way trip as this game measured it at
  * its match start (frozen then, so both games choose from the same two numbers). The start barrier ends only with a PADS
@@ -1062,6 +1067,7 @@ void rbn_rx(const uint8_t *p, int n) {
         rtt_hist_add(rtt);
         AcquireSRWLockExclusive(&g_rq_lock);
         g_rtt_sum += rtt; g_rtt_n++;
+        if (g_tel_live) rbt_rtt(&g_tel, rtt);          /* (10/12) the match's round trips (telemetry) */
         if (g_started && m.frame > 0 && g_cur > 0 && g_tsq_n < TSQ) g_tsq[g_tsq_n++] = (int32_t)((g_cur - m.frame) * 16683 - rtt / 2);   /* > 0: this game runs ahead */
         ReleaseSRWLockExclusive(&g_rq_lock);
         return;
@@ -1248,6 +1254,24 @@ static int auto_delay(void) {
     int d = (int)ceil(one_way + 0.8);
     return d < 1 ? 1 : d > 5 ? 5 : d;      /* 1..5 (delay 1 and 4 in sync since the agreed match gets no pad before its base) */
 }
+static void tel_start(void) {                           /* (10/12) rb-delay-telemetry: rbn_start, the delay already chosen */
+    g_tel_live = 0;
+    if (!tel_on() || g_loop) return;
+    AcquireSRWLockExclusive(&g_rq_lock); memset(&g_tel, 0, sizeof g_tel); ReleaseSRWLockExclusive(&g_rq_lock);
+    RbTelDelay *d = &g_tel_d; memset(d, 0, sizeof *d);
+    d->setting = g_delay_auto ? 1 : g_delay_cfg >= 0 ? 2 : 0; d->fixed = g_delay_cfg >= 0 && !g_delay_auto ? g_delay_cfg : -1;
+    d->agreed = g_delay_agreed > 0;
+    d->wish = g_delay_auto ? (g_v3_frozen > 0 ? g_v3_frozen : -1) : g_delay_cfg >= 0 ? g_delay_cfg : -1;
+    /* what Auto (this version's rule, at most 7) would choose from the pre-match pings: the frozen decision, or the rule now (fixed delays) */
+    long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v); long p90 = -1, p50 = -1;
+    if (g_delay_auto && g_v3_frozen > 0) { k = g_v3_snap_n; p90 = g_v3_snap_p90; p50 = g_v3_snap_p50; }
+    else if (k > 0) { p90 = rbad_p90_us(v, k); p50 = rbad_p50_us(v, k); }
+    d->auto_would = g_delay_auto && g_v3_frozen > 0 ? g_v3_frozen : p90 >= 0 ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), RBAD_V4_MAX) : -1;
+    d->pre_n = k; d->pre_p50 = p50 >= 0 ? p50 / 1000.0 : -1; d->pre_p90 = p90 >= 0 ? p90 / 1000.0 : -1;
+    d->peer_wish = d->peer_auto = -1;
+    if (g_local == 0 && g_hs_have_peer) { int pw = g_hs_peer.m.pad0 >> 4; d->peer_wish = pw > 0 ? pw : -1; d->peer_auto = (g_hs_peer.m.pad0 & 0x08) ? 1 : 0; }
+    g_tel_t0 = GetTickCount64(); g_tel_live = 1;
+}
 void rbn_start(long long f0) {
     {   /* (test) SSBU_RB_NET_TEST_MATCHN=<n>: this game counts as having played n matches, as after the other one was restarted */
         static int once; const char *e = once ? NULL : getenv("SSBU_RB_NET_TEST_MATCHN"); once = 1; if (e) g_match_n = atoi(e); }
@@ -1263,6 +1287,7 @@ void rbn_start(long long f0) {
     if (!g_loop && rbn_handshake_wanted()) { hs_block_capture(); hs_block_send(); }     /* the match block check */
     if (rbn_prep_active()) { prep_make(); rbn_prep_send(); }      /* (0.2.83) the prep check */
     if (g_delay_auto && !g_delay_agreed) auto_v3_note("the match start");      /* (0.2.80) once per match (no agreed delay: this game's own) */
+    tel_start();                                        /* (10/12) telemetry of this match */
     printf("[rbnet] match %d (id %08x) start at frame %lld: local player %d, input delay %d frames (round trip %.1f ms, best %.1f ms)\n", g_match_n, g_match_id, f0, g_local + 1, g_delay,
            g_rtt_us > 0 ? g_rtt_us / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0);
     fflush(stdout);
@@ -1399,6 +1424,19 @@ void rbn_drain(long long cur) {
         if (!rb_msg_parse(b, (size_t)n, &m)) { g_rx_bad++; continue; }
         if (m.type != RB_MSG_PADS || !g_started || m.player != g_remote) continue;
         g_peer_started = 1;
+        if (g_tel_live) {                               /* (10/12, telemetry) oldest first: the pad of the frame before is known */
+            for (int k = m.count - 1; k >= 0; k--) {
+                int f = m.newest - k, x = f & (RB_RING - 1);
+                if (f < 1 || f <= g_r[g_remote].latest - RB_RING + 1 || g_r[g_remote].frame[x] == f) continue;      /* (a redundant copy) */
+                RbPad pd = rb_pad_rest(m.pads[k]), prev; int have_prev = 1;
+                if (k + 1 < m.count) prev = rb_pad_rest(m.pads[k + 1]);
+                else if (f == 1) memset(&prev, 0, sizeof prev);
+                else if (g_r[g_remote].frame[(f - 1) & (RB_RING - 1)] == f - 1) prev = g_r[g_remote].pad[(f - 1) & (RB_RING - 1)];
+                else have_prev = 0;
+                int late = g_r[g_remote].pframe[x] == f, miss = late && !rb_pad_equal(&g_r[g_remote].pred[x], &pd);
+                rbt_pad(&g_tel, (int)(cur - (f - g_delay)), have_prev ? !rb_pad_equal(&prev, &pd) : 1, late, miss);
+            }
+        }
         for (int k = 0; k < m.count; k++) rb_input_remote_put(g_remote, m.newest - k, m.pads[k]);
         if (m.ack > g_peer_ack && m.ack <= rb_input_local_latest()) g_peer_ack = m.ack;      /* (hs12: never an acknowledgement of pads not sent yet) */
         if (m.check_frame > 0) on_check(m.check_frame, m.check);
@@ -1596,6 +1634,31 @@ void rbn_result_info(uint32_t *fin_f, uint32_t *fin_ck, uint32_t *agree_f, uint3
     AcquireSRWLockShared(&g_hs_lock);
     if (g_hs_have_prop) { chara[0] = g_hs_prop.m.chara[0]; chara[1] = g_hs_prop.m.chara[1]; memcpy(stage, g_hs_prop.m.stage, 8); }
     ReleaseSRWLockShared(&g_hs_lock);
+}
+/* (10/12, rb-delay-telemetry) rb_rollback.c at the end of a rollback match: its line appended to SSBU_RB_TELEMETRY_FILE (default
+ * rb_matches.jsonl in the working folder, build\\work); the launcher sends it once the game is closed. One small write per match. */
+void rbn_tel_write(RbTelRb *r) {
+    if (!g_tel_live) return;
+    g_tel_live = 0;
+    RbTelDelay d = g_tel_d;
+    d.played = g_delay; d.agreed = g_delay_agreed > 0;
+    d.lockd = g_my_lockd; d.noring = g_lockstep != 0;
+    LONG pm = g_peer_mode; d.peer_lockd = pm >= 0 ? (int)(pm & 0x7f) : -1; d.peer_noring = pm >= 0 && (pm & 0x80);
+    r->desyncs = g_desync; r->desync_first = g_desync_first; r->padcheck_bad = g_padcheck_bad;
+    static RbTelHist h; AcquireSRWLockShared(&g_rq_lock); h = g_tel; ReleaseSRWLockShared(&g_rq_lock);
+    const char *mode = rbn_online_rb() ? "online" : rbn_room_rollback() ? "room" : g_hs_local ? "local" : "rb";
+    static char line[8192];
+    size_t n = rbt_line(line, sizeof line, g_match_id, g_match_n, g_local + 1, mode, (GetTickCount64() - g_tel_t0) / 1000.0, &d, &h, r);
+    if (!n) { printf("[rbnet] telemetry: the match line did not fit (not written)\n"); fflush(stdout); return; }
+    const char *path = getenv("SSBU_RB_TELEMETRY_FILE"); if (!path || !*path) path = "rb_matches.jsonl";
+    FILE *f = fopen(path, "ab");
+    if (!f) { printf("[rbnet] telemetry: cannot write %s\n", path); fflush(stdout); return; }
+    long sz = (fseek(f, 0, SEEK_END), ftell(f));
+    if (sz >= 0 && sz + (long)n > RBT_FILE_MAX) { fclose(f); printf("[rbnet] telemetry: %s is full (%ld bytes): this match not written\n", path, sz); fflush(stdout); return; }
+    fwrite(line, 1, n, f); fclose(f);
+    printf("[rbnet] telemetry: match %d (id %08x) written to %s (%zu bytes): delay %d (%s), rtt p50 %d ms, %lld rollbacks, %lld frames again\n",
+           g_match_n, g_match_id, path, n, d.played, d.setting == 1 ? "auto" : d.setting == 2 ? "fixed" : "builtin", rbt_rtt_q(&h, 0.5), r->rollbacks, r->frames_again);
+    fflush(stdout);
 }
 void rbn_report(FILE *o, long long frames) {
     if (g_on <= 0) return;
