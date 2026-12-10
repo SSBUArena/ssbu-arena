@@ -88,6 +88,7 @@ namespace Arena
         public static string OpenSmashPath;                               // (0.2.52) launcher.ini opensmash_path: OpenSmash Ultimate's folder or launcher exe, set by hand when the OpenSmash tab does not find it (MainWindow.OpenSmash.cs)
         public const string CommunityDiscord = "https://discord.gg/pkgyYGf3YB";   // (0.2.51) the OpenSmash-Ultimate Discord (their README's invite): Arena's players meet there
         public static bool CrashReports = true;                           // (0.2.18) launcher.ini crash_reports (CrashReport.cs)
+        public static bool Telemetry = true;                              // (rb-delay-telemetry) launcher.ini telemetry: the online matches' delay / rollback lines (RbTelemetry.cs)
         // (0.2.68, SSBU_ARENA_DELAY_AUTO, default on; 0 = fixed 2 by default as 0.2.38..0.2.67) Auto is the default input delay; a
         // launcher.ini that holds 2 (the old default) is moved to Auto once, then input_delay_auto = done keeps a 2 picked later
         public const int DelayMax = 7;                                    // (0.2.85, owner 07/12) the most frames of a fixed input delay (was 5; the game caps every delay at 7 too, rb_autodelay.h RBAD_V4_MAX)
@@ -238,6 +239,7 @@ namespace Arena
             CompleteSave = CompleteSaveChosen ? Get(L, "complete_save") != "off" : true;      // (0.2.47) on unless the player turned it off
             ShaderLoad = Get(L, "shader_load") == "start" ? 1 : Get(L, "shader_load") == "loading" ? 2 : 0;
             CrashReports = Get(L, "crash_reports") != "off";
+            Telemetry = Get(L, "telemetry") != "off";
             InputDelay = Get(L, "input_delay") == "automatic" ? 0 : int.TryParse(Get(L, "input_delay"), out var idl) && idl >= 1 && idl <= DelayMax ? idl : DelayAutoDefault ? 0 : 2;      // ("auto" of 0.2.37 and older: 2; "automatic": the Auto choice)
             delayAutoDone = Get(L, "input_delay_auto") == "done";
             if (DelayAutoDefault && !delayAutoDone && InputDelay == 2) { InputDelay = 0; Updater.Log("input delay: 2 (the old default) -> Auto, once (SSBU_ARENA_DELAY_AUTO=0: keep 2)"); }      // (0.2.68)
@@ -422,7 +424,7 @@ namespace Arena
             File.WriteAllLines(LauncherIni, new[] {
                 "# written by the launcher", "saves = " + Saves, "nickname = " + n,
                 "online = " + (Online ? "on" : "off"), "online_choice = 1",
-                "server = " + Server.Trim(), Regions.IniServer != null ? "online_server = " + Regions.IniServer : "# online_server = host:port   (a server set by hand: wins over the region)", "ping = " + (Ping ? "on" : "off"), OpenSmashPath != null ? "opensmash_path = " + OpenSmashPath : "# opensmash_path = <folder>   (OpenSmash Ultimate's folder or launcher exe, when the OpenSmash tab does not find it)", "shaders = " + ShaderStamp, "input_delay = " + (InputDelay == 0 ? "automatic" : InputDelay.ToString()), delayAutoDone ? "input_delay_auto = done" : "# input_delay_auto = done   (0.2.68: the old default 2 was moved to Auto once)", "crash_reports = " + (CrashReports ? "on" : "off"), "close_to_tray = " + (CloseToTray ? "on" : "off"), "complete_save = " + (CompleteSave ? "on" : "off"), "complete_save_choice = " + (CompleteSaveChosen ? "1" : "0"), "shader_load = " + new[] { "auto", "start", "loading" }[ShaderLoad], "stage_bg = " + new[] { "original", "off", "custom" }[StageBg],
+                "server = " + Server.Trim(), Regions.IniServer != null ? "online_server = " + Regions.IniServer : "# online_server = host:port   (a server set by hand: wins over the region)", "ping = " + (Ping ? "on" : "off"), OpenSmashPath != null ? "opensmash_path = " + OpenSmashPath : "# opensmash_path = <folder>   (OpenSmash Ultimate's folder or launcher exe, when the OpenSmash tab does not find it)", "shaders = " + ShaderStamp, "input_delay = " + (InputDelay == 0 ? "automatic" : InputDelay.ToString()), delayAutoDone ? "input_delay_auto = done" : "# input_delay_auto = done   (0.2.68: the old default 2 was moved to Auto once)", "crash_reports = " + (CrashReports ? "on" : "off"), "telemetry = " + (Telemetry ? "on" : "off"), "close_to_tray = " + (CloseToTray ? "on" : "off"), "complete_save = " + (CompleteSave ? "on" : "off"), "complete_save_choice = " + (CompleteSaveChosen ? "1" : "0"), "shader_load = " + new[] { "auto", "start", "loading" }[ShaderLoad], "stage_bg = " + new[] { "original", "off", "custom" }[StageBg],
                 "replay_matchmaking = " + (RecMatchmaking ? "on" : "off"), "replay_ldn = " + (RecLdn ? "on" : "off"), "replay_arena = " + (RecArena ? "on" : "off"),
                 "replay_local = " + (RecLocal ? "on" : "off"), "gc_switch = " + (GcSwitch ? "on" : "off"),
                 MyNameTag != "" ? "my_name_tag = " + MyNameTag : "# my_name_tag = <entry>:<name hash>   (Settings > Controls: the name tag player 1 plays with)",
@@ -1166,7 +1168,7 @@ namespace Arena
         internal static void GameEnv(System.Collections.Specialized.StringDictionary env)      // (0.2.58: internal, Bench.cs)
         {
             foreach (var v in new[] { "SSBU_ONLINE", "SSBU_ONLINE_CODE", "SSBU_ONLINE_NAME", "SSBU_ONLINE_DIRECT", "SSBU_NICKNAME", "SSBU_RB_NET", "SSBU_R1_GAMEDLL", "SSBU_NRO_BIN", "SSBU_NET_PING", "SSBU_COMPETITIVE_UI",
-                                      "SSBU_PREPARE_ONLY", "SSBU_SHOW", "SSBU_ONLINE_REGION_AUTO", "SSBU_ONLINE_TICKET", "SSBU_ONLINE_TICKET_FILE", "SSBU_RB_NET_DELAY", "SSBU_STAGE_BG", "SSBU_MENU", "SSBU_ARENA_MENU_WHY", "SSBU_MASTERY_FILE", "SSBU_ARENA_MY_TAG" })
+                                      "SSBU_PREPARE_ONLY", "SSBU_SHOW", "SSBU_ONLINE_REGION_AUTO", "SSBU_ONLINE_TICKET", "SSBU_ONLINE_TICKET_FILE", "SSBU_RB_NET_DELAY", "SSBU_RB_TELEMETRY", "SSBU_STAGE_BG", "SSBU_MENU", "SSBU_ARENA_MENU_WHY", "SSBU_MASTERY_FILE", "SSBU_ARENA_MY_TAG" })
                 env.Remove(v);
             env["SSBU_ROMFS"] = RomFS ?? "";
             env["SSBU_LAUNCHER"] = Updater.Current.ToString(3);      // (0.2.50) the game logs whether the launcher started it (runtime/competitive.c)
@@ -1174,6 +1176,7 @@ namespace Arena
             env["SSBU_FONTS"] = Fonts;
             if (GcSwitch) env["SSBU_GC_SWITCH"] = "1";      // opt-in (Settings > Controllers): off leaves it as the environment has it, the game default is off
             env["SSBU_LOOSE_FILES"] = Competitive ? "1" : "0";      // build\characters\competitive (runtime/loose_files.c)
+            if (!Telemetry) env["SSBU_RB_TELEMETRY"] = "0";      // (rb-delay-telemetry) the game writes no match line (runtime/rb_tel.h)
             env["SSBU_RB_NET_DELAY"] = InputDelay == 0 ? "auto" : Math.Max(1, Math.Min(DelayMax, InputDelay)).ToString();      // (0.2.14) the player's choice; (0.2.85) at most 7 (was 5); (0.2.38) always set, at least 1; (rb-8ms) "auto"
             if (StageBg > 0 && MakeStages()) env["SSBU_STAGE_BG"] = StageBg == 1 ? "off" : "custom";      // (0.2.20) runtime/loose_files.c: local graphics only
             env["SSBU_LATENCY"] = "low";                             // (0.2.39) the pad read as late as the frame can still be on time (display.c lat_release; never in online rollback matches); wins over graphics.ini
