@@ -47,7 +47,11 @@ int main(void) {
     CHECK(strstr(line, "\"depth\":[100,150,0,0,0,0,0,2]") != NULL, "depth");
     CHECK(strstr(line, "\"ticks\":{\"n\":5999,\"gap_p50\":16.67,\"gap_p99\":22.50,\"gap_max\":80.0,\"over_25\":4,\"over_50\":1,\"rb_n\":290,\"rb_work_p50\":9.10,\"rb_work_p99\":15.20,\"rb_over_pct\":0.50}") != NULL, "ticks");
     CHECK(strstr(line, "\"desync\":{\"n\":0,\"first\":null},\"padcheck_bad\":0") != NULL, "desync");
-    CHECK(strstr(line, "\"late\":{\"lo\":-4,\"all\":[1,0,0,0,0,0,0,1,0,2,") != NULL, "late all");
+    CHECK(strstr(line, "\"late\":{\"lo\":-4,\"all\":[1,0,0,0,0,0,0,1,0,2],\"chg\":[0,0,0,0,0,0,0,1,0,1],\"late\":[0,0,0,0,0,0,0,0,0,2],\"miss\":[0,0,0,0,0,0,0,0,0,1]}}") != NULL, "late (bins in use only)");
+    {   static RbTelHist e; char l2[8192]; memset(&e, 0, sizeof e); rbt_pad(&e, 4, 1, 0, 0); rbt_pad(&e, 6, 0, 1, 1);
+        CHECK(rbt_line(l2, sizeof l2, 1, 1, 1, "rb", 1, &d, &e, &r) && strstr(l2, "\"late\":{\"lo\":4,\"all\":[1,0,1],\"chg\":[1,0,0],\"late\":[0,0,1],\"miss\":[0,0,1]}"), "trimmed: %s", l2);
+        memset(&e, 0, sizeof e);
+        CHECK(rbt_line(l2, sizeof l2, 1, 1, 1, "rb", 1, &d, &e, &r) && strstr(l2, "\"late\":{\"lo\":-4,\"all\":[],\"chg\":[],\"late\":[],\"miss\":[]}"), "empty: %s", l2); }
     CHECK(strstr(line, "]}}\n") != NULL, "closed");
     /* braces balance */
     int depth = 0, bad = 0; for (size_t i = 0; i < n; i++) { if (line[i] == '{' || line[i] == '[') depth++; if (line[i] == '}' || line[i] == ']') depth--; if (depth < 0) bad = 1; }

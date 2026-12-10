@@ -57,7 +57,8 @@ typedef struct {
 
 static int rbt_bin(int x) { int b = x - RBT_LO; return b < 0 ? 0 : b >= RBT_NB ? RBT_NB - 1 : b; }
 /* one pad of the other player, first copy: x its transit (frames), chg it differs from the frame before, late its frame ran on a
- * guess, miss the guess was wrong */
+ * guess, miss the guess was wrong. In the line only the bins from the first to the last one used are written ("lo" = the first one's
+ * transit): a match at a steady ping uses 4-8 of them. */
 static void rbt_pad(RbTelHist *h, int x, int chg, int late, int miss) {
     int b = rbt_bin(x);
     h->all[b]++; if (chg) h->chg[b]++; if (late) h->late[b]++; if (miss) h->miss[b]++;
@@ -123,11 +124,14 @@ static size_t rbt_line(char *o, size_t on, uint32_t mid, int match_n, int player
                                   r->gaps_n, a[0], a[1], a[2], r->gaps_over_25, r->gaps_over_50, r->work_rb_n, a[3], a[4], a[5]);
     rbt_int(a[0], 32, r->desyncs ? r->desync_first : -1);
     if (k < on) k += (size_t)snprintf(o + k, on - k, ",\"desync\":{\"n\":%lld,\"first\":%s},\"padcheck_bad\":%lld", r->desyncs, a[0], r->padcheck_bad);
-    if (k < on) k += (size_t)snprintf(o + k, on - k, ",\"late\":{\"lo\":%d", RBT_LO);
-    if (k < on) k += rbt_arr(o + k, on - k, "all", h->all, RBT_NB);
-    if (k < on) k += rbt_arr(o + k, on - k, "chg", h->chg, RBT_NB);
-    if (k < on) k += rbt_arr(o + k, on - k, "late", h->late, RBT_NB);
-    if (k < on) k += rbt_arr(o + k, on - k, "miss", h->miss, RBT_NB);
+    int b0 = RBT_NB, b1 = -1;                           /* only the bins in use (lo = the transit of the first one written) */
+    for (int i = 0; i < RBT_NB; i++) if (h->all[i] | h->chg[i] | h->late[i] | h->miss[i]) { if (b0 == RBT_NB) b0 = i; b1 = i; }
+    if (b1 < 0) b0 = 0;
+    if (k < on) k += (size_t)snprintf(o + k, on - k, ",\"late\":{\"lo\":%d", RBT_LO + b0);
+    if (k < on) k += rbt_arr(o + k, on - k, "all", h->all + b0, b1 - b0 + 1);
+    if (k < on) k += rbt_arr(o + k, on - k, "chg", h->chg + b0, b1 - b0 + 1);
+    if (k < on) k += rbt_arr(o + k, on - k, "late", h->late + b0, b1 - b0 + 1);
+    if (k < on) k += rbt_arr(o + k, on - k, "miss", h->miss + b0, b1 - b0 + 1);
     if (k + 3 >= on) return 0;
     o[k++] = '}'; o[k++] = '}'; o[k++] = '\n'; o[k] = 0;
     return k;
