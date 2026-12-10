@@ -1957,6 +1957,28 @@ static void net_end_hook(Ctx *c, void *user) {
         (unsigned)(c->x[1] & 0xff), (unsigned long long)c->x[30], rd8(o + 0x62), rd8(o + 0x63), rd8(o + 0x5e), rd8(o + 0x5f), rd8(o + 0x39), rd16(o + 0x48), rd16(o + 0x4c), rd16(o + 2), rd16(o + 4), g_onl_fight, rbn_now()); fflush(stdout); }
     g_orig_net_end(c);
 }
+/* (10/12, SSBU_QUIT_NOERR, rb_net.c rbn_quit_drop_error) 0x710167ebf0 (error queue, w1 code, w2, w3): the game queues a network
+ * error for its "connection error" dialog (a deque of 0x1c-byte entries; the same code + type is queued once). Its fight netcode
+ * queues one when the other station is gone: the station handler 0x71016cf4dc (-0x3dd, return addresses 0x71016cfdac /
+ * 0x71016cfde4: run dc3, the other game closed 0.4 s after the fight's end), 0x71016cbe38 (-0x3dd) and the end 0x71016cd070 ..
+ * 0x71016cd774 (-0x3e1 / -0x3de). After a rollback match that ended normally and whose opponent was then found gone (the
+ * "Opponent disconnected" notice), those calls only are not made: no dialog, the game goes on to its results and the menu.
+ * Any other error, from anywhere else or at any other time, is queued as before. 13.0.4 only (raw addresses, tools/port/
+ * ga_check.py ONLY_1304): on 13.0.5 / 13.0.2 the hook is not installed and the game's error stays (the notice still shows). */
+static ImportFn g_orig_errq;
+static void errq_hook(Ctx *c, void *user) {
+    (void)user; uint64_t lr = c->x[30]; int code = (int)(int32_t)(uint32_t)c->x[1];
+    int from_end = (lr >= 0x71016cd070ULL && lr < 0x71016cd774ULL) || lr == 0x71016cfdacULL || lr == 0x71016cfde4ULL || lr == 0x71016cbe3cULL;
+    int rbn_quit_drop_error(int code, int from_fight_end);
+    if (from_end && rbn_quit_drop_error(code, from_end)) {
+        printf("[online] the game's connection error after the match (code %d, w2 %u w3 %u, from %llx) not queued: the opponent disconnected after the match's normal end (SSBU_QUIT_NOERR)\n",
+               code, (unsigned)(c->x[2] & 0xff), (unsigned)(c->x[3] & 0xff), (unsigned long long)lr); fflush(stdout);
+        return;
+    }
+    {   static int n; if (n++ < 20) { printf("[online] the game queues a network error: code %d, w2 %u w3 %u, from %llx%s\n", code, (unsigned)(c->x[2] & 0xff), (unsigned)(c->x[3] & 0xff),
+                                             (unsigned long long)lr, from_end ? " (its fight netcode, the other station gone)" : ""); fflush(stdout); } }
+    g_orig_errq(c);
+}
 static void fight_setup_hook(Ctx *c, void *user) {
     (void)user;
     if (g_bacss_reseed && g_hs_wanted && g_hs_ok && g_hs_lwr && !g_hs_local && rd32(GA(0x71053040f0ULL)) == 0x02020000u) {
@@ -2076,6 +2098,9 @@ static void bacss_init(void) {
         printf("[squadcss] hooks on the matchup's messages %d, side of a station %d (order side fallback %s)\n", hook_install(GA(0x710197c2f0ULL), order_msg_hook, NULL, &g_orig_order_msg),
                g_orderside ? hook_install(GA(0x71016ea430ULL), side_of_hook, NULL, &g_orig_side_of) : -1, g_orderside ? "on" : "off"); }
     {   const char *d = getenv("SSBU_DEBUG_SCENES"); if (d && atoi(d) >= 1) printf("[squadcss] RESEARCH: hook on the matchup wait 0x710233de20: id %d\n", hook_install(GA(0x710233de20ULL), tc_match_hook, NULL, &g_orig_tc_match)); }
+    {   extern int g_game_build;                        /* (10/12, SSBU_QUIT_NOERR) 13.0.4 only: see errq_hook */
+        if (g_game_build == GAME_13_0_4) printf("[online] hook on the game's network error queue 0x710167ebf0: id %d (SSBU_QUIT_NOERR)\n", hook_install(0x710167ebf0ULL, errq_hook, NULL, &g_orig_errq));
+        else printf("[online] the game's network error queue not hooked on this game version (13.0.4 only): its connection error after a match stays (SSBU_QUIT_NOERR)\n"); }
     if (getenv("SSBU_DEBUG_SCENES")) printf("[squadcss] hook on the scene change: id %d\n", hook_install(GA(0x7103726120ULL), scene_change_hook, NULL, &g_orig_scene_change));
     if (g_bacss == 2) printf("[squadcss] EXPERIMENT: Battle Arena rooms' character select in the Squad Strike layout: hook %d\n", hook_install(GA(0x7102334f50ULL), vs_css_hook, NULL, &g_orig_vs_css));
     if (g_bacss == 1) printf("[squadcss] Battle Arena rooms play the game's own Squad Strike: hooks %d %d\n", hook_install(GA(0x710232f690ULL), local_launch_hook, NULL, &g_orig_local_launch), hook_install(GA(0x710233cfd0ULL), tc_css_hook, NULL, &g_orig_tc_css));

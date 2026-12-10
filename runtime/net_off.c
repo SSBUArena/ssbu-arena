@@ -14,6 +14,8 @@ int net_rb_no_destination(void) { return 0; }      /* (R3 pub1) rb_net.c's notic
 int net_rb_ready(void) { return 0; }                /* rb_net.c (rollback over the network: off without online play) */
 int net_rb_send(const void *p, int n) { (void)p; (void)n; return 0; }
 int net_lobby_gone(void) { return 0; }
+long long net_lobby_heard_ms(void) { return -1; }
+long long net_game_heard_at(void) { return 0; }      /* (rb_net.c SSBU_QUIT_NOTICE) */      /* (rb_net.c SSBU_QUIT_NOTICE) */
 void net_list_rooms(uint32_t seq) { (void)seq; }
 void net_send(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport, const void *data, uint32_t len) {
     (void)src; (void)sport; (void)dst; (void)dport; (void)data; (void)len;

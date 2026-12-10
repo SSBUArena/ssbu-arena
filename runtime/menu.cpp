@@ -121,12 +121,14 @@ static char g_popup_title[96], g_popup_text[512];
 static volatile LONG64 g_popup_until;
 static volatile LONG g_popup_drawn;
 static volatile LONG g_ms_drawn;                       /* (22/11) the mastery card: said once in the log */
-extern "C" void menu_popup(const char *title, const char *text) {
+extern "C" void menu_popup_ms(const char *title, const char *text, int ms);
+extern "C" void menu_popup(const char *title, const char *text) { menu_popup_ms(title, text, 7000); }
+extern "C" void menu_popup_ms(const char *title, const char *text, int ms) {      /* (SSBU_QUIT_NOTICE: 15 s) */
     AcquireSRWLockExclusive(&g_popup_lock);
     snprintf(g_popup_title, sizeof g_popup_title, "%s", title ? title : "");
     snprintf(g_popup_text, sizeof g_popup_text, "%s", text ? text : "");
     InterlockedExchange(&g_popup_drawn, 0);
-    InterlockedExchange64(&g_popup_until, (LONG64)GetTickCount64() + 7000);
+    InterlockedExchange64(&g_popup_until, (LONG64)GetTickCount64() + (ms > 0 ? ms : 7000));
     ReleaseSRWLockExclusive(&g_popup_lock);
 }
 static int popup_on(void) { return (ULONGLONG)g_popup_until > GetTickCount64(); }
@@ -2639,8 +2641,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         ImGui::Begin("##popup", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
         ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.35f, 1.0f), "%s", title);
-        ImGui::Separator();
-        ImGui::TextUnformatted(text);
+        if (text[0]) { ImGui::Separator(); ImGui::TextUnformatted(text); }      /* (SSBU_QUIT_NOTICE: the title alone) */
         g_popup_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;      /* (22/11) the mastery card goes under it */
         ImGui::End();
         ImGui::PopStyleVar(2);

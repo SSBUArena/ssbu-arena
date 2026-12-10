@@ -30,6 +30,9 @@ ONLY_1304 = {
     0x1a028b0: 'the amiibo panel hooks (nnapplet.c): raw, installed only when g_game_build == GAME_13_0_4',
     0x1a1dbf0: 'the amiibo panel hooks (nnapplet.c), as above',
     0x1a1fa30: 'the amiibo panel hooks (nnapplet.c), as above',
+    0x167ebf0: 'the network error queue hook (debug_mode.c errq_hook, SSBU_QUIT_NOERR): raw, installed only when g_game_build == GAME_13_0_4',
+    0x16cbe3c: 'errq_hook: a return address compared raw, as above', 0x16cd070: 'errq_hook, as above', 0x16cd774: 'errq_hook, as above',
+    0x16cfdac: 'errq_hook, as above', 0x16cfde4: 'errq_hook, as above',
     0x368ab70: 'rc_units[] (rc_test.c): a study tool of -DR1_RDCOUNT game builds (SSBU_RC), compared raw; never in a release build',
     0x36906b0: 'rc_units[] (rc_test.c), as above', 0x389a390: 'rc_units[] (rc_test.c), as above', 0x38d70f0: 'rc_units[] (rc_test.c), as above',
 }

@@ -132,6 +132,7 @@ static int room_it(void) {               /* the game's text is Italian (SSBU_LAN
     if (e && e[0]) return !_strnicmp(e, "it", 2);
     return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_ITALIAN;
 }
+int nnldn_text_it(void) { return room_it(); }        /* (SSBU_QUIT_NOTICE, rb_net.c) */
 /* the player is told (at most once in 5 s: the game asks again right after a refusal) */
 static void room_full_say(const char *host, int players, int most, int cause) {
     static uint64_t said;

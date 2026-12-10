@@ -32,6 +32,7 @@ void menu_request_toggle(void) {}
 void menu_battle_arena(void) { printf("menu: Battle Arena: no menu in this build: fighters 2 and 3 are random\n"); fflush(stdout); }
 void menu_notice(const char *text) { (void)text; }      /* (the message is in the log only) */
 void menu_popup(const char *title, const char *text) { printf("menu: popup (no menu in this build): %s: %s\n", title ? title : "", text ? text : ""); fflush(stdout); }
+void menu_popup_ms(const char *title, const char *text, int ms) { (void)ms; menu_popup(title, text); }
 int menu_wndproc(void *hwnd, unsigned msg, uintptr_t w, intptr_t l) {
     (void)hwnd; (void)l;
     if (msg == WM_KEYDOWN && w == VK_F1) say_why("F1 was pressed");

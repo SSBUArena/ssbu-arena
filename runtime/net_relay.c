@@ -564,6 +564,7 @@ static uint16_t g_lan_port;
 static int g_loopback;
 static char g_reject[80];
 static volatile LONG64 g_out_relay, g_out_direct, g_in_relay, g_in_direct;
+static volatile LONG64 g_in_game_ms;                  /* (SSBU_QUIT_NOTICE, rb_net.c) when the game's own traffic (Pia, rooms) last came from another player */
 
 enum { PS_PUNCHING, PS_DIRECT, PS_RELAYED };
 typedef struct {
@@ -592,6 +593,8 @@ static const char *at_text(const struct sockaddr_in *a, char *buf) {          /*
 static int fresh(const Peer *q, uint64_t t) { return q->state == PS_DIRECT && t - q->last_ack < FRESH_MS; }
 
 uint32_t net_my_ip(void) { return g_joined ? g_ip : 0; }
+long long net_lobby_heard_ms(void) { uint64_t p = g_last_pong; return g_cfg > 0 && g_joined && p ? (long long)(ms_now() - p) : -1; }      /* (SSBU_QUIT_NOTICE, rb_net.c) ms since the lobby last answered, -1 = not joined */
+long long net_game_heard_at(void) { return (long long)g_in_game_ms; }      /* (SSBU_QUIT_NOTICE, rb_net.c) GetTickCount64 of the game's own traffic last received, 0 = never */
 int net_lobby_gone(void) { return g_cfg > 0 && !g_joined && ms_now() - g_unjoined_since > GONE_AFTER_MS; }
 
 static void tx_now(const void *p, int n, const struct sockaddr_in *to) { sendto(g_sock, (const char *)p, n, 0, (const struct sockaddr *)to, sizeof *to); }
@@ -811,7 +814,7 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
         ok = q && q->ip == src && (dst == g_ip || dst == VNET_BROADCAST || dst == 0xFFFFFFFFu) && sport != VNET_LDN_PORT && dport != VNET_LDN_PORT;
         ReleaseSRWLockShared(&g_peers_lock);
         if (ok && nnldn_has_node(src)) {
-            InterlockedIncrement64(&g_in_direct);
+            InterlockedIncrement64(&g_in_direct); InterlockedExchange64(&g_in_game_ms, (LONG64)ms_now());
             nnldn_deliver(src, sport, dst, dport, b + 12, (uint32_t)(n - 24));
         }
         return;
@@ -1858,7 +1861,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         switch (buf[3]) {
         case T_DATA:
             if (n >= 16 && g_joined) {
-                InterlockedIncrement64(&g_in_relay);
+                InterlockedIncrement64(&g_in_relay); InterlockedExchange64(&g_in_game_ms, (LONG64)ms_now());
                 nnldn_deliver(g32(buf + 4), g16(buf + 12), g32(buf + 8), g16(buf + 14), buf + 16, (uint32_t)(n - 16));
             }
             break;

@@ -1088,12 +1088,14 @@ static void rtt_reset(void) {                           /* (R3 net3) */
     AcquireSRWLockExclusive(&g_rq_lock); g_rtt_sum = 0; g_rtt_n = 0; ReleaseSRWLockExclusive(&g_rq_lock);
     InterlockedExchange(&g_rtt_us, -1); InterlockedExchange(&g_rtt_min_us, -1); InterlockedExchange(&g_rtt_hist_n, 0);
 }
+static void qn_tick(void);                              /* (SSBU_QUIT_NOTICE, below) */
 /* a thread that pings the other player every 100 ms from the start (the delay is chosen from it when the match begins) */
 static DWORD WINAPI ping_thread(void *u) {
     (void)u;
     { const char *e = getenv("SSBU_NET_RXPRIO"); if (!(e && *e == '0')) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); }      /* (0.2.47) the ping's send time is not delayed by busy game threads */
     for (;;) {
         Sleep(100);
+        qn_tick();                                      /* (SSBU_QUIT_NOTICE) */
         if (!net_rb_ready()) continue;
         RbMsg m; memset(&m, 0, sizeof m); m.type = RB_MSG_PING; m.frame = (int32_t)g_cur; m.time_us = now_us();
         send_msg(&m);
@@ -1456,6 +1458,59 @@ int rbn_peer_gone(void) {
     if (g_loop || !g_started) return 0;
     LONG64 last = g_rx_last_ms;
     return last && GetTickCount64() - (ULONGLONG)last > 5000;
+}
+
+/* (10/12, owner-approved) SSBU_QUIT_NOTICE (default 1; 0 = nothing of this, as 0.2.86): the other game CLOSED or lost its connection
+ * at or right after the match's last KO. The fight ended normally here and the RESULT went to the lobby (the lobby records it:
+ * rb_ranked.c, "won, the other game left without a result"), but the game's own netcode then waits for the other station (~15 s
+ * on the last frame) and shows its "connection error" dialog (FINE_PARTITA_CONNESSIONE_1012.md, AVVISO_DISCONNESSO_1012.md).
+ * Armed at the normal end of a rollback match (rb_rollback.c rbg_fight_off; not when the 15 s mid-match rule already ended it).
+ * The other game's rollback session pings this one every 100 ms all the time (ping_thread, also on the results screen and in the
+ * menus while joined), and its game's own traffic (Pia) runs too, so silence of BOTH is the sign: nothing from it for
+ * SSBU_QUIT_NOTICE_S seconds (default 3), heard within 10 s before the end, the silence begun within 20 s after it, at most 60 s
+ * after the end, and this game's own lobby link alive (lobby answer within 2.5 s: a drop of OUR connection is not the other's).
+ * Then only "Opponent disconnected" (Italian when the game's text is, nnldn.c), the online popup for 15 s.
+ * SSBU_QUIT_NOERR (default 1; 0 = the game's error as before): after that notice, the game's connection error queued by its
+ * fight netcode's end (debug_mode.c errq_hook, rb_quitnote.h rbn_qn_drop_error) is dropped: the game goes on to its results and
+ * back to the menu as after any match. Checked on the ping thread (every 100 ms) and at the error: no frame time, no match state. */
+static int qn_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_QUIT_NOTICE"); v = !(e && e[0] == '0'); } return v; }
+static int qn_noerr_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_QUIT_NOERR"); v = !(e && e[0] == '0'); } return v; }
+static int qn_s(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_QUIT_NOTICE_S"); v = e && *e ? atoi(e) : 3; if (v < 1) v = 1; if (v > 30) v = 30; } return v; }
+static volatile LONG64 g_qn_end_ms;                     /* the armed match's end (GetTickCount64), 0 = not armed */
+static volatile LONG64 g_qn_gone_end;                   /* the end of the match whose opponent was found gone (notice shown), 0 = none */
+#include "rb_quitnote.h"                              /* rbn_qn_decide, rbn_qn_drop_error: the decisions alone (tools/net/quitnote_test.c) */
+void rbn_quit_notice_arm(void) {                        /* rb_rollback.c rbg_fight_off, the normal end of a rollback match */
+    InterlockedExchange64(&g_qn_gone_end, 0);
+    if (!qn_on() || g_loop) return;
+    InterlockedExchange64(&g_qn_end_ms, (LONG64)GetTickCount64());
+    printf("[rbnet] quit notice: armed at the match's end (SSBU_QUIT_NOTICE: the other game's silence for %d s; its connection error dropped then: %s)\n",
+           qn_s(), qn_noerr_on() ? "yes" : "no, SSBU_QUIT_NOERR=0"); fflush(stdout);
+}
+static void qn_tick(void) {                             /* ping_thread every 100 ms, and rbn_quit_drop_error */
+    LONG64 end = g_qn_end_ms;
+    if (!end) return;
+    long long net_lobby_heard_ms(void), net_game_heard_at(void);
+    ULONGLONG now = GetTickCount64();
+    LONG64 last = g_rx_last_ms; long long g = net_game_heard_at();
+    if (g > last) last = g;                             /* the later of the rollback's messages and the game's own traffic */
+    int d = rbn_qn_decide((long long)now, (long long)end, (long long)last, net_lobby_heard_ms(), qn_s());
+    if (!d) return;
+    if (InterlockedCompareExchange64(&g_qn_end_ms, 0, end) != end) return;
+    if (d < 0) { printf("[rbnet] quit notice: not shown (the other game heard %.1f s after the end, %.1f s after it now)\n",
+                        last ? ((long long)last - (long long)end) / 1000.0 : -1.0, (now - (ULONGLONG)end) / 1000.0); fflush(stdout); return; }
+    InterlockedExchange64(&g_qn_gone_end, end);
+    int nnldn_text_it(void); int it = nnldn_text_it();
+    printf("[rbnet] quit notice: nothing from the other game for %.1f s, %.1f s after the match's end (last heard %+.1f s from the end; lobby answered %lld ms ago): \"Opponent disconnected\" shown\n",
+           (now - (ULONGLONG)last) / 1000.0, (now - (ULONGLONG)end) / 1000.0, ((long long)last - (long long)end) / 1000.0, net_lobby_heard_ms()); fflush(stdout);
+    void menu_popup_ms(const char *title, const char *text, int ms);
+    menu_popup_ms(it ? "L'avversario si \xc3\xa8 disconnesso" : "Opponent disconnected", "", 15000);
+}
+/* debug_mode.c errq_hook: the game queues a network error (0x710167ebf0, code); from_fight_end: its caller is the fight netcode's
+ * end (0x71016cd070). 1 = drop it (SSBU_QUIT_NOERR). An armed watch is looked at once more first (the error may come first). */
+int rbn_quit_drop_error(int code, int from_fight_end) {
+    if (!qn_on() || !qn_noerr_on() || !from_fight_end) return 0;
+    qn_tick();
+    return rbn_qn_drop_error((long long)GetTickCount64(), (long long)g_qn_gone_end, code, from_fight_end);
 }
 
 /* ---------------------------------------------------------------- checksums: fighter_host.c gives each fighter's frame line */

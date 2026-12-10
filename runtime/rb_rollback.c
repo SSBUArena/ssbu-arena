@@ -1181,10 +1181,17 @@ static void rbg_telemetry(void);                       /* (10/12, rb-delay-telem
 /* (hs12) r1_ring.c rgs_step, every safe point while no fight is on: the end of a match (once): its report, the ring
  * emptied, the session reset for the next match (whose first safe point makes the ring's base again: r1_ring_rebase) */
 static void dfr_flush(void);                            /* (0.2.77) r1_state.c SSBU_RB_DCDEFER */
+static DWORD WINAPI rbg_quit_later(LPVOID a) { Sleep((DWORD)(INT_PTR)a); TerminateProcess(GetCurrentProcess(), 0); return 0; }      /* (TEST: SSBU_TEST_QUIT_AT_END=<ms>) */
 static void rbg_fight_off(void) {
     if (!g_rbg_in_match) return;
+    if (g_rbg_in_match == 1) { const char *q = getenv("SSBU_TEST_QUIT_AT_END");      /* (10/12, TEST only, default off) this game closes at the fight's normal end, before its RESULT (the opponent-quit case of SSBU_QUIT_NOTICE / SSBU_QUIT_NOERR) */
+        int ms = q && *q ? atoi(q) : 0;                 /* 1 (or 0): now, before the RESULT; more: that many ms later (after it) */
+        if (q && *q && ms <= 1) { printf("[rbnet] TEST: this game ends itself at the fight's end, before its RESULT (SSBU_TEST_QUIT_AT_END)\n"); fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); }
+        if (ms > 1) { static int once; if (!once++) { HANDLE h = CreateThread(NULL, 0, rbg_quit_later, (LPVOID)(INT_PTR)ms, 0, NULL); if (h) CloseHandle(h);
+            printf("[rbnet] TEST: this game ends itself %d ms after the fight's end (SSBU_TEST_QUIT_AT_END)\n", ms); fflush(stdout); } } }
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */
     if (g_rbg_in_match == 1) { void room_mastery_fight_end(long long real_frames); room_mastery_fight_end(g_rbg_real); }      /* (0.2.58) a room match's RESULT (mastery points, room_mastery.c) */
+    if (g_rbg_in_match == 1 && !g_rbg_pg) { void rbn_quit_notice_arm(void); rbn_quit_notice_arm(); }      /* (10/12, SSBU_QUIT_NOTICE / SSBU_QUIT_NOERR, rb_net.c) the other game gone after this end: a notice, no game error */
     if (g_rbg_in_match == 1) { rbg_report(); rbg_telemetry(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; }
     else if (g_rbg_in_match == 2 && g_rbg_prep_abort) {      /* (0.2.83) the match the prep check stopped: its base let go, the Online records back */
         r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;
