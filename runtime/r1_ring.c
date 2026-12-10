@@ -2230,6 +2230,7 @@ static ULONG64 g_rgs_cyc0; static double g_rgs_cyc[2], g_rgs_cycl[2];      /* (r
 static ULONG64 rgs_cyc_now(void) { ULONG64 v = 0; QueryThreadCycleTime(GetCurrentThread(), &v); return v; }
 /* at the safe point (H2) of every pass while the fight runs */
 static void rgs_step(Ctx *c) {
+    { void errq_held_tick(Ctx *c); errq_held_tick(c); }      /* (10/12, SSBU_QUIT_NOERR: an error held for the opponent-quit notice, debug_mode.c) */
     double t = now_ms(); ULONG64 cy = rgs_cyc_now();
     g_rgp_main = GetCurrentThreadId(); g_rgp_seg = 1; if (g_rgs_prof == 3 && g_rg_ready) rgs_samp_start();
     if (g_pmk_on) pmk_mark(6);
