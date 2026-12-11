@@ -188,6 +188,15 @@ namespace Arena
             // the shaders first, with progress (MainWindow.StartPrep): the game then starts without the long wait
             if (Core.CanPrepare() && Core.NeedsPrepare()) Prepare();
 
+            // (make-save) no save yet: the game makes it first, hidden (MainWindow.Start); a failure is logged and the game makes it at its start
+            if (Core.NeedsMakeSave())
+            {
+                Progress("launch", "Creating your save", null, null, "once, about a minute");
+                string made;
+                try { made = Core.MakeSave(Core.Saves); } catch (Exception e) { made = "make save: " + e.GetBaseException().Message; }
+                if (made != "") Updater.Log(made);
+            }
+
             // the online pass, the mastery points and the avatar from OpenSmash (MainWindow.Start)
             Core.Ticket = null;
             if (online)

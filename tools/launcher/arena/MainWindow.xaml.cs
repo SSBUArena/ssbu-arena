@@ -1167,8 +1167,32 @@ namespace Arena
 
         /// <summary>(0.2.37) online: a fresh lobby ticket right before the game starts (the lobby refuses a game without one, and a new
         /// game only with a ticket made a short time ago), then the game; offline: the game</summary>
-        void Start()
+        void Start() => Start(false);
+
+        void Start(bool saveTried)
         {
+            // (make-save) no save yet: the game makes it first, hidden (Core.MakeSave, about a minute, once), then PLAY goes on
+            // (one try per PLAY: when it fails the game makes its save itself at this start, as before 0.2.10)
+            if (!saveTried && Core.NeedsMakeSave() && !Core.GameRunning())
+            {
+                if (makingSave) return;
+                makingSave = true;
+                PlayButton.IsEnabled = false;
+                StateText.Text = Spaced("CREATING YOUR SAVE"); StateDot.Fill = Res("Accent");
+                Status("Creating your save (once, about a minute)...", "busy");
+                Task.Run(() => Core.MakeSave(Core.Saves)).ContinueWith(t =>
+                {
+                    makingSave = false;
+                    PlayButton.IsEnabled = true;
+                    string r = t.IsFaulted ? "make save: " + t.Exception.GetBaseException().Message : t.Result;
+                    if (r != "") Updater.Log(r);
+                    SetState();
+                    if (t.IsFaulted) { Show("Could not start the game", t.Exception.GetBaseException().Message, null, ("OK", null, true)); return; }
+                    if (Core.NeedsMakeSave()) Updater.Log("PLAY: no save yet: the game makes its own at this start");
+                    Start(true);
+                }, TaskScheduler.FromCurrentSynchronizationContext());
+                return;
+            }
             Core.Ticket = null;
             if (!(Core.Online && Core.HasOnline)) { StartGame(); return; }
             PlayButton.IsEnabled = false;
@@ -1281,6 +1305,8 @@ namespace Arena
             SetState();
             ToTray();
         }
+
+        bool makingSave;      // (make-save) Core.MakeSave runs (Start)
 
         void StartGame()
         {

@@ -582,7 +582,7 @@ namespace Arena
         const long SaveSize = 5982968, SaveProfileIcon = 0x424080;      // 13.0.4's system_data.bin and where the player's profile icon is in it (u16)
 
         /// <summary>(0.2.20) the picture of the account as the game's own profile icon: the game shows it in its rooms and sends it to the
-        /// other players itself. In the save, before the game starts (0.2.37: after the base save, so a first start has it too).</summary>
+        /// other players itself. In the save, before the game starts (0.2.37: after the base save, so a first start has it too; make-save: after the save the game made).</summary>
         public static bool WriteProfileIcon(string fighter)
         {
             try
@@ -1149,8 +1149,70 @@ namespace Arena
             return canPrepare == 1;
         }
 
-        /// <summary>(0.2.10) every base-game fighter playable: the base save when there is none, else the fighters still
-        /// locked unlocked (BaseSave.cs); only while the game is closed (it keeps its save in memory)</summary>
+        public static readonly TimeSpan MakeSaveLimit = TimeSpan.FromMinutes(4);      // (make-save) about a minute normally
+
+        /// <summary>(make-save) the player has no save yet: the game makes it (BaseSave.cs). Started hidden from the game's exe (no
+        /// window, no sound, no movies, offline, no shader preparation and its own throwaway shader cache, nothing recorded), it
+        /// writes and commits a new save within its boot (~50 s on the owner's PC, no input needed); as soon as BaseSave.Made
+        /// sees it committed the game is closed (the save journal of runtime/nnfs.c keeps the committed save whole whatever the
+        /// moment: a commit cut in its second half is finished by the next start, which is why a second short run follows
+        /// then). The first-start milestones are then marked as shown (BaseSave.FirstStart); PrepareSave does the rest
+        /// (fighters, complete save). Never when a save is there or a game runs. saves: the save folder (Saves, or the
+        /// benchmark's own). Returns what was done, for the log ("" = nothing to do); throws only when the exe is missing.</summary>
+        public static string MakeSave(string saves, Action<string> progress = null)
+        {
+            if (BaseSave.Exists(saves) || GameRunning()) return "";
+            if (!File.Exists(Exe)) throw new Exception("The game is not installed yet.");
+            string dir = Path.Combine(Build, "makesave"), log = Path.Combine(dir, "makesave.log");
+            Directory.CreateDirectory(dir);
+            Directory.CreateDirectory(saves);
+            var sw = Stopwatch.StartNew();
+            string why = "";
+            for (int run = 1; run <= 2; run++)
+            {
+                if (BaseSave.Made(saves)) break;
+                progress?.Invoke(run == 1 ? "Creating your save (once, about a minute)" : "Finishing your save");
+                var psi = new ProcessStartInfo(Exe, "\"" + MainElf + "\" 0") { WorkingDirectory = Work, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                var env = psi.EnvironmentVariables;
+                GameEnv(env);
+                env["SSBU_USERDATA"] = saves;
+                env["SSBU_ONLINE"] = "off";
+                env["SSBU_SHOW"] = "0";
+                env["SSBU_SKIP_MOVIES"] = "1"; env["SSBU_AUDIO_MUTE"] = "1";
+                env["SSBU_VK_PREP"] = "0"; env["SSBU_VK_PREWARM"] = "0"; env["SSBU_VK_LOAD_AT_START"] = "0";
+                env["SSBU_VK_CACHE"] = Path.Combine(dir, "vk");      // never the player's prepared shaders
+                env["SSBU_REPLAY_MODES"] = ""; env["SSBU_REPLAY_STATE"] = "0"; env["SSBU_RB_TELEMETRY"] = "0";
+                if (RbPair) { env["SSBU_R1_GAMEDLL"] = "ssbu_game_r1.dll"; env["SSBU_NRO_BIN"] = "nro_bin_eh_o2r1"; }      // the game DLL of a match (Launch)
+                using (var w = new StreamWriter(log, run > 1, new UTF8Encoding(false)) { AutoFlush = true })
+                using (var p = new Process { StartInfo = psi })
+                {
+                    DataReceivedEventHandler h = (s, e) => { if (e.Data != null) lock (w) { try { w.WriteLine(e.Data); } catch { } } };
+                    p.OutputDataReceived += h; p.ErrorDataReceived += h;
+                    p.Start();
+                    p.BeginOutputReadLine(); p.BeginErrorReadLine();
+                    var t0 = Stopwatch.StartNew();
+                    while (!p.HasExited && !BaseSave.Made(saves) && t0.Elapsed < MakeSaveLimit) System.Threading.Thread.Sleep(250);
+                    bool exited = p.HasExited;
+                    try { if (!p.HasExited) p.Kill(); } catch { }
+                    p.WaitForExit(15000);
+                    foreach (var left in new[] { "save.work.", "cache.work." })      // its journal working folders (runtime/nnfs.c: the next mount would discard them)
+                        try { string wd = Path.Combine(saves, left + p.Id); if (p.HasExited && Directory.Exists(wd)) Directory.Delete(wd, true); } catch { }
+                    if (exited && !BaseSave.Made(saves)) { why = "the game ended (code " + (p.HasExited ? p.ExitCode.ToString() : "?") + ") before its save was there"; break; }
+                    if (t0.Elapsed >= MakeSaveLimit && !BaseSave.Made(saves)) { why = "no save after " + MakeSaveLimit.TotalMinutes + " minutes"; break; }
+                }
+            }
+            try { Directory.Delete(Path.Combine(dir, "vk"), true); } catch { }
+            if (!BaseSave.Made(saves))
+                return "make save: FAILED (" + (why != "" ? why : "a commit was still in progress") + ", see " + log + "): the game makes its save at its start, the fighters are unlocked at the next PLAY";
+            string first = BaseSave.FirstStart(saves);
+            return "make save: the game made a new save in " + Math.Round(sw.Elapsed.TotalSeconds) + " s" + (first != "" ? "; " + first : "");
+        }
+
+        /// <summary>(make-save) PLAY needs MakeSave first (no save yet, the game installed)</summary>
+        public static bool NeedsMakeSave() => !BaseSave.Exists(Saves) && File.Exists(Exe) && File.Exists(MainElf);
+
+        /// <summary>(0.2.10) every base-game fighter playable: (make-save) the save the game made (MakeSave, before), else the
+        /// fighters still locked unlocked (BaseSave.cs); only while the game is closed (it keeps its save in memory)</summary>
         static void PrepareSave()
         {
             if (GameRunning()) return;
@@ -1227,7 +1289,7 @@ namespace Arena
             Directory.CreateDirectory(Saves);
             Directory.CreateDirectory(Path.Combine(Build, "cache"));
             PrepareSave();
-            if (Account.SignedIn) WriteProfileIcon(Account.Me.Avatar);      // (0.2.37) after PrepareSave: on a first start the base save is there now
+            if (Account.SignedIn) WriteProfileIcon(Account.Me.Avatar);      // (0.2.37) after PrepareSave: (make-save) on a first start the save MakeSave had the game make is there now
             else if (LaunchAvatar != null && !WriteProfileIcon(LaunchAvatar)) Updater.Log("PLAY: the profile icon " + LaunchAvatar + " was not written (no such icon or no save yet)");      // (os-protocol-v2)
             var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")) { WorkingDirectory = Work, UseShellExecute = false, CreateNoWindow = true };
             var env = psi.EnvironmentVariables;

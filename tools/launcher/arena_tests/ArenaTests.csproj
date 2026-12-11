@@ -25,6 +25,7 @@
     <Compile Include="..\arena\UninstallPlan.cs" Link="UninstallPlan.cs" />
     <Compile Include="..\arena\RbTelemetryRows.cs" Link="RbTelemetryRows.cs" />      <!-- (rb-delay-telemetry) -->
     <Compile Include="..\arena\Handoff.cs" Link="Handoff.cs" />      <!-- (fix/ticket-fields-0282) with TestStubs.cs -->
+    <Compile Include="..\arena\BaseSave.cs" Link="BaseSave.cs" />      <!-- (make-save) BaseSaveTests.cs -->
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 </Project>
