@@ -306,14 +306,15 @@ namespace Arena
             Progress("check", "Checking the video codecs");
             Core.CheckFiles(out var missing);
             if (missing.Count == 0) return Done("up_to_date");
+            bool noStore = false;
             foreach (var m in missing)
             {
                 var p = m.Split('|');
                 Progress("codecs", "Installing " + p[1]);
-                Core.InstallCodec(p[0]);
+                if (Core.InstallCodec(p[0]) == CodecInstall.Result.Failed) noStore = true;      // (fix/launcher-no-store) no winget, no Store
             }
             Core.CheckFiles(out var still);
-            if (still.Count > 0) throw new Stop(OsCode.Codecs, "Not installed: " + string.Join(", ", still.Select(m => m.Split('|')[1])) + ". Install them from the Microsoft Store.", "missing", still.Select(m => m.Split('|')[1]).ToList());
+            if (still.Count > 0) throw new Stop(OsCode.Codecs, noStore ? CodecInstall.ManualText(still) : "Not installed: " + string.Join(", ", still.Select(m => m.Split('|')[1])) + ". Install them from the Microsoft Store.", "missing", still.Select(m => m.Split('|')[1]).ToList());
             return Done("installed", "packages", missing.Select(m => m.Split('|')[1]).ToList());
         }
 
