@@ -222,6 +222,14 @@ void host_fixed_random_reseed(uint64_t seed);           /* os_threads.c: nn::os:
 void menu_notice(const char *text);                     /* menu.cpp (menu_stub.c: nothing) */
 void nvn_front_osk_redraw(void); long long nvn_front_presents(void);      /* nvn_gl.c: the last frame presented again (with the notice) */
 uint64_t nnhid_menu_buttons(void);                      /* nnhid.c: every controller's buttons, Npad bit order (B = bit 1), not seen by the game */
+#include "rb_norb.h"                                    /* (0.2.89) a ranked Online match whose rollback does not start: the decisions */
+static int onl_fallback(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_RB_FALLBACK"); v = e && e[0] == '1'; } return v; }      /* (0.2.89) =1: the 0.2.88 way */
+static int onl_wait_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_RB_WAIT_MS"); v = e && *e ? atoi(e) : RBN_NORB_WAIT_MS; if (v < 0) v = 0; if (v > 60000) v = 60000; } return v; }
+/* (0.2.89, TEST ONLY) SSBU_RB_NET_TEST_NORB: 1 = this game's rollback session neither sends nor takes any message (the other game never
+ * hears it, it never hears the other: the field case "rollback session never heard"); 2 = it sends no handshake message (the other
+ * game's handshake gets no answer). Default 0: nothing. */
+static int test_norb(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_NET_TEST_NORB"); v = e && *e ? atoi(e) : 0; } return v; }
+static void norb_cancel(long round, const char *why, uint64_t t0, int stage);      /* (0.2.89) below rbn_peer_heard_ms */
 static SRWLOCK g_hs_lock = SRWLOCK_INIT;
 static volatile LONG g_hs_round;                        /* this game's match set-ups so far (log lines) */
 static volatile LONG g_hs_waiting;                      /* rbn_handshake is waiting */
@@ -415,6 +423,7 @@ static int g_code_check = -1;
 static int code_check_on(void) { if (g_code_check < 0) { const char *e = getenv("SSBU_RB_NET_CODE_CHECK"); g_code_check = !(e && e[0] == '0'); } return g_code_check; }
 static char g_hs_peer_code[48];                         /* the code at the end of the newest handshake message (hs_rx), "" = none */
 static void hs_send(const void *p, int n) {
+    if (test_norb()) return;                            /* (0.2.89, TEST: SSBU_RB_NET_TEST_NORB) */
     if (n == (int)sizeof(RbhMsg) && code_check_on()) {
         const char *game_code(void); const char *gc = game_code(); int gl = (int)strlen(gc);
         uint8_t b[sizeof(RbhMsg) + 3 + 47];
@@ -662,18 +671,45 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
      * player of a 1-on-1 room is heard by this game's rollback session (its pings reach only a game with rollback on); otherwise,
      * and whenever the agreement fails, the fight is left exactly as the game set it up (pub2: the game's own netcode), so a
      * player with rollback off is never held. SSBU_RB_NET_ROOM_ROLLBACK=0: the pub2 way for every room fight. */
-    int lwr = 0, onl = 0;
+    int lwr = 0, onl = 0, onl_fc = 0; uint64_t onl_t0 = 0;
     g_hs_lwr = 0; g_hs_onl = 0;
     if (g_onl_setup) {                                  /* (online-mm A3, SSBU_ONLINE_RB=1) the game's own Online mode */
         int kind = g_onl_setup; g_onl_setup = 0;
         uint32_t online_rb_peer(void); uint32_t peer = online_rb_peer(); int heard = rbn_peer_heard_ms();
         if (kind == 1) {
+            void net_game_cut(uint32_t ip, int ms); net_game_cut(0, 0);      /* (0.2.89) a new search: the game's traffic of a cancelled match flows again */
             InterlockedExchange(&g_hs_room, 1);
             printf("[rbnet] handshake %ld: the Online mode's waiting-stage fight (melee mode 13): the game's own, no rollback, nothing changed\n", (long)round);
             fflush(stdout); return 0;
         }
-        if (!peer || heard < 0 || heard >= 3000) {
+        /* (0.2.89) a RANKED match: the other game's rollback session waited for (its pings come every 100 ms; 0.2.88 looked once), and
+         * a match it cannot agree is cancelled (norb_cancel), never played by the game's own netcode. SSBU_ONLINE_RB_FALLBACK=1: as 0.2.88. */
+        int ranked_rule_active(void); int ranked = ranked_rule_active();
+        onl_fc = rbn_norb_cancel(ranked, onl_fallback()); onl_t0 = GetTickCount64();
+        int wait = rbn_norb_wait_ms(ranked, onl_fallback(), onl_wait_ms());
+        if (wait && !rbn_norb_heard(peer, heard)) {
+            printf("[rbnet] handshake %ld: the game's Online match (melee mode 14, ranked): %s: waiting for it (at most %d ms, SSBU_ONLINE_RB_WAIT_MS; lobby %s)\n", (long)round,
+                   !peer ? "no other station of the gathering seen yet" : heard < 0 ? "the other game's rollback session not heard yet" : "the other game's rollback session not heard lately", wait, net_rb_ready() ? "joined" : "NOT joined");
+            fflush(stdout);
+            long long presents = nvn_front_presents(); uint64_t presents_at = onl_t0, last_note = 0, last_redraw = 0; int r = 0;
+            for (;;) {
+                uint64_t now = GetTickCount64();
+                peer = online_rb_peer(); heard = rbn_peer_heard_ms();
+                if ((r = rbn_norb_wait_step(peer, heard, now - onl_t0, wait)) != 0) break;
+                if (now - last_note >= 250) { last_note = now; char t[300];
+                    snprintf(t, sizeof t, "Online match: connecting to the other player's rollback...\nWaiting %.0f s (at most %.0f s).", (now - onl_t0) / 1000.0, wait / 1000.0); menu_notice(t); }
+                {   long long p = nvn_front_presents();
+                    if (p != presents) { presents = p; presents_at = now; }
+                    else if (now - presents_at > 100 && now - last_redraw >= 100) { last_redraw = now; nvn_front_osk_redraw(); } }
+                Sleep(20);
+            }
+            menu_notice(NULL);
+            printf("[rbnet] handshake %ld: the other game's rollback session %s after %.2f s\n", (long)round, r > 0 ? "heard" : "STILL NOT heard", (GetTickCount64() - onl_t0) / 1000.0);
+            fflush(stdout);
+        }
+        if (!rbn_norb_heard(peer, heard)) {
             InterlockedExchange(&g_hs_room, 1);
+            if (onl_fc) { norb_cancel(round, !peer ? "no other station of the gathering seen" : "the other game's rollback session never heard", onl_t0, 0); return 0; }
             printf("[rbnet] handshake %ld: the game's Online match (melee mode 14): %s: the game's own online netcode plays it; no rollback, nothing changed\n", (long)round,
                    !peer ? "no other station of the gathering seen" : "the other game's rollback session never heard (rollback off there)");
             fflush(stdout); return 0;
@@ -839,6 +875,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         if (!told) { char w[160]; snprintf(w, sizeof w, "the other player %s", stopped ? "stopped waiting" : "gave up waiting (time limit)"); for (int k = 0; k < 3; k++) { hs_refuse(echo, w); Sleep(20); } }
         if (lwr) {                                       /* (R3 lwr) */
             menu_notice(NULL);
+            if (onl && onl_fc) { norb_cancel(round, g_hs_why, onl_t0, 1); return 0; }      /* (0.2.89) a ranked match: cancelled */
             printf("[rbnet] handshake %ld FAILED in the %s: %s. The %s match is played by the game's own online netcode, as set up (no rollback)\n", (long)round, onl ? "game's Online match" : "Local Wireless room", g_hs_why, onl ? "Online" : "room's");
             fflush(stdout); return 0;
         }
@@ -1040,12 +1077,13 @@ static uint8_t my_mode(void) { return (uint8_t)((g_lockstep ? 0x80 : 0) | (g_my_
 static void send_msg(const RbMsg *m) {
     uint8_t b[RB_PADS_HEAD + RB_MAX_PADS_PER_MSG * RB_PAD_WIRE + 2];
     size_t n = rb_msg_build(b, sizeof b - 2, m);
-    if (!n || g_loop) return;
+    if (!n || g_loop || test_norb() == 1) return;       /* (0.2.89, TEST: SSBU_RB_NET_TEST_NORB=1) */
     if (m->type == RB_MSG_PADS) { b[n++] = pads_tag(); b[n++] = my_mode(); }      /* (hs12) the match these pads belong to: pads of another match are dropped; (hs14) this game's mode byte */
     if (net_rb_send(b, (int)n)) InterlockedIncrement64(&g_tx_pkts); else InterlockedIncrement64(&g_tx_fail);
 }
 /* net_relay.c's receive thread: one rollback message from the other player */
 void rbn_rx(const uint8_t *p, int n) {
+    if (test_norb() == 1) return;                       /* (0.2.89, TEST: SSBU_RB_NET_TEST_NORB=1) */
     if (rbn_on() > 0 && n > 0 && hs_rx(p, n)) return;  /* the match handshake */
     if (rbn_on() <= 0 || n <= 0 || n > RQ_MAX) { InterlockedIncrement64(&g_rx_bad); return; }
     if (p[0] == RB_MSG_PADS && n >= RB_PADS_HEAD + 2 && (n - RB_PADS_HEAD) % RB_PAD_WIRE == 2) {     /* (hs12) the match tag, (hs14) then the mode byte, at the end */
@@ -1084,6 +1122,61 @@ void rbn_rx(const uint8_t *p, int n) {
 static int rbn_peer_heard_ms(void) {                    /* (R3 lwr) any rollback message of the other game (its pings come every 100 ms) */
     LONG64 last = g_rx_last_ms;
     return last ? (int)(GetTickCount64() - (ULONGLONG)last) : -1;
+}
+/* (0.2.89) a RANKED match of the game's Online mode whose rollback did not start (stage 0: the other game's rollback session not heard
+ * after the wait; 1: the handshake failed). Up to 0.2.88 the game's own online netcode played it (no ping, hazards on, no result, no
+ * rating). Now it is cancelled:
+ *  - the state of the connection goes to the log in one line ("[rbnet] NORB: ...") and, as an entry, to <exe>_norb.txt beside the
+ *    crash file (diag_report_path): the launcher sends it after the game as a crash report does (CrashReport.SendNorb), so the next
+ *    case brings its cause;
+ *  - the game's own traffic with the other station is dropped for SSBU_ONLINE_NORB_CUT_S seconds (default 60; net_relay.c
+ *    net_game_cut, until the next search's waiting stage): the game's own netcode finds the other game gone and ends the match its
+ *    own way on both games, back to the Online menu. Nothing is sent to the lobby: it opens a ranked record only at the handshake's
+ *    ACCEPT, so no result, no rating change, no strike;
+ *  - the player is told: "Match cancelled" (menu_popup_ms, 20 s).
+ * No byte of the wire changes (RBH_PROTO, messages), nor the game's code or the ranked rule. SSBU_ONLINE_RB_FALLBACK=1: never called. */
+static int onl_norb_cut_s(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_NORB_CUT_S"); v = e && *e ? atoi(e) : 60; if (v < 0) v = 0; if (v > 600) v = 600; } return v; }
+static volatile LONG g_norb_n;
+int rbn_norb_count(void) { return (int)g_norb_n; }
+static void norb_cancel(long round, const char *why, uint64_t t0, int stage) {
+    uint32_t online_peer_vip(void), net_rb_match_peer(void); long long net_lobby_heard_ms(void), net_game_heard_at(void), net_rb_rx_other(void);
+    void net_game_cut(uint32_t ip, int ms); int nnldn_text_it(void); void menu_popup_ms(const char *title, const char *text, int ms);
+    uint64_t now = GetTickCount64();
+    uint32_t pia = online_peer_vip(), mp = net_rb_match_peer();
+    long long lobby = net_lobby_heard_ms(), game = net_game_heard_at(); int heard = rbn_peer_heard_ms();
+    int n = InterlockedIncrement(&g_norb_n);
+    char st[80], rb[64], gm[48], cm[48];
+    if (pia) snprintf(st, sizeof st, "10.13.%u.%u", (pia >> 8) & 255, pia & 255); else snprintf(st, sizeof st, "none seen");
+    if (heard >= 0) snprintf(rb, sizeof rb, "last heard %d ms ago", heard); else snprintf(rb, sizeof rb, "never heard");
+    if (game > 0) snprintf(gm, sizeof gm, "%lld ms ago", (long long)now - game); else snprintf(gm, sizeof gm, "never");
+    if (mp) snprintf(cm, sizeof cm, "10.13.%u.%u%s", (mp >> 8) & 255, mp & 255, mp != pia ? " (NOT the gathering's station)" : ""); else snprintf(cm, sizeof cm, "none");
+    char d[900];
+    snprintf(d, sizeof d, "stage %s; waited %.2f s; lobby %s (answered %lld ms ago); the gathering's station %s, the game's traffic from it %s; "
+             "the other game's rollback session %s; rollback messages sent %lld (failed %lld), received %lld (bad %lld, queue full %lld, from another player dropped %lld); "
+             "round trips %ld (newest %ld us); handshake messages sent %lld, received %lld, the other game's nonce %s; classic search opponent %s; this game player %d; cancelled matches this run %d",
+             stage ? "handshake failed" : "rollback session not heard at the set-up", (now - t0) / 1000.0, net_rb_ready() ? "joined" : "NOT joined", lobby, st, gm, rb,
+             (long long)g_tx_pkts, (long long)g_tx_fail, (long long)g_rx_pkts, (long long)g_rx_bad, (long long)g_rx_drop, net_rb_rx_other(),
+             (long)g_rtt_hist_n, (long)g_rtt_us, g_hs_tx, g_hs_rx, g_hs_peer_nonce ? "seen" : "never seen", mp ? cm : "none", g_onl_local + 1, n);
+    printf("[rbnet] NORB: handshake %ld: the ranked Online match is CANCELLED: the rollback connection could not start (%s): %s\n", round, why, d);
+    {   char path[MAX_PATH]; int diag_report_path(char *out, size_t size, const char *suffix);
+        if (n <= 5 && diag_report_path(path, sizeof path, "_norb.txt")) {
+            FILE *f = fopen(path, "ab");
+            if (f) { SYSTEMTIME t; GetLocalTime(&t);
+                const char *game_code(void);
+                fprintf(f, "=== %04d-%02d-%02d %02d:%02d:%02d  RANKED MATCH CANCELLED (norb): the rollback connection could not start: %s\n%s\ngame code %s; the game's log has the lines before it ([rbnet] ... melee mode 14, rollback messages go to, lost the lobby)\n",
+                        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, why, d, game_code());
+                fclose(f); printf("[rbnet] NORB: written to %s (sent by the launcher after the game)\n", strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path); }
+        } }
+    int cut = onl_norb_cut_s();
+    if (cut > 0) {
+        net_game_cut(pia ? pia : 0xFFFFFFFFu, cut * 1000);
+        printf("[rbnet] NORB: the game's own traffic with %s dropped for %d s (SSBU_ONLINE_NORB_CUT_S): its netcode ends the match, no rollback, no result, no rating change\n", pia ? st : "every other station", cut);
+    } else printf("[rbnet] NORB: SSBU_ONLINE_NORB_CUT_S=0 (test): the game's own traffic is NOT dropped\n");
+    fflush(stdout);
+    menu_notice(NULL);
+    int it = nnldn_text_it();
+    menu_popup_ms(it ? "Match annullato" : "Match cancelled",
+                  it ? "La connessione rollback non \xc3\xa8 partita. Il tuo rating non cambia." : "The rollback connection could not start. Your rating is unchanged.", 20000);
 }
 static void rtt_reset(void) {                           /* (R3 net3) */
     AcquireSRWLockExclusive(&g_rq_lock); g_rtt_sum = 0; g_rtt_n = 0; ReleaseSRWLockExclusive(&g_rq_lock);

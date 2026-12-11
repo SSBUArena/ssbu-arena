@@ -675,6 +675,27 @@ static volatile uint32_t g_rb_match_peer;              /* (R3 net3) the opponent
 static volatile LONG64 g_rb_rx_other;                  /* (R3 net3) rollback messages from another player than that opponent: dropped */
 static volatile LONG g_rb_nodst; static volatile uint32_t g_rb_dst_said;
 int net_rb_no_destination(void) { return g_rb_nodst; }
+/* (0.2.89 norb, rb_net.c) the state behind a ranked Online match whose rollback did not start: the opponent of the last classic search, and the
+ * rollback messages dropped because they came from another player than that opponent */
+uint32_t net_rb_match_peer(void) { return g_rb_match_peer; }
+long long net_rb_rx_other(void) { return (long long)g_rb_rx_other; }
+/* (0.2.89 norb, SSBU_ONLINE_NORB_CUT, rb_net.c rbn_handshake) a ranked Online match whose rollback did not start is not played with the game's
+ * own netcode: the game's traffic (Pia) to and from the other station of the gathering is dropped here for a while, so the game's own
+ * netcode finds that station gone and ends the match the game's way, on both games (the other one sees this one gone). The lobby, the
+ * game server's stream, the rollback session and every other station are untouched. Ended by net_game_cut(0, 0) (the next search's
+ * waiting stage) or after ms. */
+static volatile uint32_t g_cut_ip; static volatile LONG64 g_cut_until; static volatile LONG64 g_cut_in, g_cut_out;
+void net_game_cut(uint32_t ip, int ms) {
+    if (!ip || ms <= 0) { if (g_cut_ip) { printf("[online] the game's traffic with %u.%u.%u.%u flows again (%lld datagrams dropped in, %lld out)\n", g_cut_ip >> 24, (g_cut_ip >> 16) & 255, (g_cut_ip >> 8) & 255, g_cut_ip & 255, (long long)g_cut_in, (long long)g_cut_out); fflush(stdout); } g_cut_ip = 0; g_cut_until = 0; return; }
+    InterlockedExchange64(&g_cut_in, 0); InterlockedExchange64(&g_cut_out, 0);
+    InterlockedExchange64(&g_cut_until, (LONG64)(ms_now() + (uint64_t)ms)); g_cut_ip = ip;
+}
+static int game_cut(uint32_t ip) {
+    uint32_t c = g_cut_ip;
+    if (!c || (ip != c && c != 0xFFFFFFFFu) || ip == 0x0A0D0001u) return 0;      /* (0xFFFFFFFF: every other station; never the lobby's own address 10.13.0.1) */
+    if (ms_now() >= (uint64_t)g_cut_until) { g_cut_ip = 0; return 0; }
+    return 1;
+}
 int net_rb_send(const void *p, int n) {
     if (!net_rb_ready() || n <= 0 || n > 1400) return 0;
     uint32_t dst = nnldn_other_ip(), room = dst;
@@ -813,6 +834,7 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
         Peer *q = peer_at(secret, from, &c);
         ok = q && q->ip == src && (dst == g_ip || dst == VNET_BROADCAST || dst == 0xFFFFFFFFu) && sport != VNET_LDN_PORT && dport != VNET_LDN_PORT;
         ReleaseSRWLockShared(&g_peers_lock);
+        if (ok && game_cut(src)) { InterlockedIncrement64(&g_cut_in); return; }      /* (0.2.89 norb) */
         if (ok && nnldn_has_node(src)) {
             InterlockedIncrement64(&g_in_direct); InterlockedExchange64(&g_in_game_ms, (LONG64)ms_now());
             nnldn_deliver(src, sport, dst, dport, b + 12, (uint32_t)(n - 24));
@@ -856,6 +878,7 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
 /* ---------------------------------------------------------------- sending */
 void net_send(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport, const void *data, uint32_t len) {
     if (!g_joined || g_sock == INVALID_SOCKET || len > 65000) return;
+    if (game_cut(dst)) { InterlockedIncrement64(&g_cut_out); return; }      /* (0.2.89 norb) */
     enum { HEAD_ROOM = 4 + 1 + 4 * MAX_PEERS };
     uint8_t stack[2048], *buf = HEAD_ROOM + 12 + len <= sizeof stack ? stack : malloc(HEAD_ROOM + 12 + len);
     if (!buf) return;
@@ -1860,6 +1883,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         if (!same_at(&from, &g_lobby)) { if (g_joined && g_direct) from_player(buf, n, &from); continue; }
         switch (buf[3]) {
         case T_DATA:
+            if (n >= 16 && g_joined && game_cut(g32(buf + 4))) { InterlockedIncrement64(&g_cut_in); break; }      /* (0.2.89 norb) */
             if (n >= 16 && g_joined) {
                 InterlockedIncrement64(&g_in_relay); InterlockedExchange64(&g_in_game_ms, (LONG64)ms_now());
                 nnldn_deliver(g32(buf + 4), g16(buf + 12), g32(buf + 8), g16(buf + 14), buf + 16, (uint32_t)(n - 16));

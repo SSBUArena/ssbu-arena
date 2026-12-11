@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rb.h"
+#include "rb_norb.h"                                    /* (0.2.89) a ranked Online match whose rollback does not start */
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -171,6 +172,15 @@ int main(void) {
         CHECK(rb_pace_behind(&p), "pace: not behind at 19 ms");
         CHECK(rb_pace_verdict(0.9, 0.6, 0) == RB_PACE_OURS && rb_pace_verdict(0.05, 0.5, 0.1) == RB_PACE_LINK &&
               rb_pace_verdict(0.05, 0.5, 0.4) == RB_PACE_CATCH && rb_pace_verdict(0.17, 0.87, 0.02) == RB_PACE_OURS && rb_pace_verdict(0.9, 0.99, 0.4) == RB_PACE_FULL, "pace verdicts");
+    }
+    {   /* (0.2.89, rb_norb.h) the ranked Online match's wait for the other game's rollback session, and its cancel */
+        CHECK(rbn_norb_heard(0x0a0d0003u, 120) && !rbn_norb_heard(0, 120) && !rbn_norb_heard(0x0a0d0003u, -1) && !rbn_norb_heard(0x0a0d0003u, 3000) && rbn_norb_heard(0x0a0d0003u, 2999), "norb: heard");
+        CHECK(rbn_norb_wait_step(0x0a0d0003u, 50, 0, 8000) == 1, "norb: heard at once: agree");
+        CHECK(rbn_norb_wait_step(0, -1, 7999, 8000) == 0 && rbn_norb_wait_step(0, -1, 8000, 8000) == -1, "norb: wait 8 s, then give up");
+        CHECK(rbn_norb_wait_step(0x0a0d0003u, 4000, 100, 8000) == 0 && rbn_norb_wait_step(0x0a0d0003u, 200, 5000, 8000) == 1, "norb: heard late within the wait");
+        CHECK(rbn_norb_wait_step(0, -1, 0, 0) == -1, "norb: no wait: give up at once (0.2.88)");
+        CHECK(rbn_norb_cancel(1, 0) && !rbn_norb_cancel(1, 1) && !rbn_norb_cancel(0, 0), "norb: only a ranked match is cancelled; SSBU_ONLINE_RB_FALLBACK=1 never");
+        CHECK(rbn_norb_wait_ms(1, 0, 8000) == 8000 && rbn_norb_wait_ms(1, 1, 8000) == 0 && rbn_norb_wait_ms(0, 0, 8000) == 0 && rbn_norb_wait_ms(1, 0, 0) == 0, "norb: wait only in ranked, not with the fallback");
     }
     printf("rb_test: %d rollbacks, %d frames simulated again, deepest %d frames; %s\n", s.rollbacks, s.rolled_frames, s.max_back, fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;
