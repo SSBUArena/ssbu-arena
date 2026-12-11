@@ -342,6 +342,12 @@ namespace Arena
                 if (rep != null) { var e = OsProtocol.Event2("crash_report"); foreach (var kv in rep) e[kv.Key] = kv.Value; o.Emit(e); }
             }
             catch (Exception e) { Updater.Log("crash report: not prepared (" + e.GetBaseException().Message + ")"); }
+            try   // (0.2.89) a ranked match cancelled (rollback did not start): no Arena session here to send it with; the log says so (Send logs)
+            {
+                var norb = new DirectoryInfo(Core.Work).GetFiles("*_norb.txt").Where(f => f.LastWriteTimeUtc > started).ToList();
+                if (norb.Count > 0) Updater.Log("norb report: a ranked match was cancelled in this run (the rollback connection could not start; " + norb[0].Name + "); not sent from an OpenSmash play");
+            }
+            catch { }
             Core.Ticket = null;
             // the replays (MainWindow.ReplaysAfterGame): the cap on local files, the new ones re-coded small
             try { ReplayLibrary.Cap(); ReplayCompact.CompactFolder(ReplayLibrary.Folder); } catch (Exception e) { Updater.Log("replays after the game: " + e.GetBaseException().Message); }

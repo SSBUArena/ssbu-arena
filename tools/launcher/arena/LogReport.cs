@@ -164,9 +164,37 @@ namespace Arena
                 sb.Append(body.Replace("\r\n", "\n"));
                 if (!body.EndsWith("\n")) sb.Append("\n");
             }
+            AccountLines(sb);
             string text = Mask(sb.ToString());
             if (text.Length > MaxText) text = text.Substring(0, MaxText / 4) + "\n\n[... cut ...]\n\n" + text.Substring(text.Length - (MaxText - MaxText / 4 - 40));
             return text;
+        }
+
+        /// <summary>(0.2.89, D0CD5451) the lines of the sign-in, the online pass and the ranked start, from the WHOLE launcher_update.log:
+        /// the file itself goes cut to its start and end, and a long setup filled both with its own lines. The newest 150, masked
+        /// like the rest. SSBU_ARENA_LOG_ACCOUNT=0: not added.</summary>
+        public static void AccountLines(StringBuilder sb)
+        {
+            if (Environment.GetEnvironmentVariable("SSBU_ARENA_LOG_ACCOUNT") == "0") return;
+            var rx = new Regex(@"account:|online pass|hand-over|play-ranked|play \(OpenSmash\)|PLAY|sign-in|signed in|ticket|norb|Ranked|ranked", RegexOptions.CultureInvariant);
+            foreach (var dir in Dirs())
+            {
+                string f = Path.Combine(dir, "launcher_update.log");
+                if (!File.Exists(f)) continue;
+                var lines = new List<string>();
+                try
+                {
+                    using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                        for (string l; (l = sr.ReadLine()) != null;) if (rx.IsMatch(l)) { lines.Add(l.Length > 400 ? l.Substring(0, 400) : l); if (lines.Count > 600) lines.RemoveRange(0, 300); }
+                }
+                catch (Exception ex) { lines.Add("(not readable: " + ex.Message + ")"); }
+                var last = lines.Skip(Math.Max(0, lines.Count - 150)).ToList();
+                sb.Append("\n==================== account, online pass and ranked lines of launcher_update.log (" + last.Count + " of " + lines.Count + ", the newest)\n");
+                foreach (var l in last) sb.Append(l).Append("\n");
+                if (last.Count == 0) sb.Append("(none)\n");
+                return;      // (one launcher_update.log: the install's)
+            }
         }
 
         static string SafeTime(string p) { try { return File.GetLastWriteTime(p).ToString("yyyy-MM-dd HH:mm"); } catch { return "?"; } }

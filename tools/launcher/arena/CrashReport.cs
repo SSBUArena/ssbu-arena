@@ -107,6 +107,38 @@ namespace Arena
             return Upload(Clean(ExitEntry(started, code, Core.LogTail(40))));
         }
 
+        /// <summary>(0.2.89) SSBU_ARENA_NORB_REPORT=0: no report of a cancelled ranked match (SendNorb)</summary>
+        public static bool NorbReportOn => Environment.GetEnvironmentVariable("SSBU_ARENA_NORB_REPORT") != "0";
+        static int norbReports;
+
+        /// <summary>(0.2.89, runtime rb_net.c norb_cancel) a ranked match was cancelled in this run because the rollback connection
+        /// could not start: the game wrote an entry ("=== ... RANKED MATCH CANCELLED (norb) ...", the connection's state) to
+        /// work\&lt;exe&gt;_norb.txt. Its newest entry and the end of game.log go to the server as a crash report does (the same upload,
+        /// caps and cleaning; the report's first line says norb), so the next case brings its cause. At most 2 per launcher run; off with
+        /// the crash reports setting or SSBU_ARENA_NORB_REPORT=0. True when sent. Any failure stays in launcher_update.log only.</summary>
+        public static bool SendNorb(DateTime started)
+        {
+            string file;
+            try
+            {
+                file = new DirectoryInfo(Core.Work).GetFiles("*_norb.txt").Where(f => f.LastWriteTimeUtc > started)
+                       .OrderByDescending(f => f.LastWriteTimeUtc).Select(f => f.FullName).FirstOrDefault();
+            }
+            catch { return false; }
+            if (file == null) return false;
+            string all;
+            try { all = Tail(file, MaxCrash); } catch (Exception ex) { Updater.Log("norb report not sent: " + ex.Message); return false; }
+            int n = Regex.Matches(all, @"(?m)^=== ").Count;
+            Updater.Log("norb report: a ranked match was cancelled in this run (the rollback connection could not start; " + n + " entr" + (n == 1 ? "y" : "ies") + " in " + Path.GetFileName(file) + ")");
+            if (!NorbReportOn) { Updater.Log("norb report: off (SSBU_ARENA_NORB_REPORT=0)"); return false; }
+            if (!Core.CrashReports) { Updater.Log("norb report: crash reports are off in the settings"); return false; }
+            if (!Account.SignedIn) { Updater.Log("norb report: not signed in, not sent"); return false; }
+            if (norbReports >= 2) { Updater.Log("norb report: 2 already sent by this launcher, not more"); return false; }
+            norbReports++;
+            int i = all.LastIndexOf("=== ", StringComparison.Ordinal);
+            return Upload(Clean(i >= 0 ? all.Substring(i) : all));
+        }
+
         /// <summary>the crash entry of an exit report (its first line is the report's exception)</summary>
         public static string ExitEntry(DateTime started, int code, IEnumerable<string> tail)
         {

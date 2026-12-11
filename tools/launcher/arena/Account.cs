@@ -202,7 +202,50 @@ namespace Arena
         /// ranked_leaderboard_fighters; rank_tiers goes through Anon. my_ranked needs the session: Rest.</summary>
         public static string AnonPost(string path, string body) { return Http("POST", path, body, Key); }
 
+        /// <summary>(0.2.89, D0CD5451: "Ranked could not start" came with no line of the sign-in or the online pass) the calls of the
+        /// sign-in and the online pass are logged in launcher_update.log (Send logs): what, the HTTP status, the time, and the server's
+        /// error code; never a token, a ticket, an id or an email (the profile's path carries the account id: only "profile" is
+        /// written). SSBU_ARENA_LOG_ACCOUNT=0: nothing, as 0.2.88.</summary>
+        static string Logged(string path)
+        {
+            if (Environment.GetEnvironmentVariable("SSBU_ARENA_LOG_ACCOUNT") == "0") return null;
+            if (path.StartsWith("/auth/v1/token")) return "sign-in (" + (path.Contains("grant_type=password") ? "email and password" : "session refresh") + ")";
+            if (path.StartsWith("/rest/v1/rpc/lobby_ticket")) return "online pass (lobby_ticket)";
+            if (path.StartsWith("/rest/v1/profiles")) return "profile";
+            if (path.StartsWith("/auth/v1/logout")) return "sign-out";
+            return null;
+        }
+
+        /// <summary>the error code of a refused call (Supabase: error_code / code / error), short, without anything personal</summary>
+        public static string ErrorCode(string body)
+        {
+            try
+            {
+                var d = Json.Deserialize<Dictionary<string, object>>(body ?? "");
+                foreach (var k in new[] { "error_code", "code", "error" })
+                    if (d != null && d.TryGetValue(k, out var v) && v is string s && s.Length > 0)
+                        return System.Text.RegularExpressions.Regex.Replace(s, @"[^A-Za-z0-9_.\- ]", "").Substring(0, Math.Min(60, s.Length));
+            }
+            catch { }
+            return null;
+        }
+
         static string Http(string method, string path, string body, string bearer)
+        {
+            string what = Logged(path);
+            if (what == null) return Http0(method, path, body, bearer);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                string r = Http0(method, path, body, bearer);
+                Updater.Log("account: " + what + ": HTTP 200 in " + sw.ElapsedMilliseconds + " ms");
+                return r;
+            }
+            catch (ArenaHttpException e) { string c = ErrorCode(e.Body); Updater.Log("account: " + what + ": HTTP " + e.Status + " in " + sw.ElapsedMilliseconds + " ms" + (c != null ? " (" + c + ")" : "")); throw; }
+            catch (Exception e) { Updater.Log("account: " + what + ": no answer in " + sw.ElapsedMilliseconds + " ms (" + e.GetType().Name + ")"); throw; }
+        }
+
+        static string Http0(string method, string path, string body, string bearer)
         {
             var rq = (HttpWebRequest)WebRequest.Create(Url + path);
             rq.Method = method;
