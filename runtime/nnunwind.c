@@ -308,13 +308,59 @@ static void catch_diag(uint64_t cfa) {                                        /*
            same, here, l, d, cr, fu, mp, g_cfix ? "on" : "OFF", catch_window());
 }
 
+/* (A3u, Arena 0.2.83-0.2.88: 26 of 47 crashes of 0.2.86) "f_720052e2f0 handled an exception but was not entered through
+ * nro_catch_call", "catch table: 0 records of this frame": a lua2cpp coroutine ended by L2CExceptionShutdown right after a ring
+ * load, and the table had no record of its entry frame. The table is a second copy of something the host stack already holds:
+ * nro_catch_call's frame (and its jmp_buf) IS on the throwing host stack, because lifted code nests host calls exactly as the
+ * guest calls (the guest frame of the handler is live, so the host frame that entered it is live too). Only the table entry is
+ * lost; the table is state that a ring load rebuilds (r1_ring.c rgc_after: restored entries of the stacks copied back + present
+ * entries of the other stacks), and some load leaves a live coroutine without its entry (cause not found: no reproduction).
+ * Now every nro_catch_call frame also carries a MARK next to its jmp_buf (tag = key ^ its own address ^ CFA, its context and
+ * jmp_buf; cleared when the frame ends either way). When the table has no record, the unwinder looks on the CURRENT host stack,
+ * from its own frame up to the stack base (live frames only), for the innermost mark of that CFA and context whose jmp_buf lies
+ * in that same frame, and returns there as with a table record. Logged ("catch record missing ... recovered") with the table's
+ * state, counted in unwind_report / the RB NET report. SSBU_UNWIND_MARK=0: no recovery (the abort, as before; test).
+ * SSBU_UNWIND_TEST_DROP=<n> (TEST ONLY): every n-th handler throws away its table record first (forces the recovery path). */
+#define CMARK_KEY 0x6e726f6361746368ull                   /* "nrocatch" */
+typedef struct { uint64_t tag, cfa; Ctx *c; jmp_buf *jb; } CatchMark;
+static int g_cmark = -1, g_ctest_drop;
+static volatile LONG g_c_recovered, g_c_unrecovered, g_ctest_n;
+static int cmark_on(void) {
+    if (g_cmark < 0) { const char *e = getenv("SSBU_UNWIND_MARK"); g_cmark = !(e && e[0] == '0'); e = getenv("SSBU_UNWIND_TEST_DROP"); g_ctest_drop = e ? atoi(e) : 0; }
+    return g_cmark;
+}
+long nnunwind_recovered(void) { return g_c_recovered; }  /* rb_rollback.c RB NET report */
+static jmp_buf *catch_mark_find(Ctx *c, uint64_t cfa) {
+#ifdef _WIN32
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    uint64_t lo = (uint64_t)(uintptr_t)_AddressOfReturnAddress(), hi = (uint64_t)(uintptr_t)tib->StackBase;
+#else
+    uintptr_t slo = 0, shi = UINTPTR_MAX; plat_current_stack(&slo, &shi);
+    uint64_t lo = (uint64_t)(uintptr_t)_AddressOfReturnAddress(), hi = shi;
+#endif
+    if (!(lo < hi) || hi - lo > ((uint64_t)256 << 20)) return NULL;
+    for (uint64_t a = (lo + 7) & ~7ull; a + sizeof(CatchMark) <= hi; a += 8) {      /* lowest address first = innermost frame */
+        const volatile CatchMark *m = (const volatile CatchMark *)(uintptr_t)a;
+        if (m->tag != (CMARK_KEY ^ a ^ cfa) || m->cfa != cfa || m->c != c) continue;
+        uint64_t j = (uint64_t)(uintptr_t)m->jb;
+        if (j <= lo || j + sizeof(jmp_buf) > hi || (j > a ? j - a : a - j) > 4096) continue;     /* its jmp_buf: in the same frame */
+#ifdef _WIN32
+        { uint64_t rsp = ((const _JUMP_BUFFER *)(uintptr_t)j)->Rsp; if (rsp <= lo || rsp >= hi || (rsp > a ? rsp - a : a - rsp) > 4096) continue; }
+#endif
+        return (jmp_buf *)(uintptr_t)j;
+    }
+    return NULL;
+}
+
 /* Entry of every lifted function whose LSDA has a catch clause (generated code: `nro_catch_call(c, u_<fn>)`). */
 void nro_catch_call(Ctx *c, void (*body)(Ctx *, uint64_t)) {
     Ctx *volatile cc = c;
     jmp_buf jb;
+    volatile CatchMark mk;                                /* (A3u) the host-stack copy of the record (see above) */
     volatile uint64_t cfa = c->x[31];                     /* the CFA of an AArch64 frame is the stack pointer at entry */
     const char *volatile in_import = c->in_import;
     volatile uint64_t import_from = c->import_from;
+    mk.cfa = cfa; mk.c = c; mk.jb = &jb; mk.tag = CMARK_KEY ^ (uint64_t)(uintptr_t)&mk ^ cfa;
     catch_put(cfa, &jb);
     if (setjmp(jb) == 0) {
         body(c, 0);
@@ -323,6 +369,7 @@ void nro_catch_call(Ctx *c, void (*body)(Ctx *, uint64_t)) {
         cc->in_import = in_import;
         cc->import_from = import_from;
     }
+    mk.tag = 0;
 }
 
 /* ---------------------------------------------------------------- smashline's ACMD interpreter (skyline.c)
@@ -563,6 +610,16 @@ static void eh_raise(Ctx *c, int reason) {
          * handler ran and the function that contains it returned to ITS caller: cut the host stack back to the frame
          * nro_catch_call() made when that function was entered. */
         jmp_buf *jb = catch_take(cfa, NULL);
+        if (jb && (cmark_on(), g_ctest_drop > 0) && InterlockedIncrement(&g_ctest_n) % g_ctest_drop == 0) jb = NULL;     /* (SSBU_UNWIND_TEST_DROP, test only; also with SSBU_UNWIND_MARK=0: the old abort) */
+        if (!jb && cmark_on()) {                          /* (A3u) the table lost it: nro_catch_call's frame on this host stack */
+            jb = catch_mark_find(c, cfa);
+            LONG n = jb ? InterlockedIncrement(&g_c_recovered) : InterlockedIncrement(&g_c_unrecovered);
+            if (n <= 20 || n % 500 == 0) {
+                printf("\nunwind: f_%llx handled an exception: catch record missing (frame %llx, rollback frame %lld), %s (%ld so far)\n", (unsigned long long)pad.function.start,
+                       (unsigned long long)cfa, g_unwind_trace_frame, jb ? "its nro_catch_call frame found on this host stack: recovered" : "no mark of it on this host stack either", (long)n);
+                catch_diag(cfa); if (jb) ctrace_dump(cfa); fflush(stdout);
+            }
+        }
         if (!jb) {
             printf("\nunwind: f_%llx handled an exception but was not entered through nro_catch_call (frame %llx)\n", (unsigned long long)pad.function.start, (unsigned long long)cfa);
             catch_diag(cfa); ctrace_dump(cfa); fflush(stdout);
@@ -591,6 +648,7 @@ static void eh_raise(Ctx *c, int reason) {
 void unwind_report(FILE *out) {
     if (g_throws) fprintf(out, "unwind: %ld exceptions thrown, %ld clean-up pads run, %ld skipped\n", (long)g_throws, (long)g_cleanups, (long)g_skipped);
     if (g_interp_landings) fprintf(out, "unwind: %ld taken by smashline's interpreter stub\n", (long)g_interp_landings);
+    if (g_c_recovered || g_c_unrecovered) fprintf(out, "unwind: catch records missing from the table (A3u): %ld recovered from the host stack, %ld not\n", (long)g_c_recovered, (long)g_c_unrecovered);
 }
 
 void register_unwind_imports(void) {
