@@ -49,6 +49,34 @@ namespace Arena
             catch { return false; }
         }
 
+        /// <summary>(make-save) the save folder can be made and written (null), else what the player is told: the game could not keep a
+        /// save there either, so PLAY stops with this instead of a game that loses its save</summary>
+        public static string Writable(string saves)
+        {
+            string probe = null;
+            try
+            {
+                Directory.CreateDirectory(saves);
+                probe = Path.Combine(saves, ".write_test_" + System.Diagnostics.Process.GetCurrentProcess().Id);
+                File.WriteAllText(probe, "x");
+                File.Delete(probe);
+                return null;
+            }
+            catch (Exception e)
+            {
+                try { if (probe != null && File.Exists(probe)) File.Delete(probe); } catch { }
+                return "The save folder " + saves + " cannot be written (" + e.Message + "). Check that this folder is not read-only and that an " +
+                       "antivirus (Windows Security's Controlled folder access) does not block it, or install the game in a folder of your own, then press PLAY again.";
+            }
+        }
+
+        /// <summary>(make-save) how long the game may take to make the save: 4 minutes; SSBU_ARENA_MAKESAVE_S=&lt;seconds&gt; (tests: a short one)</summary>
+        public static TimeSpan MakeLimit(string env)
+        {
+            int s;
+            return !string.IsNullOrWhiteSpace(env) && int.TryParse(env.Trim(), out s) && s > 0 ? TimeSpan.FromSeconds(s) : TimeSpan.FromMinutes(4);
+        }
+
         // (make-save) the milestones ("Traguardi", dated records of 8 bytes at Milestones, a "reached" bit each at MilestonesReached:
         // see Complete) the game records on a first start and once every base-game fighter is unlocked: record 0 (the first
         // start, written when the title is passed) and records 2..65 (written together at the next start after the fighters were

@@ -3,6 +3,7 @@
 // resource); it only changes known fields of a save the game made (Core.MakeSave). Made-up saves only: random bytes of the
 // right size and header, the starters selectable, no game data.
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Arena;
@@ -118,6 +119,33 @@ namespace Arena.Tests
                 Check(zips.Count == 0, "make-save: no zip in the launcher's sources (" + string.Join(", ", zips) + ")");
             }
             Check(typeof(BaseSave).Assembly.GetManifestResourceNames().All(n => !n.Contains("base_save")), "make-save: no base_save resource");
+
+            // Writable: a folder that can be written; one under a file cannot (the player is told, nothing is left behind)
+            string wr = Path.Combine(Tmp, "writable");
+            Check(BaseSave.Writable(wr) == null && Directory.Exists(wr) && Directory.GetFileSystemEntries(wr).Length == 0, "make-save: Writable = made, nothing left in it");
+            string blocker = Path.Combine(Tmp, "a_file"); File.WriteAllText(blocker, "x");
+            string nw = BaseSave.Writable(Path.Combine(blocker, "saves"));
+            Check(nw != null && nw.Contains("cannot be written") && nw.Contains("PLAY again"), "make-save: Writable of an impossible folder = a message for the player");
+            string ro = Path.Combine(Tmp, "readonly_saves"); Directory.CreateDirectory(ro);
+            var acl = Directory.GetAccessControl(ro);
+            var deny = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.WriteData | System.Security.AccessControl.FileSystemRights.CreateFiles, System.Security.AccessControl.AccessControlType.Deny);
+            acl.AddAccessRule(deny); Directory.SetAccessControl(ro, acl);
+            string nro = BaseSave.Writable(ro);
+            acl.RemoveAccessRule(deny); Directory.SetAccessControl(ro, acl);
+            Check(nro != null && nro.Contains("cannot be written") && Directory.GetFileSystemEntries(ro).Length == 0, "make-save: Writable of a folder without the right to write = a message, nothing written");
+
+            // MakeLimit: 4 minutes, or SSBU_ARENA_MAKESAVE_S seconds
+            Check(BaseSave.MakeLimit(null) == TimeSpan.FromMinutes(4) && BaseSave.MakeLimit("") == TimeSpan.FromMinutes(4) && BaseSave.MakeLimit("x") == TimeSpan.FromMinutes(4) && BaseSave.MakeLimit("-3") == TimeSpan.FromMinutes(4), "make-save: limit 4 min by default");
+            Check(BaseSave.MakeLimit(" 20 ") == TimeSpan.FromSeconds(20), "make-save: SSBU_ARENA_MAKESAVE_S");
+
+            // KillOnExit: a hidden child ends when the launcher's job closes (as when the launcher's process ends, killed or crashed)
+            var child = Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "ping.exe"), "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+            bool tied = KillOnExit.Add(child);
+            Check(tied && !child.WaitForExit(500), "make-save: the hidden child is tied to the launcher and runs");
+            KillOnExit.CloseForTest();
+            Check(child.WaitForExit(5000), "make-save: the hidden child ends with the launcher (job closed)");
+            try { if (!child.HasExited) child.Kill(); } catch { }
         }
 
         static string FindArenaDir()

@@ -191,10 +191,16 @@ namespace Arena
             // (make-save) no save yet: the game makes it first, hidden (MainWindow.Start); a failure is logged and the game makes it at its start
             if (Core.NeedsMakeSave())
             {
-                Progress("launch", "Creating your save", null, null, "once, about a minute");
+                Progress("launch", Core.MakeSaveText, null, null, "first start only, about a minute");
                 string made;
-                try { made = Core.MakeSave(Core.Saves); } catch (Exception e) { made = "make save: " + e.GetBaseException().Message; }
+                try { made = Core.MakeSave(Core.Saves); }
+                catch (Exception e)
+                {
+                    Updater.Log("make save: " + e.GetBaseException().Message);
+                    throw new Stop(OsCode.LaunchFailed, e.GetBaseException().Message);      // the save folder cannot be written: the game could not keep a save either
+                }
                 if (made != "") Updater.Log(made);
+                if (made.StartsWith(Core.MakeSaveFailed)) Progress("launch", "Your save file could not be prepared in advance: the game creates it at this start (the first start takes longer)");
             }
 
             // the online pass, the mastery points and the avatar from OpenSmash (MainWindow.Start)

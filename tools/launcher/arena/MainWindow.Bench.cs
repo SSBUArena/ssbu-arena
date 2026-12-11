@@ -85,7 +85,7 @@ namespace Arena
             {
                 BenchRun.IsEnabled = false;
                 BenchState.Foreground = Res("Muted");
-                BenchState.Text = "Creating the benchmark's save (once, about a minute)...";
+                BenchState.Text = "Preparing the benchmark's save file (first time only, ~1 minute)...";
                 System.Threading.Tasks.Task.Run(() => Bench.MakeSave()).ContinueWith(t =>
                 {
                     string r = t.IsFaulted ? "benchmark: make save: " + t.Exception.GetBaseException().Message : t.Result;

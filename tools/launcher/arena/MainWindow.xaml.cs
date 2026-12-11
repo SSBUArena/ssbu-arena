@@ -68,6 +68,7 @@ namespace Arena
                 SaveQuiet();
                 PadLiveStop();
                 if (prep != null) { prepCancelled = true; try { prep.Kill(); } catch { } }
+                if (makingSave) { quitting = true; Core.StopMakeSave(); }      // (make-save) the hidden game ends with the launcher (KillOnExit covers a launcher killed)
                 if (setupProc != null) SetupStop_Click(null, null);      // install.py is resumable
             };
             var poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -219,6 +220,13 @@ namespace Arena
                 StateText.Text = Spaced("GAME RUNNING"); StateDot.Fill = Res("Good");
                 PlayButton.IsEnabled = false; PlayText.Text = "RUNNING";
                 Status("Game running", "good");
+                return;
+            }
+            if (makingSave)      // (make-save) the game makes the save, hidden: not undone by the file checks ending meanwhile (they call this)
+            {
+                StateText.Text = Spaced("PREPARING YOUR SAVE"); StateDot.Fill = Res("Accent");
+                PlayButton.IsEnabled = false; PlayText.Text = "WAIT";
+                Status(Core.MakeSaveText + "... " + (int)makingSaveSince.Elapsed.TotalSeconds + " s", "busy");
                 return;
             }
             PlayButton.IsEnabled = true; PlayText.Text = "PLAY";
@@ -709,6 +717,7 @@ namespace Arena
         void Play_Click(object sender, RoutedEventArgs e)
         {
             if (App.OsPage != null) return;      // (os-protocol-v2) a page for OpenSmash: no PLAY (MainWindow.OsPage.cs)
+            if (makingSave) return;      // (make-save) the save is being made: PLAY goes on by itself after it
             if (!SaveQuiet()) return;
             if (Core.GameRunning()) { Show("Already running", "The game is already open.", null, ("OK", null, true)); return; }
             if (SharedEnsure(() => Play_Click(sender, e), true)) return;      // (shared game data) OpenSmash changed its files: linked again first
@@ -1177,18 +1186,25 @@ namespace Arena
             {
                 if (makingSave) return;
                 makingSave = true;
-                PlayButton.IsEnabled = false;
-                StateText.Text = Spaced("CREATING YOUR SAVE"); StateDot.Fill = Res("Accent");
-                Status("Creating your save (once, about a minute)...", "busy");
+                makingSaveSince = System.Diagnostics.Stopwatch.StartNew();
+                var tick = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                tick.Tick += (s, e) => { if (makingSave) SetState(); else tick.Stop(); };
+                tick.Start();
+                SetState();
                 Task.Run(() => Core.MakeSave(Core.Saves)).ContinueWith(t =>
                 {
                     makingSave = false;
-                    PlayButton.IsEnabled = true;
+                    tick.Stop();
                     string r = t.IsFaulted ? "make save: " + t.Exception.GetBaseException().Message : t.Result;
                     if (r != "") Updater.Log(r);
                     SetState();
-                    if (t.IsFaulted) { Show("Could not start the game", t.Exception.GetBaseException().Message, null, ("OK", null, true)); return; }
-                    if (Core.NeedsMakeSave()) Updater.Log("PLAY: no save yet: the game makes its own at this start");
+                    if (quitting) return;      // the launcher is closing (StopMakeSave)
+                    if (t.IsFaulted) { Show("Could not prepare your save file", t.Exception.GetBaseException().Message, null, ("OK", null, true)); return; }
+                    if (r.StartsWith(Core.MakeSaveFailed))
+                    {
+                        Updater.Log("PLAY: no save yet: the game makes its own at this start");
+                        Status("Your save file could not be prepared in advance: the game creates it at this start (the first start takes longer)", "warn");
+                    }
                     Start(true);
                 }, TaskScheduler.FromCurrentSynchronizationContext());
                 return;
@@ -1307,6 +1323,7 @@ namespace Arena
         }
 
         bool makingSave;      // (make-save) Core.MakeSave runs (Start)
+        System.Diagnostics.Stopwatch makingSaveSince = new System.Diagnostics.Stopwatch();
 
         void StartGame()
         {
