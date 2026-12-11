@@ -981,15 +981,20 @@ namespace Arena
             catch { return null; }      // cannot ask: do not block the game for it
         }
 
-        public static void InstallCodec(string storeId)
+        /// <summary>winget, else the Store page; never throws (fix/launcher-no-store: without both the launcher closed)</summary>
+        public static CodecInstall.Result InstallCodec(string storeId)
         {
-            try
+            return CodecInstall.Run(storeId, id =>
             {
-                var psi = new ProcessStartInfo("winget", "install --id " + storeId + " --source msstore --accept-package-agreements --accept-source-agreements")
+                if (Environment.GetEnvironmentVariable("SSBU_TEST_NO_WINGET") == "1") throw new System.ComponentModel.Win32Exception(2);
+                var psi = new ProcessStartInfo("winget", "install --id " + id + " --source msstore --accept-package-agreements --accept-source-agreements")
                 { UseShellExecute = false, CreateNoWindow = true };
                 using (var p = Process.Start(psi)) p.WaitForExit(300000);
-            }
-            catch { Process.Start("ms-windows-store://pdp/?ProductId=" + storeId); }
+            }, id =>
+            {
+                if (Environment.GetEnvironmentVariable("SSBU_TEST_NO_STORE") == "1") throw new System.ComponentModel.Win32Exception(1155);
+                Process.Start("ms-windows-store://pdp/?ProductId=" + id);
+            });
         }
 
         // ---------------------------------------------------------------- controllers

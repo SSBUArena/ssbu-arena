@@ -59,6 +59,7 @@ namespace Arena.Tests
                 UninstallTests();      // (fix/uninstall-0281) UninstallTests.cs
                 TicketTests();         // (fix/ticket-fields-0282) TicketTests.cs
                 BaseSaveTests();       // (make-save) BaseSaveTests.cs
+                CodecTests();          // (fix/launcher-no-store) CodecTests.cs
                 Capture();
                 Placement();
                 Parity();

@@ -851,8 +851,15 @@ namespace Arena
         void InstallCodecs()
         {
             Status("Installing video codecs...", "busy");
-            var ids = missingCodecs.Select(m => m.Split('|')[0]).ToList();
-            Task.Run(() => { foreach (var id in ids) Core.InstallCodec(id); }).ContinueWith(t => RunChecks(), TaskScheduler.FromCurrentSynchronizationContext());
+            var codecs = missingCodecs.ToList();
+            // (fix/launcher-no-store) no winget and no Store: a message with what to install by hand instead of closing
+            Task.Run(() => codecs.Where(c => Core.InstallCodec(c.Split('|')[0]) == CodecInstall.Result.Failed).ToList())
+                .ContinueWith(t =>
+                {
+                    RunChecks();
+                    var failed = t.IsFaulted ? codecs : t.Result;
+                    if (failed.Count > 0) { Status("Video codecs not installed", "warn"); Show("Install the video codecs by hand", CodecInstall.ManualText(failed), null, ("OK", null, true)); }
+                }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
         // ---------------------------------------------------------------- updates (Updater.cs)
