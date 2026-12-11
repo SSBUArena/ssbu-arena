@@ -81,6 +81,21 @@ namespace Arena
                      "Prepare them now, then run the benchmark.", null, ("Prepare now", () => StartPrep(false), true), ("Cancel", null, false));
                 return;
             }
+            if (Bench.NeedsSave())      // (make-save) the benchmark's own save, made by the game once (about a minute)
+            {
+                BenchRun.IsEnabled = false;
+                BenchState.Foreground = Res("Muted");
+                BenchState.Text = "Preparing the benchmark's save file (first time only, ~1 minute)...";
+                System.Threading.Tasks.Task.Run(() => Bench.MakeSave()).ContinueWith(t =>
+                {
+                    string r = t.IsFaulted ? "benchmark: make save: " + t.Exception.GetBaseException().Message : t.Result;
+                    if (r != "") Updater.Log("benchmark: " + r);
+                    BenchRun.IsEnabled = true;
+                    if (Bench.NeedsSave()) { BenchState.Text = ""; Show("Benchmark", "The benchmark's save could not be made: " + r, null, ("OK", null, true)); return; }
+                    BenchRun_Click(sender, e);
+                }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
+                return;
+            }
             PadLiveStop();
             benchStopped = false;
             try { bench = Bench.Start(); }

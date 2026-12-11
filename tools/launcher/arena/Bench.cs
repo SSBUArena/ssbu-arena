@@ -10,7 +10,8 @@
 //      the game frame's CPU work;
 //   in both: the render thread's holds for shaders and pipelines made at a draw (the shader compile hitches); and the times
 //   of the start (boot = the opening movie), of the match load (select screen confirmed -> fight on). About 2-3 minutes.
-// The player's save is not used: a copy of the launcher's base save in build\benchmark\userdata. The player's graphics
+// The player's save is not used: (make-save) a copy of a save the game made on this PC for the benchmark (build\benchmark\made,
+// Core.MakeSave, once), completed as the launcher completes a new player's, in build\benchmark\userdata. The player's graphics
 // settings (graphics.ini) are used: they are what is being measured, and the summary lists them.
 // The results stay on this PC (build\benchmark\last.json) unless the player sends them: anonymously (no account, no
 // name, no address; Account.AnonPost with the public key only) to public.perf_bench_add (arena-server
@@ -39,13 +40,27 @@ namespace Arena
         public static string LogFile => Path.Combine(Dir, "benchmark.log");
         static string ResultFile => Path.Combine(Dir, "result.json");
         static string UserData => Path.Combine(Dir, "userdata");
+        static string Made => Path.Combine(Dir, "made");      // (make-save) the save the game made for the benchmark (never changed after)
+
+        /// <summary>(make-save) the benchmark's own save is not made yet (MakeSave first, off the window's thread)</summary>
+        public static bool NeedsSave() => !BaseSave.Made(Made);
+
+        /// <summary>(make-save) the game makes the benchmark's own save (Core.MakeSave), once; what was done, for the log</summary>
+        public static string MakeSave()
+        {
+            if (BaseSave.Exists(Made) && !BaseSave.Made(Made)) try { Directory.Delete(Made, true); } catch { }      // a half-made one: again
+            return Core.MakeSave(Made);
+        }
         static string ListFile => Path.Combine(Dir, "match.txt");
         static string DlcFile => Path.Combine(Dir, "dlc_none.txt");
 
         /// <summary>the game's input sequence from the start to the match (runtime/nnhid.c SSBU_SEQ; the original menus: the
-        /// Arena menu is not used), after rb8ms/bench_seq.txt of the standard bench up to its first match; with the base save (Complete,
-        /// no DLC) the stage select comes first (its hand on Random: A), then the fighters (300-900 draws: 553 with the DLC)</summary>
-        const string Seq = "@movie @draws:36-44/30 30:Z @draws:700-800/40 60:W 60:Z 240:W 60:Z 240:W 20:d/6 40:W 30:Z 300:W @draws:250-330/40 30:Z @draws:340-900/40 " +
+        /// Arena menu is not used), after rb8ms/bench_seq.txt of the standard bench up to its first match; with the made save (Complete,
+        /// no DLC) the stage select comes first (its hand on Random: A), then the fighters (300-900 draws: 553 with the DLC).
+        /// (make-save) after the title, A every 150 polls while the screen is not the main menu (700-800 draws; runtime/nnhid.c
+        /// @until presses only while the draw count is out of that range): a save the game made on this PC shows "Well done!"
+        /// notices first (the Spirit Board for up to 4 players, ~34 draws), which the old shipped save had already shown</summary>
+        const string Seq = "@movie @draws:36-44/30 30:Z 90 @until:700-800/40:Z/150 60:W 60:Z 240:W 60:Z 240:W 20:d/6 40:W 30:Z 300:W @draws:250-330/40 30:Z @draws:340-900/40 " +
                            "30:u/30 20:r/18 30:Z 90 @untilmark:dmsetup1:Z/60";
 
         public static bool Shown => Environment.GetEnvironmentVariable("SSBU_BENCH_UI") != "0";
@@ -74,11 +89,13 @@ namespace Arena
             Directory.CreateDirectory(Dir);
             Directory.CreateDirectory(Path.Combine(Core.Build, "cache"));
             foreach (var f in new[] { ResultFile, ResultFile + ".tmp" }) try { File.Delete(f); } catch { }
-            // a fresh copy of the base save every time: the same menus on every PC, the player's own save never touched
+            // a fresh copy of the made save every time: the same menus on every PC, the player's own save never touched
             try { if (Directory.Exists(UserData)) Directory.Delete(UserData, true); } catch { }
             Directory.CreateDirectory(UserData);
+            if (!BaseSave.Made(Made)) throw new Exception("The benchmark's save could not be made (build\\makesave\\makesave.log).");
+            CopyDir(Path.Combine(Made, "save"), Path.Combine(UserData, "save"));
             string done = BaseSave.Ensure(UserData);
-            if (!File.Exists(Path.Combine(UserData, @"save\save_data\system_data.bin"))) throw new Exception("The benchmark's save could not be made (" + done + ").");
+            BaseSave.FirstStart(UserData);
             BaseSave.Complete(UserData);      // everything already given and shown: no notice between the title and the menus
             File.WriteAllText(DlcFile, "# (benchmark) no add-on content: the same menus and no DLC notices on every PC\n");
             File.WriteAllText(ListFile, "p1=mario,p2=fox,stage=" + Stage + ",stock=9,items=off\n");
@@ -106,6 +123,13 @@ namespace Arena
             var p = Process.Start(psi);
             p.EnableRaisingEvents = true;
             return p;
+        }
+
+        static void CopyDir(string from, string to)
+        {
+            Directory.CreateDirectory(to);
+            foreach (var f in Directory.GetFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
+            foreach (var d in Directory.GetDirectories(from)) CopyDir(d, Path.Combine(to, Path.GetFileName(d)));
         }
 
         /// <summary>what the game is doing now, from its log (for the progress line)</summary>
