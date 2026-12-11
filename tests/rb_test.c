@@ -2,7 +2,7 @@
  * reordering link with a fixed seed (each message repeats every pad not yet confirmed); this side predicts them, finds
  * its mispredictions and "rolls back" (recomputes a toy simulation from the mismatch frame). The toy state must end
  * equal to a run with every pad known at once. Also: the wire round trip, malformed messages, the stick clamp, time sync numbers.
- *   clang -O1 -I<runtime> tests/rb_test.c <runtime>/rb_input.c <runtime>/rb_wire.c <runtime>/rb_timesync.c -o rb_test.exe
+ *   clang -O1 -I<runtime> tests/rb_test.c <runtime>/rb_input.c <runtime>/rb_wire.c <runtime>/rb_timesync.c <runtime>/rb_pace.c -o rb_test.exe
  *   (<runtime> = the folder with rb.h: runtime in the public tree; exit 0 = all passed)
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <stdio.h>
@@ -158,6 +158,20 @@ int main(void) {
     }
     CHECK(rb_input_remote_latest(1) >= SIDE_FRAMES, "remote pads all received: %d", rb_input_remote_latest(1));
     CHECK(s.state[SIDE_FRAMES] == ref, "final state %016llx != perfect-input state %016llx", (unsigned long long)s.state[SIDE_FRAMES], (unsigned long long)ref);
+    {   /* pace telemetry (rb_pace.c) */
+        RbPace p; rb_pace_reset(&p);
+        for (int k = 0; k < RB_PACE_SPAN / 2 - 1; k++) rb_pace_frame(&p, 40);
+        CHECK(!rb_pace_behind(&p), "pace: behind before half a span");
+        rb_pace_frame(&p, 40); CHECK(rb_pace_behind(&p), "pace: not behind with every tick late");
+        for (int k = 0; k < RB_PACE_SPAN; k++) rb_pace_frame(&p, k % 2 ? 19 : 14.5);
+        CHECK(!rb_pace_behind(&p), "pace: behind on the period (mean 16.75)");
+        for (int k = 0; k < RB_PACE_SPAN; k++) rb_pace_frame(&p, k == 7 ? 900 : 15);
+        CHECK(!rb_pace_behind(&p), "pace: behind after one stall (clamped)");
+        for (int k = 0; k < RB_PACE_SPAN; k++) rb_pace_frame(&p, 19.0);
+        CHECK(rb_pace_behind(&p), "pace: not behind at 19 ms");
+        CHECK(rb_pace_verdict(0.9, 0.6, 0) == RB_PACE_OURS && rb_pace_verdict(0.05, 0.5, 0.1) == RB_PACE_LINK &&
+              rb_pace_verdict(0.05, 0.5, 0.4) == RB_PACE_CATCH && rb_pace_verdict(0.17, 0.87, 0.02) == RB_PACE_OURS && rb_pace_verdict(0.9, 0.99, 0.4) == RB_PACE_FULL, "pace verdicts");
+    }
     printf("rb_test: %d rollbacks, %d frames simulated again, deepest %d frames; %s\n", s.rollbacks, s.rolled_frames, s.max_back, fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;
 }
