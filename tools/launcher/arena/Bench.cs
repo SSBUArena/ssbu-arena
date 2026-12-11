@@ -56,8 +56,11 @@ namespace Arena
 
         /// <summary>the game's input sequence from the start to the match (runtime/nnhid.c SSBU_SEQ; the original menus: the
         /// Arena menu is not used), after rb8ms/bench_seq.txt of the standard bench up to its first match; with the made save (Complete,
-        /// no DLC) the stage select comes first (its hand on Random: A), then the fighters (300-900 draws: 553 with the DLC)</summary>
-        const string Seq = "@movie @draws:36-44/30 30:Z @draws:700-800/40 60:W 60:Z 240:W 60:Z 240:W 20:d/6 40:W 30:Z 300:W @draws:250-330/40 30:Z @draws:340-900/40 " +
+        /// no DLC) the stage select comes first (its hand on Random: A), then the fighters (300-900 draws: 553 with the DLC).
+        /// (make-save) after the title, A every 150 polls while the screen is not the main menu (700-800 draws; runtime/nnhid.c
+        /// @until presses only while the draw count is out of that range): a save the game made on this PC shows "Well done!"
+        /// notices first (the Spirit Board for up to 4 players, ~34 draws), which the old shipped save had already shown</summary>
+        const string Seq = "@movie @draws:36-44/30 30:Z 90 @until:700-800/40:Z/150 60:W 60:Z 240:W 60:Z 240:W 20:d/6 40:W 30:Z 300:W @draws:250-330/40 30:Z @draws:340-900/40 " +
                            "30:u/30 20:r/18 30:Z 90 @untilmark:dmsetup1:Z/60";
 
         public static bool Shown => Environment.GetEnvironmentVariable("SSBU_BENCH_UI") != "0";
