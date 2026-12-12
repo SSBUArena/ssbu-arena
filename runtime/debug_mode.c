@@ -764,16 +764,20 @@ static void lwr_own_controls(uint64_t st, uint8_t out[LWR_CTL + 2]) {
     int mine = mytag() > 0 && rd32(st + 0x78) == 0 && mytag_none_picked(st) && prof_ptr((uint32_t)mytag()) != GA(0x7105313518ULL);      /* (0.2.78) */
     if (mine) { p = prof_ptr((uint32_t)mytag()); printf("[mytag] online match: this game's player has no name tag picked (profile %d): its controls from my name tag, entry %d, sent to the other game\n", (int)prof, mytag()); fflush(stdout); }
     for (int k = 0; k < LWR_CTL; k++) out[k] = rd8(p + 0x24 + (uint64_t)k);
+    int nnhid_native_gc0(void); const char *tgc = getenv("SSBU_RB_NET_TEST_GC");      /* (TEST ONLY) =1: this game's player's controller taken as a GameCube one */
+    int gc = nnhid_native_gc0() || (tgc && tgc[0] == '1');
     uint8_t opt = 0;
     if ((rd8(st + 0x450) || mine) && rd32(st + 0x78) == 0) {
         uint64_t ctl = GA(0x7105338830ULL), h = sr64(GA(0x71053388b0ULL));
         if (slot < 10 && h && rd8(h + 8)) ctl = sr64(GA(0x7105338860ULL) + 8ull * slot);
         uint64_t sub = ctl ? sr64(ctl + 0x10) : 0; uint32_t kind = sub ? rd32(sub + 0x9c) : 0xffffffffu;
-        if (ctl && kind < 7 && ((0x66u >> kind) & 1)) opt = rd8(p + 0x3f); else if (ctl && kind - 3 < 2) opt = rd8(p + 0x4b); else if (ctl && kind == 7) opt = rd8(p + 0x2f);
+        /* the slot's kind is that of the controller on its port; with SSBU_RB_PAD_ANY the player may play with a pad on another
+         * port (GameCube vs Pro), so the option byte follows the kind sent below, not the slot's */
+        if (ctl && gc) opt = rd8(p + 0x2f);
+        else if (ctl && kind < 7 && ((0x66u >> kind) & 1)) opt = rd8(p + 0x3f); else if (ctl && kind - 3 < 2) opt = rd8(p + 0x4b); else if (ctl && kind == 7) opt = rd8(p + 0x3f);
     }
     out[LWR_CTL] = opt;
-    {   int nnhid_native_gc0(void); const char *e = getenv("SSBU_RB_NET_TEST_GC");      /* (TEST ONLY) =1: this game's player's controller taken as a GameCube one */
-        out[LWR_CTL + 1] = (uint8_t)(nnhid_native_gc0() || (e && e[0] == '1')); }
+    out[LWR_CTL + 1] = (uint8_t)gc;
     {   const char *e = getenv("SSBU_RB_NET_TEST_CTL");    /* (TEST ONLY) =<0x2b bytes in hex>: this game's own player's controls, as if its profile held them */
         if (e && strlen(e) >= 2 * LWR_CTL) { for (int k = 0; k < LWR_CTL; k++) { unsigned v = 0; sscanf(e + 2 * k, "%2x", &v); out[k] = (uint8_t)v; }
             printf("[rbnet] room match: TEST: this game's player's controls from SSBU_RB_NET_TEST_CTL\n"); fflush(stdout); } }
