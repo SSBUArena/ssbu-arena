@@ -35,6 +35,15 @@ void input_mark(const char *what);                      /* nnhid.c: the input se
 /* (hs12) matches in one session: 0 = between matches, 1 = an online match runs (its base state made), 2 = a match that was
  * not agreed (handshake failed / given up) runs locally (Final Destination, one stock): no ring, and rbg_pad walks player 1 off the stage */
 static int g_rbg_in_match, g_rbg_rebase; static double g_rbg_quit_t0;
+/* (M121.3, SSBU_GO_HOLD_BASE) the match's base was made at the entrance hold and is kept in the ring until GO! (g_rbg_holdsig: what the
+ * modules / guest threads were then). rbg_holdbase_on: r1_ring.c rgs_step keeps the learned set's protection on while it is kept. */
+static int g_rbg_holdbase; static uint64_t g_rbg_holdsig;
+static int rbg_holdbase_on(void) { return g_rbg_holdbase; }
+static void rbg_holdbase_drop(const char *why) {        /* the match did not start: the kept base let go (else the fiber deleter stays stopped: ~1 GB/min) */
+    if (!g_rbg_holdbase) return;
+    r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; g_rbg_holdbase = 0;
+    LOG("r1: RB NET: the base kept from the entrance hold dropped: %s\n", why);
+}
 /* (R3 net3, runs pe3 / pe4: DESYNC from frame 2) the base state is the first capture of the fight; when it cannot be made at the
  * first safe point with the fight on ("RA: first save: no quiet moment within 200 ms: not now"), it was made one pass later, and
  * that game called fight frame 218 "frame 0" while the other called 217 so: every frame one apart. Now the frames are counted
@@ -759,7 +768,7 @@ static void rbg_step_body(Ctx *c) {
                                                          * the room's match is set up (handshake, rbn_match_cancelled() 0 again) while the waiting-stage fight still runs */
     if (rbn_match_cancelled() == 2) {                   /* (R3 pub2) a Local Wireless room fight: the game's own netcode, no ring, pads untouched */
         if (!g_rbg_in_match) {
-            g_rbg_in_match = 3; LOG("r1: RB NET: a Local Wireless room fight: no rollback (the game's own netcode)\n");
+            rbg_holdbase_drop("a Local Wireless room fight"); g_rbg_in_match = 3; LOG("r1: RB NET: a Local Wireless room fight: no rollback (the game's own netcode)\n");
             /* (0.2.11) the ring's first full save (the long one: about 2 GB, shadow and marks) made now, at the room's waiting-stage
              * fight, instead of at the first frame of the room's match: that match's base is then a rebase (only the pages that
              * changed since). SSBU_RB_PREWARM=0: the old way. */
@@ -784,17 +793,33 @@ static void rbg_step_body(Ctx *c) {
     }
     if (rbn_match_cancelled()) {                        /* (hs12) not agreed with the other game: no rollback; rbg_pad leaves this match */
         if (g_rbg_prep_abort && now_ms() - g_rbg_prep_sent >= 100 && now_ms() - g_rbg_quit_t0 < 5000) { g_rbg_prep_sent = now_ms(); rbn_prep_send(); }      /* (0.2.83) */
-        if (!g_rbg_in_match) { g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms(); LOG("r1: RB NET: this match was not agreed with the other game: no rollback, leaving it (player 1 walks off the stage)\n"); }
+        if (!g_rbg_in_match) { rbg_holdbase_drop("the match was cancelled"); g_rbg_in_match = 2; g_rbg_quit_t0 = now_ms(); LOG("r1: RB NET: this match was not agreed with the other game: no rollback, leaving it (player 1 walks off the stage)\n"); }
         return;
     }
     if (!g_rbg_in_match) {                              /* the base state: r1's full save (one hitch); (hs12) from the second match on: the ring's base made again */
+        { void go_trace_mark(int kind); go_trace_mark(3); }      /* (M121, SSBU_GO_TRACE) the GO! frame */
         { void dm_online_fight_start(Ctx *c); dm_online_fight_start(c); }      /* (online-mm A3, SSBU_ONLINE_RB_BIND=1 test) */
         if (g_rbg_basefix < 0) { const char *e = getenv("SSBU_RB_NET_BASEFIX"); g_rbg_basefix = !(e && e[0] == '0'); }
         if (g_rbg_ff_first < 0) g_rbg_ff_first = g_ff;
         {   static int tl = -1; if (tl < 0) { const char *e = getenv("SSBU_RB_NET_TEST_LATEBASE"); tl = e ? atoi(e) : 0; }     /* (net3, TEST ONLY) the base made n passes late */
             if (tl > 0 && g_ff - g_rbg_ff_first < tl) { LOG("r1: RB NET TEST_LATEBASE: no base state at fight frame %lld\n", g_ff); return; } }
         if (g_rbg_basefix) g_rgs_next = i = g_ff - g_rbg_ff_first;      /* (net3) the base's frame number: 0, or the passes it came late */
-        if (g_rbg_rebase) { if (!g_rbg_basefix) g_rgs_next = i = 0; if (!r1_ring_rebase(i, c) && !g_rg_nomem) return; }
+        { void rbn_gh_passed(void); rbn_gh_passed(); }      /* (M124) reached GO! without an entrance hold of this match: the other game must not wait for one */
+        int hb_ok = 0;
+        if (g_rbg_holdbase) {                           /* (M121.3) the base was made at the entrance hold: GO! is one capture, the older slot dropped */
+            int hbgo = g_rg_ready && !g_rg_nomem; const char *why = ""; char wbuf[400];
+            uint64_t r1_ring_holdsig_now(void); void r1_ring_holdsig_why(char *b, size_t n); int r1_ring_holdbase_go(long long frame, Ctx *c);
+            g_rbg_holdbase = 0;
+            if (!g_rbg_basefix) g_rgs_next = i = 0;
+            if (hbgo && r1_ring_holdsig_now() != g_rbg_holdsig) {      /* (M124.3) which part changed, logged */
+                hbgo = 0; int o = snprintf(wbuf, sizeof wbuf, "changed since the hold: "); r1_ring_holdsig_why(wbuf + o, sizeof wbuf - (size_t)o); why = wbuf; }
+            else if (hbgo && !r1_ring_holdbase_go(i, c)) { hbgo = 0; why = "the capture was not made now"; }
+            else if (!hbgo) why = "the ring is not usable";
+            hb_ok = hbgo;
+            if (!hb_ok) LOG("r1: RB NET: the base kept from the entrance hold not used (%s): the rebase at GO! as before\n", why);
+        }
+        if (hb_ok) { if (g_rbg_wdfix) g_ra_wd_pause = 1; }
+        else if (g_rbg_rebase) { if (!g_rbg_basefix) g_rgs_next = i = 0; if (!r1_ring_rebase(i, c) && !g_rg_nomem) return; }
         else { r1_ring_capture(i, c); if (g_rbg_wdfix) g_ra_wd_pause = 1; if (!g_rg_ready && !g_rg_nomem) return;   /* (the full save sets the pause back to 0) */
                { static int tr = -1; if (tr < 0) { const char *e = getenv("SSBU_RB_TEST_REBASE"); tr = e ? atoi(e) : 0; }      /* (0.2.11, TEST ONLY) the base made again at once: a rebase measured in one game */
                  for (int k = 0; k < tr && g_rg_ready; k++) r1_ring_rebase(i, c); } }
@@ -830,9 +855,18 @@ static void rbg_step_body(Ctx *c) {
         {   /* start barrier: both games begin frame 1 together (the one that finished loading first waits here, at frame 0,
              * instead of stalling seconds at frame 8 with states it might have to roll back to: rnh2 / rnh3 hung after that) */
             double tb = now_ms(), lastx = 0;
+            int rbn_gh_skip(int ring, uint32_t *diff, char *why, size_t n); void rbn_gh_pass_tick(void); uint32_t ghd = 0; char ghw[160];
+            if (rbn_gh_skip(!g_rbg_noring, &ghd, ghw, sizeof ghw)) {      /* (M121) both games met at the entrance hold: nothing to wait for here */
+                /* (M124) no wait here: rbn_gh_skip gave rbn_choose_delay the other game's ring mode from the hold (both rings on) */
+                rbn_hello(); rbn_choose_delay();
+                LOG("r1: RB NET: start barrier and prep check: passed at the entrance hold (%.1f ms here, no wait)\n", now_ms() - tb);
+                rbn_prep_done(1, ghd, ghw);
+            } else {
+            { void rbn_gh_barrier(void); rbn_gh_barrier(); }      /* (M124.1) flag 8: this game goes to the start barrier: the other game must not skip it */
             /* (0.2.23) not 120 s of a still picture: the other game may be slower to load, but it is given up when it is silent (it crashed) */
             while (!rbn_peer_started() && now_ms() - tb < 45000 && !rbn_peer_gone()) {
                 if (now_ms() - lastx >= 50) { lastx = now_ms(); rbn_hello(); }
+                rbn_gh_pass_tick();
                 rbn_drain(i);
                 rbg_wait_until(now_ms() + 1.0);
             }
@@ -850,6 +884,7 @@ static void rbg_step_body(Ctx *c) {
                 rbn_prep_done(r > 0, d, why);
                 LOG("r1: RB NET: prep check after %.0f ms: %s\n", now_ms() - tp, r > 0 ? (d ? why : "the same match on both games") : why);
                 if (r < 0 && rbn_prep_gate()) { rbg_prep_abort(i, why); return; }
+            }
             }
         }
         if (g_rbg_noring && rbn_loop()) {               /* (hs13) loop test: the bot's pads start at frame 1 (on a network frames 1..delay are empty on both sides) */
@@ -1165,7 +1200,8 @@ static void rbt_body(void) {
     rbg_step_body(g_rbt_c);
 }
 static void rbg_step(Ctx *c) {
-    { void log_flush_tick(void); if (g_rbg_in_match == 1 || g_rbg_in_match == 3) log_flush_tick(); }      /* (0.2.79, SSBU_LOG_FLUSH: hostrt.c) an online fight: the log on the disk once a second */
+    { void log_flush_tick(void); if (g_rbg_in_match == 1 || g_rbg_in_match == 3) log_flush_tick(); }
+    if (!g_rbg_in_match) { void rbn_gh_announce(void); rbn_gh_announce(); }      /* (M124.3) the hold messages keep going after a hold without a stop, also in fight passes before GO! (rb_net.c: nothing once the match started) */      /* (0.2.79, SSBU_LOG_FLUSH: hostrt.c) an online fight: the log on the disk once a second */
     if (g_rbt < 0) {
         const char *e = getenv("SSBU_RB_NET_TEST_STK"); g_rbt = e && atoi(e) > 0;
         for (uint64_t a = 0x7180000000ull; g_rbt && !g_rbt_stk && a < 0x7300000000ull; a += 0x10000000ull)
@@ -1242,6 +1278,7 @@ static void rbg_telemetry(void);                       /* (10/12, rb-delay-telem
 static void dfr_flush(void);                            /* (0.2.77) r1_state.c SSBU_RB_DCDEFER */
 static DWORD WINAPI rbg_quit_later(LPVOID a) { Sleep((DWORD)(INT_PTR)a); TerminateProcess(GetCurrentProcess(), 0); return 0; }      /* (TEST: SSBU_TEST_QUIT_AT_END=<ms>) */
 static void rbg_fight_off(void) {
+    if (g_rbg_in_match && g_rbg_in_match != 1) rbg_holdbase_drop("the match was not agreed / is no rollback match");      /* (M121.3; in_match 0 = the entrance: rbg_entrance) */
     if (!g_rbg_in_match) return;
     if (g_rbg_in_match == 1) { const char *q = getenv("SSBU_TEST_QUIT_AT_END");      /* (10/12, TEST only, default off) this game closes at the fight's normal end, before its RESULT (the opponent-quit case of SSBU_QUIT_NOTICE / SSBU_QUIT_NOERR) */
         int ms = q && *q ? atoi(q) : 0;                 /* 1 (or 0): now, before the RESULT; more: that many ms later (after it) */
@@ -1284,6 +1321,95 @@ static void rbg_fight_off(void) {
     if (g_rbg_pg) LOG("r1: RB NET: the match whose other game went silent ended %.1f s after that (SSBU_ONLINE_PEER_GONE_S)\n", (now_ms() - g_rbg_pg_t0) / 1000.0);
     g_rbg_pg = 0; g_rbg_prep_abort = 0;
     rbn_match_reset();
+}
+/* (M121) r1_ring.c rgs_step, every safe point while no fight is on: the ENTRANCE HOLD (rb_net.c rbn_gh_*). The fight's GO! frame
+ * (the base state) held the ring's rebase (~100 ms), the start barrier (the other game's rebase + a trip) and the prep check (a trip,
+ * resent every 100 ms): one frame of ~150-300 ms at every GO!. At the entrance's first frame (the fighters' first frame line of the
+ * agreed match, fighter_host.c g_fh_first_seed) the game stops one moment, before the entrance and the 3-2-1 play: the rebase's work
+ * that does not need the GO! frame (r1_ring_prebase), then both games meet (their hashes and rings, rbn_gh_hold / rbn_gh_poll). The
+ * game's own fight netcode keeps them in step from there; at GO! only the rebase's rest runs (rbn_gh_skip: no barrier, no prep wait).
+ * The ring's first full save of a process (when no waiting-stage fight made it before) is made here too: the base at GO! is then a
+ * rebase (SSBU_GO_HOLD_FIRST=0: at GO!, as before). SSBU_GO_HOLD=0: none of this (as 0.2.86). */
+extern volatile uint64_t g_fh_first_seed;
+/* (M124.5, log only) a frame over SSBU_GO_PREGAP_MS (default 300; 0 = off) between the entrance hold's end and GO!: its time
+ * from the safe point before, how far after the hold, the main thread's CPU cycles in it (busy, or waiting on something) and our
+ * own safe-point parts in it (g_tt). M124.4 laptop match 1 had one 2552 ms countdown frame at G-64 that no log explained. */
+static int g_pg_arm, g_pg_n, g_pg_logged; static double g_pg_t, g_pg_t_hold, g_pg_tt[20]; static long long g_pg_ttn[20]; static ULONG64 g_pg_cy;
+static void rbg_pregap_arm(double t_hold) {
+    g_pg_arm = 1; g_pg_n = 0; g_pg_logged = 0; g_pg_t_hold = t_hold; g_pg_t = now_ms(); g_pg_cy = rgs_cyc_now();
+    memcpy(g_pg_tt, g_tt, sizeof g_pg_tt); memcpy(g_pg_ttn, g_ttn, sizeof g_pg_ttn);
+}
+static void rbg_pregap(void) {
+    int rbn_fight_pending(void);
+    if (!g_pg_arm) return;
+    if (g_rbg_in_match || rbn_started() || rbn_match_cancelled() || !rbn_fight_pending()) { g_pg_arm = 0; return; }
+    static int thr = -1; if (thr < 0) { const char *e = getenv("SSBU_GO_PREGAP_MS"); thr = e ? atoi(e) : 300; }
+    double now = now_ms(), gap = now - g_pg_t; ULONG64 cy = rgs_cyc_now(); g_pg_n++;
+    if (thr > 0 && gap > thr && g_pg_logged < 20) {
+        g_pg_logged++;
+        char b[1400]; int at = snprintf(b, sizeof b, "r1: RB NET: long frame before GO!: %.0f ms, %d frames and %.0f ms after the hold's end (main thread CPU %.0f M cycles in it; our safe-point parts:",
+                                        gap, g_pg_n, now - g_pg_t_hold, (double)(cy - g_pg_cy) / 1e6);
+        int any = 0;
+        for (int k = 0; k < 20; k++) if (g_ttn[k] != g_pg_ttn[k] && at < (int)sizeof b - 48) { at += snprintf(b + at, sizeof b - at, " %s %.1f(%lld)", g_tt_name[k], g_tt[k] - g_pg_tt[k], g_ttn[k] - g_pg_ttn[k]); any = 1; }
+        LOG("%s%s)\n", b, any ? "" : " none");
+    }
+    g_pg_t = now; g_pg_cy = cy; memcpy(g_pg_tt, g_tt, sizeof g_pg_tt); memcpy(g_pg_ttn, g_ttn, sizeof g_pg_ttn);
+}
+static void rbg_entrance(Ctx *c) {
+    rbg_pregap();
+    int rbn_gh_on(void); void rbn_gh_announce(void); int rbn_gh_hold(int ring); int rbn_gh_poll(void); long long rbn_gh_peer_silent_ms(void); int rbn_gh_peer_passed(void); int rbn_gh_peer_at(void);
+    uint64_t rbn_match_seed(void); uint32_t rbn_match_id(void); int rbn_fight_pending(void); int r1_ring_prebase(Ctx *c); void go_trace_mark(int kind);
+    if (g_rbg_holdbase && !g_rbg_in_match && !rbn_started() && (!rbn_fight_pending() || rbn_match_cancelled())) rbg_holdbase_drop("the fight did not start");      /* (M121.3) */
+    if (g_rbg_in_match || rbn_started() || !rbn_fight_pending() || rbn_match_cancelled() || !rbn_gh_on()) return;
+    rbn_gh_announce();
+    static uint32_t held_mid; uint32_t mid = rbn_match_id(); uint64_t seed = rbn_match_seed();
+    if (!mid || mid == held_mid || !seed || g_fh_first_seed != seed) return;
+    held_mid = mid;
+    go_trace_mark(1);
+    double t0 = now_ms(); const char *first = ""; char fbuf[200];
+    uint64_t r1_ring_holdsig(void);
+    {   static int fo = -1, hb = -1; if (fo < 0) { const char *e = getenv("SSBU_GO_HOLD_FIRST"); fo = !(e && e[0] == '0'); e = getenv("SSBU_GO_HOLD_BASE"); hb = !(e && e[0] == '0'); }
+        if (g_rbg_holdbase) { r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; g_rbg_holdbase = 0; }      /* (a base kept for an earlier match that never started) */
+        if (fo && !g_rg_ready && !g_rg_nomem && !g_rbg_rebase) {
+            int wp = g_ra_wd_pause;
+            r1_ring_capture(0, c);
+            if (g_rg_ready) {
+                g_rbg_rebase = 1;
+                if (hb) { g_rbg_holdbase = 1; g_rbg_holdsig = r1_ring_holdsig(); snprintf(fbuf, sizeof fbuf, ", the ring's first full save made here and KEPT as the match's base (%.0f ms; GO! = one capture)", now_ms() - t0); first = fbuf; }
+                else { r1_ring_let_go(); r1_ring_release(); first = ", the ring's first full save made here (the base at GO! is a rebase)"; }
+            }
+            else first = g_rg_nomem ? ", the ring's first full save NOT made (not enough memory)" : ", the ring's first full save not made now (GO! makes it)";
+            g_ra_wd_pause = wp;
+        }
+        else if (hb && g_rg_ready && !g_rg_nomem && g_rbg_rebase) {
+            if (r1_ring_rebase(0, c)) { g_rbg_holdbase = 1; g_rbg_holdsig = r1_ring_holdsig(); snprintf(fbuf, sizeof fbuf, ", the ring's base made here by a rebase and KEPT (%.0f ms; GO! = one capture)", now_ms() - t0); first = fbuf; }
+            else first = ", the rebase at the hold was not made now (GO! makes the base)";
+        } }
+    int ring = g_rg_ready && !g_rg_nomem && g_rbg_rebase, pre = 0;
+    if (ring && !g_rbg_holdbase) pre = r1_ring_prebase(c);
+    double t1 = now_ms();
+    int both = rbn_gh_hold(ring), met = 0, passed = 0;
+    /* (M124.3) no stop here by default: the base is made (the short hitch above) and the game goes on; the games' hold messages keep
+     * going both ways (rbn_gh_announce at every safe point until GO!) and rbn_gh_skip decides at GO! from what came. The wait for a
+     * slower game is then the game's own (its loading screen keeps moving), not one frozen frame of up to ~2.5 s (M124.2, PC).
+     * SSBU_GO_HOLD_WAIT=1: the stop and wait here as in M124.2. */
+    static int hw = -1; if (hw < 0) { const char *e = getenv("SSBU_GO_HOLD_WAIT"); hw = e && e[0] == '1'; }
+    int bg = both && !hw; if (bg) { met = rbn_gh_poll(); both = 0; }
+    if (both) {
+        static int wcap = -1; if (wcap < 0) { const char *e = getenv("SSBU_GO_HOLD_WAIT_MS"); wcap = e && atoi(e) > 0 ? atoi(e) : 15000; }      /* (M124) the other game announced but has not held yet */
+        for (;;) {
+            if (rbn_gh_poll()) { met = 1; break; }
+            if (rbn_gh_peer_passed()) { passed = 1; LOG("r1: RB NET: the other game passed its hold or goes to the start barrier (flag 8): not waiting\n"); break; }
+            long long sil = rbn_gh_peer_silent_ms();
+            if (rbn_match_cancelled() || now_ms() - t1 > (rbn_gh_peer_at() ? 45000 : wcap) || sil > 5000) break;
+            Sleep(1);
+        }
+    }
+    double t2 = now_ms();
+    go_trace_mark(2);
+    rbg_pregap_arm(t2);
+    LOG("r1: RB NET: entrance hold (match id %08x): %.0f ms: %s %.0f ms%s; %s %.0f ms\n", mid, t2 - t0, pre ? "prebase" : g_rbg_holdbase ? "base kept" : "no prebase", t1 - t0, first,
+        !both ? (!bg ? "the other game does not hold (no wait)" : met ? "not waiting here (SSBU_GO_HOLD_WAIT=0): the other game already at its hold" : "not waiting here (SSBU_GO_HOLD_WAIT=0): the games agree before GO! in the background") : met ? "both games at the hold after" : passed ? "the other game passed its hold or goes to the start barrier (going on) after" : "the other game did NOT come to its hold (going on) after", t2 - t1);
 }
 static int cmp_f(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
 /* (OpenSmash phase, from Rsoto95 ec9e39e) os_threads.c: may a network thread go on after a sleep? Only once no load can go back before

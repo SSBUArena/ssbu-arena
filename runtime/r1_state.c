@@ -1416,7 +1416,10 @@ static void hs_exclude_all(void) {
     os_r1_fibers(hs_fiber_cb);
     for (int i = 0; i < g_hs_nnote; i++) hs_exclude(g_hs_note[i][0], g_hs_note[i][1], "host stack (noted)");
     g_r1_fiber_born = hs_fiber_born;
-    {   /* what else lives in window 2 (a line per allocation that has committed read-write pages; diagnosis) */
+    /* (M121) the walk below is diagnosis only (it changes nothing) and costs ~20 ms over window 2's 8 GB: once per process now (it ran at
+     * every rebase, in the GO! frame). SSBU_R1_WIN2_WALK=1: at every call, as 0.2.86. */
+    static int walked; static int every = -1; if (every < 0) { const char *e = getenv("SSBU_R1_WIN2_WALK"); every = e && e[0] == '1'; }
+    if (every || !walked++) {   /* what else lives in window 2 (a line per allocation that has committed read-write pages; diagnosis) */
         MEMORY_BASIC_INFORMATION m; uint8_t *cur = NULL; size_t com = 0; int shown = 0;
         for (uint8_t *p = (uint8_t *)(uintptr_t)WIN2; (uintptr_t)p < WIN2 + WN2 && VirtualQuery(p, &m, sizeof m); p = (uint8_t *)m.BaseAddress + m.RegionSize) {
             if (m.AllocationBase != cur) {
