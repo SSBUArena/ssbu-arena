@@ -352,6 +352,58 @@ def rollback_matchmaking(lob):
     time.sleep(0.2)
 
 
+def ping_ll(f, own, mode=0, ms=0, step=30, secs=60):
+    """a PING with its own round trip (+21) and, with mode, the max opponent ping block (runtime/net_latency.h)"""
+    body = struct.pack(">QQBH", f.cookie, 1234, 0, own)
+    if mode:
+        body += b"LL" + struct.pack(">HBBHHH", 8, mode, 0, ms, step, secs)
+    f.tx(L.PING, body)
+    f.rx(L.PONG)
+
+
+def max_opponent_ping(lob):
+    """max opponent ping: a player is paired only with one whose own ping is within its limit, and only when its own ping is
+    within the other's; a flexible limit widens while searching (LIMIT kind 2) and then pairs; a strict search is told once
+    that nobody fits (LIMIT kind 1, --limit-notice-secs 1); without a block nothing changes."""
+    X, P = b"ssbu-recomp-ldn1-13.0.x", b"public"
+    near, far, mid = Fake(lob, "LNear", X, mods(), P), Fake(lob, "LFar", X, mods(), P), Fake(lob, "LMid", X, mods(), P)
+    near.join(); far.join(); mid.join()
+    ping_ll(near, 20, L.LL_STRICT, 40)               # near: 20 ms, takes opponents up to 40
+    ping_ll(far, 90)                                 # far: 90 ms, no limit of its own
+    near.match(2, 501)
+    assert near.state()[1] == L.MS_SEARCHING
+    time.sleep(0.1)
+    far.match(2, 502)                                # 90 > near's 40: not paired
+    assert far.state()[1] == L.MS_SEARCHING and none_of(near, L.MATCH_STATE, 0.3)
+    n = near.rx(L.LIMIT, 2.5)                        # strict, nobody within 40 after 1 s: told once
+    assert struct.unpack(">HB", n[:3]) == (40, L.LL_NOBODY), n.hex()
+    ping_ll(mid, 30, L.LL_STRICT, 25)                # mid: 30 ms fits near's 40, but near's 20 must fit mid's 25 too: it does
+    mid.match(2, 503)
+    a, b = near.until(L.MS_MATCHED), mid.until(L.MS_MATCHED)
+    assert a[5] == b"LMid" and b[5] == b"LNear" and a[2] == L.ROLE_HOST, (a, b)   # near waited longer: player 1
+    far.match(0, 502)
+    far.until(L.MS_IDLE)
+    for x in (near, mid):
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
+    # flexible: 50 + 30 every second; far (now 70 ms) fits once the limit is 80 (1 s), the two are then paired by the sweep
+    flex = Fake(lob, "LFlex", X, mods(), P)
+    flex.join()
+    ping_ll(flex, 15, L.LL_FLEXIBLE, 50, 30, 1)
+    ping_ll(far, 70)
+    far.match(2, 504)
+    time.sleep(0.05)
+    flex.match(2, 505)
+    assert flex.state()[1] == L.MS_SEARCHING
+    w1 = flex.rx(L.LIMIT, 2.5)
+    assert struct.unpack(">HB", w1[:3]) == (80, L.LL_WIDENED), w1.hex()
+    a, b = flex.until(L.MS_MATCHED), far.until(L.MS_MATCHED)
+    assert a[5] == b"LFar" and b[5] == b"LFlex" and b[2] == L.ROLE_HOST, (a, b)   # far waited longer: player 1
+    for x in (flex, far):
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
+
+
 def main():
     port, sport = free_port(), free_tcp_port()
     exe = os.environ.get("LOBBY_EXE")
@@ -360,7 +412,7 @@ def main():
                                 env=dict(os.environ, SSBU_LOBBY_SEARCH_SECS="3", SSBU_LOBBY_MATCH_SECS="5"))
     else:
         proc = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "ssbu_lobby.py"), "--bind", "127.0.0.1", "--port", str(port), "--stats", "0",
-                                 "--status-port", str(sport), "--search-secs", "3", "--match-secs", "5"],
+                                 "--status-port", str(sport), "--search-secs", "3", "--match-secs", "5", "--limit-notice-secs", "1"],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     lines = []          # the lobby's output, read all along (a full pipe would stop the lobby on its next line)
     reader = threading.Thread(target=lambda: lines.extend(iter(proc.stdout.readline, "")), daemon=True)
@@ -374,6 +426,8 @@ def main():
         room_browser(lob)
         matchmaking(lob)
         rollback_matchmaking(lob)
+        if not exe:                                  # (the C lobby inside a host's game has no matchmaking limits)
+            max_opponent_ping(lob)
         if exe:
             print("lobby self-test (%s): ok (room browser: builds parted, LIST flag, ROOMS, older game, cross-build join dropped; "
                   "matchmaking: same build and code only, host choice, room open, list order, together, cancel, leave, timeout, expiry, older game; rollback matchmaking: op 2 only with op 2, roles, RB relay, together)" % os.path.basename(exe))
@@ -435,7 +489,8 @@ def main():
         assert json.loads(get_status(sport)[2])["rooms"] == 0
         print("lobby self-test: ok (room browser: builds parted, LIST flag, ROOMS, older game, cross-build join dropped; "
               "matchmaking: same build and code only, host choice, room open, list order, together, cancel, leave, timeout, expiry, older game; "
-              "rollback matchmaking: op 2 only with op 2, roles, RB relay, together, stranger dropped; join, list, room join, PEERS, "
+              "rollback matchmaking: op 2 only with op 2, roles, RB relay, together, stranger dropped; "
+              "max opponent ping: both limits, strict notice, flexible widening; join, list, room join, PEERS, "
               "broadcast + unicast relay, outsider refused, room closed, status endpoint)")
         return 0
     finally:
