@@ -893,7 +893,10 @@ static void hid_SetSupportedNpadIdType(Ctx *c) {            /* (const NpadIdType
  * controller on its own PC (sent in the room handshake, debug_mode.c), so both PCs pick the same control set of each player */
 static int g_lwr_style_on, g_lwr_gc[2];
 void nnhid_lwr_styles(int on, int gc0, int gc1) { g_lwr_gc[0] = gc0; g_lwr_gc[1] = gc1; g_lwr_style_on = on; if (!on) nnhid_room_after(0); }
-int nnhid_native_gc0(void) { return sdl_on() && nnpad_is_gc(0) && nnpad_gc_native() && (g_supported_styles & STYLE_GC); }
+/* Sent in the room handshake as this game's player's controller kind. With SSBU_RB_PAD_ANY the player plays with the controller
+ * used last (the one that chose the fighter), not port 1's: a GameCube pad on player 2 behind an Xbox pad on player 1 was sent as
+ * Pro, so both games gave it the name tag's Pro Controller layout. Read once per handshake, so both games keep the same kind. */
+int nnhid_native_gc0(void) { int s = pad_any_on() ? g_any_src : 0; return sdl_on() && nnpad_is_gc(s) && nnpad_gc_native() && (g_supported_styles & STYLE_GC); }
 static uint32_t npad_style(uint32_t id) {
     if (!player_connected(id)) return 0;
     if (g_lwr_style_on && id < 2) return g_lwr_gc[id] && (g_supported_styles & STYLE_GC) ? STYLE_GC : STYLE_FULLKEY;
