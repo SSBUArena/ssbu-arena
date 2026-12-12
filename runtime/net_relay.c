@@ -352,6 +352,7 @@ void net_max_ping_set(const char *v) {
     printf("[online] max opponent ping: %s\n", t); fflush(stdout);
 }
 void net_max_ping_get(char *out, int n) {
+    configure();                       /* (loads max_ping even when online play is off, so the menu never shows Off over a saved limit) */
     NetLatency l; AcquireSRWLockShared(&g_ll_lock); l = g_ll; ReleaseSRWLockShared(&g_ll_lock);
     net_latency_format(l, out, (size_t)n);
 }
@@ -478,6 +479,9 @@ static void configure(void) {
     const char *e = getenv("SSBU_ONLINE");
     int arena = 0;                                  /* mode "arena": our lobby of the region setting (net_region.h) */
     g_cfg = 0;
+    if ((e = getenv("SSBU_MAX_PING")) && *e) net_max_ping_set(e);      /* (max opponent ping, net_latency.h; before the */
+    else if (ini_value(NET_LATENCY_KEY, v, sizeof v)) net_max_ping_set(v);   /* returns below: the menu shows it either way) */
+    v[0] = 0; e = getenv("SSBU_ONLINE");
     if (e) {
         if (is_off(e)) return;
         snprintf(mode, sizeof mode, "%s", e);
@@ -548,8 +552,6 @@ static void configure(void) {
     }
     if ((e = getenv("SSBU_ONLINE_LIST_OTHER"))) g_list_other = !is_off(e);
     else if (ini_value("online_list_other", v, sizeof v)) g_list_other = !is_off(v);
-    if ((e = getenv("SSBU_MAX_PING")) && *e) net_max_ping_set(e);      /* (max opponent ping, net_latency.h) */
-    else if (ini_value(NET_LATENCY_KEY, v, sizeof v)) net_max_ping_set(v);
     g_cfg = 1;
     static const char *mode_names[] = {"lobby", "lan (no server)", "host (no server)", "join (no server)"};
     printf("[online] on: mode %s%s, lobby %s, code %s, name %s, direct paths %s, build %s\n", mode_names[g_mode], g_auto ? " (auto)" : "",

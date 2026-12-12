@@ -143,7 +143,13 @@ class Client:
         self.rb_peer = 0          # 1.4: the player of its last rollback match (RB to it is relayed on the public code)
         self.own_ping = None      # its round trip to the lobby, as its PING says (+21; None: not said)
         self.limit = None         # max opponent ping: (mode, ms, step, seconds) from its PING's "LL" block, None = no limit
-        self.limit_said = None    # the limit last told to it in a LIMIT during this search (None: nothing yet)
+        self.limit_said = UNSAID  # the limit last told to it in a LIMIT during this search (UNSAID: nothing yet; None: no limit)
+        self.limit_from = None    # flexible widening counts from here: this search's start, or a search that timed out just before
+        self.limit_carry = None   # (search start, end) of its last search that timed out: a new search soon after keeps widening
+
+
+UNSAID = -1                   # limit_said before any LIMIT in this search
+LL_CARRY_SECS = 15.0          # a new search this soon after a timeout keeps the flexible widening (a re-search, not a new start)
 
 
 def ll_block(p):
@@ -162,7 +168,7 @@ def limit_now(c, now):
         return None
     mode, ms, step, secs = c.limit
     if mode == LL_FLEXIBLE and c.search_since is not None:
-        ms += step * int((now - c.search_since) // secs)
+        ms += step * int((now - (c.limit_from if c.limit_from is not None else c.search_since)) // secs)
         if ms > LL_MAX:
             return None
     return ms
@@ -309,7 +315,9 @@ class Lobby:
             if len(p) >= 23:                        # its own round trip (0xFFFF: not known yet) and its max opponent ping
                 own = struct.unpack_from(">H", p, 21)[0]
                 c.own_ping = None if own == 0xFFFF else own
-                c.limit = ll_block(p)
+                old, c.limit = c.limit, ll_block(p)
+                if (old and old[:2]) != (c.limit and c.limit[:2]):
+                    c.limit_said = UNSAID           # (mode or limit changed mid-search: notices start over)
             same = [x for x in self.by_at.values() if x.part == c.part]
             rooms = [r for r in self.rooms.values() if r.owner.part == c.part]
             searching = sum(1 for x in same if x.search_since is not None)
@@ -544,6 +552,7 @@ class Lobby:
         if m is not None:
             o = m.other(c)
             role, peer, name = (ROLE_HOST if m.host is c else ROLE_JOIN), o.ip, o.name.encode("utf-8", "replace")
+        c.limit_carry = (c.limit_from, time.monotonic()) if state == MS_TIMEOUT and c.search_since is not None and c.limit_from is not None else None
         c.match, c.search_since = None, None
         c.final = (c.search_id or 0, state, role, peer, name)
         self.match_send(c, time.monotonic())
@@ -570,7 +579,10 @@ class Lobby:
             other = c.match.other(c)
             c.match = None
             self.match_end(other, MS_PEER_LEFT, "%s searches again" % c.name)
-        c.search_id, c.search_since, c.final, c.kind, c.limit_said = sid, now, None, op, None
+        carry = c.limit_carry
+        c.limit_from = carry[0] if carry is not None and now - carry[1] <= LL_CARRY_SECS else now
+        c.limit_carry = None
+        c.search_id, c.search_since, c.final, c.kind, c.limit_said = sid, now, None, op, UNSAID
         self.say("match: %s searches an opponent%s (build %s%s)" % (c.name, " for a rollback match" if op == KIND_ROLLBACK else "", c.part[0].decode("ascii", "replace"),
                                                                     ", max opponent ping %d ms" % c.limit[1] if c.limit else ""))
         if not self.pair(c, now):
@@ -617,7 +629,7 @@ class Lobby:
                 c.limit_said = lim
                 self.send(hdr(LIMIT) + struct.pack(">HB", lim or 0, LL_WIDENED), c.at)
                 self.say("match: %s now searches %s" % (c.name, "up to %d ms" % lim if lim else "with no ping limit"))
-            elif c.limit[0] == LL_STRICT and c.limit_said is None and now - c.search_since >= self.limit_notice:
+            elif c.limit[0] == LL_STRICT and c.limit_said == UNSAID and now - c.search_since >= self.limit_notice:
                 c.limit_said = lim
                 self.send(hdr(LIMIT) + struct.pack(">HB", lim, LL_NOBODY), c.at)
         for c in searching:
