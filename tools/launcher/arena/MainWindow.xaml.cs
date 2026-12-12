@@ -357,6 +357,7 @@ namespace Arena
             OnlineBox.IsEnabled = Core.HasOnline;
             PingBox.IsChecked = Core.Ping;
             CrashBox.IsChecked = Core.CrashReports;
+            FillMaxPing();
             DelayBox.SelectedIndex = Core.InputDelay == 0 ? Core.DelayMax : Math.Max(0, Math.Min(Core.DelayMax - 1, Core.InputDelay - 1));      // (rb-8ms) the last item = Auto; (0.2.85) items 0..6 = 1..7 frames, 7 = Auto
             RecMmBox.IsChecked = Core.RecMatchmaking; RecLdnBox.IsChecked = Core.RecLdn; RecArenaBox.IsChecked = Core.RecArena;
             RecLocalBox.IsChecked = Core.RecLocal;
@@ -394,6 +395,7 @@ namespace Arena
             Core.Online = OnlineBox.IsChecked == true && Core.HasOnline;
             Core.Ping = PingBox.IsChecked == true;
             Core.CrashReports = CrashBox.IsChecked == true;
+            if (MaxPingBox.SelectedIndex >= 0) Core.MaxPing = Core.MaxPingValue(MaxPingBox.SelectedIndex == 0 ? 0 : 20 + (MaxPingBox.SelectedIndex - 1) * 10, MaxModeBox.SelectedIndex == 1);
             Core.InputDelay = DelayBox.SelectedIndex == Core.DelayMax ? 0 : Math.Max(1, Math.Min(Core.DelayMax, DelayBox.SelectedIndex + 1));
             Core.RecMatchmaking = RecMmBox.IsChecked == true; Core.RecLdn = RecLdnBox.IsChecked == true; Core.RecArena = RecArenaBox.IsChecked == true;
             Core.RecLocal = RecLocalBox.IsChecked == true;
@@ -493,6 +495,22 @@ namespace Arena
         void BgFolder_Click(object sender, RoutedEventArgs e)
         {
             try { System.IO.Directory.CreateDirectory(Core.StagesDir); Process.Start("explorer.exe", "\"" + Core.StagesDir + "\""); } catch { }
+        }
+
+        /// <summary>(max opponent ping) the two boxes from Core.MaxPing: Off, 20..200 ms in steps of 10 (the in-game menu's)</summary>
+        void FillMaxPing()
+        {
+            if (MaxPingBox.Items.Count == 0) { MaxPingBox.Items.Add("Off"); for (int ms = 20; ms <= 200; ms += 10) MaxPingBox.Items.Add(ms + " ms"); }
+            Core.MaxPingParse(Core.MaxPing, out int m, out bool strict, out _, out _);
+            MaxPingBox.SelectedIndex = m == 0 ? 0 : (m - 20 + 5) / 10 + 1;
+            MaxModeBox.SelectedIndex = strict ? 1 : 0;
+            MaxModeBox.IsEnabled = m != 0;
+        }
+
+        void MaxPing_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (MaxModeBox != null && MaxPingBox != null) MaxModeBox.IsEnabled = MaxPingBox.SelectedIndex > 0;
+            Field_Changed(sender, e);
         }
 
         void Field_Changed(object sender, RoutedEventArgs e)
