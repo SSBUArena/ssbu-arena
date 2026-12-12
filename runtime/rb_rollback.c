@@ -1304,6 +1304,7 @@ static void rbg_dist(const char *what, const float *v, int n, const unsigned cha
 }
 #include "rb_tel.h"
 void rbn_tel_write(RbTelRb *r);                        /* rb_net.c */
+void rbn_cost_note(double p99_ms, long long n_ticks);  /* rb_net.c (12/12, Auto v5) */
 /* (10/12, rb-delay-telemetry) the match's rollbacks, their depth, the stalls and the stutters (time between real passes) for its
  * telemetry line (rb_net.c rbn_tel_write, rb_tel.h); before the counters are reset. Nothing measured anew: the report's numbers. */
 static void rbg_telemetry(void) {
@@ -1325,6 +1326,7 @@ static void rbg_telemetry(void) {
             if (n) { qsort(v, (size_t)n, sizeof *v, rbt_cmpf); r.work_rb_p50 = rbt_fq(v, n, 0.5); r.work_rb_p99 = rbt_fq(v, n, 0.99); r.work_rb_over_pct = 100.0 * over / n; }
             r.work_rb_n = n; free(v); }
     }
+    rbn_cost_note(r.work_rb_p99, r.work_rb_n);          /* (12/12) Auto v5: this PC's rollback cost for the next matches */
     rbn_tel_write(&r);
 }
 static void rbg_report(void) {

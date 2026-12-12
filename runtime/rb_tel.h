@@ -40,6 +40,7 @@ typedef struct {
     int fixed;                                          /* the fixed value chosen (setting 2), else -1 */
     int wish;                                           /* this game's wish sent in the handshake (-1: none) */
     int auto_would;                                     /* what Auto would choose here from the pre-match pings (-1: no pings) */
+    int rule;                                           /* (12/12) the Auto rule: 5 = v5 (v4 + this PC's rollback cost), else v4 */
     int agreed;                                         /* 1: both games agreed one delay in the handshake */
     int peer_wish, peer_auto;                           /* (host only) the other game's wish and whether it is Auto (-1: not known) */
     int pre_n; double pre_p50, pre_p90;                 /* the pre-match round trips the Auto rule looked at (ms; -1 none) */
@@ -106,8 +107,8 @@ static size_t rbt_line(char *o, size_t on, uint32_t mid, int match_n, int player
     k += (size_t)snprintf(o + k, on - k, ",\"match_n\":%d,\"player\":%d,\"mode\":\"%s\",\"secs\":%.1f", match_n, player, mode ? mode : "rb", secs < 0 ? 0 : secs);
     rbt_int(a[0], 32, d->fixed); rbt_int(a[1], 32, d->wish); rbt_int(a[2], 32, d->auto_would); rbt_int(a[3], 32, d->peer_wish); rbt_int(a[4], 32, d->peer_auto);
     rbt_num(a[5], 32, d->pre_p50, 1); rbt_num(a[6], 32, d->pre_p90, 1);
-    k += (size_t)snprintf(o + k, on - k, ",\"delay\":{\"played\":%d,\"setting\":\"%s\",\"fixed\":%s,\"wish\":%s,\"auto_would\":%s,\"agreed\":%d,\"peer_wish\":%s,\"peer_auto\":%s,\"rule\":\"v4\"}",
-                          d->played, d->setting == 1 ? "auto" : d->setting == 2 ? "fixed" : "builtin", a[0], a[1], a[2], d->agreed ? 1 : 0, a[3], a[4]);
+    k += (size_t)snprintf(o + k, on - k, ",\"delay\":{\"played\":%d,\"setting\":\"%s\",\"fixed\":%s,\"wish\":%s,\"auto_would\":%s,\"agreed\":%d,\"peer_wish\":%s,\"peer_auto\":%s,\"rule\":\"v%d\"}",
+                          d->played, d->setting == 1 ? "auto" : d->setting == 2 ? "fixed" : "builtin", a[0], a[1], a[2], d->agreed ? 1 : 0, a[3], a[4], d->rule == 5 ? 5 : 4);
     k += (size_t)snprintf(o + k, on - k, ",\"pre_rtt\":{\"n\":%d,\"p50\":%s,\"p90\":%s}", d->pre_n, a[5], a[6]);
     rbt_int(a[0], 32, d->lockd); rbt_int(a[1], 32, d->peer_lockd);
     k += (size_t)snprintf(o + k, on - k, ",\"lockd\":[%s,%s],\"noring\":[%d,%d]", a[0], a[1], d->noring ? 1 : 0, d->peer_noring ? 1 : 0);

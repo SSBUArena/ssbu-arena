@@ -93,4 +93,43 @@ static int rbad_v4_frames(long eff_us, int mx) {
     if (d < 2) d = 2;
     return d > mx ? mx : d;
 }
+/* (12/12, feat/auto-delay-v5) rule v5 (SSBU_RB_AUTO_DELAY_V5, default 1; 0 = v4 above exactly) = v4 plus this PC's own rollback cost:
+ *   delay = v4 + 1 when this PC's rollback ticks recently took RBAD_V5_COST1_MS (40 ms) or more at the 99th percentile,
+ *           v4 + 2 from RBAD_V5_COST2_MS (60 ms); at least 2, at most 7 (as v4).
+ * Why (telemetry of Arena 0.2.87/0.2.88, 894 rollback matches, 11-12/12, AUTO_DELAY_V5_1212.md): the v4 network part sits near the
+ * 5 % frames-again line in every band (one frame less is worse everywhere); the bad matches (over 50 % frames run again, 3 % of all)
+ * come from a few slow PCs on steady pings: a rollback costs them more than a frame, they fall behind and spiral (deep 8+ rollbacks,
+ * thousands of stalls). The previous match's rb_work_p99 predicts it: >= 40 ms -> 14 % of next matches spiral, < 40 ms -> 1 %.
+ * Simulated on the same matches (transit histograms): mean delay 5.00 -> 5.26 frames, frames again 5.1 % -> 4.2 %, matches over 10 %
+ * 78 -> 62 of 894. Both games still play ONE delay, the larger wish (hs_delay_agree), so the slower PC's bump counts for both; wire
+ * unchanged (pad0 bits 4..7), so a v4 game next to a v5 one agrees the larger wish too.
+ * The cost (rbad_v5_cost_update): the 99th percentile of the work of the ticks with a rollback, from a match with at least
+ * RBAD_V5_COST_MIN_TICKS such ticks; a higher value is taken at once, a lower one halfway (80 ms needs three matches at 30 ms to lose its bump), and a
+ * value not refreshed for RBAD_V5_COST_KEEP matches is forgotten. */
+#define RBAD_V5_COST1_MS 40.0
+#define RBAD_V5_COST2_MS 60.0
+#define RBAD_V5_COST_MIN_TICKS 20
+#define RBAD_V5_COST_KEEP 5
+/* the frames v5 adds for a rollback cost (99th percentile of the rollback ticks' work, ms; < 0 = not known: 0) */
+static int rbad_v5_cost_frames(double cost_p99_ms) {
+    if (!(cost_p99_ms >= RBAD_V5_COST1_MS)) return 0;
+    return cost_p99_ms >= RBAD_V5_COST2_MS ? 2 : 1;
+}
+/* the v5 delay: v4 for a covered round trip (rbad_v4_eff_us) plus rbad_v5_cost_frames, at least 2, at most mx */
+static int rbad_v5_frames(long eff_us, double cost_p99_ms, int mx) {
+    if (mx < 1) mx = 1;
+    int d = rbad_v4_frames(eff_us, 1000) + rbad_v5_cost_frames(cost_p99_ms);
+    if (d < 2) d = 2;
+    return d > mx ? mx : d;
+}
+/* the remembered cost after a match: *cost (ms, < 0 = none) and *age (matches since it was measured) updated from the match's
+ * rollback-tick p99 (ms) over n_ticks ticks with a rollback */
+static void rbad_v5_cost_update(double *cost, int *age, double p99_ms, long long n_ticks) {
+    if (n_ticks >= RBAD_V5_COST_MIN_TICKS && p99_ms >= 0) {
+        if (*cost < 0 || p99_ms >= *cost) *cost = p99_ms; else *cost = (*cost + p99_ms) / 2.0;
+        *age = 0;
+        return;
+    }
+    if (*cost >= 0 && ++*age >= RBAD_V5_COST_KEEP) { *cost = -1; *age = 0; }
+}
 #endif
