@@ -68,6 +68,7 @@
 #include "net_relay.h"
 #include "net_stats.h"
 #include "gfx_options.h"
+#include "net_latency.h"
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -340,6 +341,21 @@ static int g_region = -1, g_region_auto;        /* g_server's region (-1: not on
 static char g_region_text[48];
 static int lookup(const char *text, uint16_t default_port, struct sockaddr_in *out);
 static void configure(void);
+/* (max opponent ping, net_latency.h) the setting as it stands: graphics.ini max_ping / SSBU_MAX_PING at the start, then the
+ * in-game menu's rows (menu.cpp net_max_ping_set). Sent with every PING while it is on. */
+static NetLatency g_ll = { NET_LATENCY_OFF, 60, 30, 60 };
+static SRWLOCK g_ll_lock = SRWLOCK_INIT;
+void net_max_ping_set(const char *v) {
+    NetLatency l = net_latency_parse(v);
+    AcquireSRWLockExclusive(&g_ll_lock); g_ll = l; ReleaseSRWLockExclusive(&g_ll_lock);
+    char t[48]; net_latency_format(l, t, sizeof t);
+    printf("[online] max opponent ping: %s\n", t); fflush(stdout);
+}
+void net_max_ping_get(char *out, int n) {
+    configure();                       /* (loads max_ping even when online play is off, so the menu never shows Off over a saved limit) */
+    NetLatency l; AcquireSRWLockShared(&g_ll_lock); l = g_ll; ReleaseSRWLockShared(&g_ll_lock);
+    net_latency_format(l, out, (size_t)n);
+}
 static double region_ms(void) {
     LARGE_INTEGER c, f;
     QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
@@ -463,6 +479,9 @@ static void configure(void) {
     const char *e = getenv("SSBU_ONLINE");
     int arena = 0;                                  /* mode "arena": our lobby of the region setting (net_region.h) */
     g_cfg = 0;
+    if ((e = getenv("SSBU_MAX_PING")) && *e) net_max_ping_set(e);      /* (max opponent ping, net_latency.h; before the */
+    else if (ini_value(NET_LATENCY_KEY, v, sizeof v)) net_max_ping_set(v);   /* returns below: the menu shows it either way) */
+    v[0] = 0; e = getenv("SSBU_ONLINE");
     if (e) {
         if (is_off(e)) return;
         snprintf(mode, sizeof mode, "%s", e);
@@ -1825,7 +1844,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             }
         }
         if (g_joined && t - last_ping >= 1000) {
-            uint8_t p[4 + 8 + 8 + 1 + 2];                   /* (+2: our round trip to the lobby, for the others' ping overlay; an older lobby ignores it) */
+            uint8_t p[4 + 8 + 8 + 1 + 2 + NET_LATENCY_BLOCK];  /* (+2: our round trip to the lobby, for the others' ping overlay; an older lobby ignores it) */
             int nd = 0;
             hdr(p, T_PING);
             s64(p + 4, g_cookie);
@@ -1837,7 +1856,10 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             { LONG me = g_ping; if (own_side_mode() && own_side_ms() >= 0) me = own_side_ms();      /* (0.2.68) the fine clock's, for the others' overlay */
               s16(p + 21, me < 0 ? 0xFFFF : me > 65534 ? 65534 : (uint16_t)me); }
             own_side_sent(t);
-            tx(p, sizeof p, &g_lobby);
+            int pn = 4 + 8 + 8 + 1 + 2;
+            {   NetLatency ll; AcquireSRWLockShared(&g_ll_lock); ll = g_ll; ReleaseSRWLockShared(&g_ll_lock);
+                pn += net_latency_block(ll, p + pn); }      /* (max opponent ping: "LL" while it is on; an older lobby reads 23 bytes) */
+            tx(p, pn, &g_lobby);
             last_ping = t;
         }
         if (g_joined && t - g_last_pong > LOBBY_TIMEOUT_MS) {
@@ -1894,6 +1916,12 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_MATCH_STATE:
             if (n >= 4 + 49 && g_joined) mm_state(buf + 4, ms_now());
+            break;
+        case NET_LATENCY_T_LIMIT:                        /* (max opponent ping) the lobby's notice while searching */
+            if (n >= 4 + 3 && g_joined) {
+                char t[120]; NetLatency ll; AcquireSRWLockShared(&g_ll_lock); ll = g_ll; ReleaseSRWLockShared(&g_ll_lock);
+                if (net_latency_notice(buf + 4, n - 4, ll.mode, t, sizeof t)) { say("max opponent ping: %s", t); menu_popup("Max opponent ping", t); }
+            }
             break;
         case T_RULES_STATE:                              /* (0.2.84) */
             if (n >= 4 + 5 && g_joined) rq_state(buf + 4, n - 4);

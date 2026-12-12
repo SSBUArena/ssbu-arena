@@ -72,6 +72,7 @@ extern "C" void display_refresh_info(double *hz, int *lock_k);      /* display.c
 extern "C" void display_exit_wait_cache(void);      /* display.c: (amd-fixes) a pipeline cache save in progress, waited for at the end */
 #include "online_mastery.h"                                          /* (22/11) mastery points: the end card, the Online select card */
 #include "net_region.h"                                              /* SSBU Arena's lobbies by region (the table) */
+#include "net_latency.h"                                             /* max opponent ping: the setting's text and the menu's steps */
 const char *net_region_text(void);                                   /* net_relay.c: "Europe", "Auto (Europe)", "" = another server */
 int net_online(void); int net_mode(void); const char *net_room_code(void); const char *net_lan_code(void); const char *net_upnp_result(void);      /* net_relay.c */
 int r1_ra_phase(void);                                               /* r1_state.c (read only): 0 = run-ahead not running now */
@@ -1854,13 +1855,22 @@ static void draw_arena(int cw, int ch) {
  * Up / down choose, left / right change the value, A does it, B (or + / Home) goes back to the game. The rest of the
  * settings is in the launcher (window size, controllers and their buttons, online, saves, shaders). Exit (this menu's
  * row, or the Exit tile of the Arena main menu) asks on a screen of its own: Yes / No, left / right, A; B = No. */
-enum { Q_RESUME, Q_VOLUME, Q_WINDOW, Q_FPS, Q_PING, Q_EXIT, Q_N };
+enum { Q_RESUME, Q_VOLUME, Q_WINDOW, Q_FPS, Q_PING, Q_MAXPING, Q_MAXMODE, Q_EXIT, Q_N };
 static int g_q_sel, g_q_confirm;                   /* the chosen row; the exit question: 0 none, 1 from the Exit row, 2 from the main menu's tile */
 static int g_q_yes;                                /* the exit question's chosen answer: 1 Yes, 0 No */
 static uint64_t g_q_down, g_q_held;                /* this frame's new pad buttons and the held ones (menu_frame) */
 static float g_q_y = -1;                           /* the highlight's position, eased toward the chosen row */
 static const char *const k_q_win[] = {"Window", "Borderless", "Fullscreen"};
 extern "C" int net_ping_on(void); extern "C" void net_ping_set(int on);      /* net_relay.c (net_off.c) */
+/* (max opponent ping, net_latency.h) two rows: the limit (Off, 20 .. 200 ms) and how it searches (Flexible / Strict); saved to
+ * graphics.ini max_ping and handed to net_relay.c at once (it counts from the next PING, so also during a search) */
+extern "C" void net_max_ping_set(const char *v); extern "C" void net_max_ping_get(char *out, int n);
+static NetLatency q_maxping(void) { char v[48]; net_max_ping_get(v, sizeof v); return net_latency_parse(v); }
+static void q_maxping_save(NetLatency l) {
+    char v[48]; net_latency_format(l, v, sizeof v);
+    net_max_ping_set(v); ini(NET_LATENCY_KEY, v);
+    printf("menu: max_ping = %s\n", v); fflush(stdout);
+}
 static int q_rep(int bit) {                        /* a d-pad direction: once at the press, then every 90 ms after 350 ms held */
     static ULONGLONG t0[32], last[32];
     ULONGLONG now = GetTickCount64();
@@ -1903,6 +1913,8 @@ static void q_change(int row, int dir) {           /* dir -1 / +1: left / right;
         S.window = m; display_set_window_mode(m); ini("window", k_window[m]);
     } else if (row == Q_FPS) apply_stats(!S.stats);
     else if (row == Q_PING) { int on = !net_ping_on(); net_ping_set(on); ini("ping_overlay", k_onoff[on]); }
+    else if (row == Q_MAXPING) q_maxping_save(net_latency_cycle(q_maxping(), dir ? dir : 1));
+    else if (row == Q_MAXMODE) { NetLatency l = q_maxping(); if (l.mode != NET_LATENCY_OFF) { l.mode = l.mode == NET_LATENCY_STRICT ? NET_LATENCY_FLEXIBLE : NET_LATENCY_STRICT; q_maxping_save(l); } }
     else if (row == Q_RESUME && dir == 0) menu_request_toggle();
     else if (row == Q_EXIT && dir == 0) { g_q_confirm = 1; g_q_yes = 0; }
 }
@@ -2099,13 +2111,15 @@ static void draw_quick(void) {
         bool sel = i == g_q_sel && fabsf(g_q_y - ry) < rh * 0.5f;
         ImU32 tc = ImGui::GetColorU32(sel ? hexc(0x06121D) : hexc(AR_TEXT)), vc = ImGui::GetColorU32(sel ? hexc(0x06121D) : hexc(AR_MUTED));
         const char *label = i == Q_RESUME ? "Back to the game" : i == Q_VOLUME ? "Volume" : i == Q_WINDOW ? "Screen" : i == Q_FPS ? "FPS counter"
-                          : i == Q_PING ? "Ping in online matches" : "Exit the game";
+                          : i == Q_PING ? "Ping in online matches" : i == Q_MAXPING ? "Max opponent ping" : i == Q_MAXMODE ? "Ping limit search" : "Exit the game";
         q_text(dl, g_font_title, fs * 1.25f, ImVec2(x0 + skew + fs * 0.9f, ry + (rh - fs * 1.25f) * 0.5f), tc, label);
         char val[32] = "";
         if (i == Q_VOLUME) snprintf(val, sizeof val, "%d %%", q_volume());
         else if (i == Q_WINDOW) snprintf(val, sizeof val, "%s", k_q_win[display_window_mode() % 3]);
         else if (i == Q_FPS) snprintf(val, sizeof val, "%s", S.stats ? "On" : "Off");
         else if (i == Q_PING) snprintf(val, sizeof val, "%s", net_ping_on() ? "On" : "Off");
+        else if (i == Q_MAXPING) { NetLatency l = q_maxping(); if (l.mode == NET_LATENCY_OFF) snprintf(val, sizeof val, "Off"); else snprintf(val, sizeof val, "%d ms", l.ms); }
+        else if (i == Q_MAXMODE) { NetLatency l = q_maxping(); snprintf(val, sizeof val, "%s", l.mode == NET_LATENCY_OFF ? "-" : l.mode == NET_LATENCY_STRICT ? "Strict" : "Flexible"); }
         if (val[0]) {      /* the value at the right end, between two small arrows */
             ImVec2 vs = ImGui::CalcTextSize(val);
             float vx = x0 + colw - fs * 1.4f - vs.x, vy = ry + (rh - fs) * 0.5f;
@@ -2125,6 +2139,16 @@ static void draw_quick(void) {
         r = arena_hint(dl, r, by, "B", "Back to the game");
         r = arena_hint(dl, r, by, "A", "Choose");
         arena_hint(dl, r, by, "< >", "Change");
+        if (g_q_sel == Q_MAXPING || g_q_sel == Q_MAXMODE) {      /* (max opponent ping) what the two rows do, in place of the launcher line */
+            NetStats ns; net_stats_get(&ns);
+            char t[200], own[40] = "";
+            if (ns.state == NET_CONNECTED && ns.ping_ms >= 0) snprintf(own, sizeof own, " Your ping now: %d ms.", ns.ping_ms);
+            snprintf(t, sizeof t, g_q_sel == Q_MAXPING ? "Online Ranked: only opponents whose ping to the server is at most this (yours is not counted).%s"
+                                                      : "Flexible: +30 ms every minute you search, then no limit. Strict: never above it (longer waits).%s", own);
+            float ww = W - 2 * x0;      /* (its own line above the button hints, wrapped: it never runs into them) */
+            ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, ww, t);
+            dl->AddText(ImGui::GetFont(), fs, ImVec2(x0, by - fs * 0.6f - ts.y), ImGui::GetColorU32(hexc(AR_MUTED)), t, NULL, ww);
+        } else
         dl->AddText(ImVec2(x0, by), ImGui::GetColorU32(hexc(AR_MUTED)), "More settings in the SSBU Arena launcher");
     }
     ImGui::End();

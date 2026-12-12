@@ -2,6 +2,7 @@
  * leaves it out there). These are the net_relay.h functions nnldn.c calls, answering as with SSBU_ONLINE unset:
  * net_online() is 0, so nnldn_register() registers nothing and the game's Local Wireless stays the offline console's. */
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "net_relay.h"
 
@@ -42,5 +43,7 @@ int net_ping_overlay(int *ms, int max) { (void)ms; (void)max; return 0; }      /
 int net_ping_delay(void) { return 0; }
 int net_ping_on(void) { return 0; }
 void net_ping_set(int on) { (void)on; }
+void net_max_ping_set(const char *v) { (void)v; }
+void net_max_ping_get(char *out, int n) { if (out && n > 0) snprintf(out, (size_t)n, "off"); }
 void net_ranked_result(const uint8_t *body, int n, uint64_t gid) { (void)body; (void)n; (void)gid; }      /* (0.2.53) no online play: no ranked result */
 void net_room_result(const uint8_t *body, int n, uint64_t gid) { (void)body; (void)n; (void)gid; }      /* (0.2.58) no online play: no room result */

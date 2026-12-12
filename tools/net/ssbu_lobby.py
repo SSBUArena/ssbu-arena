@@ -60,6 +60,10 @@ MATCH, MATCH_STATE = 20, 21                  # O2 matchmaking (net_relay.c): fin
 ROLE_HOST, ROLE_JOIN = 1, 2
 KIND_ROOM, KIND_ROLLBACK = 1, 2              # MATCH op 1 / op 2: a Local Wireless search, a rollback-match search (1.4)
 SEARCH_FOR, MATCH_FOR = 120.0, 180.0         # seconds (--search-secs, --match-secs)
+LIMIT = 31                                   # max opponent ping (runtime/net_latency.h): the lobby's notice to a searching game
+LL_STRICT, LL_FLEXIBLE = 1, 2                # the PING's "LL" block: mode
+LL_NOBODY, LL_WIDENED = 1, 2                 # LIMIT kinds
+LL_MAX, LL_NOTICE_SECS = 200, 45.0           # a flexible limit past 200 ms is none; a strict search is told after 45 s (--limit-notice-secs)
 MODS_MAX, MOD_NAME, ROOMS_MAX = 32, 31, 32
 NAME_LEN, BUILD_LEN = 32, 40
 JOIN_LEN = 4 + 8 + 2 * NAME_LEN + BUILD_LEN + 4 + 2 + 1
@@ -137,6 +141,43 @@ class Client:
         self.final = None         # (search id, state, role, peer ip, peer name): how its last search ended (sent again if asked)
         self.kind = KIND_ROOM     # 1.4: what it searches (KIND_ROOM / KIND_ROLLBACK)
         self.rb_peer = 0          # 1.4: the player of its last rollback match (RB to it is relayed on the public code)
+        self.own_ping = None      # its round trip to the lobby, as its PING says (+21; None: not said)
+        self.limit = None         # max opponent ping: (mode, ms, step, seconds) from its PING's "LL" block, None = no limit
+        self.limit_said = UNSAID  # the limit last told to it in a LIMIT during this search (UNSAID: nothing yet; None: no limit)
+        self.limit_from = None    # flexible widening counts from here: this search's start, or a search that timed out just before
+        self.limit_carry = None   # (search start, end) of its last search that timed out: a new search soon after keeps widening
+
+
+UNSAID = -1                   # limit_said before any LIMIT in this search
+LL_CARRY_SECS = 15.0          # a new search this soon after a timeout keeps the flexible widening (a re-search, not a new start)
+
+
+def ll_block(p):
+    """the "LL" block after a PING's 23 bytes: (mode, ms, step, seconds), or None (no block: no limit)."""
+    if len(p) < 23 + 12 or p[23:25] != b"LL" or struct.unpack_from(">H", p, 25)[0] < 8:
+        return None
+    mode, _, ms, step, secs = struct.unpack_from(">BBHHH", p, 27)
+    if mode not in (LL_STRICT, LL_FLEXIBLE) or ms <= 0:
+        return None
+    return mode, ms, max(step, 1), max(secs, 1)
+
+
+def limit_now(c, now):
+    """c's max opponent ping as it stands now (None: no limit). Flexible: + step every seconds of this search, none past 200 ms."""
+    if c.limit is None:
+        return None
+    mode, ms, step, secs = c.limit
+    if mode == LL_FLEXIBLE and c.search_since is not None:
+        ms += step * int((now - (c.limit_from if c.limit_from is not None else c.search_since)) // secs)
+        if ms > LL_MAX:
+            return None
+    return ms
+
+
+def ping_fits(a, b, now):
+    """b's own ping is within a's limit now (a without a limit takes anyone; b's ping unknown fits no limit)."""
+    lim = limit_now(a, now)
+    return lim is None or (b.own_ping is not None and b.own_ping <= lim)
 
 
 class Match:
@@ -160,8 +201,9 @@ class Room:
 
 
 class Lobby:
-    def __init__(self, sock, verbose, search_for=SEARCH_FOR, match_for=MATCH_FOR):
+    def __init__(self, sock, verbose, search_for=SEARCH_FOR, match_for=MATCH_FOR, limit_notice=LL_NOTICE_SECS):
         self.sock, self.verbose = sock, verbose
+        self.limit_notice = limit_notice
         self.search_for, self.match_for = search_for, match_for
         self.by_at, self.by_ip, self.rooms = {}, {}, {}
         self.next_ip = SUBNET + 2
@@ -270,6 +312,12 @@ class Lobby:
             return
         c.seen = now
         if kind == PING and len(p) >= 21 and struct.unpack_from(">Q", p, 4)[0] == c.cookie:
+            if len(p) >= 23:                        # its own round trip (0xFFFF: not known yet) and its max opponent ping
+                own = struct.unpack_from(">H", p, 21)[0]
+                c.own_ping = None if own == 0xFFFF else own
+                old, c.limit = c.limit, ll_block(p)
+                if (old and old[:2]) != (c.limit and c.limit[:2]):
+                    c.limit_said = UNSAID           # (mode or limit changed mid-search: notices start over)
             same = [x for x in self.by_at.values() if x.part == c.part]
             rooms = [r for r in self.rooms.values() if r.owner.part == c.part]
             searching = sum(1 for x in same if x.search_since is not None)
@@ -504,6 +552,7 @@ class Lobby:
         if m is not None:
             o = m.other(c)
             role, peer, name = (ROLE_HOST if m.host is c else ROLE_JOIN), o.ip, o.name.encode("utf-8", "replace")
+        c.limit_carry = (c.limit_from, time.monotonic()) if state == MS_TIMEOUT and c.search_since is not None and c.limit_from is not None else None
         c.match, c.search_since = None, None
         c.final = (c.search_id or 0, state, role, peer, name)
         self.match_send(c, time.monotonic())
@@ -530,16 +579,32 @@ class Lobby:
             other = c.match.other(c)
             c.match = None
             self.match_end(other, MS_PEER_LEFT, "%s searches again" % c.name)
-        c.search_id, c.search_since, c.final, c.kind = sid, now, None, op
-        self.say("match: %s searches an opponent%s (build %s)" % (c.name, " for a rollback match" if op == KIND_ROLLBACK else "", c.part[0].decode("ascii", "replace")))
-        waiting = [x for x in self.by_at.values() if x is not c and x.part == c.part and x.search_since is not None and x.match is None and x.kind == op]
-        if not waiting:
+        carry = c.limit_carry
+        c.limit_from = carry[0] if carry is not None and now - carry[1] <= LL_CARRY_SECS else now
+        c.limit_carry = None
+        c.search_id, c.search_since, c.final, c.kind, c.limit_said = sid, now, None, op, UNSAID
+        self.say("match: %s searches an opponent%s (build %s%s)" % (c.name, " for a rollback match" if op == KIND_ROLLBACK else "", c.part[0].decode("ascii", "replace"),
+                                                                    ", max opponent ping %d ms" % c.limit[1] if c.limit else ""))
+        if not self.pair(c, now):
             return self.match_send(c, now)
+
+    def pair(self, c, now):
+        """pairs the searching c with the player of its build and code that waited longest for the same kind of match, among
+        those whose own ping is within c's max opponent ping and whose limit takes c's (both as they stand now); True if paired."""
+        op = c.kind
+        waiting = [x for x in self.by_at.values() if x is not c and x.part == c.part and x.search_since is not None and x.match is None and x.kind == op
+                   and ping_fits(c, x, now) and ping_fits(x, c, now)]
+        if not waiting:
+            return False
         o = min(waiting, key=lambda x: x.search_since)
 
         def hosts_open(x):
             return op == KIND_ROOM and x.room is not None and x.room.is_open()
-        host = c if hosts_open(c) and not hosts_open(o) else o   # the one with an open room hosts, else the one that waited longer
+        longer = o if o.search_since <= c.search_since else c   # (from limit_tick c may be the one that waited longer)
+        if hosts_open(c) != hosts_open(o):
+            host = c if hosts_open(c) else o                     # the one with an open room hosts, else the one that waited longer
+        else:
+            host = longer
         m = Match(host, o if host is c else c, now)
         for x in (c, o):
             x.match, x.search_since = m, None
@@ -550,6 +615,26 @@ class Lobby:
         self.match_send(m.guest, now)
         if m.host.room is not None and op == KIND_ROOM:
             self.match_room(m, m.host.room, now)
+        return True
+
+    def limit_tick(self, now):
+        """(every sweep) tell a game its flexible limit widened (LIMIT kind 2, 0 = none any more), and a strict one once that
+        nobody is within it yet; then pair the searches again, longest waiting first (a limit widened, a new player may fit)."""
+        searching = sorted((x for x in self.by_at.values() if x.search_since is not None and x.match is None), key=lambda x: x.search_since)
+        for c in searching:
+            if c.limit is None:
+                continue
+            lim = limit_now(c, now)
+            if c.limit[0] == LL_FLEXIBLE and lim != c.limit[1] and lim != c.limit_said:
+                c.limit_said = lim
+                self.send(hdr(LIMIT) + struct.pack(">HB", lim or 0, LL_WIDENED), c.at)
+                self.say("match: %s now searches %s" % (c.name, "up to %d ms" % lim if lim else "with no ping limit"))
+            elif c.limit[0] == LL_STRICT and c.limit_said == UNSAID and now - c.search_since >= self.limit_notice:
+                c.limit_said = lim
+                self.send(hdr(LIMIT) + struct.pack(">HB", lim, LL_NOBODY), c.at)
+        for c in searching:
+            if c.search_since is not None and c.match is None:   # (not paired earlier in this loop)
+                self.pair(c, now)
 
     def match_room(self, m, room, now):
         """(the host advertised its room) both in it: done; the room open: the guest is told once (it polls as well)."""
@@ -567,6 +652,7 @@ class Lobby:
         for c in list(self.by_at.values()):
             if now - c.seen > CLIENT_TIMEOUT:
                 self.drop(c, "silent for %d s" % CLIENT_TIMEOUT)
+        self.limit_tick(now)
         for c in list(self.by_at.values()):
             if c.search_since is not None and c.match is None and now - c.search_since > self.search_for:
                 self.match_end(c, MS_TIMEOUT, "no opponent in %d s" % self.search_for)
@@ -638,6 +724,7 @@ def main():
     ap.add_argument("--status-bind", default="127.0.0.1", help="address of the status endpoint (default 127.0.0.1, behind a proxy)")
     ap.add_argument("--search-secs", type=float, default=SEARCH_FOR, help="matchmaking: a search without an opponent ends after this (default 120)")
     ap.add_argument("--match-secs", type=float, default=MATCH_FOR, help="matchmaking: matched players not in one room by then are told it expired (default 180)")
+    ap.add_argument("--limit-notice-secs", type=float, default=LL_NOTICE_SECS, help="max opponent ping: a strict search is told after this that nobody fits yet (default 45)")
     ap.add_argument("--test-relay-partition", action="store_true", help="TEST ONLY (online-mm A2): relay datagrams between two players of one partition that are in no room")
     o = ap.parse_args()
     started = time.monotonic()
@@ -648,7 +735,7 @@ def main():
         except (AttributeError, OSError):
             pass
     sock.bind((o.bind, o.port))
-    lobby = Lobby(sock, o.verbose, o.search_secs, o.match_secs)
+    lobby = Lobby(sock, o.verbose, o.search_secs, o.match_secs, o.limit_notice_secs)
     lobby.relay_partition = o.test_relay_partition
     lobby.say("lobby on UDP %s:%d (protocol SU %d)" % (o.bind, o.port, PROTO))
     if o.status_port:
