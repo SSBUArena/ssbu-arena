@@ -371,8 +371,9 @@ namespace Arena
         public static void MaxPingParse(string v, out int ms, out bool strict, out int step, out int secs)
         {
             ms = 0; strict = false; step = 30; secs = 60;
-            var p = (v ?? "").Trim().ToLowerInvariant().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (p.Length < 1 || !int.TryParse(p[0], out int m) || m <= 0) return;
+            var p = (v ?? "").Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);      // (as sscanf "%d %15s": "strict" exact, the leading digits)
+            var d = p.Length > 0 ? Regex.Match(p[0], @"^\d+") : Match.Empty;
+            if (!d.Success || !int.TryParse(d.Value, out int m) || m <= 0) return;
             ms = Math.Max(20, Math.Min(200, m));
             strict = p.Length > 1 && p[1] == "strict";
             if (p.Length > 2 && int.TryParse(p[2], out int s)) step = Math.Max(5, Math.Min(200, s));
@@ -383,7 +384,8 @@ namespace Arena
         public static string MaxPingValue(int ms, bool strict)
         {
             MaxPingParse(MaxPing, out int oldMs, out bool oldStrict, out int step, out int secs);
-            if (ms == oldMs && (ms == 0 || strict == oldStrict)) return MaxPing;      // unchanged: the file's own words stay
+            int shown = oldMs == 0 ? 0 : 20 + (oldMs - 15) / 10 * 10;      // (the box's 10 ms steps: a hand-written 25 shows as 30)
+            if (ms == shown && (ms == 0 || strict == oldStrict)) return MaxPing;      // unchanged: the file's own words stay
             if (ms <= 0) return "off";
             if (strict) return step == 30 && secs == 60 ? ms + " strict" : ms + " strict " + step + " " + secs;
             return ms + " flexible " + step + " " + secs;
