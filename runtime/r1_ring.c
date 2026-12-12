@@ -1469,6 +1469,135 @@ int r1_ring_rebase(long long frame, Ctx *c) {
         tq[0] - t1, tq[1] - tq[0], tq[2] - tq[1], tq[3] - tq[2], tq[4] - tq[3], tq[5] - tq[4], t2 - tq[5], now_ms() - t2);
     return 1;
 }
+/* (M121) the rebase's work that does not need the GO! frame, done at the entrance hold (rb_rollback.c rbg_entrance) with the threads
+ * held: the ring's pool buffers of the last match given back, and the shadow pages of pages not committed now dropped (the rebase's
+ * "shadow drop", 13-35 ms, mostly VirtualFree of ~25k pages). The rebase at GO! runs the same two loops again and finds (almost)
+ * nothing left: a page committed again between the hold and GO! gets its shadow page back there (sh_commit) and the lazy base
+ * copies it whole, as for any new page. SSBU_GO_HOLD_PREBASE=0: not done (the rebase does it all at GO!, as 0.2.86). */
+int r1_ring_prebase(Ctx *c) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_GO_HOLD_PREBASE"); on = !(e && e[0] == '0'); }
+    if (!on || g_rg_nomem == 2 || !g_rg_ready) return 0;
+    double t0 = now_ms();
+    r1_ring_let_go();
+    r1_ring_release();
+    if (lb_wanted()) lb_drain();                          /* (the last match's lazy pass: done before its shadow pages are touched) */
+    if (!ra_hold_quiet(200)) { LOG("r1: RING prebase: no quiet moment within 200 ms: left to the rebase at GO!\n"); return 0; }
+    double t1 = now_ms(), tq[3];
+    hs_exclude_all();
+    collect(c);
+    tq[0] = now_ms();
+    size_t nwin = g_rg_n1 + g_rg_n2, freed = 0, dropped = 0, listed = 0;
+    uint8_t *in = calloc(nwin, 1);
+    if (!in) { unpark(); return 0; }
+    for (int i = 0; i < g_nr; i++) {
+        Rng *r = &g_r[i];
+        for (size_t p = 0; p < r->n / PG; p++) {
+            uint8_t *a = r->a + p * PG, *cm; size_t pi;
+            if (!in_shadow(a, &cm, &pi)) continue;
+            int w2 = cm == g_sh2c;
+            if (w2 ? g_ns2[pi] : g_ns1[pi]) continue;
+            in[w2 ? g_rg_n1 + pi : pi] = 1; listed++;
+        }
+    }
+    tq[1] = now_ms();
+    for (size_t w = 0; w < nwin / 2; w++) {              /* (as r1_ring_rebase) */
+        if (!((uint64_t *)g_rg_idx)[w]) continue;
+        for (size_t id = w * 2; id < w * 2 + 2; id++) if (g_rg_idx[id] != RG_FLAT) { if (g_rg_idx[id] >= 2) freed++; rg_pool_put(g_rg_idx[id]); g_rg_idx[id] = RG_FLAT; }
+    }
+    for (size_t id = nwin & ~(size_t)1; id < nwin; id++) if (g_rg_idx[id] != RG_FLAT) { if (g_rg_idx[id] >= 2) freed++; rg_pool_put(g_rg_idx[id]); g_rg_idx[id] = RG_FLAT; }
+    for (int w2 = 0; w2 < 2; w2++) {
+        uint8_t *cm = w2 ? g_sh2c : g_sh1c, *shb = w2 ? g_sh2 : g_sh1; size_t np = w2 ? g_rg_n2 : g_rg_n1, off = w2 ? g_rg_n1 : 0;
+        size_t run0 = 0, runn = 0;
+        for (size_t pi = 0; pi < np; ) {
+            if (!(pi & 7) && pi + 8 <= np && !*(uint64_t *)(cm + pi)) { pi += 8; continue; }
+            if (cm[pi] && !in[off + pi]) {
+                if (runn && run0 + runn == pi) runn++;
+                else { if (runn) VirtualFree(shb + run0 * PG, runn * PG, MEM_DECOMMIT); run0 = pi; runn = 1; }
+                cm[pi] = 0; dropped++;
+            }
+            pi++;
+        }
+        if (runn) VirtualFree(shb + run0 * PG, runn * PG, MEM_DECOMMIT);
+    }
+    free(in);
+    tq[2] = now_ms();
+    unpark();
+    LOG("r1: RING prebase (entrance hold): %.1f ms (hold %.1f; host stacks + collect %.1f, page list %.1f, shadow drop %.1f): %zu window pages listed, %zu pool buffers freed, %zu shadow pages of pages not committed now dropped\n",
+        now_ms() - t0, t1 - t0, tq[0] - t1, tq[1] - tq[0], tq[2] - tq[1], listed, freed, dropped);
+    return 1;
+}
+/* (M121.3, SSBU_GO_HOLD_BASE) the match's base made at the entrance hold (rb_rollback.c rbg_entrance: r1_ring_capture / r1_ring_rebase)
+ * and kept as slot 0 until GO!. The signature: what a rebase would pick up that a capture does not (a capture only copies the pages
+ * written since the base, listed by the marks / the learned set): the registered module count (g_nlmod: mark maps, fighter DLL
+ * extras) and every guest thread's handle and TLS block (collect() lists those as extras). (M124) Also the committed size of every
+ * extras range of the ring (g_x: stacks, malloc arena, TLS blocks), by a VirtualQuery walk: a range that grew or shrank between the
+ * hold and GO! changes the signature. Cheap: no collect(). Not covered: an extras range that changed without a size change, a block
+ * the game commits outside the windows and the extras list, and host writes that mark nothing (file / module loads between the hold
+ * and GO!); the capture's marks do not see those. */
+/* (M124.3) the parts of the last signature, kept so a mismatch at GO! can say which part changed (r1_ring_holdsig_why) */
+#define HS_NX 8192
+#define HS_NT 256
+static struct { LONG nlmod; int nthr, nx; uint64_t thr; uint64_t com[HS_NX]; uint8_t *xa[HS_NX]; uint64_t tp[HS_NT]; HANDLE th[HS_NT]; const char *tn[HS_NT]; } g_hs_at, g_hs_now;
+static uint64_t hs_parts(void) {
+    uint64_t h = 1469598103934665603ull, th_h = 1469598103934665603ull;
+#define HS_MIX(x, v) (x = (x ^ (uint64_t)(v)) * 1099511628211ull)
+    HS_MIX(h, g_nlmod); g_hs_now.nlmod = g_nlmod;
+    Ctx *tc; const char *nm; HANDLE th; int n = 0;
+    /* (M124.4) only each guest thread's TLS block (tpidr) is in the signature, not its host handle: collect() adds the TLS block of every
+     * thread slot, finished ones too, so a thread that FINISHED between the hold and GO! (its handle given as NULL from then on) leaves
+     * the extras a rebase would list as they were (PC, m1244 r3: "guest threads 40 -> 40 (same count, other threads)" every match,
+     * the kept base dropped and the GO! frame 121-130 ms). The handles are kept for the log (r1_ring_holdsig_why). */
+    for (int i = 0; guest_thread_info(i, &tc, &nm, &th); i++) { HS_MIX(th_h, tc ? tc->tpidr : 0);
+        if (n < HS_NT) { g_hs_now.tp[n] = tc ? tc->tpidr : 0; g_hs_now.th[n] = th; g_hs_now.tn[n] = nm; } n++; }
+    HS_MIX(h, th_h); HS_MIX(h, n); g_hs_now.thr = th_h; g_hs_now.nthr = n;
+    HS_MIX(h, g_nx); g_hs_now.nx = g_nx;
+    for (int i = 0; i < g_nx; i++) {                    /* (M124) the extras ranges' committed bytes now */
+        uint64_t com = 0; uint8_t *a = g_x[i].a, *e = a + g_x[i].n;
+        while (a < e) { MEMORY_BASIC_INFORMATION mbi; if (!VirtualQuery(a, &mbi, sizeof mbi) || !mbi.RegionSize) break;
+            uint8_t *re = (uint8_t *)mbi.BaseAddress + mbi.RegionSize; if (re > e) re = e;
+            if (mbi.State == MEM_COMMIT) com += (uint64_t)(re - a);
+            a = re; }
+        HS_MIX(h, com);
+        if (i < HS_NX) { g_hs_now.com[i] = com; g_hs_now.xa[i] = g_x[i].a; }
+    }
+#undef HS_MIX
+    return h;
+}
+uint64_t r1_ring_holdsig(void) { uint64_t h = hs_parts(); g_hs_at = g_hs_now; return h; }      /* at the hold: the parts kept */
+uint64_t r1_ring_holdsig_now(void) { return hs_parts(); }                                          /* at GO!: compared, the hold's parts kept */
+/* (M124.3) after r1_ring_holdsig_now gave another value: which parts differ from the hold's, in words */
+void r1_ring_holdsig_why(char *b, size_t n) {
+    int o = 0; b[0] = 0;
+#define HW(...) do { if (o < (int)n - 1) o += snprintf(b + o, n - (size_t)o, __VA_ARGS__); } while (0)
+    if (g_hs_now.nlmod != g_hs_at.nlmod) HW("modules %ld -> %ld; ", (long)g_hs_at.nlmod, (long)g_hs_now.nlmod);
+    if (g_hs_now.nthr != g_hs_at.nthr || g_hs_now.thr != g_hs_at.thr) { HW("guest threads %d -> %d%s; ", g_hs_at.nthr, g_hs_now.nthr, g_hs_now.nthr == g_hs_at.nthr ? " (same count, other TLS blocks)" : "");
+        int k = 0, m = g_hs_now.nthr < g_hs_at.nthr ? g_hs_now.nthr : g_hs_at.nthr; if (m > HS_NT) m = HS_NT;      /* (M124.4) which slots */
+        for (int i = 0; i < m; i++) if (g_hs_now.tp[i] != g_hs_at.tp[i]) { if (k < 4) HW("thread %d %s: TLS %llx -> %llx; ", i, g_hs_now.tn[i] ? g_hs_now.tn[i] : "?", (unsigned long long)g_hs_at.tp[i], (unsigned long long)g_hs_now.tp[i]); k++; }
+        if (k > 4) HW("%d more threads changed; ", k - 4); }
+    {   int m = g_hs_now.nthr < g_hs_at.nthr ? g_hs_now.nthr : g_hs_at.nthr, k = 0; if (m > HS_NT) m = HS_NT;      /* (M124.4, log only) threads that finished or started since the hold */
+        for (int i = 0; i < m; i++) if ((g_hs_now.th[i] != NULL) != (g_hs_at.th[i] != NULL) && k++ < 4) HW("(thread %d %s %s since the hold); ", i, g_hs_now.tn[i] ? g_hs_now.tn[i] : "?", g_hs_now.th[i] ? "started" : "finished"); }
+    if (g_hs_now.nx != g_hs_at.nx) HW("extras ranges %d -> %d; ", g_hs_at.nx, g_hs_now.nx);
+    else { int k = 0, m = g_hs_now.nx < HS_NX ? g_hs_now.nx : HS_NX;
+        for (int i = 0; i < m; i++) if (g_hs_now.com[i] != g_hs_at.com[i] || g_hs_now.xa[i] != g_hs_at.xa[i]) {
+            if (k < 4) HW("extras range %d at %p: committed %llu -> %llu KB; ", i, (void *)g_hs_now.xa[i], (unsigned long long)(g_hs_at.com[i] >> 10), (unsigned long long)(g_hs_now.com[i] >> 10));
+            k++; }
+        if (k > 4) HW("%d more extras ranges changed; ", k - 4); }
+    if (!o) HW(g_hs_now.nx > HS_NX ? "no part differs among the first %d extras ranges (a change past them?)" : "no part differs (a hash collision?)", HS_NX);
+#undef HW
+}
+/* GO!: a normal capture of the pages written since the hold's base, then every older slot dropped: this capture's slot is the oldest
+ * = the base (a load of its frame undoes only the NEWER slots' logs, r1_ring_load_i; its own log holds older values that nothing
+ * reads again, given back to the pool when the slot is dropped). 1 = done; 0 = not made (the caller does the rebase). */
+int r1_ring_holdbase_go(long long frame, Ctx *c) {
+    if (!g_rg_ready || g_rg_nomem || g_rg_count < 1) return 0;
+    double t0 = now_ms();
+    if (!r1_ring_capture(frame, c)) return 0;
+    while (g_rg_count > 1) { rg_slot_drop(rg_slot(0), 1); g_rg_head = (g_rg_head + 1) % g_rg_cap; g_rg_count--; }
+    g_rg_ln_last = frame;
+    LOG("r1: RING base at GO! (frame %lld): one capture on the base kept from the entrance hold, %.1f ms, %zu pages + %zu extras pages; the older slot dropped\n",
+        frame, now_ms() - t0, rg_slot(0)->pages, rg_slot(0)->xpages);
+    return 1;
+}
 /* (R3 hs13: tl4 / nmr / le3a / lg2a / lh4, c00000ff in ntdll's unwinder at a lua2cpp L2CExceptionShutdown throw, about 1 loop
  * run in 5 at the same frame) nnunwind.c's catch table g_catch maps a guest frame (CFA) to a host jmp_buf ON A HOST STACK.
  * The table is state (an extra, rolled back with the rest), but only SOME host stacks go back with it: those of the fibers
@@ -2230,7 +2359,7 @@ static PadRec g_rgs_pad[256]; static long long g_rgs_padf[256]; static int g_rgs
 static double g_rgs_pass_t0, g_rgs_pass[2]; static long long g_rgs_npass[2];
 static double g_rgs_pl[2], g_rgs_plv[2][RG_NST / 4]; static long long g_rgs_npl[2]; static int g_rgs_nplv[2];      /* (round 3) re-run passes: 0 = skipped ones (not the last), 1 = the last one */
 static double g_rgs_pass_v[2][RG_NST / 4]; static int g_rgs_pass_nv[2];
-static int rbg_on(void); static void rbg_step(Ctx *c); static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry); static void rbg_report(void); static void rbg_fight_off(void);   /* R3: rb_rollback.c */
+static void rbg_entrance(Ctx *c); static int rbg_on(void); static void rbg_step(Ctx *c); static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry); static void rbg_report(void); static void rbg_fight_off(void); static int rbg_holdbase_on(void);   /* R3: rb_rollback.c */
 static int rgs_wanted(void) {
     if (g_rgs_on < 0 && rbg_on()) { g_rgs_on = 1; g_rgs_n = 1 << 30; return 1; }      /* R3 online rollback (SSBU_RB_NET): the ring driven by the input queues */
     if (g_rgs_on < 0) { const char *e = getenv("SSBU_RB_SIM"); g_rgs_on = e && e[0] && e[0] != '0'; if (g_rgs_on) sscanf(e, "%d,%d,%d", &g_rgs_n, &g_rgs_k, &g_rgs_warm); if (g_rgs_k < 1) g_rgs_k = 1; if (g_rgs_k > RG_MAXSLOT - 1) g_rgs_k = RG_MAXSLOT - 1; if (g_rgs_n < 1) g_rgs_n = 1; }
@@ -2260,7 +2389,7 @@ static void rgs_step(Ctx *c) {
     }
     if (g_rgs_polls_cur > 1) g_rgs_multi++;
     g_rgs_polls_cur = 0;
-    if (g_ra_off || !ra_fight_on()) { snd_let_go(); ls_fight_off(); if (g_ra_phase) g_ra_after_quiet = 1; g_ra_phase = 0; g_rgs_left = 0; g_rgs_pass_t0 = 0; if (rbg_on()) rbg_fight_off(); return; }   /* (R3: the report once at the end of each match; hs12: the session reset for the next match) */
+    if (g_ra_off || !ra_fight_on()) { snd_let_go(); if (!rbg_holdbase_on()) ls_fight_off(); /* (M121.3: the base kept from the entrance hold: its learned set / protection stays until GO!) */ if (g_ra_phase) g_ra_after_quiet = 1; g_ra_phase = 0; g_rgs_left = 0; g_rgs_pass_t0 = 0; if (rbg_on()) { rbg_fight_off(); rbg_entrance(c); } return; }   /* (R3: the report once at the end of each match; hs12: the session reset for the next match; M121: the entrance hold) */
     if (rbg_on()) { rbg_step(c); PMK_NOTE(); g_rgs_pass_t0 = now_ms(); g_rgs_cyc0 = rgs_cyc_now(); g_ra_t_mark = g_rgs_pass_t0; return; }      /* R3: online rollback */
     long long i = g_rgs_next;                             /* the pass that ended here */
     if (g_rg_keep_on < 0) { const char *e = getenv("SSBU_RB_KEEP"); g_rg_keep_on = !e || atoi(e) != 0; }

@@ -286,6 +286,7 @@ static void prep_rx(const RbhBlock *b, int n) {         /* the receive thread */
     if (p.flags & 1) InterlockedExchange(&g_prep_peer_has_mine, 1);
     if (p.flags & 2) InterlockedExchange(&g_prep_peer_abort, 1);
 }
+static void gh_rx(const RbhBlock *b, int n);           /* (M121) the entrance hold, below */
 static uint32_t exe_stamp(void) {
 #ifdef _WIN32
     const uint8_t *b = (const uint8_t *)GetModuleHandleA(NULL); if (!b) return 0;
@@ -483,6 +484,7 @@ static int hs_rx(const uint8_t *p, int n) {
         RbhBlock b; memset(&b, 0, sizeof b); memcpy(&b, p, (size_t)n < sizeof b ? (size_t)n : sizeof b);
         if (b.nonce == g_match_id && b.off + b.len <= RBH_BLK && b.len <= sizeof b.data) { AcquireSRWLockExclusive(&g_hs_lock); memcpy(g_hs_peer_blk + b.off, b.data, b.len); g_hs_peer_have[b.off / 768] = 1; ReleaseSRWLockExclusive(&g_hs_lock); }
         else if (b.nonce == g_match_id && g_match_id && b.off == RBH_PREP_OFF) prep_rx(&b, n);      /* (0.2.83) the prep check (older games: off past RBH_BLK, ignored) */
+        else if (b.nonce == g_match_id && g_match_id && b.off == RBH_PREP_OFF + 0x100) gh_rx(&b, n);      /* (M121) the entrance hold (older games: ignored, as above) */
         return 1;
     }
     if (n < (int)sizeof(RbhMsg)) return 1;
@@ -1008,6 +1010,139 @@ uint32_t rbn_prep_info(uint32_t mid, const char **text) { if (text) *text = g_pr
 uint32_t rbn_prep_diff(const char **text) { if (text) *text = g_prep_text; return g_prep_aborted ? g_prep_diff : 0; }
 int rbn_prep_peer_left(void) { return rbn_prep_active() && g_prep_peer_abort && !g_prep_aborted; }
 
+/* ---- (M121) the ENTRANCE HOLD (SSBU_GO_HOLD, default 1; 0 = as 0.2.86). The start barrier and the prep check ran in the fight's
+ * GO! frame (rbn_start, the base state) after the ring's rebase: one frame of ~150-300 ms at every GO! (rebase ~100 ms, the barrier
+ * the other game's rebase + one trip, the prep check one more trip at a 100 ms resend). Now both games meet once more at the
+ * entrance's first frame (rb_rollback.c rbg_entrance: the game held there a moment, before the entrance and 3-2-1 play): each sends
+ * the prep hashes as they are there, its ring's state, and waits until it has the other's and knows the other has its own. The
+ * game's own fight netcode keeps both games in step from there to GO!, so at GO! (rbn_gh_skip) a game whose hashes are still those
+ * it sent, with both rings on, passes the barrier and the prep check at once (the same two hash sets, the same decision on both).
+ * Anything else (a hash changed since, a game without the ring, no hold message from the other game: an older build) = the barrier
+ * and the prep check as before. The message is one more RBH_BLOCK chunk at RBH_PREP_OFF + 0x100 (older games ignore it); flags 4 =
+ * this game holds at the entrance (sent from the agreement on, so the other game knows it may wait for it), 2 = at the hold now
+ * (hashes and mode filled in), 1 = the other game's "at the hold" message is here, 8 (M124) = this game passed the entrance
+ * without holding (it reached its base state with no hold of this match: a stale first-frame seed, say): the other game stops waiting.
+ * (M124.1) 8 now = this game is going to the start barrier at GO! (it never held, or rbn_gh_skip refused): the other game does not skip
+ * the barrier either (rbn_gh_skip refuses on a peer flag 8), so both games agree. */
+#pragma pack(push, 1)
+typedef struct { uint8_t m0, m1, ver, flags; uint32_t mid; uint8_t mode, pad[3]; uint32_t h[PG_N]; } RbhGh;
+#pragma pack(pop)
+static RbhGh g_gh_mine, g_gh_peer; static uint32_t g_gh_rx_mid, g_gh_mid; static int g_gh_rx_flags, g_gh_at; static ULONGLONG g_gh_rx_last;
+static uint32_t g_gh_pass_mid; static ULONGLONG g_gh_pass_t0, g_gh_pass_last;      /* (M124) flag 8: this match's id, first send, last send */
+int rbn_gh_on(void) {
+    static int v = -1; if (v < 0) { const char *e = getenv("SSBU_GO_HOLD"); v = !(e && e[0] == '0'); }
+    return v && rbn_handshake_wanted() && !g_loop;
+}
+static void gh_rx(const RbhBlock *b, int n) {             /* the receive thread */
+    if (n < (int)offsetof(RbhBlock, data) + (int)sizeof(RbhGh) || b->len < sizeof(RbhGh)) return;
+    RbhGh p; memcpy(&p, b->data, sizeof p);
+    if (p.m0 != 'G' || p.m1 != 'H' || p.ver != 1 || p.mid != g_match_id) return;
+    AcquireSRWLockExclusive(&g_hs_lock);
+    if (g_gh_rx_mid != p.mid) { g_gh_rx_mid = p.mid; g_gh_rx_flags = 0; }
+    g_gh_rx_flags |= p.flags; g_gh_rx_last = GetTickCount64();
+    if (p.flags & 2) g_gh_peer = p;
+    ReleaseSRWLockExclusive(&g_hs_lock);
+}
+static int gh_peer(int *flags, RbhGh *peer, ULONGLONG *last) {      /* main thread: the other game's flags of THIS match */
+    AcquireSRWLockExclusive(&g_hs_lock);
+    int ok = g_gh_rx_mid && g_gh_rx_mid == g_match_id; *flags = ok ? g_gh_rx_flags : 0; if (peer) *peer = g_gh_peer; if (last) *last = g_gh_rx_last;
+    ReleaseSRWLockExclusive(&g_hs_lock);
+    return ok;
+}
+static void gh_send(void) {
+    if (!g_match_id) return;
+    if (g_gh_mid != g_match_id) { memset(&g_gh_mine, 0, sizeof g_gh_mine); g_gh_mid = g_match_id; g_gh_at = 0; }
+    int pf = 0; gh_peer(&pf, NULL, NULL);
+    RbhGh p = g_gh_mine; p.m0 = 'G'; p.m1 = 'H'; p.ver = 1; p.mid = g_match_id; p.flags = (uint8_t)(g_gh_pass_mid == g_match_id ? 8 : (4 | (g_gh_at ? 2 : 0) | ((pf & 2) ? 1 : 0)));
+    RbhBlock b; memset(&b, 0, sizeof b); b.type = RBH_BLOCK; b.proto = RBH_PROTO; b.game_build = (int16_t)g_game_build; b.exe_stamp = exe_stamp(); b.nonce = g_match_id;
+    b.off = RBH_PREP_OFF + 0x100; b.len = (uint16_t)sizeof(RbhGh); b.total = RBH_BLK;
+    memcpy(b.data, &p, sizeof p);
+    hs_send(&b, (int)(offsetof(RbhBlock, data) + sizeof(RbhGh)));
+}
+/* main thread, every safe point from the agreement to the match's base state (rb_rollback.c rbg_entrance): "this game holds at the
+ * entrance" (and, once it held, its hold message) every 100 ms, every 20 ms after its hold (the other game may still wait for it) */
+/* (M124) main thread, at the base state: this game reached it without having held at the entrance (rbn_gh_on, no hold of this match): tell
+ * the other game (flag 8: it passes the entrance, then goes to the barrier) so it does not wait for a hold that does not come. rbn_gh_pass_tick resends every 50 ms for ~1 s (called by
+ * the barrier loops; older games ignore the message). */
+void rbn_gh_passed(void) {
+    if (!rbn_gh_on() || !g_match_id || (g_gh_at && g_gh_mid == g_match_id) || g_gh_pass_mid == g_match_id) return;
+    g_gh_pass_mid = g_match_id; g_gh_pass_t0 = g_gh_pass_last = GetTickCount64(); gh_send();
+    printf("[rbnet] entrance hold: this game reached GO! without holding: the other game told (flag 8)\n"); fflush(stdout);
+}
+/* (M124.1) main thread, rb_rollback.c: this game goes to the start barrier at GO! (rbn_gh_skip said 0), whether it held or not: flag 8, so the
+ * other game does not skip the barrier on its own (it would pass at once while this game waits for it). Same resend as rbn_gh_passed. */
+void rbn_gh_barrier(void) {
+    if (!rbn_gh_on() || !g_match_id || g_gh_pass_mid == g_match_id) return;
+    g_gh_pass_mid = g_match_id; g_gh_pass_t0 = g_gh_pass_last = GetTickCount64(); gh_send();
+    printf("[rbnet] entrance hold: GO!: this game goes to the start barrier: the other game told (flag 8)\n"); fflush(stdout);
+}
+void rbn_gh_pass_tick(void) {
+    if (g_gh_pass_mid != g_match_id || !g_match_id) return;
+    ULONGLONG now = GetTickCount64(); if (now - g_gh_pass_t0 > 1000 || now - g_gh_pass_last < 50) return;
+    g_gh_pass_last = now; gh_send();
+}
+int rbn_gh_peer_passed(void) { int pf = 0; gh_peer(&pf, NULL, NULL); return (pf & 8) != 0; }      /* (M124) the other game passed its hold or goes to the start barrier (flag 8) */
+int rbn_gh_peer_at(void) { int pf = 0; gh_peer(&pf, NULL, NULL); return (pf & 2) != 0; }          /* (M124) the other game's hold message (flag 2) came */
+void rbn_gh_announce(void) {
+    if (!rbn_gh_on() || !g_match_id || g_started) return;
+    static ULONGLONG last; ULONGLONG now = GetTickCount64();
+    if (now - last < (g_gh_at && g_gh_mid == g_match_id ? 20u : 100u)) return;
+    last = now; gh_send();
+}
+/* main thread, at the hold: this game's prep hashes as they are now (as rbn_start makes them at the base state) and its ring's state
+ * (ring: the base will be a rebase, the ring is on). 1 = the other game holds too (wait for it with rbn_gh_poll); 0 = it does not
+ * (an older build): no wait, the barrier as before at GO! */
+int rbn_gh_hold(int ring) {
+    if (!rbn_gh_on() || !g_match_id || g_started) return 0;
+    if (g_gh_mid != g_match_id) { memset(&g_gh_mine, 0, sizeof g_gh_mine); g_gh_mid = g_match_id; g_gh_at = 0; }
+    if (rbn_prep_active()) {                            /* (the same groups as the prep check; nothing of it is kept or sent on the prep channel) */
+        int keep = g_hs_mine_ok; hs_block_capture(); prep_make(); memcpy(g_gh_mine.h, g_prep_mine.h, sizeof g_gh_mine.h);
+        InterlockedExchange(&g_prep_mine_ok, 0); g_hs_mine_ok = keep;
+    }
+    g_gh_mine.mode = (uint8_t)(ring ? 1 : 0); g_gh_at = 1;
+    gh_send();
+    int pf = 0; gh_peer(&pf, NULL, NULL);
+    printf("[rbnet] entrance hold: this game's hashes and ring (%s) sent; the other game %s\n", ring ? "on" : "OFF", pf ? "holds too: waiting for it here" : "sent no hold message (an older build?): no wait, the start barrier at GO! as before");
+    fflush(stdout);
+    return pf != 0;
+}
+/* main thread, while held: 1 = both games are at their hold (the other game's hold message is here and it has this game's) */
+int rbn_gh_poll(void) {
+    int pf = 0; gh_peer(&pf, NULL, NULL);
+    static ULONGLONG last; ULONGLONG now = GetTickCount64();
+    if (now - last >= 10) { last = now; gh_send(); }
+    return (pf & 2) && (pf & 1);
+}
+long long rbn_gh_peer_silent_ms(void) { int pf; ULONGLONG l = 0; if (!gh_peer(&pf, NULL, &l) || !l) return -1; return (long long)(GetTickCount64() - l); }
+/* rb_rollback.c, at the base state after rbn_start (main thread): 1 = the barrier and the prep check are passed at once (both games
+ * held, both have the ring, this game's hashes are those it sent at its hold and the two hold sets agree on every blocking group;
+ * *diff / why: the log-only groups that differ). 0 = the barrier and the prep check as before. */
+static void gh_peer_ring_mode(void);
+int rbn_gh_skip(int ring, uint32_t *diff, char *why, size_t n) {
+    *diff = 0; if (why && n) why[0] = 0;
+    if (!rbn_gh_on() || !g_gh_at || g_gh_mid != g_match_id) return 0;
+    RbhGh q; int pf = 0;
+    if (gh_peer(&pf, &q, NULL) && (pf & 8)) { printf("[rbnet] entrance hold: GO!: the other game goes to the start barrier (flag 8): the start barrier as before\n"); fflush(stdout); return 0; }      /* (M124.1) both games must agree on skipping it */
+    if (!gh_peer(&pf, &q, NULL) || !(pf & 2) || !(pf & 1)) { printf("[rbnet] entrance hold: GO!: the other game's hold %s: the start barrier as before\n", (pf & 2) ? "came, but not the sign that it has ours" : "message never came"); fflush(stdout); return 0; }
+    if (!ring || !g_gh_mine.mode || !q.mode) { printf("[rbnet] entrance hold: GO!: %s: the start barrier as before\n", !ring || !g_gh_mine.mode ? "this game has no ring" : "the other game had no ring at its hold"); fflush(stdout); return 0; }
+    if (rbn_prep_active()) {
+        if (!g_prep_mine_ok) return 0;
+        uint32_t ch = 0; for (int k = 0; k < PG_N; k++) if (g_prep_mine.h[k] != g_gh_mine.h[k]) ch |= 1u << k;
+        if (ch) { printf("[rbnet] entrance hold: GO!: this game's prep hashes changed since the hold (groups %02x): the prep check as before\n", ch); fflush(stdout); return 0; }
+        uint32_t d = 0;
+        for (int k = 0; k < PG_N; k++) if (q.h[k] != g_gh_mine.h[k] || (k == 7 && (!q.h[k] || !g_gh_mine.h[k]))) d |= 1u << k;
+        if (d & prep_block()) { printf("[rbnet] entrance hold: GO!: the hold hashes differ on blocking groups (%02x): the prep check as before\n", d); fflush(stdout); return 0; }
+        if (d) { int o = snprintf(why, n, "prep differences (log only):");
+            for (int k = 0, f = 0; k < PG_N && o < (int)n - 24; k++) if (d >> k & 1) o += snprintf(why + o, n - (size_t)o, "%s %s", f++ ? "," : "", k == 7 ? (g_gh_mine.h[7] ? "layout not received there" : "layout not received here") : k_pg_name[k]); }
+        *diff = d;
+        AcquireSRWLockExclusive(&g_hs_lock); memcpy(g_prep_peer.h, q.h, sizeof q.h); g_prep_peer.mid = g_match_id; g_prep_peer.m0 = 'P'; g_prep_peer.m1 = 'C'; g_prep_peer.ver = 1; ReleaseSRWLockExclusive(&g_hs_lock);
+        InterlockedExchange(&g_prep_peer_ok, 1);
+    }
+    gh_peer_ring_mode();
+    printf("[rbnet] entrance hold: GO!: both games held at the entrance with the ring on and the same hashes: no start barrier, no prep wait\n"); fflush(stdout);
+    return 1;
+}
+
 /* ---------------------------------------------------------------- receive queue (net thread -> main) */
 #define RQ_N 1024
 #define RQ_MAX 1100
@@ -1036,6 +1171,11 @@ static int tel_on(void) { if (g_tel_on < 0) { const char *e = getenv("SSBU_RB_TE
  * without it stalls almost every frame: pm1j 1,913 stalls in 2,400 frames). */
 static int g_lockstep, g_my_lockd, g_peerdelay = -1;
 static volatile LONG g_peer_mode = -1;                 /* the other game's mode byte of this match (-1 = none seen yet) */
+/* (M124) rbn_gh_skip: both rings are ON (the hold messages), so the other game's mode byte is "ring, no lockstep": no wait for its first pads
+ * to learn it (rbn_choose_delay reads the peer's delay from it only when a game has no ring). The first pads of the match overwrite it.
+ * (M124.1) This only fixes the log/telemetry: peer_lockstep treats -1 and 0 alike. */
+static volatile LONG g_peer_mode_gh;                   /* (M124.3) g_peer_mode was set here, not by a PADS message: the log says so */
+static void gh_peer_ring_mode(void) { InterlockedExchange(&g_peer_mode_gh, InterlockedCompareExchange(&g_peer_mode, 0, -1) == -1); }
 static uint8_t my_mode(void) { return (uint8_t)((g_lockstep ? 0x80 : 0) | (g_my_lockd & 0x7f)); }
 static void send_msg(const RbMsg *m) {
     uint8_t b[RB_PADS_HEAD + RB_MAX_PADS_PER_MSG * RB_PAD_WIRE + 2];
@@ -1050,7 +1190,7 @@ void rbn_rx(const uint8_t *p, int n) {
     if (rbn_on() <= 0 || n <= 0 || n > RQ_MAX) { InterlockedIncrement64(&g_rx_bad); return; }
     if (p[0] == RB_MSG_PADS && n >= RB_PADS_HEAD + 2 && (n - RB_PADS_HEAD) % RB_PAD_WIRE == 2) {     /* (hs12) the match tag, (hs14) then the mode byte, at the end */
         if (!g_started || p[n - 2] != pads_tag()) { InterlockedIncrement64(&g_rx_oldmatch); return; }      /* (between matches: the other game sends them again) */
-        InterlockedExchange(&g_peer_mode, p[n - 1]);    /* (before it is queued: rbn_drain sees it with the message that starts the match) */
+        InterlockedExchange(&g_peer_mode_gh, 0); InterlockedExchange(&g_peer_mode, p[n - 1]);    /* (before it is queued: rbn_drain sees it with the message that starts the match) */
         n -= 2;
         InterlockedExchange64(&g_rx_pads_ms, (LONG64)GetTickCount64());      /* (SSBU_ONLINE_PEER_GONE_S) the other game's pads of this match */
     }
@@ -1302,6 +1442,7 @@ void rbn_choose_delay(void) {
     if (g_lockstep && !g_peerdelay) printf("[rbnet] after the start barrier: this game has no snapshot ring (old way, SSBU_RB_NET_PEERDELAY=0): the other game keeps its own delay\n");
     else if (!g_loop && (g_lockstep || peer_lockstep())) printf("[rbnet] after the start barrier: %s snapshot ring: delay-based pacing, both games use input delay %d (announced here %d, there %d; mode byte here %02x, there %02x)\n",
         g_lockstep && peer_lockstep() ? "neither game has a" : g_lockstep ? "this game has no" : "the other game has no", d, g_my_lockd, g_peer_mode >= 0 ? (int)(g_peer_mode & 0x7f) : -1, my_mode(), (unsigned)(g_peer_mode & 0xff));
+    else if (!g_loop && g_peer_mode_gh && g_peer_mode == 0) printf("[rbnet] after the start barrier: both games have the ring (mode byte here %02x; there: ring on, from its entrance hold message; its mode byte comes with its first pads)\n", my_mode());      /* (M124.3) */
     else if (!g_loop) printf("[rbnet] after the start barrier: both games have the ring (mode byte here %02x, there %02x)\n", my_mode(), (unsigned)(g_peer_mode & 0xff));
     fflush(stdout);
     if (d == g_delay) return;
@@ -1683,7 +1824,7 @@ double rbn_offset_ms(void) { return rb_ts_offset() / 1000.0; }
  * received messages not drained yet); the round trip, the pings and the transport stay. */
 void rbn_match_reset(void) {
     if (g_started) InterlockedExchange(&g_clk_match, 0);      /* (only a rollback match's end: a room's waiting-stage fight ends AFTER the room match's agreement, run r8_lvab2) */
-    g_started = 0; g_peer_started = 0; g_f0 = 0; InterlockedExchange64(&g_rx_pads_ms, 0); InterlockedExchange(&g_peer_mode, -1); g_peer_ack = 0; g_sent_newest = 0;
+    g_started = 0; g_peer_started = 0; g_f0 = 0; InterlockedExchange64(&g_rx_pads_ms, 0); InterlockedExchange(&g_peer_mode, -1); InterlockedExchange(&g_peer_mode_gh, 0); g_peer_ack = 0; g_sent_newest = 0;
     g_stat_pred = g_stat_padget = g_stat_mis = 0; g_ts_n = 0; g_ts_extra = 0; g_ts_left = 0;
     g_hacc = 0xcbf29ce484222325ull; g_hlines = 0; g_lacc_n = 0;
     memset(g_hash, 0, sizeof g_hash); memset(g_hframe, 0, sizeof g_hframe); g_hfinal_upto = 0;
