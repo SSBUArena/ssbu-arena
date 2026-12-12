@@ -2,6 +2,7 @@
  * leaves it out there). These are the net_relay.h functions nnldn.c calls, answering as with SSBU_ONLINE unset:
  * net_online() is 0, so nnldn_register() registers nothing and the game's Local Wireless stays the offline console's. */
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "net_relay.h"
 

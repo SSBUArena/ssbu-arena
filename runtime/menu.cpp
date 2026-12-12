@@ -1863,7 +1863,7 @@ static float g_q_y = -1;                           /* the highlight's position, 
 static const char *const k_q_win[] = {"Window", "Borderless", "Fullscreen"};
 extern "C" int net_ping_on(void); extern "C" void net_ping_set(int on);      /* net_relay.c (net_off.c) */
 /* (max opponent ping, net_latency.h) two rows: the limit (Off, 20 .. 200 ms) and how it searches (Flexible / Strict); saved to
- * graphics.ini max_ping and handed to net_relay.c at once (it counts from the next PING, so from the next search) */
+ * graphics.ini max_ping and handed to net_relay.c at once (it counts from the next PING, so also during a search) */
 extern "C" void net_max_ping_set(const char *v); extern "C" void net_max_ping_get(char *out, int n);
 static NetLatency q_maxping(void) { char v[48]; net_max_ping_get(v, sizeof v); return net_latency_parse(v); }
 static void q_maxping_save(NetLatency l) {
