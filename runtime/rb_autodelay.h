@@ -104,12 +104,17 @@ static int rbad_v4_frames(long eff_us, int mx) {
  * 78 -> 62 of 894. Both games still play ONE delay, the larger wish (hs_delay_agree), so the slower PC's bump counts for both; wire
  * unchanged (pad0 bits 4..7), so a v4 game next to a v5 one agrees the larger wish too.
  * The cost (rbad_v5_cost_update): the 99th percentile of the work of the ticks with a rollback, from a match with at least
- * RBAD_V5_COST_MIN_TICKS such ticks; a higher value is taken at once, a lower one halfway (80 ms needs three matches at 30 ms to lose its bump), and a
- * value not refreshed for RBAD_V5_COST_KEEP matches is forgotten. */
+ * RBAD_V5_COST_MIN_TICKS such ticks; the newest such measure replaces the one before, and a value not refreshed for
+ * RBAD_V5_COST_KEEP matches is forgotten.
+ * (14/12, AUTO_DELAY_V5_1412.md: 2,777 matches of 0.2.87/0.2.88, 136 accounts, 11-14/12) 40/60 ms confirmed (35/60 and 45/70 no better
+ * per frame of delay added; the +2 tier at 60 ms helps). The memory was shortened: the first one (higher value at once, a lower one
+ * halfway, kept 5 matches) piled up single spikes and raised 37 % of the matches (+0.48 frames on average, next-match spirals 7 %
+ * of the flagged against 2.5 %); the previous match alone predicts better (14 % against 2.4 %). Newest measure, kept 2 matches:
+ * +0.23 frames, frames again 5.55 % -> 5.01 %, matches over 10 % 269 -> 229 of 2,777 (simulated). */
 #define RBAD_V5_COST1_MS 40.0
 #define RBAD_V5_COST2_MS 60.0
 #define RBAD_V5_COST_MIN_TICKS 20
-#define RBAD_V5_COST_KEEP 5
+#define RBAD_V5_COST_KEEP 2
 /* the frames v5 adds for a rollback cost (99th percentile of the rollback ticks' work, ms; < 0 = not known: 0) */
 static int rbad_v5_cost_frames(double cost_p99_ms) {
     if (!(cost_p99_ms >= RBAD_V5_COST1_MS)) return 0;
@@ -126,7 +131,7 @@ static int rbad_v5_frames(long eff_us, double cost_p99_ms, int mx) {
  * rollback-tick p99 (ms) over n_ticks ticks with a rollback */
 static void rbad_v5_cost_update(double *cost, int *age, double p99_ms, long long n_ticks) {
     if (n_ticks >= RBAD_V5_COST_MIN_TICKS && p99_ms >= 0) {
-        if (*cost < 0 || p99_ms >= *cost) *cost = p99_ms; else *cost = (*cost + p99_ms) / 2.0;
+        *cost = p99_ms;                                 /* (14/12) the newest measure (was: higher at once, lower halfway) */
         *age = 0;
         return;
     }

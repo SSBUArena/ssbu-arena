@@ -193,15 +193,18 @@ int main(void) {
         double c = -1; int age = 0;
         rbad_v5_cost_update(&c, &age, 30.0, 5);   eq("cost: too few ticks: still none", c < 0, 1);
         rbad_v5_cost_update(&c, &age, 80.0, 50);  eq("cost: first measure taken", (long)c, 80);
-        rbad_v5_cost_update(&c, &age, 100.0, 50); eq("cost: higher taken at once", (long)c, 100);
-        rbad_v5_cost_update(&c, &age, 20.0, 50);  eq("cost: lower taken halfway", (long)c, 60);
-        rbad_v5_cost_update(&c, &age, 20.0, 50);  eq("cost: halfway again (40: still +1)", (long)c, 40);
-        eq("cost: +1 after two good matches from 100", rbad_v5_cost_frames(c), 1);
-        rbad_v5_cost_update(&c, &age, 20.0, 50);  eq("cost: third good match drops the bump", rbad_v5_cost_frames(c), 0);
+        rbad_v5_cost_update(&c, &age, 100.0, 50); eq("cost: higher taken", (long)c, 100);
+        rbad_v5_cost_update(&c, &age, 45.0, 50);  eq("cost: lower taken as it is (14/12: newest measure)", (long)c, 45);
+        eq("cost: 45 ms -> +1", rbad_v5_cost_frames(c), 1);
+        rbad_v5_cost_update(&c, &age, 20.0, 50);  eq("cost: one good measured match drops the bump", rbad_v5_cost_frames(c), 0);
+        rbad_v5_cost_update(&c, &age, 30.0, 19);  eq("cost: 19 ticks is no measure", (long)c, 20);
+        eq("cost keep is 2 matches (14/12)", RBAD_V5_COST_KEEP, 2);
         c = 70; age = 0;
         for (int i = 0; i < RBAD_V5_COST_KEEP - 1; i++) rbad_v5_cost_update(&c, &age, -1, 0);
         eq("cost: kept while not refreshed", (long)c, 70);
+        eq("cost: still +2 the match after one without a measure", rbad_v5_cost_frames(c), 2);
         rbad_v5_cost_update(&c, &age, 12.0, 3);   eq("cost: forgotten after RBAD_V5_COST_KEEP matches without a measure", c < 0, 1);
+        eq("cost: forgotten adds 0", rbad_v5_cost_frames(c), 0);
         printf("v5 table (frames), covered RTT x this PC's rollback p99:\n   RTT   none  30ms  45ms  70ms\n");
         for (int rtt = 20; rtt <= 200; rtt += 20)
             printf("  %4d %5d %5d %5d %5d\n", rtt, rbad_v5_frames(rtt * 1000L, -1, 7), rbad_v5_frames(rtt * 1000L, 30, 7), rbad_v5_frames(rtt * 1000L, 45, 7), rbad_v5_frames(rtt * 1000L, 70, 7));
