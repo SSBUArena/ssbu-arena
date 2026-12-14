@@ -166,6 +166,49 @@ int main(void) {
         { int a = v4_at(100, 3), b = v4_at(100, 15); eq("v4 table: 100 ms jumping (15 ms) above steady", b > a, 1); }
         eq("v4 table: 113 ms jumping (15 ms) -> 6 or 7 (fixed 4 stuttered there)", v4_at(113, 15) >= 6, 1);
     }
+    /* (12/12) v5 = v4 + this PC's rollback cost (rb_autodelay.h rbad_v5_*) */
+    {
+        eq("v5 cost: unknown adds 0", rbad_v5_cost_frames(-1), 0);
+        eq("v5 cost: 39.9 ms adds 0", rbad_v5_cost_frames(39.9), 0);
+        eq("v5 cost: 40 ms adds 1", rbad_v5_cost_frames(40.0), 1);
+        eq("v5 cost: 59.9 ms adds 1", rbad_v5_cost_frames(59.9), 1);
+        eq("v5 cost: 60 ms adds 2", rbad_v5_cost_frames(60.0), 2);
+        eq("v5 cost: 200 ms adds 2", rbad_v5_cost_frames(200.0), 2);
+        /* no cost known: exactly v4, for every covered round trip 0..400 ms */
+        int same = 1;
+        for (long us = 0; us <= 400000; us += 500) {
+            if (rbad_v5_frames(us, -1, RBAD_V4_MAX) != rbad_v4_frames(us, RBAD_V4_MAX)) same = 0;
+            if (rbad_v5_frames(us, 25.0, RBAD_V4_MAX) != rbad_v4_frames(us, RBAD_V4_MAX)) same = 0;
+            int b1 = rbad_v5_frames(us, 45.0, RBAD_V4_MAX), b2 = rbad_v5_frames(us, 80.0, RBAD_V4_MAX), v4 = rbad_v4_frames(us, RBAD_V4_MAX);
+            int w1 = v4 + 1 > RBAD_V4_MAX ? RBAD_V4_MAX : v4 + 1, w2 = v4 + 2 > RBAD_V4_MAX ? RBAD_V4_MAX : v4 + 2;
+            if (b1 != w1 || b2 != w2) { printf("FAIL v5 at %ld us: %d %d (v4 %d)\n", us, b1, b2, v4); fails++; }
+        }
+        eq("v5 with a cheap or unknown cost = v4 everywhere", same, 1);
+        eq("v5: 46 ms steady, slow PC (45 ms) -> 5", rbad_v5_frames(rbad_v4_eff_us(47000, 48000), 45.0, RBAD_V4_MAX), 5);
+        eq("v5: 62 ms steady, very slow PC (63 ms) -> 6", rbad_v5_frames(rbad_v4_eff_us(62000, 64000), 63.0, RBAD_V4_MAX), 6);
+        eq("v5: 160 ms, slow PC -> still 7 (cap)", rbad_v5_frames(rbad_v4_eff_us(160000, 165000), 90.0, RBAD_V4_MAX), 7);
+        eq("v5: LAN 5 ms, slow PC -> 2 + 2", rbad_v5_frames(rbad_v4_eff_us(4000, 5000), 70.0, RBAD_V4_MAX), 4);
+        eq("v5: mx 3 lowers it", rbad_v5_frames(rbad_v4_eff_us(62000, 64000), 63.0, 3), 3);
+        /* the remembered cost */
+        double c = -1; int age = 0;
+        rbad_v5_cost_update(&c, &age, 30.0, 5);   eq("cost: too few ticks: still none", c < 0, 1);
+        rbad_v5_cost_update(&c, &age, 80.0, 50);  eq("cost: first measure taken", (long)c, 80);
+        rbad_v5_cost_update(&c, &age, 100.0, 50); eq("cost: higher taken", (long)c, 100);
+        rbad_v5_cost_update(&c, &age, 45.0, 50);  eq("cost: lower taken as it is (14/12: newest measure)", (long)c, 45);
+        eq("cost: 45 ms -> +1", rbad_v5_cost_frames(c), 1);
+        rbad_v5_cost_update(&c, &age, 20.0, 50);  eq("cost: one good measured match drops the bump", rbad_v5_cost_frames(c), 0);
+        rbad_v5_cost_update(&c, &age, 30.0, 19);  eq("cost: 19 ticks is no measure", (long)c, 20);
+        eq("cost keep is 2 matches (14/12)", RBAD_V5_COST_KEEP, 2);
+        c = 70; age = 0;
+        for (int i = 0; i < RBAD_V5_COST_KEEP - 1; i++) rbad_v5_cost_update(&c, &age, -1, 0);
+        eq("cost: kept while not refreshed", (long)c, 70);
+        eq("cost: still +2 the match after one without a measure", rbad_v5_cost_frames(c), 2);
+        rbad_v5_cost_update(&c, &age, 12.0, 3);   eq("cost: forgotten after RBAD_V5_COST_KEEP matches without a measure", c < 0, 1);
+        eq("cost: forgotten adds 0", rbad_v5_cost_frames(c), 0);
+        printf("v5 table (frames), covered RTT x this PC's rollback p99:\n   RTT   none  30ms  45ms  70ms\n");
+        for (int rtt = 20; rtt <= 200; rtt += 20)
+            printf("  %4d %5d %5d %5d %5d\n", rtt, rbad_v5_frames(rtt * 1000L, -1, 7), rbad_v5_frames(rtt * 1000L, 30, 7), rbad_v5_frames(rtt * 1000L, 45, 7), rbad_v5_frames(rtt * 1000L, 70, 7));
+    }
     if (fails) { printf("%d FAILED\n", fails); return 1; }
     printf("all passed\n");
     return 0;

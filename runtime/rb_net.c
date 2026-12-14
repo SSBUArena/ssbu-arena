@@ -619,7 +619,8 @@ static void hs_stage_rule(RbhMatch *m, const RbhMatch *peer) {
  * + 3 ms) / 16.667 ms + 2), RTT_eff = p90 + (p90 - p50) / 2 of the same newest 20 round trips, at least 2, at most 7 (46 ms -> 4,
  * 87 ms -> 5, 132 ms -> 6). Every delay is at most 7 (RBAD_V4_MAX): the Auto rules, SSBU_RB_NET_DELAY=<n>, SSBU_RB_NET_DELAY_MAX and
  * the delay a host agrees (hs_delay_agree); a joiner takes the host's agreed value as it is, so both games always play one delay. */
-static int auto_rule_delay(void), auto_rule_delay_ex(int final), auto_ping_on(void), auto_v2_on(void), auto_v3_on(void), auto_less1_on(void), auto_v4_on(void), hs_rtt_wait_ms(void);
+static int auto_rule_delay(void), auto_rule_delay_ex(int final), auto_ping_on(void), auto_v2_on(void), auto_v3_on(void), auto_less1_on(void), auto_v4_on(void), auto_v5_on(void), hs_rtt_wait_ms(void);
+static double auto_v5_cost(void);
 static void auto_v3_note(const char *when);
 static int g_v3_frozen, g_v3_noted;                     /* (0.2.80) this match's v3 delay once decided (0 = not yet); its log line written */
 static long g_v3_snap[RBAD_V3_WINDOW], g_v3_snap_p90, g_v3_snap_p50 = -1; static int g_v3_snap_n;      /* (0.2.80) the round trips and the p90 that decision was made from */
@@ -892,6 +893,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
         int n = 0; double best = -1; int rtt = auto_rtt_shown_ms(1, &n, &best);
         char own[48]; if (g_delay_auto) snprintf(own, sizeof own, "auto, %d from the ping", auto_rule_delay_ex(1)); else if (g_delay_cfg >= 0) snprintf(own, sizeof own, "fixed %d", g_delay_cfg); else snprintf(own, sizeof own, "from the round trip");
         printf("[rbnet] handshake: input delay %d frames on both games (agreed; this game %s; round trip %d ms, median of the last %d, best %.1f ms; Auto rule %s)\n", g_delay_agreed, own, rtt, n < 5 ? n : 5, best,
+               auto_v3_on() && auto_v5_on() ? "v5: the v4 rule + 1 frame if this PC's rollback ticks took 40 ms or more at p99 lately, + 2 from 60 ms, at most 7 (SSBU_RB_AUTO_DELAY_V5=1)" :
                auto_v3_on() && auto_v4_on() ? "0.2.85 v4: one-way trip of p90 + half the spread, plus 2 frames, at least 2, at most 7 (SSBU_RB_AUTO_DELAY_V4=1)" :
                auto_v3_on() ? (auto_less1_on() ? "0.2.81 v3 less one: 90th percentile of the pings, at least 2, at most 8 (SSBU_RB_AUTO_DELAY_LESS1=1)" : "0.2.80 v3: 90th percentile of the pings, at most 8 (SSBU_RB_AUTO_DELAY_V3=1, SSBU_RB_AUTO_DELAY_LESS1=0)") : auto_v2_on() ? "0.2.68 ping less one, at most 7 (SSBU_RB_AUTO_DELAY_V2=1)" : auto_ping_on() ? "0.2.65 ping (SSBU_RB_AUTO_DELAY_PING=1, SSBU_RB_AUTO_DELAY_V2=0)" : "0.2.50 (SSBU_RB_AUTO_DELAY_PING=0)");
         fflush(stdout);
@@ -1251,6 +1253,40 @@ static int auto_v4_on(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_DELAY_V4"); on = !(e && e[0] == '0'); }
     return on;
 }
+/* (12/12, feat/auto-delay-v5; SSBU_RB_AUTO_DELAY_V5, default 1; 0 = v4 exactly) the Auto rule v5 = v4 + this PC's own rollback cost
+ * (rb_autodelay.h rbad_v5_frames); only with v4 on. The cost is remembered across matches and launches in SSBU_RB_AUTO_COST_FILE
+ * (default rb_autodelay_cost.txt in the working folder, build\\work: one line "v5cost <ms> <age>"), updated at every rollback match's
+ * end from the work of its ticks with a rollback (rbn_cost_note, collected with or without the telemetry). SSBU_RB_AUTO_COST_MS=<ms>
+ * (tests): that cost instead of the remembered one. */
+static int auto_v5_on(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_DELAY_V5"); on = !(e && e[0] == '0'); }
+    return on && auto_v4_on();
+}
+static double g_v5_cost = -1; static int g_v5_age, g_v5_loaded;
+static const char *auto_cost_path(void) { const char *p = getenv("SSBU_RB_AUTO_COST_FILE"); return p && *p ? p : "rb_autodelay_cost.txt"; }
+static double auto_v5_cost(void) {                       /* this PC's remembered rollback cost (ms, -1: none) */
+    const char *e = getenv("SSBU_RB_AUTO_COST_MS");
+    if (e && *e) return atof(e);
+    if (!g_v5_loaded) {
+        g_v5_loaded = 1;
+        FILE *f = fopen(auto_cost_path(), "rb");
+        if (f) { double c = -1; int a = 0; if (fscanf(f, "v5cost %lf %d", &c, &a) == 2 && c >= 0 && c < 100000 && a >= 0) { g_v5_cost = c; g_v5_age = a; } fclose(f); }
+    }
+    return g_v5_cost;
+}
+/* rb_rollback.c at the end of a rollback match: the 99th percentile of the work of its ticks with a rollback (ms) and how many there
+ * were; the remembered cost updated (rbad_v5_cost_update) and saved. Always (also with SSBU_RB_TELEMETRY=0 or the v4 rule). */
+void rbn_cost_note(double p99_ms, long long n_ticks) {
+    if (g_loop) return;
+    auto_v5_cost();
+    double before = g_v5_cost;
+    rbad_v5_cost_update(&g_v5_cost, &g_v5_age, p99_ms, n_ticks);
+    FILE *f = fopen(auto_cost_path(), "wb");
+    if (f) { if (g_v5_cost >= 0) fprintf(f, "v5cost %.2f %d\n", g_v5_cost, g_v5_age); fclose(f); }
+    printf("[rbnet] input delay Auto v5: this PC's rollback cost: this match p99 %.1f ms over %lld ticks with a rollback; remembered %.1f -> %.1f ms (age %d) -> +%d frame(s) on the next Auto match%s\n",
+           p99_ms, n_ticks, before, g_v5_cost, g_v5_age, rbad_v5_cost_frames(g_v5_cost), auto_v5_on() ? "" : " (v5 off: SSBU_RB_AUTO_DELAY_V5=0)");
+    fflush(stdout);
+}
 static int hs_rtt_wait_ms(void) { return auto_v3_on() ? 4000 : 3000; }      /* the most an Auto CHOICE / proposal waits for its round trips */
 /* (0.2.80) the newest round trips (at most RBAD_V3_WINDOW, oldest first) into v (microseconds); returns how many */
 static int auto_v3_samples(long *v) {
@@ -1267,7 +1303,8 @@ static int auto_v3_rule(int final, int mx) {
     if (k >= RBAD_V3_MIN || (final && k > 0)) { p90 = rbad_p90_us(v, k); p50 = rbad_p50_us(v, k); }
     else if (final) { int r = g_rtt_min_us > 0 ? g_rtt_min_us : g_rtt_us; p90 = r > 0 ? r : -1; }
     if (p90 < 0) return -1;
-    int d = auto_v4_on() ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), mx)      /* (0.2.85) v4 */
+    int d = auto_v5_on() ? rbad_v5_frames(rbad_v4_eff_us(p50, p90), auto_v5_cost(), mx)      /* (12/12) v5: v4 + this PC's rollback cost */
+          : auto_v4_on() ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), mx)      /* (0.2.85) v4 */
           : auto_less1_on() ? rbad_v3_frames(p90, mx) : rbad_v3_0280_frames(p90, mx);      /* (0.2.81) v3 less one; 0.2.80: v3 */
     if (final) { g_v3_frozen = d; g_v3_snap_n = k; g_v3_snap_p90 = p90; g_v3_snap_p50 = p50; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
     return d;
@@ -1281,7 +1318,8 @@ static void auto_v3_note(const char *when) {
     char list[RBAD_V3_WINDOW * 8 + 8]; int o = 0; list[0] = 0;
     for (int i = 0; i < k && o < (int)sizeof list - 8; i++) o += snprintf(list + o, sizeof list - o, "%s%.1f", i ? " " : "", v[i] / 1000.0);
     printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms (p50 %.1f, covered %.1f) -> %d frames (this game's wish); this match plays %d (%s)\n",
-           auto_v4_on() ? "0.2.85 v4: one-way + 2 frames" : auto_less1_on() ? "0.2.81 less one frame" : "0.2.80 rule", when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0,
+           auto_v5_on() ? (rbad_v5_cost_frames(auto_v5_cost()) == 2 ? "v5: one-way + 2 frames, +2 for this PC's rollback cost" : rbad_v5_cost_frames(auto_v5_cost()) == 1 ? "v5: one-way + 2 frames, +1 for this PC's rollback cost" : "v5: one-way + 2 frames (this PC's rollback cost adds nothing)")
+           : auto_v4_on() ? "0.2.85 v4: one-way + 2 frames" : auto_less1_on() ? "0.2.81 less one frame" : "0.2.80 rule", when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0,
            g_v3_snap_p50 > 0 ? g_v3_snap_p50 / 1000.0 : -1.0, p90 > 0 ? rbad_v4_eff_us(g_v3_snap_p50, p90) / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
            g_delay_agreed > 0 ? "agreed with the other game: the larger wish" : "not agreed: this game's own");
     fflush(stdout);
@@ -1362,7 +1400,9 @@ static void tel_start(void) {                           /* (10/12) rb-delay-tele
     long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v); long p90 = -1, p50 = -1;
     if (g_delay_auto && g_v3_frozen > 0) { k = g_v3_snap_n; p90 = g_v3_snap_p90; p50 = g_v3_snap_p50; }
     else if (k > 0) { p90 = rbad_p90_us(v, k); p50 = rbad_p50_us(v, k); }
-    d->auto_would = g_delay_auto && g_v3_frozen > 0 ? g_v3_frozen : p90 >= 0 ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), RBAD_V4_MAX) : -1;
+    d->auto_would = g_delay_auto && g_v3_frozen > 0 ? g_v3_frozen : p90 < 0 ? -1
+                  : auto_v5_on() ? rbad_v5_frames(rbad_v4_eff_us(p50, p90), auto_v5_cost(), RBAD_V4_MAX) : rbad_v4_frames(rbad_v4_eff_us(p50, p90), RBAD_V4_MAX);
+    d->rule = auto_v5_on() ? 5 : 4;
     d->pre_n = k; d->pre_p50 = p50 >= 0 ? p50 / 1000.0 : -1; d->pre_p90 = p90 >= 0 ? p90 / 1000.0 : -1;
     d->peer_wish = d->peer_auto = -1;
     if (g_local == 0 && g_hs_have_peer) { int pw = g_hs_peer.m.pad0 >> 4; d->peer_wish = pw > 0 ? pw : -1; d->peer_auto = (g_hs_peer.m.pad0 & 0x08) ? 1 : 0; }
