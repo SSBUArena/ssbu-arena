@@ -83,7 +83,7 @@ namespace Arena
         {
             switch (id)
             {
-                case "input_delay": return Core.InputDelay == 0 ? "auto" : Core.InputDelay.ToString(CultureInfo.InvariantCulture);
+                case "input_delay": return "auto";      // (0.2.89) Auto is the only input delay
                 case "region": return Regions.Id(Regions.Setting);
                 case "ping": return Bool(Core.Ping);
                 case "crash_reports": return Bool(Core.CrashReports);
@@ -121,7 +121,7 @@ namespace Arena
             int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n);
             switch (id)
             {
-                case "input_delay": Core.InputDelay = v == "auto" ? 0 : Math.Max(1, Math.Min(Core.DelayMax, n)); return;      // (0.2.85) 1..7
+                case "input_delay": return;      // (0.2.89) Auto only: nothing to keep ("auto" is the only choice)
                 case "region": Regions.Setting = Regions.ById(v); return;      // ("auto": -1)
                 case "ping": Core.Ping = on; return;
                 case "crash_reports": Core.CrashReports = on; return;

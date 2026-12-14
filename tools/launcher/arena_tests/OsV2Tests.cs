@@ -67,16 +67,17 @@ namespace Arena.Tests
             Check(all.All(d => OsSettingsSchema.Groups.Any(g => g[0] == d.Group)), "schema: every row in a known group");
             Check(all.Where(d => d.Shared != null).Select(d => d.Id).OrderBy(x => x).SequenceEqual(new[] { "crash_reports", "ping", "region" }), "schema: shared with OpenSmash = region, ping, crash_reports only");
             Check(all.Where(d => d.Type == "action").All(d => OsProtocol.Actions.Contains(d.Action)), "schema: every action row runs a known --action");
-            Check(all.Where(d => d.Type == "choice").All(d => d.Choices.Length > 1), "schema: choices have choices");
+            Check(all.Where(d => d.Type == "choice" && d.Id != "input_delay").All(d => d.Choices.Length > 1), "schema: choices have choices");      // (0.2.89) the input delay: Auto only
             Check(all.Where(d => d.Type == "slider").All(d => d.Min < d.Max && d.Step >= 1), "schema: sliders have a range");
             var dz = OsSettingsSchema.Find("deadzone");
             Check(OsSettingsSchema.Normalize(dz, 12, out _) == "12" && OsSettingsSchema.Normalize(dz, "12.6", out _) == "13", "normalize: slider (number, text)");
             Check(OsSettingsSchema.Normalize(dz, 41, out var why) == null && why == "out_of_range", "normalize: slider out of range");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("rumble_strength"), 102, out _) == "100", "normalize: slider on its step (5)");
             Check(OsSettingsSchema.Find("gc_switch") is SettingDef gcs && gcs.Type == "bool" && gcs.Group == "controllers" && gcs.Applies == "next_start", "schema: gc_switch is a next-start bool in controllers");
-            Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), 3, out _) == "3" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "AUTO", out _) == "auto", "normalize: choice (number, case)");
-            Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "9", out why) == null && why == "not_a_choice", "normalize: not a choice");
-            Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), 7, out _) == "7" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "8", out why) == null && why == "not_a_choice", "normalize: (0.2.85) input delay up to 7, 8 is not a choice");
+            Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("region"), "EU", out _) == "eu" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("aspect"), "stretch", out _) != null, "normalize: choice (case)");
+            Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("region"), "mars", out why) == null && why == "not_a_choice", "normalize: not a choice");
+            Check(OsSettingsSchema.Find("input_delay").Choices.Length == 1 && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "AUTO", out _) == "auto", "normalize: (0.2.89) input delay: auto is the only choice");
+            Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), 3, out why) == null && why == "not_a_choice" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "7", out why) == null && why == "not_a_choice", "normalize: (0.2.89) a fixed input delay is not a choice any more");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), true, out _) == "true" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), "off", out _) == "false", "normalize: bool");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), "maybe", out why) == null && why == "not_a_bool", "normalize: not a bool");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("saves_folder"), "C:\\x", out why) == null && why == "read_only", "normalize: a path is read only");

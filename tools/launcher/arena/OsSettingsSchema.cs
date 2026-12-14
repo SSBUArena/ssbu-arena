@@ -47,8 +47,8 @@ namespace Arena
         public static readonly List<SettingDef> All = new List<SettingDef>
         {
             Ch("online", "input_delay", "Input delay",
-               "How many frames your own inputs wait in online rollback matches. Fewer: more responsive, more rollbacks. More: fewer rollbacks, a little more lag. Auto: chosen from your ping at the start of each match.",
-               C("auto", "Auto (from the ping, the same for both players)", "1", "1 frame", "2", "2 frames", "3", "3 frames", "4", "4 frames", "5", "5 frames", "6", "6 frames", "7", "7 frames")),      // (0.2.85) 6 and 7
+               "Auto is the only input delay: chosen from your ping at the start of each online match and agreed with the other player, so that both use the same delay.",
+               C("auto", "Auto (from the ping, the same for both players)")),      // (0.2.89) Auto only (the fixed 1..7 frames are gone, as in OpenSmash 0.6.0); kept as a row so that OpenSmash sees "auto"
             Ch("online", "region", "Server region",
                "Auto measures the ping to each server and uses the closest. Players on different servers do not see each other.",
                C("auto", "Auto (closest server)", "eu", "Europe", "na-east", "NA East", "sa", "South America"), shared: "region"),

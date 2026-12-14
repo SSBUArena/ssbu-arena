@@ -161,7 +161,7 @@ OpenSmash release. Real output of a test install, shortened (`...` = more of the
 {"v":2,"ev":"settings","ok":true,"version":"0.2.81","install_dir":"D:\\Games\\SSBU Arena","rev":"879a26338f53932b","game_running":false,"launcher_open":false,
  "groups":[
   {"id":"online","title":"Online","items":[
-    {"id":"input_delay","label":"Input delay","type":"choice","value":"auto","choices":[["auto","Auto (from the ping, the same for both players)"],["1","1 frame"],["2","2 frames"],["3","3 frames"],["4","4 frames"],["5","5 frames"]],"help":"How many frames your own inputs wait in online rollback matches. ...","applies":"next_start","shared_with_opensmash":null},
+    {"id":"input_delay","label":"Input delay","type":"choice","value":"auto","choices":[["auto","Auto (from the ping, the same for both players)"]],"help":"Auto is the only input delay: ...","applies":"next_start","shared_with_opensmash":null},
     {"id":"region","label":"Server region","type":"choice","value":"auto","choices":[["auto","Auto (closest server)"],["eu","Europe"],["na-east","NA East"],["sa","South America"]],"help":"...","applies":"next_start","shared_with_opensmash":"region"},
     {"id":"ping","label":"Show ping on screen","type":"bool","value":true,"help":"...","applies":"next_start","shared_with_opensmash":"ping"},
     {"id":"crash_reports","label":"Send crash reports","type":"bool","value":true,"help":"...","applies":"live","shared_with_opensmash":"crash_reports"}]},
@@ -192,6 +192,9 @@ OpenSmash release. Real output of a test install, shortened (`...` = more of the
 `window_size` may also hold a size set in the game's own menu that is not in the list: it is then added to `choices` as
 `"<size> (set in the game)"`, the current value.
 
+(0.2.89) `input_delay` has one choice, `auto`: Auto is the only input delay, a fixed value saved before is read and written back
+as `auto`, a number sent with `--settings-set` is refused (`not_a_choice`).
+
 The settings today (SSBU Arena 0.2.81): `input_delay`, `region`, `ping`, `crash_reports`; `record_ranked`, `record_rooms`,
 `record_arena`, `record_local`; `window`, `window_size`, `aspect`, `stage_bg`, `shader_load`, `shader_wait`, `fps`; `volume`;
 `keyboard`, `deadzone`, `outer_zone`, `trigger_threshold`, `rumble`, `rumble_strength`, `gc_switch`, `invert_lx`, `invert_ly`,
@@ -206,8 +209,8 @@ may be given as JSON booleans / numbers / strings (`"3"` and `3` are the same; a
 one line.
 
 ```
-> {"input_delay":3,"ping":false,"deadzone":15,"fps":"maybe"}
-{"v":2,"ev":"settings","ok":true,"applied":["input_delay","ping","deadzone"],"changed":["input_delay","ping","deadzone"],"rejected":[{"id":"fps","why":"not_a_bool"}],"applies":"next_start","follow_up":[],"rev":"d793ff3c10eea5da"}
+> {"volume":55,"ping":false,"deadzone":15,"fps":"maybe"}
+{"v":2,"ev":"settings","ok":true,"applied":["volume","ping","deadzone"],"changed":["volume","ping","deadzone"],"rejected":[{"id":"fps","why":"not_a_bool"}],"applies":"next_start","follow_up":[],"rev":"d793ff3c10eea5da"}
 > {"stage_bg":"black"}
 {"v":2,"ev":"settings","ok":true,"applied":["stage_bg"],"changed":["stage_bg"],"rejected":[],"applies":"next_start","follow_up":["make-stages"],"rev":"d877357fbd00614c"}
 ```

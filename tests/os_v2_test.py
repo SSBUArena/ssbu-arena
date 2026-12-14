@@ -87,6 +87,8 @@ def make_install(root):
     write(os.path.join(b, 'config', 'controllers.ini'),
           '[general]\ndeadzone = 0.10\nouter_zone = 0.98\ntrigger_threshold = 0.33\nrumble = on\nrumble_strength = 1.00\n'
           '[players]\nplayer1 = auto\nplayer2 = auto\n')
+    # (0.2.89) a fixed input delay saved by 0.2.88 or older: read as Auto and written back to automatic
+    write(os.path.join(b, 'config', 'launcher.ini'), '# written by the launcher\ninput_delay = 4\nping = on\n')
     write(os.path.join(b, 'saves', 'save_0000', 'system.bin'), 'save\n')
     write(os.path.join(b, 'saves', 'replays', 'r1.ssbr'), 'replay\n')
     return exe
@@ -129,6 +131,10 @@ def main():
         check('settings-get: values from the files (volume 80, fps on, deadzone 10)', it.get('volume', {}).get('value') == 80 and it.get('fps', {}).get('value') is True
               and it.get('deadzone', {}).get('value') == 10, {k: it.get(k, {}).get('value') for k in ('volume', 'fps', 'deadzone')})
         check('settings-get: shared with OpenSmash = region, ping, crash_reports', sorted(k for k, v in it.items() if v.get('shared_with_opensmash')) == ['crash_reports', 'ping', 'region'])
+        check('settings-get: (0.2.89) a saved input_delay = 4 is auto, the only choice', it.get('input_delay', {}).get('value') == 'auto'
+              and [c[0] for c in it.get('input_delay', {}).get('choices', [])] == ['auto'], it.get('input_delay'))
+        check('launcher.ini: (0.2.89) input_delay = 4 written back to automatic', ini(os.path.join(cfg, 'launcher.ini')).get('input_delay') == 'automatic',
+              read(os.path.join(cfg, 'launcher.ini')))
         rev0 = g.get('rev')
         gfx0 = read(os.path.join(cfg, 'graphics.ini'))
 
@@ -136,14 +142,14 @@ def main():
         req = {'input_delay': 3, 'volume': 55, 'ping': False, 'deadzone': 15, 'bogus': 1, 'fps': 'maybe', 'saves_folder': 'C:\\x'}
         rc, ls, out = run(exe, '--settings-set', stdin=json.dumps(req))
         r = last(ls)
-        check('settings-set: ok, changed', rc == 0 and r.get('ok') is True and sorted(r.get('changed', [])) == ['deadzone', 'input_delay', 'ping', 'volume'], out)
+        check('settings-set: ok, changed', rc == 0 and r.get('ok') is True and sorted(r.get('changed', [])) == ['deadzone', 'ping', 'volume'], out)
         rej = {x['id']: x['why'] for x in r.get('rejected', [])}
-        check('settings-set: refused with a reason', rej == {'bogus': 'unknown', 'fps': 'not_a_bool', 'saves_folder': 'read_only'}, rej)
+        check('settings-set: refused with a reason (0.2.89: a fixed input delay too)', rej == {'input_delay': 'not_a_choice', 'bogus': 'unknown', 'fps': 'not_a_bool', 'saves_folder': 'read_only'}, rej)
         check('settings-set: applies next_start, rev changed', r.get('applies') == 'next_start' and r.get('rev') and r.get('rev') != rev0, out)
         L = ini(os.path.join(cfg, 'launcher.ini'))
         G = ini(os.path.join(cfg, 'graphics.ini'))
         P = ini(os.path.join(cfg, 'controllers.ini'))
-        check('launcher.ini: input_delay = 3, ping = off', L.get('input_delay') == '3' and L.get('ping') == 'off', L)
+        check('launcher.ini: input_delay = automatic, ping = off', L.get('input_delay') == 'automatic' and L.get('ping') == 'off', L)
         check('graphics.ini: volume = 55, ping_overlay = off', G.get('volume') == '55' and G.get('ping_overlay') == 'off', G)
         check('controllers.ini: deadzone = 0.15', P.get('deadzone') == '0.15', P)
         gl0 = gfx0.decode().splitlines()
@@ -155,9 +161,9 @@ def main():
         snap = {n: read(os.path.join(cfg, n)) for n in ('launcher.ini', 'graphics.ini', 'controllers.ini')}
         rc, ls, out = run(exe, '--settings-get')
         it = items(last(ls))
-        check('settings-get again shows the new values', it['input_delay']['value'] == '3' and it['volume']['value'] == 55 and it['ping']['value'] is False
+        check('settings-get again shows the new values', it['input_delay']['value'] == 'auto' and it['volume']['value'] == 55 and it['ping']['value'] is False
               and it['deadzone']['value'] == 15, {k: it[k]['value'] for k in ('input_delay', 'volume', 'ping', 'deadzone')})
-        rc, ls, out = run(exe, '--settings-set', stdin=json.dumps({'input_delay': '3', 'volume': 55}))
+        rc, ls, out = run(exe, '--settings-set', stdin=json.dumps({'input_delay': 'auto', 'volume': 55}))
         r = last(ls)
         check('the same request again: nothing changed, same bytes', rc == 0 and r.get('changed') == [] and sorted(r.get('applied')) == ['input_delay', 'volume']
               and all(read(os.path.join(cfg, n)) == b for n, b in snap.items()), out)
