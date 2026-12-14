@@ -488,6 +488,9 @@ int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportF
 
 /* ---- the match set-up (from the game's own binary; see tests\DEBUG_MODE.md) */
 #define MELEE_INFO   GA(0x71052c41b0ULL)                 /* the game's global match block (rule at +0, players at +0x588, 0x260 each) */
+/* (issue #26) the game's Online match: melee mode 14, and 16 (seen in a player's log with the same builder and sequence 0x0701....,
+ * likely Elite Smash): mode 16 was played as a local fight, without rollback, Arena rules or a lobby result */
+#define ONLINE_MATCH_MM(mm) ((mm) == 14 || (mm) == 16)
 #define MI_PLAYER(i) (MELEE_INFO + 0x588 + 0x260ull * (uint64_t)(i))
 #define FN_ENTRY_SETUP GA(0x7100653240ULL)               /* (FighterEntry *, init parameter *, flags *): copies 0x70 bytes to entry + 0x70 */
 static ImportFn g_orig_entry_setup;
@@ -815,7 +818,7 @@ static int hs_layout(uint64_t st, uint16_t out[11]) {
  * SSBU_RANKED_HAZARDS=0 (test): only logged. */
 static void ranked_stage_hazards_off(const char *where) {
     uint8_t mm = rd8(MELEE_INFO);
-    if (!((g_onl_setup14 && mm == 14) || (g_hs_quick && !g_hs_lwr && mm != 13))) return;
+    if (!((g_onl_setup14 && ONLINE_MATCH_MM(mm)) || (g_hs_quick && !g_hs_lwr && mm != 13))) return;
     static int force = -1; if (force < 0) { const char *e = getenv("SSBU_RANKED_HAZARDS"); force = !(e && e[0] == '0'); }
     uint8_t was = rd8(MELEE_INFO + 0x430);
     if (force && was) wr8(MELEE_INFO + 0x430, 0);
@@ -1165,7 +1168,7 @@ static void match_player_hook(Ctx *c, void *user) {
          * match (melee mode 14) is played with these fighters (panel state + 0x88 before its record is built). Give BOTH games of a test
          * pair the same value. Unset: nothing. */
         const char *e = getenv("SSBU_TEST_ONLINE_FIGHTERS"); int online_nex_on(void);
-        if (e && *e && idx >= 0 && idx < 2 && online_nex_on() && rd8(MELEE_INFO) == 14 && c->x[30] != GA(0x71017911dcULL)) {
+        if (e && *e && idx >= 0 && idx < 2 && online_nex_on() && ONLINE_MATCH_MM(rd8(MELEE_INFO)) && c->x[30] != GA(0x71017911dcULL)) {
             char k[2][32] = {"", ""}; const char *cm = strchr(e, ',');
             if (cm) { snprintf(k[0], sizeof k[0], "%.*s", (int)(cm - e) < 31 ? (int)(cm - e) : 31, e); snprintf(k[1], sizeof k[1], "%s", cm + 1); }
             if (k[idx][0]) {
@@ -1183,7 +1186,7 @@ static void match_player_hook(Ctx *c, void *user) {
          * before the records are built. SSBU_ONLINE_RULES=0: the gathering's rules (0.2.51). */
         static int rules = -1; if (rules < 0) { const char *e = getenv("SSBU_ONLINE_RULES"); rules = !(e && e[0] == '0'); }
         int online_nex_on(void), nnldn_role(void);
-        if (rules && idx >= 0 && idx < 2 && online_nex_on() && rd8(MELEE_INFO) == 14 && c->x[30] != GA(0x71017911dcULL) && !nnldn_role()) {
+        if (rules && idx >= 0 && idx < 2 && online_nex_on() && ONLINE_MATCH_MM(rd8(MELEE_INFO)) && c->x[30] != GA(0x71017911dcULL) && !nnldn_role()) {
             if (idx == 0) {
                 int comp_online_stage(void); void comp_online_rule_copy(void); comp_online_stage(); comp_online_rule_copy();
                 printf("[online] rules: the Online match: rule kind %u -> 1, time %u s -> 420, stocks %u -> 3, items %u -> 0, hazards %u -> 0 (SSBU_ONLINE_RULES); match block + 0x15 %u, + 0x20 %u, + 0x39 %u (squad bytes, as the game set them)\n",
@@ -1198,7 +1201,7 @@ static void match_player_hook(Ctx *c, void *user) {
         if (g_hs_wanted && online_rb_on() && idx >= 0 && idx < 2) {
             if (idx == 0) {
                 uint8_t mm = rd8(MELEE_INFO); int waiting = c->x[30] == GA(0x71017911dcULL);
-                int kind = mm == 14 && !waiting ? 2 : mm == 13 && waiting ? 1 : 0;
+                int kind = ONLINE_MATCH_MM(mm) && !waiting ? 2 : mm == 13 && waiting ? 1 : 0;
                 {   int nnldn_role(void); if (nnldn_role()) kind = 0; }      /* (0.2.51) a Local Wireless room's fights (its waiting stage is melee mode 13 with the same builder, runs rq1 / rq3) stay the room path's */
                 void rbn_set_online_setup(int kind, int local); rbn_set_online_setup(kind, rd8(st + 0x451) ? 1 : 0);
                 g_onl_setup14 = kind == 2; g_onl_bound = 0; g_onl_orig_ok[0] = g_onl_orig_ok[1] = 0; g_onl_rec_ok[0] = g_onl_rec_ok[1] = 0; g_onl_conv_ok[0] = g_onl_conv_ok[1] = 0;
@@ -1214,7 +1217,7 @@ static void match_player_hook(Ctx *c, void *user) {
         int nnldn_role(void), rbn_local_fight(void); uint8_t mm = rd8(MELEE_INFO);
         const char *why = rd32(st + 0x78) != 0 ? "player 1 is not a human player" : !mytag_none_picked(st) ? "a name tag was picked on the character select"
             : prof_ptr((uint32_t)mytag()) == GA(0x7105313518ULL) ? "that entry is not a name tag in the save" : nnldn_role() ? "a Local Wireless room's fight (the room's own controls)"
-            : mm == 13 || mm == 14 ? "the Online mode's fight" : g_hs_wanted && !rbn_local_fight() ? "an online match (its controls are agreed with the other game)" : NULL;
+            : mm == 13 || ONLINE_MATCH_MM(mm) ? "the Online mode's fight" : g_hs_wanted && !rbn_local_fight() ? "an online match (its controls are agreed with the other game)" : NULL;
         printf("[mytag] player 1's record (melee mode %u, profile %d, name-tag flag %u): %s%s\n", mm, (int)rd32(st + 0x214), rd8(st + 0x450), why ? "not changed: " : "", why ? why : "");
         if (!why) { mytag_st = st; mytag_was = rd32(st + 0x214); wr32(st + 0x214, (uint32_t)mytag()); printf("[mytag] player 1 plays with my name tag, entry %d\n", mytag()); }
         fflush(stdout);
@@ -1904,7 +1907,7 @@ static ImportFn g_orig_reward;
 static void reward_hook(Ctx *c, void *user) {
     (void)user;
     static int on = -1; if (on < 0) { const char *e = getenv("SSBU_ONLINE_NO_GOLD"); on = !(e && e[0] == '0'); }
-    int online = (rd32(GA(0x71053040f0ULL)) >> 24) == 0x07 && rd8(MELEE_INFO) == 14;
+    int online = (rd32(GA(0x71053040f0ULL)) >> 24) == 0x07 && ONLINE_MATCH_MM(rd8(MELEE_INFO));
     uint64_t g = 0;
     if (on && online) { g = sr64(GA(0x7105313510ULL)); g = g ? sr64(g) : 0; g = g ? sr64(g + 0x1b8) : 0; g = g ? sr64(g) : 0; g = g ? sr64(g) : 0; }
     uint32_t was = g ? rd32(g) : 0;
