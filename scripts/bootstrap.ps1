@@ -56,6 +56,34 @@ function Test-Private {
     } catch { return $false }
 }
 
+# (0.2.90, Code 21 "CommandNotFoundException", from OpenSmash 0.6.2) Expand-Archive is a module's
+# (Microsoft.PowerShell.Archive), which a PC can lack (an old or trimmed PowerShell, a PSModulePath another program
+# rewrote): .NET's ZipFile instead. (If PowerShell still fails, the launcher makes the private Python itself:
+# Installer.PrepareTools -> PythonSetup.)
+function Expand-ZipFile([string]$Zip, [string]$Dest) {
+    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+        try { Expand-Archive -LiteralPath $Zip -DestinationPath $Dest -Force; return } catch [System.Management.Automation.CommandNotFoundException] { }
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        foreach ($e in $archive.Entries) {
+            $to = [IO.Path]::GetFullPath((Join-Path $Dest $e.FullName))
+            if ($e.FullName.EndsWith('/')) { New-Item -ItemType Directory -Force $to | Out-Null; continue }
+            New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $to, $true)
+        }
+    } finally { $archive.Dispose() }
+}
+
+# a command missing on this PC named, with the PowerShell version (Code 21 reports said only CommandNotFoundException)
+function Get-MissingCommand($err) {
+    if ($err.Exception -is [System.Management.Automation.CommandNotFoundException]) {
+        return " (the command '$($err.CategoryInfo.TargetName)' does not exist on this PC; PowerShell $($PSVersionTable.PSVersion))"
+    }
+    return ''
+}
+
 function Install-Private {
     New-Item -ItemType Directory -Force $dl | Out-Null
     if (-not (Test-Path $pyExe)) {
@@ -63,7 +91,7 @@ function Install-Private {
         Get-Verified $embedUrl $zip $embedSha
         if (Test-Path $depsPy) { Remove-Item $depsPy -Recurse -Force }
         New-Item -ItemType Directory -Force $depsPy | Out-Null
-        Expand-Archive -LiteralPath $zip -DestinationPath $depsPy -Force
+        Expand-ZipFile $zip $depsPy
     }
     # enable site-packages: pythonXY._pth has "#import site"
     $pth = Get-ChildItem $depsPy -Filter 'python*._pth' | Select-Object -First 1
@@ -79,7 +107,7 @@ function Install-Private {
     New-Item -ItemType Directory -Force $site | Out-Null
     $zipCopy = Join-Path $dl 'pip-wheel.zip'
     Copy-Item $whl $zipCopy -Force
-    Expand-Archive -LiteralPath $zipCopy -DestinationPath $site -Force     # a wheel is a zip: unpacking it is installing pip
+    Expand-ZipFile $zipCopy $site     # a wheel is a zip: unpacking it is installing pip
     Remove-Item $zipCopy -Force
     # The embeddable Python ignores the script's folder in sys.path (its ._pth file makes it isolated), but our scripts
     # import their neighbours. A .pth line puts the running script's folder first, as a normal Python does.
@@ -146,7 +174,7 @@ try {
     $ok = Test-Private
     if (-not $ok) {
         try { Install-Private; $ok = $true }
-        catch { Write-Host "Private Python install failed: $($_.Exception.Message)"; Write-Host 'Trying a Python already on this PC instead ...' }
+        catch { Write-Host "Private Python install failed: $($_.Exception.Message)$(Get-MissingCommand $_)"; Write-Host 'Trying a Python already on this PC instead ...' }
     }
     if ($ok) {
         Set-Content -Path (Join-Path $repo 'build\python_path.txt') -Value $pyExe -Encoding ASCII
@@ -159,7 +187,8 @@ try {
     }
 } catch {
     # the launcher (Installer.cs PrepareTools, -NoLaunch) reads its reason from the last line of build\bootstrap.log
-    Write-Host "The installer could not start: $($_.Exception.Message)"
-    Say "The installer could not start: $($_.Exception.Message)" 'OK' 'Error' | Out-Null
+    $missing = Get-MissingCommand $_
+    Write-Host "The installer could not start: $($_.Exception.Message)$missing (line $($_.InvocationInfo.ScriptLineNumber))"
+    Say "The installer could not start: $($_.Exception.Message)$missing" 'OK' 'Error' | Out-Null
     exit 1
 }
