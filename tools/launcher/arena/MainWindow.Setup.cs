@@ -509,6 +509,7 @@ namespace Arena
 
         void RunSetup()
         {
+            if (WarnSmartAppControl(true, RunSetup)) return;      // (fix/0290-install) Smart App Control on: said before ~40 minutes of build
             // (fix/install-launcher-errors) the files went away since stage 1 (a browser's temporary folder emptied, an antivirus):
             // stage 1 again (download / tools) instead of "The system cannot find the file specified" at every Resume
             if (!Updater.DevCopy && (!Installer.SourcesThere || string.IsNullOrEmpty(setupPy) || !File.Exists(setupPy)))

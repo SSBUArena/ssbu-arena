@@ -18,6 +18,8 @@
     <Compile Include="..\arena\Paths.cs" Link="Paths.cs" />
     <Compile Include="..\arena\WineCheck.cs" Link="WineCheck.cs" />
     <Compile Include="..\arena\ExitCodes.cs" Link="ExitCodes.cs" />
+    <Compile Include="..\arena\SmartAppControl.cs" Link="SmartAppControl.cs" />
+    <Compile Include="..\arena\PythonSetup.cs" Link="PythonSetup.cs" />      <!-- (fix/0290-install) SacTests.cs -->
     <Compile Include="..\arena\ShowSignal.cs" Link="ShowSignal.cs" />
     <Compile Include="..\arena\LauncherRestart.cs" Link="LauncherRestart.cs" />
     <Compile Include="..\arena\OsProtocol.cs" Link="OsProtocol.cs" />
@@ -29,5 +31,7 @@
     <Compile Include="..\arena\KillOnExit.cs" Link="KillOnExit.cs" />      <!-- (make-save) BaseSaveTests.cs -->
     <Compile Include="..\arena\CodecInstall.cs" Link="CodecInstall.cs" />      <!-- (fix/launcher-no-store) CodecTests.cs -->
     <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />      <!-- (fix/0290-install) PythonSetup.cs -->
+    <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 </Project>

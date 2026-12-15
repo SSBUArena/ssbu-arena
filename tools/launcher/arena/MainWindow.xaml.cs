@@ -753,6 +753,7 @@ namespace Arena
                 return;
             }
             Core.Ticket = null;
+            if (WarnSmartAppControl(false, () => Play_Click(sender, e))) return;      // (fix/0290-install) SmartAppControl.cs
             if (CheckGameCode(go)) return;      // (online-mm 15/11) a game DLL from other sources: repaired first (or played as it is)
             go();      // (0.2.37) the online pass is asked in Start, after the shader preparation: just before the game starts
         }
@@ -1426,7 +1427,36 @@ namespace Arena
                 var tail = Core.LogTail(8);
                 string help = GlslangHelp(tail);
                 if (help != null) Show("The game could not start its graphics", help, tail, ("OK", null, true));
+                // (fix/0290-install) 0xC0E90002: Windows' Smart App Control blocked the game in its loader (SmartAppControl.cs)
+                else if (SmartAppControl.IsBlocked(exitCode))
+                {
+                    Updater.Log("game ended: blocked by Smart App Control / App Control (0xC0E90002; Smart App Control " + SmartAppControl.Describe(SmartAppControl.ReadState()) + ")");
+                    Show("Windows blocked the game", SmartAppControl.BlockedHelp(exitCode), null, ("Open Windows Security", OpenWindowsSecurity, true), ("OK", null, false));
+                }
             }
+        }
+
+        /// <summary>(fix/0290-install) Windows Security, where Smart App Control is turned off</summary>
+        static void OpenWindowsSecurity()
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("windowsdefender://appbrowser") { UseShellExecute = true }); }
+            catch { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:windowsdefender") { UseShellExecute = true }); } catch { } }
+        }
+
+        bool sacWarned;      // (fix/0290-install) the Smart App Control warning before the setup / PLAY: once per launcher start
+
+        /// <summary>(fix/0290-install) Smart App Control on: said once before the setup or PLAY, with "Continue anyway" (go) and
+        /// Windows Security. True when the warning is shown (go runs from its button).</summary>
+        bool WarnSmartAppControl(bool setup, Action go)
+        {
+            if (sacWarned || !SmartAppControl.CheckOn) return false;
+            int? state = SmartAppControl.ReadState();
+            string text = SmartAppControl.WarnBefore(state, setup);
+            if (text == null) return false;
+            sacWarned = true;
+            Updater.Log((setup ? "setup" : "play") + ": Smart App Control is on (VerifiedAndReputablePolicyState " + state + "): warned");
+            Show("Smart App Control is on", text, null, ("Open Windows Security", OpenWindowsSecurity, true), ("Continue anyway", go, false));
+            return true;
         }
     }
 }

@@ -331,6 +331,11 @@ namespace Arena
             var exited = OsProtocol.Event2("play", "state", "game_exited", "exit_code", exitCode.HasValue ? (object)exitCode.Value : null);
             string help = MainWindow.GlslangHelp(Core.LogTail(8));
             if (help != null) { exited["hint"] = "graphics"; exited["msg"] = help; }
+            else if (SmartAppControl.IsBlocked(exitCode))      // (fix/0290-install) Windows' Smart App Control blocked the game (SmartAppControl.cs)
+            {
+                exited["hint"] = "smart_app_control"; exited["msg"] = SmartAppControl.BlockedHelp(exitCode);
+                Updater.Log("play (OpenSmash): blocked by Smart App Control / App Control (0xC0E90002; Smart App Control " + SmartAppControl.Describe(SmartAppControl.ReadState()) + ")");
+            }
             o.Emit(exited);
 
             // the crash report, ready for OpenSmash's upload (CrashReport.cs); crash_reports read again (OpenSmash may have changed it meanwhile)
