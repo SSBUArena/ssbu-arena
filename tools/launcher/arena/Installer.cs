@@ -135,7 +135,8 @@ namespace Arena
 
         /// <summary>the release's sources are beside the exe (FirstInstall unpacked them): the scripts the setup runs</summary>
         public static bool SourcesThere =>
-            File.Exists(Path.Combine(Root, @"scripts\bootstrap.ps1")) && File.Exists(Path.Combine(Root, @"scripts\install.py")) && File.Exists(Path.Combine(Root, @"scripts\find_inputs.py"));
+            (File.Exists(Path.Combine(Root, @"scripts\bootstrap.ps1")) || Optional("scripts/bootstrap.ps1")) &&      // (fix/0290-install) not needed: PythonSetup.cs
+            File.Exists(Path.Combine(Root, @"scripts\install.py")) && File.Exists(Path.Combine(Root, @"scripts\find_inputs.py"));
 
         /// <summary>(fix/setup-0278) the release's files this install lacks: build\update_manifest.json's list (Updater.FirstInstall and
         /// scripts/update.py write it: every file of the release's sources with its SHA-256) against the files there. Paths with '/'
@@ -164,7 +165,10 @@ namespace Arena
         /// When an antivirus removes one of them again after it was downloaded again, the setup goes on (logged) instead of
         /// stopping. SSBU_ARENA_UNPACK_ALL=0: none (as 0.2.78).</summary>
         public static bool Optional(string rel) => Updater.UnpackAll &&
-            (rel == "scripts/installer_window.ps1" || rel == "scripts/installer_window_native.cs" || rel == "scripts/installer_gui.py");
+            (rel == "scripts/installer_window.ps1" || rel == "scripts/installer_window_native.cs" || rel == "scripts/installer_gui.py" ||
+             // (fix/0290-install) Defender quarantines it at the unpacking ("contains a virus", 0.2.89): PrepareTools makes the
+             // private Python itself without it (PythonSetup.cs)
+             rel == "scripts/bootstrap.ps1" && PythonSetup.On);
 
         /// <summary>(fix/setup-0279) build\update_manifest.json is there</summary>
         public static bool ManifestThere => File.Exists(Path.Combine(Root, @"build\update_manifest.json"));
@@ -204,6 +208,13 @@ namespace Arena
             // (fix/install-launcher-errors) 0.2.73 / 0.2.74: "exit code -196608" on 8 PCs = PowerShell's "the -File argument does not
             // exist": the setup was opened (Settings > Run the setup again, Retry) where SSBU Arena's files were never downloaded
             // (the first "Install" answered "Not now") or an antivirus removed them. StartSetup downloads them first now.
+            // (fix/0290-install) no bootstrap.ps1 (an antivirus quarantined it): the launcher makes the private Python itself
+            if (!File.Exists(script) && PythonSetup.On && !string.IsNullOrEmpty(Root) && File.Exists(Path.Combine(Root, "requirements.txt")))
+            {
+                Updater.Log(@"setup: scripts\bootstrap.ps1 is missing (an antivirus may have removed it): the launcher prepares the private Python itself");
+                line?.Invoke(@"scripts\bootstrap.ps1 is missing (an antivirus may have removed it): the launcher prepares the tools itself");
+                return Native(line, null);
+            }
             if (!File.Exists(script))
                 throw new FileNotFoundException("SSBU Arena's setup files are not in " + Root + @" (scripts\bootstrap.ps1 is missing): an antivirus may have " +
                                                 "removed it. Allow SSBU Arena's folder in the antivirus, then press Retry" +
@@ -220,10 +231,45 @@ namespace Arena
             if (code != 0 || py == null)
             {
                 string why = PowerShellCode(code) ?? (last != null ? @"the last line of build\bootstrap.log: " + last : null);
-                throw new InvalidOperationException("The tools could not be prepared (exit code " + code + (why != null ? ": " + why : "") + @"). See build\bootstrap.log." +
-                                                    (code == unchecked((int)0xFFFD0000) && !Updater.Installed ? " Press Retry: the setup files are downloaded again." : ""));
+                string msg = "The tools could not be prepared (exit code " + code + (why != null ? ": " + why : "") + "). See " + Path.Combine(Root, @"build\bootstrap.log") + "." +
+                             (code == unchecked((int)0xFFFD0000) && !Updater.Installed ? " Press Retry: the setup files are downloaded again." : "");
+                // (fix/0290-install) PowerShell could not run it (a command missing on the PC, the script blocked or removed while it
+                // ran): the launcher makes the private Python itself, once, before giving up
+                if (PythonSetup.On && File.Exists(Path.Combine(Root, "requirements.txt")))
+                {
+                    Updater.Log("setup: bootstrap.ps1 ended with " + code + (why != null ? " (" + why + ")" : "") + ": the launcher prepares the private Python itself");
+                    line?.Invoke("PowerShell could not prepare the tools: the launcher prepares them itself");
+                    return Native(line, msg);
+                }
+                throw new InvalidOperationException(msg);
             }
             return py;
+        }
+
+        /// <summary>(fix/0290-install) PythonSetup.Prepare, logged in build\bootstrap_native.log; its failure says what PowerShell's did
+        /// (before), what this one did, and how to get bootstrap.ps1 back from the antivirus</summary>
+        static string Native(Action<string> line, string before)
+        {
+            StreamWriter log = null;
+            try { Directory.CreateDirectory(Path.Combine(Root, "build")); log = new StreamWriter(Path.Combine(Root, @"build\bootstrap_native.log"), false, new UTF8Encoding(false)) { AutoFlush = true }; } catch { }
+            try
+            {
+                var gate = new object();
+                string py = PythonSetup.Prepare(Root, l => { try { lock (gate) log?.WriteLine(l); } catch { } line?.Invoke(l); });
+                Updater.Log("setup: the private Python is ready (made by the launcher): " + py);
+                return py;
+            }
+            catch (Exception e)
+            {
+                string why = e.GetBaseException().Message;
+                try { log?.WriteLine("failed: " + why); } catch { }
+                Updater.Log("setup: the launcher could not prepare the private Python either: " + why);
+                bool gone = !File.Exists(Path.Combine(Root, @"scripts\bootstrap.ps1"));
+                throw new InvalidOperationException((before != null ? before + " " : "The tools could not be prepared. ") +
+                    "The launcher's own try failed too: " + why + ". See " + Path.Combine(Root, @"build\bootstrap_native.log") + "." +
+                    (gone ? " " + PythonSetup.RestoreHint(Root) : ""));
+            }
+            finally { try { log?.Dispose(); } catch { } }
         }
 
         /// <summary>(fix/install-launcher-errors) an install whose game was never built keeps the sources it was first unpacked with

@@ -15,6 +15,12 @@ namespace Arena
     {
         public static Stream Input = null;
     }
+
+    // (fix/0290-install) PythonSetup.cs's child processes (the launcher's is in SetupErrors.cs)
+    static class ProcessEnv
+    {
+        public static void Set(System.Diagnostics.ProcessStartInfo psi, string name, string value) => psi.EnvironmentVariables[name] = value;
+    }
 }
 
 namespace Arena.Tests

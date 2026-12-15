@@ -31,6 +31,39 @@ namespace Arena.Tests
                 Check(real == null || real >= 0, "the registry read does not throw (this PC: " + SmartAppControl.Describe(real) + ")");
             }
             finally { Environment.SetEnvironmentVariable("SSBU_ARENA_SAC_STATE", was); }
+            PythonSetupTests();
+        }
+
+        /// <summary>PythonSetup.cs (the private Python without bootstrap.ps1): its pins are bootstrap.ps1's, the ._pth edit.
+        /// SSBU_ARENA_PYSETUP_ROOT=<a scratch folder with requirements.txt>: a real run there (downloads about 100 MB).</summary>
+        static void PythonSetupTests()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory, ps = null;
+            for (int i = 0; i < 8 && dir != null && ps == null; i++, dir = System.IO.Path.GetDirectoryName(dir))
+                if (System.IO.File.Exists(System.IO.Path.Combine(dir, @"scripts\bootstrap.ps1"))) ps = System.IO.Path.Combine(dir, @"scripts\bootstrap.ps1");
+            Check(ps != null, "scripts\\bootstrap.ps1 found above the tests");
+            if (ps != null)
+            {
+                string t = System.IO.File.ReadAllText(ps);
+                Check(t.Contains("$pyVersion = '" + PythonSetup.PyVersion + "'"), "pin: Python version as bootstrap.ps1");
+                Check(t.Contains("$embedSha = '" + PythonSetup.EmbedSha + "'"), "pin: embeddable package's SHA-256 as bootstrap.ps1");
+                Check(t.Contains("$pipName = '" + PythonSetup.PipName + "'") && t.Contains("$pipUrl = '" + PythonSetup.PipUrl + "'"), "pin: pip wheel as bootstrap.ps1");
+                Check(t.Contains("$pipSha = '" + PythonSetup.PipSha + "'"), "pin: pip's SHA-256 as bootstrap.ps1");
+                Check(t.Contains("\"" + PythonSetup.ImportCheck + "\""), "the import check as bootstrap.ps1");
+                Check(t.Contains("\"" + PythonSetup.ScriptDirPth + "\""), "the script-folder .pth line as bootstrap.ps1");
+                Check(PythonSetup.EmbedUrl == "https://www.python.org/ftp/python/3.13.16/python-3.13.16-embed-amd64.zip", "embeddable URL");
+            }
+            Check(PythonSetup.EnableSite("python313.zip\r\n.\r\n\r\n# Uncomment to run site.main() automatically\r\n#import site\r\n")
+                  == "python313.zip\r\n.\r\n\r\n# Uncomment to run site.main() automatically\r\nimport site\r\n", "._pth: import site switched on, the rest kept");
+            Check(PythonSetup.EnableSite("a\n  # import site\n") == "a\r\nimport site\r\n", "._pth: an indented '# import site' too");
+            string root = Environment.GetEnvironmentVariable("SSBU_ARENA_PYSETUP_ROOT");
+            if (!string.IsNullOrEmpty(root))
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                string py = PythonSetup.Prepare(root, l => Console.WriteLine("  | " + l));
+                Check(System.IO.File.Exists(py) && System.IO.File.ReadAllText(System.IO.Path.Combine(root, @"build\python_path.txt")).Trim() == py,
+                      "real run: the private Python is there and build\\python_path.txt names it (" + Math.Round(sw.Elapsed.TotalSeconds) + " s)");
+            }
         }
     }
 }
