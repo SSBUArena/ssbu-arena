@@ -356,6 +356,12 @@ namespace Arena
                     "need_gb", need, "free_gb", Math.Round(free, 1), "drive", drive);
             try { o.Log = Installer.OpenLog(Path.Combine(build, @"logs\os_setup.log")); } catch { }
             Updater.Log("opensmash setup: " + (fresh ? "new install" : "existing install") + " in " + root + ", OpenSmash " + os + ", " + Math.Round(free, 1) + " GB free");
+            if (SmartAppControl.CheckOn)      // (fix/0290-install) Smart App Control on: said at the start, not after the build (SmartAppControl.cs)
+            {
+                int? sac = SmartAppControl.ReadState();
+                string warn = SmartAppControl.WarnBefore(sac, true);
+                if (warn != null) { Updater.Log("opensmash setup: Smart App Control is on: warned"); Info(o, warn, "warning", "smart_app_control", "smart_app_control", SmartAppControl.Describe(sac)); }
+            }
 
             // 4b. the sources: a new folder gets the release's; a missing file of an install is put back
             if (fresh)

@@ -39,6 +39,7 @@ namespace Arena
             { 0xC0000420, "STATUS_ASSERTION_FAILURE" },
             { 0xC000041D, "STATUS_FATAL_USER_CALLBACK_EXCEPTION" },
             { 0xC0000602, "STATUS_FAIL_FAST_EXCEPTION" },
+            { 0xC0E90002, "STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION" },
             { 0xC000013A, "STATUS_CONTROL_C_EXIT" },
             { 0x80000003, "STATUS_BREAKPOINT" },
             { 0x80000004, "STATUS_SINGLE_STEP" },
@@ -52,6 +53,7 @@ namespace Arena
             { 0xC00000FD, "stack overflow" },
             { 0xC0000005, "an access violation the crash handler could not report" },
             { 0xC0000602, "a fast-fail" },
+            { 0xC0E90002, "Smart App Control / App Control blocked a file of the game" },
             { 3, "abort() in the C runtime" },
         };
 
