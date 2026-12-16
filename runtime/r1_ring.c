@@ -2629,9 +2629,37 @@ static void sd_fill2(Ctx *c, void *user) {
  * Here: such a retainer gets no record (+ 0x18 = 0, as the game's own retainer of a null object), so its release does nothing; the draw
  * path (0x7103812c6c) reads only + 0x10, so what a re-run pass draws is unchanged. Cost: 3 reads per SRV / UAV entry. */
 static ImportFn g_rgn_orig[2]; static volatile LONG g_rgn_n[3], g_rgn_live[3], g_rgn_said;
+/* ---- (TaskWorker1 crash f_7103817f90, 13.0.5 f_7103818540, 2026-12-16) SSBU_RB_RETAINNULL (default 1; =0 as before). The check above knows
+ * that an entry is stale, but it ran the game's filler on it anyway, and the filler reads [[object + 8]] (0x710381812c .. 0x7103818134) for the
+ * retainer's generation. That holds only while the dead view's 160 bytes are not used again: once another allocation owns them, object + 8 is
+ * anything (0, 0xe6750c4ed, 0x2300000ec1 in the reports) and the read faults. The draw path (0x7103812c90) reads the same two words later.
+ * Here: the filler gets a copy of the list in which a stale SRV / UAV entry is empty (object, record, generation 0). That is what the game
+ * itself makes of a weak reference whose generation is no longer the record's: the filler and the draw path both test for a null object, and
+ * the parameter setters (SRV 0x7103802d10 and its five sisters, UAV 0x7103801d80 ..) unbind the slot. The game's own list is not written:
+ * the state a snapshot holds is the same with and without this. SSBU_RB_RETAINNULL_TEST=<hex>[,<n>] (TEST ONLY): a stale entry's object is replaced
+ * by a block full of that value, as if its memory had been used again: with RETAINNULL=0 the game then dies like the reports;
+ * with <n>, also the first live SRV entry of every n-th list filled in a re-run pass is taken as stale. */
+static int g_rnl_on = 1; static uint64_t g_rnl_test, g_rnl_fake[32]; static int g_rnl_every; static volatile LONG g_rnl_seen;
+static volatile LONG g_rnl_n, g_rnl_kind[3], g_rnl_said[3];    /* [0] dead, its memory not used again; [1] used again, the read would have worked; [2] it would have crashed */
+static int rnl_readable(uint64_t a, size_t n) {
+    MEMORY_BASIC_INFORMATION mi;
+    if (a < 0x10000 || !VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi)) return 0;
+    if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+    return a + n <= (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize;
+}
+static void rnl_note(uint64_t o, uint64_t gp, uint64_t gen, uint64_t j) {
+    if (InterlockedIncrement(&g_rnl_n) > 4096) return;        /* (a system call per entry: the first ones are enough) */
+    uint64_t vt = 0, rec = 0; int k = 2;
+    if (rnl_readable(o, 16)) { vt = rd64(o); rec = rd64(o + 8); k = rec == gp ? 0 : rnl_readable(rec, 8) ? 1 : 2; }
+    InterlockedIncrement(&g_rnl_kind[k]);
+    if (InterlockedIncrement(&g_rnl_said[k]) <= 8)
+        LOG("r1: RB retainer null: fight frame %lld, pass kind %d, thread %lu: stale list entry %llu given as empty (object %llx vtable %llx record %llx; the list's record %llx = %llx, list saw %llx): %s\n",
+            g_ff, sd_pk(), GetCurrentThreadId(), (unsigned long long)j, (unsigned long long)o, (unsigned long long)vt, (unsigned long long)rec, (unsigned long long)gp,
+            (unsigned long long)(gp ? rd64(gp) : 0), (unsigned long long)gen, k == 0 ? "dead, its memory not used again" : k == 1 ? "its memory is USED AGAIN (readable)" : "its memory is USED AGAIN: the game would have CRASHED here");
+}
 static void rgn_call(Ctx *c, int which, ImportFn orig) {
     uint64_t b = c->x[0], l = c->x[1], n = which ? c->x[2] : (c->x[2] - c->x[1]) / 0x30;
-    uint8_t no[64]; int any = 0;
+    uint8_t no[64]; int any = 0, whole = n <= 64;
     if (n > 64) n = 64;                                   /* (the block holds 16 SRV + 4 UAV: more would be the game's own overflow stop) */
     for (uint64_t j = 0; j < n; j++) {
         uint64_t p = l + 0x30 * j; int32_t ty = (int32_t)rd32(p + 8); ty ^= ty >> 31;
@@ -2640,7 +2668,20 @@ static void rgn_call(Ctx *c, int which, ImportFn orig) {
         uint64_t o = rd64(p + 0x18), gp = rd64(p + 0x20);
         if (o && (!gp || rd64(gp) != rd64(p + 0x28))) { no[j] = 1; any = 1; }
     }
+    if (g_rnl_every && !any && whole && sd_pk() && InterlockedIncrement(&g_rnl_seen) % g_rnl_every == 0)      /* (TEST ONLY) */
+        for (uint64_t j = 0; j < n && !any; j++) if ((rd32(l + 0x30 * j + 8) == 1 || rd32(l + 0x30 * j + 8) == 0xfffffffeu) && rd64(l + 0x30 * j + 0x18)) no[j] = 1, any = 1;
     if (!any) { orig(c); return; }
+    uint64_t cp[64 * 6];                                  /* (only with whole: the list as the filler gets it) */
+    if (whole && (g_rnl_on || g_rnl_test)) {
+        memcpy(cp, (void *)(uintptr_t)l, (size_t)n * 0x30);
+        for (uint64_t j = 0; j < n; j++) if (no[j]) {
+            uint64_t *e = cp + 6 * j;
+            if (g_rnl_test) e[3] = (uint64_t)(uintptr_t)g_rnl_fake;
+            if (g_rnl_on) { rnl_note(e[3], e[4], e[5], j); e[3] = e[4] = e[5] = 0; }
+        }
+        l = (uint64_t)(uintptr_t)cp; c->x[1] = l; if (!which) c->x[2] = l + n * 0x30;
+        if (g_rnl_on) { InterlockedIncrement(&g_rgn_n[sd_pk()]); orig(c); return; }      /* (an empty retainer: no reference added, none taken away) */
+    }
     uint64_t si = rd64(b + 0x508), ui = rd64(b + 0x5b0);
     orig(c);
     uint64_t vinst = GA(0x7105240a68ull), vlo = GA(0x7105000000ull), vhi = GA(0x7105400000ull);
@@ -2675,6 +2716,12 @@ static void sd_init(void) {
     const char *e = getenv("SSBU_RB_SRVDIAG"); g_sd_on = e ? atoi(e) : 0;
     e = getenv("SSBU_RB_RETAINFIX"); g_sd_fix = !(e && e[0] == '0');
     e = getenv("SSBU_RB_RETAINGEN"); g_rgn_on = !(e && e[0] == '0');
+    e = getenv("SSBU_RB_RETAINNULL"); g_rnl_on = !(e && e[0] == '0');
+    e = getenv("SSBU_RB_RETAINNULL_TEST"); g_rnl_test = e && *e ? strtoull(e, NULL, 16) : 0;
+    { const char *q = g_rnl_test ? strchr(e, ',') : NULL; g_rnl_every = q ? atoi(q + 1) : 0; }
+    for (int i = 0; i < 32; i++) g_rnl_fake[i] = g_rnl_test;
+    if (g_rgn_on) LOG("r1: RB stale list entries given as empty (SSBU_RB_RETAINNULL): %s\n", g_rnl_on ? "on" : "off");
+    if (g_rnl_test) LOG("r1: TEST: the objects of stale list entries are replaced by a block full of %llx (SSBU_RB_RETAINNULL_TEST)\n", (unsigned long long)g_rnl_test);
     if (g_rgn_on && g_sd_on <= 0) {
         int a0 = hook_install(GA(0x7103817170ull), rgn_hook0, NULL, &g_rgn_orig[0]), a1 = hook_install(GA(0x7103817f90ull), rgn_hook1, NULL, &g_rgn_orig[1]);
         LOG("r1: RB retainer gen fix (SSBU_RB_RETAINGEN): %s\n", a0 && a1 ? "on" : "hook FAILED"); }
@@ -2689,6 +2736,7 @@ static void sd_init(void) {
 static void sd_report(void) {
     if (g_rgn_on > 0 && (g_rgn_n[0] | g_rgn_n[1] | g_rgn_n[2])) LOG("r1: RB retainer gen fix: retainers from a stale list entry, per pass kind (normal or real / re-run / last re-run): %ld / %ld / %ld; of them on an object that looks alive (a view made again in the same memory): %ld / %ld / %ld\n",
         g_rgn_n[0], g_rgn_n[1], g_rgn_n[2], g_rgn_live[0], g_rgn_live[1], g_rgn_live[2]);
+    if (g_rnl_n) LOG("r1: RB retainer null: %ld stale list entries given as empty; of the first 4096: dead %ld, memory used again %ld, WOULD HAVE CRASHED %ld\n", g_rnl_n, g_rnl_kind[0], g_rnl_kind[1], g_rnl_kind[2]);
     if (g_sd_fix && g_sd_bad) LOG("r1: RB retainer fix: %ld releases of a dead object skipped so far (%ld command blocks checked)\n", g_sd_bad, g_sd_checked);
     if (g_sd_on <= 0) return;
     LOG("r1: SRVDIAG report: %ld binding blocks checked, %ld bad retainers; SRV destructions in the fight %ld: main normal/real %lld, re-run %lld, last re-run %lld; other threads %lld / %lld / %lld\n",
