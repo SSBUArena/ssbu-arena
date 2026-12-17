@@ -1167,7 +1167,7 @@
                 <ComboBox x:Name="ShaderBox" Width="300" HorizontalAlignment="Left" SelectionChanged="Field_Changed">
                   <ComboBoxItem>Automatic (from your RAM)</ComboBoxItem><ComboBoxItem>All at the start (more RAM)</ComboBoxItem><ComboBoxItem>For each match (less RAM)</ComboBoxItem>
                 </ComboBox>
-                <TextBlock Style="{StaticResource Small}" Margin="0,6,0,0" TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left" Text="For each match: only the shaders of the match's fighters and stage are loaded, as it loads. About 3 GB less RAM, and a short pause on the loading screen. Automatic: for each match on a PC with 16 GB of RAM or less. Used from the next start of the game."/>
+                <TextBlock Style="{StaticResource Small}" Margin="0,6,0,0" TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left" Text="For each match: only the shaders of the match's fighters and stage are loaded, as it loads. About 3 GB less RAM, and a short pause on the loading screen. Automatic: for each match on a PC with 16 GB of RAM or less, or with less than 18 GB of memory free when you press PLAY (room for rollback). Used from the next start of the game."/>
                 <TextBlock Text="SHADER WAIT" Style="{StaticResource FieldLabel}" Margin="0,20,0,6"/>
                 <ComboBox x:Name="WaitBox" Width="300" HorizontalAlignment="Left" SelectionChanged="Field_Changed">
                   <ComboBoxItem>Auto (default)</ComboBoxItem><ComboBoxItem>Hold</ComboBoxItem><ComboBoxItem>Skip</ComboBoxItem>

@@ -355,13 +355,20 @@ namespace Arena
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetPhysicallyInstalledSystemMemory(out long kb);
 
         /// <summary>(0.2.19) automatic: every shader in memory at the start on a PC with more than 16 GB of RAM, else only the match's
-        /// (measured 2026-10-30: 2.9 GB less at the peak, the same frame times in the fight, one pause of about 1.3 s as the match loads)</summary>
+        /// (measured 2026-10-30: 2.9 GB less at the peak, the same frame times in the fight, one pause of about 1.3 s as the match loads).
+        /// (fix/shader-load-auto) and only when enough commit is free at PLAY for the game and the rollback ring: ShaderLoadAuto.cs</summary>
         static string ShaderLoadValue()
         {
             if (ShaderLoad != 0) return ShaderLoad == 2 ? "loading" : "start";
-            try { if (GetPhysicallyInstalledSystemMemory(out long kb)) return kb > 16L * 1024 * 1024 ? "start" : "loading"; } catch { }
-            return "start";
+            long mb = -1;
+            try { if (GetPhysicallyInstalledSystemMemory(out long kb)) mb = kb / 1024; } catch { }
+            double free = ShaderLoadAuto.FreeCommitMb();
+            string pick = ShaderLoadAuto.Pick(mb, free);
+            string why = "shader_load automatic: " + pick + " (RAM " + (mb < 0 ? "?" : mb + " MB") + ", free commit " + (free < 0 ? "?" : ((long)free) + " MB") + ")";
+            if (why.Split('(')[0] != shaderLoadSaid.Split('(')[0]) { shaderLoadSaid = why; try { Updater.Log(why); } catch { } }      // once per change of the choice
+            return pick;
         }
+        static string shaderLoadSaid = "";
 
         static Dictionary<string, string> GfxValues()
         {

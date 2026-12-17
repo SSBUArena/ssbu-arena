@@ -68,7 +68,7 @@ namespace Arena
                "On the six competitive stages. Only you see it. Black and custom need the backgrounds made from your game files once (about 240 MB): --action make-stages.",
                C("original", "Original", "black", "Black (no background)", "custom", "Custom (your files)")),
             Ch("video", "shader_load", "Shader loading",
-               "For each match: only the shaders of the match's fighters and stage are loaded, as it loads (about 3 GB less RAM). Automatic: for each match on a PC with 16 GB of RAM or less.",
+               "For each match: only the shaders of the match's fighters and stage are loaded, as it loads (about 3 GB less RAM). Automatic: for each match on a PC with 16 GB of RAM or less, or with less than 18 GB of memory free when you press PLAY (room for rollback).",
                C("auto", "Automatic (from your RAM)", "start", "All at the start (more RAM)", "loading", "For each match (less RAM)")),
             Ch("video", "shader_wait", "Shader wait",
                "When an effect's shader is not ready yet. Auto: on AMD cards the effect is left out for a few frames instead of freezing the game. Hold: always wait for it. Skip: never wait.",
