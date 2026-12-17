@@ -4,9 +4,9 @@ name: macOS runtime
 
 on:
   push:
-    paths: ['runtime/**', 'fighter_sdk/**', 'tests/plat_selftest.c', 'tools/lifter/**', 'tests/build_opt_sched_test.py', 'scripts/macos/**', 'scripts/setup.py', 'scripts/run.py', 'BUILDING_MAC.md', 'play_mac.sh', '.github/workflows/macos-runtime.yml']
+    paths: ['runtime/**', 'fighter_sdk/**', 'tests/plat_selftest.c', 'tests/test_macos_preflight.py', 'tools/lifter/**', 'tests/build_opt_sched_test.py', 'scripts/macos/**', 'scripts/setup.py', 'scripts/run.py', 'BUILDING_MAC.md', 'play_mac.sh', '.github/workflows/macos-runtime.yml']
   pull_request:
-    paths: ['runtime/**', 'fighter_sdk/**', 'tests/plat_selftest.c', 'tools/lifter/**', 'tests/build_opt_sched_test.py', 'scripts/macos/**', 'scripts/setup.py', 'scripts/run.py', 'BUILDING_MAC.md', 'play_mac.sh', '.github/workflows/macos-runtime.yml']
+    paths: ['runtime/**', 'fighter_sdk/**', 'tests/plat_selftest.c', 'tests/test_macos_preflight.py', 'tools/lifter/**', 'tests/build_opt_sched_test.py', 'scripts/macos/**', 'scripts/setup.py', 'scripts/run.py', 'BUILDING_MAC.md', 'play_mac.sh', '.github/workflows/macos-runtime.yml']
   workflow_dispatch:
 
 jobs:
@@ -20,7 +20,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Shell scripts parse
-        run: bash -n scripts/macos/install_mac.sh && bash -n scripts/macos/collect_logs_mac.sh && bash -n play_mac.sh
+        run: bash -n scripts/macos/preflight.sh && bash -n scripts/macos/install_mac.sh && bash -n scripts/macos/collect_logs_mac.sh && bash -n play_mac.sh
+
+      - name: Read-only preflight regression tests (synthetic probes)
+        run: python3 tests/test_macos_preflight.py
 
       - name: Compile scheduling of build_opt.py (shared RAM, ladder; a fake compiler, no game files)
         run: python3 tests/build_opt_sched_test.py
