@@ -373,6 +373,15 @@ static void vk_init_guard_write(const char *state) {
     FILE *f = fopen(g_vkg_path, "wb");
     if (f) { fprintf(f, "level %d %s\n", g_vkg_level, state); fclose(f); }
 }
+static int vk_proc_elevated(void) {                /* the loader ignores VK_LOADER_* and the layer paths in an elevated process */
+#ifdef _WIN32
+    HANDLE t = NULL; TOKEN_ELEVATION te = {0}; DWORD n = 0; int el = 0;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) { if (GetTokenInformation(t, TokenElevation, &te, sizeof te, &n)) el = te.TokenIsElevated != 0; CloseHandle(t); }
+    return el;
+#else
+    return 0;
+#endif
+}
 static void vk_init_guard_begin(void) {
 #ifdef _WIN32
     const char *e = getenv("SSBU_VK_INIT_GUARD");
@@ -395,6 +404,7 @@ static void vk_init_guard_begin(void) {
         SetEnvironmentVariableA("VK_IMPLICIT_LAYER_PATH", empty);
         printf("nvn_vk: SAFE START level %d: the implicit Vulkan layers are off (overlays, recorders, capture tools)%s (SSBU_VK_INIT_GUARD; delete %s for them)\n", level,
                level >= 2 ? "; it ended there with them off too: update the graphics driver" : "", g_vkg_path);
+        if (vk_proc_elevated()) printf("nvn_vk: the game runs as administrator: the Vulkan loader ignores those settings there (start it without \"Run as administrator\")\n");
     }
     fflush(stdout);
     vk_init_guard_write("starting");
@@ -537,7 +547,7 @@ int nvn_vk_init(void *hwnd) {
     if (g_vkg_level >= 0) {                             /* (0.2.91) said before the first call on a device: the loader's abort() comes right after */
         static VkLayerProperties lp[64]; uint32_t nlp = 64;
         VkResult lr = vkEnumerateInstanceLayerProperties(&nlp, lp);
-        printf("nvn_vk: %u device(s) from the loader (%s); layers the loader knows (%s):", (unsigned)ngpu, vk_result_name(r), vk_result_name(lr));
+        printf("nvn_vk: %u device(s) from the loader (%s); process elevated %s; layers the loader knows (%s):", (unsigned)ngpu, vk_result_name(r), vk_proc_elevated() ? "yes" : "no", vk_result_name(lr));
         for (uint32_t i = 0; (lr == VK_SUCCESS || lr == VK_INCOMPLETE) && i < nlp; i++) printf(" %s", lp[i].layerName);
         printf("%s\n", (lr == VK_SUCCESS || lr == VK_INCOMPLETE) && nlp ? "" : " none");
         fflush(stdout);
