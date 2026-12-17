@@ -359,7 +359,8 @@ static void *vk_sym(const char *name) {
  * Invalid physicalDevice [VUID-...]", exit 0xC0000409 two seconds after the start, at EVERY start (14 reports, 2 PCs, 6 and 8
  * tries in a row). The loader did not recognise a device handle that its own vkEnumeratePhysicalDevices had just given; no code
  * of the game runs in between. The usual causes are an implicit Vulkan layer (overlays, recorders, capture and tuning tools) or a
- * loader that does not match the driver. SSBU_VK_INIT_GUARD (default 1; 0 = as before, no file, nothing changed):
+ * loader that does not match the driver. SSBU_VK_INIT_GUARD: unset = LOG ONLY (owner's choice 17/12: the file below and the log
+ * lines, never a layer turned off); 1 = the whole guard as below; 0 = as before, no file, nothing logged:
  * <vk cache>/vk_init_guard.txt says "level <n> starting" while Vulkan is being started and is removed (level 0) or says
  * "level <n> ok" once the device is made. A start that finds "starting" (the last start died there) goes one level up:
  * level 1 = the implicit layers off (VK_LOADER_LAYERS_DISABLE=~implicit~ for loaders from 1.3.234, and VK_IMPLICIT_LAYER_PATH
@@ -386,6 +387,7 @@ static void vk_init_guard_begin(void) {
 #ifdef _WIN32
     const char *e = getenv("SSBU_VK_INIT_GUARD");
     if (e && e[0] == '0') return;
+    int act = e && e[0] == '1';                     /* (unset: log only - a died start is said, the layers stay on) */
     if (!getenv("SSBU_VK_CACHE")) CreateDirectoryA("../cache", NULL);
     CreateDirectoryA(vkc_dir(), NULL);
     snprintf(g_vkg_path, sizeof g_vkg_path, "%s/vk_init_guard.txt", vkc_dir());
@@ -393,9 +395,11 @@ static void vk_init_guard_begin(void) {
     FILE *f = fopen(g_vkg_path, "rb");
     if (f) { char st[16] = ""; if (fscanf(f, "level %d %15s", &level, st) == 2) died = !strcmp(st, "starting"); fclose(f); }
     if (level < 0) level = 0;
-    if (died && level < 2) level++;
+    if (!act) level = 0;
+    else if (died && level < 2) level++;
     g_vkg_level = level;
-    if (died) printf("nvn_vk: %s: the last start of the game ended while Vulkan was being started (the Vulkan loader or a layer ended it)\n", g_vkg_path);
+    if (died) printf("nvn_vk: %s: the last start of the game ended while Vulkan was being started (the Vulkan loader or a layer ended it)%s\n", g_vkg_path,
+                     act ? "" : "; SSBU_VK_INIT_GUARD=1 starts with the implicit Vulkan layers off (overlays, recorders)");
     if (level >= 1) {
         static char empty[260];
         snprintf(empty, sizeof empty, "%s/no_layers", vkc_dir());
