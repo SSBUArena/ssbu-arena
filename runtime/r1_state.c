@@ -69,6 +69,7 @@ void mo_esc_note(int kind, int sym, uint64_t addr) { (void)kind; (void)sym; (voi
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "commit_probe.h"                           /* (rb-mem) ask Windows for commit (page file growth) before rollback is turned off */
 
 
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);
@@ -288,7 +289,12 @@ static void add_fighter_dlls(void) {
  * so the peak commit is ~one copy of the game's memory instead of two (tw1j: a failed malloc there, not checked, crashed in
  * memcpy while the PC had 4-8 GB of free commit). Every allocation of that save is checked: on failure the save fails
  * cleanly (g_save_failed = 2) and the caller turns rollback off for the match. */
+static int rs_probe_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_COMMIT_PROBE"); on = !(e && e[0] == '0'); } return on; }      /* (rb-mem) commit_probe.h */
+#ifdef _WIN32
+static void *rs_alloc(size_t n) { return rs_probe_on() ? commit_alloc_retry(n, 10, 50) : n ? VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL; }      /* (rb-mem) a page file growing meanwhile is waited for, 0.5 s at most */
+#else
 static void *rs_alloc(size_t n) { return n ? VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL; }
+#endif
 static void rs_free(void *p) { if (p) VirtualFree(p, 0, MEM_RELEASE); }
 static void release(void);
 static int g_rs_drop;                                   /* set by the first save's callers (the ring, run-ahead): r->s given back during mark_setup */
@@ -933,6 +939,13 @@ static void save(Ctx *c) {
         MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
         double need = (g_rs_drop ? 1.0 : 2.0) * tot / 1048576.0 + 512.0, avail = GlobalMemoryStatusEx(&ms) ? ms.ullAvailPageFile / 1048576.0 : 1e12;
         need -= pf_committed_mb(); if (need < 512.0) need = 512.0;      /* (feat/rb-start) the shadow the prefill committed already */
+        if (rb_test_nomem() != 1 && avail < need + 1024.0 && rs_probe_on()) {      /* (rb-mem) the page file may grow: ask before giving up */
+            double t0p = now_ms(); int ok = commit_probe(need + 1024.0, 10, 50);
+            double before = avail; avail = GlobalMemoryStatusEx(&ms) ? ms.ullAvailPageFile / 1048576.0 : avail;
+            LOG("r1: FULL SAVE: free commit %.0f MB, short of %.0f MB: asked Windows for %.0f MB (a system-managed page file grows): %s in %.0f ms, free commit now %.0f MB (SSBU_RB_COMMIT_PROBE=0: no asking)\n",
+                before, need + 1024.0, need + 1024.0, ok ? "granted" : "NOT granted", now_ms() - t0p, avail);
+            if (ok && avail < need + 1024.0) avail = need + 1024.0;      /* granted a moment ago: the commit is there now; the allocations below follow at once (and retry, rs_alloc) */
+        }
         g_save_need_mb = need; g_save_avail_mb = avail;
         if (rb_test_nomem() == 1 || avail < need + 1024.0) {
             LOG("r1: FULL SAVE NOT MADE: not enough free commit memory: it needs %.0f MB (+ 1024 MB left for the game), %.0f MB free%s\n", need, avail, rb_test_nomem() == 1 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=1)" : "");
