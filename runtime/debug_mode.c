@@ -1161,6 +1161,10 @@ static void match_player_hook(Ctx *c, void *user) {
         g_tc_k = g_tc_native ? ((int)c->x[2] - idx) / 2 : 0; }
     {   int online_nex_on(void);                         /* (online-mm A3 prep, SSBU_ONLINE_NEX=1 only) what the game's own Online match builds, for the log */
         if (online_nex_on() && idx >= 0 && idx < 2) {
+            {   const char *e = getenv("SSBU_TEST_ONLINE_MM16");      /* (0.2.91, TEST ONLY, #26) =1: the Online match (melee mode 14) set up as melee mode 16 (Elite Smash's, never seen
+                                                                       * here), to run ONLINE_MATCH_MM's paths in a local pair. Give BOTH games of a pair the same value. Unset: nothing. */
+                if (e && e[0] == '1' && idx == 0 && rd8(MELEE_INFO) == 14 && c->x[30] != GA(0x71017911dcULL)) {
+                    wr8(MELEE_INFO, 16); printf("[online] TEST: melee mode (match block + 0) 14 -> 16 (SSBU_TEST_ONLINE_MM16)\n"); fflush(stdout); } }
             if (idx == 0) printf("[online] fight set-up: melee mode (match block + 0) %u, + 1 %u, sequence %08x, builder return %llx\n", rd8(MELEE_INFO), rd8(MELEE_INFO + 1), rd32(GA(0x71053040f0ULL)), (unsigned long long)c->x[30]);
             if (idx == 0) { void dm_online_clock_newfight(void); dm_online_clock_newfight(); }      /* (0.2.58, SSBU_ONLINE_RB_CLOCK_RESET) */
             if (idx == 0 && getenv("SSBU_ONLINE_SEQ_TRACE")) { hex_lines("[online] RESEARCH match block", MELEE_INFO, 0x100); hex_lines("[online] RESEARCH panel state 1", st, 0x100); hex_lines("[online] RESEARCH screens table 1", GA(0x7105307770ULL), 0x20); hex_lines("[online] RESEARCH screens table 2", GA(0x7105307770ULL) + 0x1c8, 0x20); hex_lines("[online] RESEARCH rule 0", GA(0x710530454cULL) + 0x50, 0x20); hex_lines("[online] RESEARCH rule 1", GA(0x7105309924ULL) + 0x50, 0x20); hex_lines("[online] RESEARCH rule 2", GA(0x710530f49cULL) + 0x50, 0x20); }      /* (0.2.52, research: the rule header) */
