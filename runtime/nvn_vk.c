@@ -355,10 +355,57 @@ static void *vk_sym(const char *name) {
     return p;
 }
 
+/* (0.2.91) The Vulkan loader's own abort() while the device is picked: 0.2.90 crash family "vkGetPhysicalDeviceProperties:
+ * Invalid physicalDevice [VUID-...]", exit 0xC0000409 two seconds after the start, at EVERY start (14 reports, 2 PCs, 6 and 8
+ * tries in a row). The loader did not recognise a device handle that its own vkEnumeratePhysicalDevices had just given; no code
+ * of the game runs in between. The usual causes are an implicit Vulkan layer (overlays, recorders, capture and tuning tools) or a
+ * loader that does not match the driver. SSBU_VK_INIT_GUARD (default 1; 0 = as before, no file, nothing changed):
+ * <vk cache>/vk_init_guard.txt says "level <n> starting" while Vulkan is being started and is removed (level 0) or says
+ * "level <n> ok" once the device is made. A start that finds "starting" (the last start died there) goes one level up:
+ * level 1 = the implicit layers off (VK_LOADER_LAYERS_DISABLE=~implicit~ for loaders from 1.3.234, and VK_IMPLICIT_LAYER_PATH
+ * pointed at an empty folder for older ones), kept for the later starts while they work; level 2 = it died with them off too:
+ * only said in the log (driver). Deleting the file brings the layers back. The layers the loader knows are always logged. */
+static char g_vkg_path[260];
+static int g_vkg_level = -1;                        /* -1: the guard is off (SSBU_VK_INIT_GUARD=0 or not Windows) */
+static void vk_init_guard_write(const char *state) {
+    if (g_vkg_level < 0) return;
+    if (g_vkg_level == 0 && !strcmp(state, "ok")) { remove(g_vkg_path); return; }
+    FILE *f = fopen(g_vkg_path, "wb");
+    if (f) { fprintf(f, "level %d %s\n", g_vkg_level, state); fclose(f); }
+}
+static void vk_init_guard_begin(void) {
+#ifdef _WIN32
+    const char *e = getenv("SSBU_VK_INIT_GUARD");
+    if (e && e[0] == '0') return;
+    if (!getenv("SSBU_VK_CACHE")) CreateDirectoryA("../cache", NULL);
+    CreateDirectoryA(vkc_dir(), NULL);
+    snprintf(g_vkg_path, sizeof g_vkg_path, "%s/vk_init_guard.txt", vkc_dir());
+    int level = 0, died = 0;
+    FILE *f = fopen(g_vkg_path, "rb");
+    if (f) { char st[16] = ""; if (fscanf(f, "level %d %15s", &level, st) == 2) died = !strcmp(st, "starting"); fclose(f); }
+    if (level < 0) level = 0;
+    if (died && level < 2) level++;
+    g_vkg_level = level;
+    if (died) printf("nvn_vk: %s: the last start of the game ended while Vulkan was being started (the Vulkan loader or a layer ended it)\n", g_vkg_path);
+    if (level >= 1) {
+        static char empty[260];
+        snprintf(empty, sizeof empty, "%s/no_layers", vkc_dir());
+        CreateDirectoryA(empty, NULL);
+        SetEnvironmentVariableA("VK_LOADER_LAYERS_DISABLE", "~implicit~");
+        SetEnvironmentVariableA("VK_IMPLICIT_LAYER_PATH", empty);
+        printf("nvn_vk: SAFE START level %d: the implicit Vulkan layers are off (overlays, recorders, capture tools)%s (SSBU_VK_INIT_GUARD; delete %s for them)\n", level,
+               level >= 2 ? "; it ended there with them off too: update the graphics driver" : "", g_vkg_path);
+    }
+    fflush(stdout);
+    vk_init_guard_write("starting");
+#endif
+}
+
 /* (2026-10-21, tester: "game not booting error 5": the Vulkan loader had no window surface) Vulkan cannot be used on this PC
  * (no driver, no surface, no device): unless a renderer was asked for (SSBU_RENDERER), this exe starts again with the
  * OpenGL renderer, same arguments and standard handles, and this process ends. Otherwise the exit code 5 as before. */
 static void vk_unavailable(void) {
+    if (g_vkg_level >= 0) { g_vkg_level = 0; vk_init_guard_write("ok"); }      /* (0.2.91) an answer, not a death: no safe start next time */
     const char *e = getenv("SSBU_RENDERER");
     if (!(e && e[0])) {
         printf("nvn_vk: Vulkan cannot be used on this PC: the game starts again with the OpenGL renderer (F1 > Graphics > renderer)\n");
@@ -397,6 +444,7 @@ int nvn_vk_init(void *hwnd) {
                                            "VK_EXT_index_type_uint8", "VK_EXT_full_screen_exclusive", "VK_EXT_blend_operation_advanced", "VK_KHR_pipeline_library"};
     VkResult r;
     V.hwnd = hwnd;
+    vk_init_guard_begin();                              /* (0.2.91) SSBU_VK_INIT_GUARD: before the loader reads its environment */
     V.loader = LoadLibraryA("vulkan-1.dll");
     if (!V.loader) { printf("nvn_vk: vulkan-1.dll cannot be loaded (error %lu): no Vulkan driver on this PC\n", GetLastError()); fflush(stdout); vk_unavailable(); }
 #define X(ret, name, args) name = vk_sym(#name);
@@ -486,6 +534,14 @@ int nvn_vk_init(void *hwnd) {
     uint32_t ngpu = 16;
     r = vkEnumeratePhysicalDevices(V.instance, &ngpu, gpus);
     if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || !ngpu) { printf("nvn_vk: no Vulkan device (%s, %u devices)\n", vk_result_name(r), (unsigned)ngpu); fflush(stdout); vk_unavailable(); }
+    if (g_vkg_level >= 0) {                             /* (0.2.91) said before the first call on a device: the loader's abort() comes right after */
+        static VkLayerProperties lp[64]; uint32_t nlp = 64;
+        VkResult lr = vkEnumerateInstanceLayerProperties(&nlp, lp);
+        printf("nvn_vk: %u device(s) from the loader (%s); layers the loader knows (%s):", (unsigned)ngpu, vk_result_name(r), vk_result_name(lr));
+        for (uint32_t i = 0; (lr == VK_SUCCESS || lr == VK_INCOMPLETE) && i < nlp; i++) printf(" %s", lp[i].layerName);
+        printf("%s\n", (lr == VK_SUCCESS || lr == VK_INCOMPLETE) && nlp ? "" : " none");
+        fflush(stdout);
+    }
     int forced = getenv("SSBU_VK_DEVICE") ? atoi(getenv("SSBU_VK_DEVICE")) : -1, best = -1, best_score = -1;
     uint32_t best_family = 0;
     if (forced < 0 && gfx_options()->gpu[0]) {    /* track O: gpu = <number> | <part of the name> in graphics.ini (the environment switch wins) */
@@ -547,6 +603,7 @@ int nvn_vk_init(void *hwnd) {
     vkd_device_info(&di, dext, ndext);                    /* the extensions and features the drawing part uses */
     r = vkCreateDevice(V.gpu, &di, NULL, &V.device);
     if (r != VK_SUCCESS) vk_fatal("vkCreateDevice", r);
+    vk_init_guard_write("ok");                          /* (0.2.91) SSBU_VK_INIT_GUARD: Vulkan started */
     vkGetDeviceQueue(V.device, V.family, 0, &V.queue);
 
     /* surface format: 8-bit BGRA / RGBA UNORM, sRGB colour space (the window texture's values are shown as they are, as the OpenGL blit does) */
