@@ -1407,7 +1407,7 @@ namespace Arena
                     bool sent = CrashReport.SendIfCrashed(started, out bool crashed);
                     // (fix/exit-report-0279, SSBU_ARENA_EXIT_REPORT) died without its crash handler (fast-fail, heap corruption, stack
                     // overflow, abort(), a driver): no crash file, so the exit code and the end of game.log are sent instead
-                    if (ExitCodes.ShouldReport(exitCode, crashed, exitOn)) { crashed = true; sent = CrashReport.SendExitReport(started, exitCode.Value); }
+                    if (ExitCodes.ShouldReport(exitCode, crashed, exitOn) && !CrashReport.ClosedByPlayer()) { crashed = true; sent = CrashReport.SendExitReport(started, exitCode.Value); }
                     try { CrashReport.SendNorb(started); } catch { }      // (0.2.89) a ranked match cancelled: the rollback connection could not start
                     return Tuple.Create(crashed, sent);
                 }).ContinueWith(t =>

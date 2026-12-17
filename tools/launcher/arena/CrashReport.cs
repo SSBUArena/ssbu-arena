@@ -107,6 +107,22 @@ namespace Arena
             return Upload(Clean(ExitEntry(started, code, Core.LogTail(40))));
         }
 
+        /// <summary>(0.2.91) the player closed the game's window and the game did not end within 4 s, so its close watchdog
+        /// (display.c close_watchdog) ended it: the exit code is then whatever the ending process had (0.2.90: 4 reports
+        /// 0xC0000142 from one PC, each with "window closed but the game did not end within 4 s: ended now" as the log's last line).
+        /// Not a crash: no report and no "The game crashed". SSBU_ARENA_EXIT_CLOSED=0: reported as before.</summary>
+        public static bool ClosedByPlayer()
+        {
+            if (Environment.GetEnvironmentVariable("SSBU_ARENA_EXIT_CLOSED") == "0") return false;
+            try
+            {
+                bool closed = Core.LogTail(6).Any(l => l != null && l.Contains("window closed but the game did not end within 4 s: ended now"));
+                if (closed) Updater.Log("exit report: not sent: the player closed the game's window and its close watchdog ended it (SSBU_ARENA_EXIT_CLOSED=0 to send it)");
+                return closed;
+            }
+            catch { return false; }
+        }
+
         /// <summary>(0.2.89) SSBU_ARENA_NORB_REPORT=0: no report of a cancelled ranked match (SendNorb)</summary>
         public static bool NorbReportOn => Environment.GetEnvironmentVariable("SSBU_ARENA_NORB_REPORT") != "0";
         static int norbReports;
