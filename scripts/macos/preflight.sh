@@ -25,7 +25,11 @@ fi
 version="$(sw_vers -productVersion 2>/dev/null || true)"
 major="${version%%.*}"
 rest="${version#*.}"
-minor="${rest%%.*}"
+if [ "$rest" = "$version" ]; then
+    minor=0
+else
+    minor="${rest%%.*}"
+fi
 case "$major:$minor" in
     *[!0-9:]*|:*|*:) fail "Could not determine macOS version." ;;
     *)
