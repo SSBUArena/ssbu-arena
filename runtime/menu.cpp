@@ -2124,9 +2124,11 @@ static void draw_quick(void) {
             ImVec2 vs = ImGui::CalcTextSize(val);
             float vx = x0 + colw - fs * 1.4f - vs.x, vy = ry + (rh - fs) * 0.5f;
             dl->AddText(ImVec2(vx, vy), vc, val);
-            float ax = fs * 0.32f, cy = ry + rh * 0.5f;
-            dl->AddTriangleFilled(ImVec2(vx - fs * 0.55f, cy), ImVec2(vx - fs * 0.55f + ax, cy - ax), ImVec2(vx - fs * 0.55f + ax, cy + ax), vc);
-            dl->AddTriangleFilled(ImVec2(x0 + colw - fs * 0.65f, cy), ImVec2(x0 + colw - fs * 0.65f - ax, cy - ax), ImVec2(x0 + colw - fs * 0.65f - ax, cy + ax), vc);
+            if (!(i == Q_MAXMODE && val[0] == '-')) {
+                float ax = fs * 0.32f, cy = ry + rh * 0.5f;
+                dl->AddTriangleFilled(ImVec2(vx - fs * 0.55f, cy), ImVec2(vx - fs * 0.55f + ax, cy - ax), ImVec2(vx - fs * 0.55f + ax, cy + ax), vc);
+                dl->AddTriangleFilled(ImVec2(x0 + colw - fs * 0.65f, cy), ImVec2(x0 + colw - fs * 0.65f - ax, cy - ax), ImVec2(x0 + colw - fs * 0.65f - ax, cy + ax), vc);
+            }
             if (i == Q_VOLUME) {   /* a thin bar of the volume at the row's foot */
                 float bx0 = x0 + skew + fs * 0.9f, bx1 = vx - fs * 1.2f, by = ry + rh - fs * 0.42f, f = q_volume() / 100.0f;
                 dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + 3), ImGui::GetColorU32(sel ? hexc(0x06121D, 0.25f) : hexc(AR_LINE)), 1.5f);

@@ -402,6 +402,24 @@ def max_opponent_ping(lob):
     for x in (flex, far):
         x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
     time.sleep(0.2)
+    # mid-search switch (20 -> 50 flexible, 30/1s after 0.7 s) resets widening to start from the switch, not 0.7 s earlier
+    chg, far2 = Fake(lob, "LChg", X, mods(), P), Fake(lob, "LFar2", X, mods(), P)
+    chg.join(); far2.join()
+    ping_ll(chg, 15, L.LL_FLEXIBLE, 20, 30, 1)
+    ping_ll(far2, 70)
+    chg.match(2, 506)
+    assert chg.state()[1] == L.MS_SEARCHING
+    far2.match(2, 507)
+    time.sleep(0.7)
+    ping_ll(chg, 15, L.LL_FLEXIBLE, 50, 30, 1)
+    assert none_of(chg, L.LIMIT, 0.5) and none_of(chg, L.MATCH_STATE, 0.1)
+    w2 = chg.rx(L.LIMIT, 2.0)
+    assert struct.unpack(">HB", w2[:3]) == (80, L.LL_WIDENED), w2.hex()
+    a, b = chg.until(L.MS_MATCHED), far2.until(L.MS_MATCHED)
+    assert a[5] == b"LFar2" and b[5] == b"LChg", (a, b)
+    for x in (chg, far2):
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
 
 
 def main():

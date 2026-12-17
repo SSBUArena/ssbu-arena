@@ -317,7 +317,7 @@ class Lobby:
                 c.own_ping = None if own == 0xFFFF else own
                 old, c.limit = c.limit, ll_block(p)
                 if (old and old[:2]) != (c.limit and c.limit[:2]):
-                    c.limit_said = UNSAID           # (mode or limit changed mid-search: notices start over)
+                    c.limit_said, c.limit_from, c.limit_carry = UNSAID, now, None   # (mode or limit changed: notices and widening start over)
             same = [x for x in self.by_at.values() if x.part == c.part]
             rooms = [r for r in self.rooms.values() if r.owner.part == c.part]
             searching = sum(1 for x in same if x.search_since is not None)
