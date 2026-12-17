@@ -420,6 +420,43 @@ def max_opponent_ping(lob):
     for x in (chg, far2):
         x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
     time.sleep(0.2)
+    # strict mid-search switch restarts the limit-notice timer; flexible timeout + base-limit change clears carry-over
+    st2 = Fake(lob, "LStrict2", X, mods(), P)
+    st2.join()
+    ping_ll(st2, 15, L.LL_STRICT, 20)
+    st2.match(2, 508)
+    assert st2.state()[1] == L.MS_SEARCHING
+    time.sleep(0.65)
+    ping_ll(st2, 15, L.LL_STRICT, 80)                # at 0.65 s: at 1.2 s search_since >= 1 s, but limit_from is only 0.55 s old
+    assert none_of(st2, L.LIMIT, 0.55)
+    n3 = st2.rx(L.LIMIT, 2.0)
+    assert struct.unpack(">HB", n3[:3]) == (80, L.LL_NOBODY), n3.hex()
+    st2.tx(L.LEAVE, struct.pack(">Q", st2.cookie))
+    c2, far3 = Fake(lob, "LCarry2", X, mods(), P), Fake(lob, "LFar3", X, mods(), P)
+    c2.join(); far3.join()
+    ping_ll(c2, 15, L.LL_FLEXIBLE, 20, 30, 1)
+    c2.match(2, 509)
+    assert c2.state()[1] == L.MS_SEARCHING
+    for _ in range(3):
+        time.sleep(1.0)
+        ping_ll(c2, 15, L.LL_FLEXIBLE, 20, 30, 1)
+    assert c2.until(L.MS_TIMEOUT, 2.0)[0] == 509
+    while not none_of(c2, L.LIMIT, 0.05):            # discard widening notices from the timed-out search
+        pass
+    ping_ll(c2, 15, L.LL_FLEXIBLE, 50, 30, 1)        # changed base ms after timeout: limit_carry must be cleared
+    ping_ll(far3, 70)
+    far3.match(2, 510)
+    assert far3.state()[1] == L.MS_SEARCHING
+    c2.match(2, 511)
+    assert c2.state()[1] == L.MS_SEARCHING
+    assert none_of(c2, L.LIMIT, 0.45) and none_of(c2, L.MATCH_STATE, 0.1)
+    w3 = c2.rx(L.LIMIT, 2.0)
+    assert struct.unpack(">HB", w3[:3]) == (80, L.LL_WIDENED), w3.hex()
+    a, b = c2.until(L.MS_MATCHED), far3.until(L.MS_MATCHED)
+    assert a[5] == b"LFar3" and b[5] == b"LCarry2", (a, b)
+    for x in (c2, far3):
+        x.tx(L.LEAVE, struct.pack(">Q", x.cookie))
+    time.sleep(0.2)
 
 
 def main():

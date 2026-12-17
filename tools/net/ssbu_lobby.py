@@ -552,7 +552,7 @@ class Lobby:
         if m is not None:
             o = m.other(c)
             role, peer, name = (ROLE_HOST if m.host is c else ROLE_JOIN), o.ip, o.name.encode("utf-8", "replace")
-        c.limit_carry = (c.limit_from, time.monotonic()) if state == MS_TIMEOUT and c.search_since is not None and c.limit_from is not None else None
+        c.limit_carry = (c.limit_from, time.monotonic()) if state == MS_TIMEOUT and c.search_since is not None and c.limit_from is not None and c.limit and c.limit[0] == LL_FLEXIBLE else None
         c.match, c.search_since = None, None
         c.final = (c.search_id or 0, state, role, peer, name)
         self.match_send(c, time.monotonic())
@@ -580,7 +580,7 @@ class Lobby:
             c.match = None
             self.match_end(other, MS_PEER_LEFT, "%s searches again" % c.name)
         carry = c.limit_carry
-        c.limit_from = carry[0] if carry is not None and now - carry[1] <= LL_CARRY_SECS else now
+        c.limit_from = carry[0] if carry is not None and now - carry[1] <= LL_CARRY_SECS and c.limit and c.limit[0] == LL_FLEXIBLE else now
         c.limit_carry = None
         c.search_id, c.search_since, c.final, c.kind, c.limit_said = sid, now, None, op, UNSAID
         self.say("match: %s searches an opponent%s (build %s%s)" % (c.name, " for a rollback match" if op == KIND_ROLLBACK else "", c.part[0].decode("ascii", "replace"),
@@ -629,7 +629,7 @@ class Lobby:
                 c.limit_said = lim
                 self.send(hdr(LIMIT) + struct.pack(">HB", lim or 0, LL_WIDENED), c.at)
                 self.say("match: %s now searches %s" % (c.name, "up to %d ms" % lim if lim else "with no ping limit"))
-            elif c.limit[0] == LL_STRICT and c.limit_said == UNSAID and now - c.search_since >= self.limit_notice:
+            elif c.limit[0] == LL_STRICT and c.limit_said == UNSAID and now - (c.limit_from if c.limit_from is not None else c.search_since) >= self.limit_notice:
                 c.limit_said = lim
                 self.send(hdr(LIMIT) + struct.pack(">HB", lim, LL_NOBODY), c.at)
         for c in searching:
