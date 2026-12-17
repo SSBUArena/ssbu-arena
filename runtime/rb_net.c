@@ -1063,6 +1063,8 @@ static void rtt_hist_add(long rtt) { LONG k = InterlockedIncrement(&g_rtt_hist_n
 static long long g_rtt_n; static double g_rtt_sum;      /* (under g_rq_lock) */
 #define TSQ 64
 static int32_t g_tsq[TSQ]; static int g_tsq_n;          /* clock-offset samples waiting for the main thread (under g_rq_lock) */
+#define PFQ 128                                          /* (rb-tsrate) the other game's frame at a known time of ours: (ms, frame), under g_rq_lock */
+static double g_pf_t[PFQ]; static int32_t g_pf_f[PFQ]; static int g_pf_n, g_pf_i;
 /* (10/12, rb-delay-telemetry, rb_tel.h) this match's telemetry: the transit of each of the other player's pads, the round trips
  * measured during the match, the delay side. SSBU_RB_TELEMETRY=0: nothing collected or written (the old way exactly). */
 static RbTelHist g_tel; static RbTelDelay g_tel_d; static int g_tel_on = -1, g_tel_live; static ULONGLONG g_tel_t0;
@@ -1110,6 +1112,7 @@ void rbn_rx(const uint8_t *p, int n) {
         g_rtt_sum += rtt; g_rtt_n++;
         if (g_tel_live) rbt_rtt(&g_tel, rtt);          /* (10/12) the match's round trips (telemetry) */
         if (g_started && m.frame > 0 && g_cur > 0 && g_tsq_n < TSQ) g_tsq[g_tsq_n++] = (int32_t)((g_cur - m.frame) * 16683 - rtt / 2);   /* > 0: this game runs ahead */
+        if (g_started && m.frame > 0) { g_pf_t[g_pf_i] = (now_us() - rtt / 2) / 1000.0; g_pf_f[g_pf_i] = m.frame; g_pf_i = (g_pf_i + 1) % PFQ; if (g_pf_n < PFQ) g_pf_n++; }      /* (rb-tsrate) */
         ReleaseSRWLockExclusive(&g_rq_lock);
         return;
     }
@@ -1762,9 +1765,43 @@ static double g_tsbias = -1;
  * when a lead is decided and again when it is paid back, and the next decision waits for n new samples (n pings, ~n / 10 s); a
  * lead of a whole frame or more is acted on from 3 samples (a hitch at the start of a match). */
 static int g_tsfresh = -1, g_ts_was_left;
+/* (rb-tsrate) SSBU_RB_NET_TSRATE=1 (default 0: the old way): THE OTHER GAME'S SPEED TOO. The rule below gives back half of the lead
+ * it finds, then waits for fresh samples: against a game that runs steadily slower (a PC under 60 fps) the lead grows back by the
+ * same amount every cycle, so it never goes under that amount: the clocks stayed 40..157 ms apart for a whole match (a player's
+ * log, 12/17; the pair test with the other game at about 54 fps: 34..102 ms, 144..151 rollbacks, 24..64 stalls in 3600 frames).
+ * With this on, the other game's frame rate is measured from the pongs (its frame at a known time of ours, over the last 2..4 s)
+ * and the game AHEAD (lead over 2 ms) waits the difference to 60 fps at every frame (0..4 ms: 60..48 fps), evenly, instead of
+ * running at 60 and then waiting or rolling back. A game behind by 8 ms or more waits nothing extra: only the game ahead
+ * follows, so two games never slow each other down in turn. (A first try learned the wait from the lead left after each
+ * decision: it overshot to 50 fps against a 54 fps game.) Reset per match. Pair test, the other game at about 54 fps without
+ * the ring, 120 ms, 1 % loss: rollbacks 144..169 -> 64..70, stalls here 24 -> 16..17, both games 53.4..54 -> 51..52.8 fps. */
+static int g_tsrate = -1; static double g_ts_rate, g_ts_rate_max, g_ts_pfps = -1; static long long g_ts_rate_n;
+static double peer_fps(void) {
+    double t0 = 0, t1 = 0; int32_t f0 = 0, f1 = 0; int ok = 0;
+    AcquireSRWLockExclusive(&g_rq_lock);
+    if (g_pf_n >= 8) {
+        int newest = (g_pf_i + PFQ - 1) % PFQ; t1 = g_pf_t[newest]; f1 = g_pf_f[newest];
+        for (int k = g_pf_n - 1; k >= 1; k--) {         /* the oldest sample at most 4 s before the newest */
+            int j = (g_pf_i + PFQ - 1 - k) % PFQ;
+            if (t1 - g_pf_t[j] <= 4000.0) { t0 = g_pf_t[j]; f0 = g_pf_f[j]; ok = t1 - t0 >= 2000.0 && f1 > f0; break; }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_rq_lock);
+    return ok ? (f1 - f0) * 1000.0 / (t1 - t0) : -1;
+}
+static void ts_rate_update(double est_ms) {
+    double pf = peer_fps(); g_ts_pfps = pf;
+    if (est_ms <= -8.0) g_ts_rate = 0;                  /* behind: the other game is the one to follow */
+    else if (est_ms > 2.0 && pf > 0) {
+        double r = 1000.0 / pf - 1000.0 / 60.0;
+        g_ts_rate = r < 0 ? 0 : r > 4.0 ? 4.0 : r; g_ts_rate_n++;
+        if (g_ts_rate > g_ts_rate_max) g_ts_rate_max = g_ts_rate;
+    }                                                    /* (in between: kept) */
+}
 double rbn_pace_extra(long long f) {
     if (!g_started || g_loop) return 0;
     if (g_tsfresh < 0) { const char *e = getenv("SSBU_RB_NET_TSFRESH"); g_tsfresh = e && *e ? atoi(e) : 10; if (g_tsfresh > 30) g_tsfresh = 30; }
+    if (g_tsrate < 0) { const char *e = getenv("SSBU_RB_NET_TSRATE"); g_tsrate = e && atoi(e) > 0; if (g_tsrate) { printf("[rbnet] time sync: the other game's speed is learned too (SSBU_RB_NET_TSRATE=1)\n"); fflush(stdout); } }
     if (g_tsfresh > 0 && g_ts_was_left > 0 && g_ts_left == 0) rb_ts_clear();      /* paid: samples taken while paying would ask for part of it again */
     g_ts_was_left = g_ts_left;
     if (f % 30 == 0 && (g_tsfresh <= 0 || rb_ts_count() >= 3)) {
@@ -1778,11 +1815,16 @@ double rbn_pace_extra(long long f) {
         if (g_peerdelay && g_lockstep) est_ms += g_tsbias; else if (peer_lockstep()) est_ms -= g_tsbias;
         /* ahead: half of the lead given back over the next 30 frames (the other game, behind, does nothing; both halves meet) */
         if (few && est_ms < 16.7) { }                  /* (TSFRESH) not enough fresh samples for a small lead: no decision yet */
-        else if (est_ms > 2.0) { g_ts_extra = est_ms / 2.0 / 30.0; if (g_ts_extra > 4.0) g_ts_extra = 4.0; g_ts_left = 30; g_ts_n++; if (g_tsfresh > 0) rb_ts_clear(); }
-        else g_ts_left = 0;
+        else {
+            if (g_tsrate > 0) ts_rate_update(est_ms);
+            if (est_ms > 2.0) { g_ts_extra = est_ms / 2.0 / 30.0; if (g_ts_extra > 4.0) g_ts_extra = 4.0; g_ts_left = 30; g_ts_n++; if (g_tsfresh > 0) rb_ts_clear(); }
+            else g_ts_left = 0;
+        }
+        if (g_tsrate > 0 && f % 600 == 0) { printf("[rbnet] time sync at frame %lld: clock ahead %.1f ms, the other game at %.1f fps, steady extra wait %.2f ms per frame (%.1f fps)\n", f, est_ms, g_ts_pfps, g_ts_rate, 1000.0 / (1000.0 / 60.0 + g_ts_rate)); fflush(stdout); }
     }
-    if (g_ts_left > 0) { g_ts_left--; return g_ts_extra; }
-    return 0;
+    double rate = g_tsrate > 0 ? g_ts_rate : 0;
+    if (g_ts_left > 0) { g_ts_left--; return g_ts_extra + rate; }
+    return rate;
 }
 /* (0.2.47) the ping the player sees: the median of the last 5 round trips, not the last one alone (one late packet showed as
  * a spike on the overlay). SSBU_PING_SMOOTH=0: the last round trip, as before. The input delay and the time sync keep using the
@@ -1817,7 +1859,7 @@ double rbn_offset_ms(void) { return rb_ts_offset() / 1000.0; }
 void rbn_match_reset(void) {
     if (g_started) InterlockedExchange(&g_clk_match, 0);      /* (only a rollback match's end: a room's waiting-stage fight ends AFTER the room match's agreement, run r8_lvab2) */
     g_started = 0; g_peer_started = 0; g_f0 = 0; InterlockedExchange64(&g_rx_pads_ms, 0); InterlockedExchange(&g_peer_mode, -1); g_peer_ack = 0; g_sent_newest = 0;
-    g_stat_pred = g_stat_padget = g_stat_mis = 0; g_ts_n = 0; g_ts_extra = 0; g_ts_left = 0;
+    g_stat_pred = g_stat_padget = g_stat_mis = 0; g_ts_n = 0; g_ts_extra = 0; g_ts_left = 0; g_ts_rate = 0; g_ts_rate_max = 0; g_ts_pfps = -1; g_ts_rate_n = 0;
     g_hacc = 0xcbf29ce484222325ull; g_hlines = 0; g_lacc_n = 0;
     memset(g_hash, 0, sizeof g_hash); memset(g_hframe, 0, sizeof g_hframe); g_hfinal_upto = 0;
     g_desync = 0; g_check_ok = 0; g_desync_first = -1; g_peer_check_f = 0; g_peer_check = 0; g_agree_f = 0; g_agree_ck = 0;
@@ -1825,7 +1867,7 @@ void rbn_match_reset(void) {
     g_padcheck_bad = 0; g_padcheck_first = -1; g_v3_frozen = 0; g_v3_noted = 0;      /* (0.2.80) the next match decides its delay again */
     AcquireSRWLockExclusive(&g_hs_lock); g_hs_mine_ok = 0; g_hs_blk_done = 0; memset(g_hs_peer_have, 0, sizeof g_hs_peer_have); ReleaseSRWLockExclusive(&g_hs_lock);
     g_prep_mine_ok = g_prep_peer_ok = g_prep_peer_abort = g_prep_peer_has_mine = 0; g_prep_aborted = 0; g_prep_diff = 0; g_prep_text[0] = 0;      /* (0.2.83) */
-    AcquireSRWLockExclusive(&g_rq_lock); g_rq_tail = g_rq_head; g_tsq_n = 0; ReleaseSRWLockExclusive(&g_rq_lock);
+    AcquireSRWLockExclusive(&g_rq_lock); g_rq_tail = g_rq_head; g_tsq_n = 0; g_pf_n = g_pf_i = 0; ReleaseSRWLockExclusive(&g_rq_lock);
     InterlockedExchange64(&g_cur, 0);
     if (g_hs_cancelled) menu_notice(NULL);
     InterlockedExchange(&g_hs_cancelled, 0);
@@ -1873,6 +1915,7 @@ void rbn_report(FILE *o, long long frames) {
     if (g_hlog) fflush(g_hlog);
     fprintf(o, "[rbnet] report (match %d, id %08x): %lld frames; delay %d; round trip mean %.1f ms (best %.1f, %lld samples); clock offset estimate %.1f ms, time-sync corrections %lld\n",
             g_match_n, g_match_id, frames, g_delay, g_rtt_n ? g_rtt_sum / g_rtt_n / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0, g_rtt_n, rb_ts_offset() / 1000.0, g_ts_n);
+    if (g_tsrate > 0) fprintf(o, "[rbnet] report: time sync rate (SSBU_RB_NET_TSRATE): steady extra wait %.2f ms per frame at the end (most %.2f), %lld rate steps; the other game at %.1f fps last\n", g_ts_rate, g_ts_rate_max, g_ts_rate_n, g_ts_pfps);
     fprintf(o, "[rbnet] report: pads given %lld, predicted %lld (%.1f%%), mispredictions %lld; finalized frames %lld; checksums compared %lld, DESYNCS %lld (first %lld)\n",
             g_stat_padget, g_stat_pred, g_stat_padget ? 100.0 * g_stat_pred / g_stat_padget : 0.0, g_stat_mis, g_hfinal_upto, g_check_ok + g_desync, g_desync, g_desync_first);
     fprintf(o, "[rbnet] report: pad check of the final simulations: %lld pad values differ from the final ones (first frame %lld)\n", g_padcheck_bad, g_padcheck_first);
