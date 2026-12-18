@@ -109,7 +109,7 @@ def run_clang(job):
     if len(srcs) > 1:
         unit = os.path.join(os.path.dirname(args[-1]) + '_tu', label)
         os.makedirs(os.path.dirname(unit), exist_ok=True)
-        with open(unit, 'w') as f:
+        with open(unit, 'w', encoding='utf-8') as f:      # (#30) absolute paths: clang reads them as UTF-8
             f.write(unity_text(srcs))
         args = args[:-3] + [unit] + args[-2:]
     t = time.time()

@@ -49,7 +49,7 @@ def decls(gen_dir):
     with _lock:
         if gen_dir not in _decls:
             d = {}
-            with open(os.path.join(gen_dir, 'funcs.h'), encoding='latin-1') as f:
+            with open(os.path.join(gen_dir, 'funcs.h'), **SRC_ENC) as f:
                 for line in f:
                     m = re.search(r'\b(\w+)\(Ctx', line)
                     if m:
@@ -99,20 +99,26 @@ def mo_copy(name, cur):
              '  %sfm(c);' % name, '}'])
 
 
+# (#30) UTF-8: the unit files (build_nro.unity_text) #include the generated files by absolute path, and the install folder may
+# have any character (a Turkish dotted I in D:\Indirilenler: latin-1 could not write it; clang reads paths as UTF-8). surrogateescape: a byte of a
+# generated file that is not UTF-8 is read and written back unchanged (the generated code is ASCII; this keeps it exact anyway).
+SRC_ENC = dict(encoding='utf-8', errors='surrogateescape')
+
+
 def _write_if_changed(path, text):
     try:
-        with open(path, encoding='latin-1', newline='') as f:
+        with open(path, newline='', **SRC_ENC) as f:
             if f.read() == text:
                 return
     except OSError:
         pass
-    with open(path, 'w', encoding='latin-1', newline='\n') as f:
+    with open(path, 'w', newline='\n', **SRC_ENC) as f:
         f.write(text)
 
 
 def prepare(src, out_dir, split_lines, cold=None, own_decls=True, stats=None):
     """stats (a dict, optional): 'long' / 'cold' = [functions, statements] moved to the -O0 part for each reason."""
-    with open(src, encoding='latin-1') as f:
+    with open(src, **SRC_ENC) as f:
         lines = f.read().split('\n')
     base = os.path.join(out_dir, os.path.basename(src)[:-2])
     try:
