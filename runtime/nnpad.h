@@ -63,6 +63,7 @@ typedef struct {
     void (*gc_state)(uint32_t id, uint64_t *buttons, uint32_t trig[2], uint32_t *attr);   /* NpadGcState as the game reads it */
     void (*gc_erm)(uint32_t id, uint64_t command);                                        /* SendVibrationGcErmCommand with a GameCube handle */
     void (*rb_any)(int on);                                                               /* (0.2.86) port 1 built as in an online rollback match (SSBU_RB_PAD_ANY) */
+    void (*room_after)(int on, int swap);                                                 /* room result screen routing (host: swap=0, joiner: swap=1) */
 } NnHidHooks;
 int  nnpad_selftest(const NnHidHooks *h);         /* number of failed checks; only virtual devices count while it runs */
 

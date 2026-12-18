@@ -529,6 +529,7 @@ static int id_supported(uint32_t id) {
     return 0;
 }
 static int g_any_merging, g_any_force;                       /* (0.2.86) port 1 is built from every local source now (SSBU_RB_PAD_ANY, fill_pad); force: the pad self-test */
+static int room_after_on(void);
 /* Is a controller connected as this npad id? Player 1 always exists in scripted runs (the script is its pad). */
 static int player_connected(uint32_t id) {
     hid_setup();
@@ -542,6 +543,7 @@ static int player_connected(uint32_t id) {
     if (id == 0 && scripted_run()) return 1;
     { int r1_net_on(void); if (id == 1 && r1_net_on()) return 1; }      /* R3 online rollback (SSBU_RB_NET): port 2 is the other game's player */
     if (id == 0 && g_any_merging) return 1;                  /* (0.2.86) an online rollback match: port 1 is this game's player, whatever controller it plays with (SSBU_RB_PAD_ANY) */
+    if (id < 2 && room_after_on()) return 1;                 /* (room fixes) the result screen uses both ports 1 and 2, fed from g_room_after_src */
     if ((int)id == g_keyboard_player) return 1;
     if (sdl_on()) return nnpad_present((int)id);
     return x_present(g_source[id]);
@@ -562,7 +564,7 @@ static int g_test_pad_slot = -2;
 static int script_id(void) {
     if (g_test_pad_slot == -2) { const char *e = getenv("SSBU_TEST_RB_PAD_SLOT"); int v = e && *e ? atoi(e) - 1 : 0; g_test_pad_slot = v >= 1 && v <= 7 ? v : 0;
         if (g_test_pad_slot) { printf("hid: TEST: in an online rollback match the input sequence is player %d's controller, port 1 holds nothing (SSBU_TEST_RB_PAD_SLOT)\n", g_test_pad_slot + 1); fflush(stdout); } }
-    if (g_test_pad_slot > 0) { int r1_on(void), rbg_pad_synced(int); if (r1_on() && rbg_pad_synced(0)) return g_test_pad_slot; }
+    if (g_test_pad_slot > 0) { int r1_on(void), rbg_pad_synced(int); if ((r1_on() && rbg_pad_synced(0)) || room_after_on()) return g_test_pad_slot; }
     return 0;
 }
 /* Player 1 gets the test scripts (SSBU_PRESS / SSBU_SCRIPT / SSBU_SEQ); the keyboard's player gets the real keys. */
@@ -595,21 +597,23 @@ static void fight_shot_poll(int ticks) {
  * on port 1 and player 2 on port 2, where nobody is (the panel of player 2 stayed on "OK" for ever, the game never left it). From
  * the match's end until the fighters' modules are unloaded (the screen is over) port 1's A also presses A on port 2: only A, only
  * then, so no other player joins from port 2 (0.2.15 gave it the whole pad for 45 s, which made a player 3 in the next menus). */
-/* (room fixes 2026-11-08) on the JOINER this game's player is player 2 (port 2 in the match's records), but its controller is port 1's
- * device: on the result screen its presses were player 1's ("I am P2 and the results show P1"). SSBU_RB_ROOM_AFTER_SWAP (default 1):
- * on the joiner, from the match's end to the screen's end, port 1's controller is port 2 (the whole pad: its own player) and only its
- * A is also given to port 1 (the other game's player, nobody here, the screen waits for it too). On the host nothing changes (port 1
- * its own player, its A also on port 2). =0: the old way on both (port 1 the pad, its A on port 2 too). */
+/* (room fixes 2026-11-08) on the JOINER this game's player is player 2 (port 2 in the match's records), but its controller may be
+ * another port's device (nnhid_pad_any_port(), e.g. port 1, or port 2 behind an Xbox pad on port 1). SSBU_RB_ROOM_AFTER_SWAP (default 1):
+ * on the joiner, from the match's end to the screen's end, the match's active controller is routed to port 2 (the whole pad: its own
+ * player) and only its A is also given to port 1 (the other game's player, nobody here). On the host it is routed to port 1 (its own
+ * player) and only its A is also given to port 2. Other plugged-in pads do not interfere. =0: host-side routing on both. */
 static volatile LONG64 g_room_after_t0;
-static uint64_t g_port1_buttons;
-static int g_port1_st[4], g_room_after_swap;
+static int g_room_after_swap, g_room_after_src;
+int nnhid_pad_any_port(void);
 void nnhid_room_after(int on) {
     if (!on && !g_room_after_t0) return;
     if (on) { static int sw = -1; if (sw < 0) { const char *e = getenv("SSBU_RB_ROOM_AFTER_SWAP"); sw = !(e && e[0] == '0'); }
-              int rbn_local_player(void); g_room_after_swap = sw && rbn_local_player() == 1; }
+              int rbn_local_player(void); g_room_after_swap = sw && rbn_local_player() == 1;
+              g_room_after_src = nnhid_pad_any_port(); }
     InterlockedExchange64(&g_room_after_t0, on ? (LONG64)GetTickCount64() : 0);
-    if (on && g_room_after_swap) printf("hid: room match: this game's player is player 2: port 1's controller on port 2 (player 2), its A on port 1 too: on (the result screen)\n");
-    else printf("hid: room match: port 1's A on port 2 too: %s\n", on ? "on (the result screen)" : "off");
+    if (on && g_room_after_swap) printf("hid: room match: this game's player is player 2: port %d's controller on port 2 (player 2), its A on port 1 too: on (the result screen)\n", g_room_after_src + 1);
+    else if (on) printf("hid: room match: port %d's controller on port 1 (player 1), its A on port 2 too: on (the result screen)\n", g_room_after_src + 1);
+    else printf("hid: room match: port %d's A on port %d too: off\n", g_room_after_src + 1, g_room_after_swap ? 1 : 2);
     fflush(stdout);
 }
 /* (room fixes) how long it may last at most: 5 min was the limit, and a result screen left open longer (a player away from the controller)
@@ -753,13 +757,23 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
                    fight_shot_poll(nt); if (mark_seen("fight")) l1_ticks += nt;
                    for (int n = nt; n > 0; n--) seq_tick(); }     /* S11: 1 per poll; SSBU_DETERMINISTIC in a fight: per fight frame (fighter_sdk\fighter_host.c) */
     int rbg_pad_synced(int id), r1_ra_phase(void);
-    int merge = id == 0 && ((r1_on() && rbg_pad_synced(0)) || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
+    int merge = id == 0 && !room_after_on() && ((r1_on() && rbg_pad_synced(0)) || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
     if (id == 0 && merge != g_any_merging) { g_any_merging = merge;
         if (merge) { printf("hid: online rollback match: this game's player plays with every local controller and the keyboard; sticks of player %d's (used last) (SSBU_RB_PAD_ANY)\n", g_any_src + 1); fflush(stdout); } }
     if (!player_connected(id)) return;
-    PadRead pr; read_slot(id, kind, 0, &pr);
-    if (merge && r1_ra_phase() != 2) pad_any_merge(kind, &pr);
-    else if (id == 0 || !g_any_merging) pad_any_note((int)id, &pr);                /* (in the match the merge notes every slot, raw) */
+    PadRead pr;
+    if (room_after_on() && id < 2) {
+        read_slot((uint32_t)g_room_after_src, kind, 1, &pr);
+        if (id != (g_room_after_swap ? 1u : 0u)) {
+            pr.buttons &= 1ull << BTN_A;
+            pr.lx = pr.ly = pr.rx = pr.ry = 0;
+            pr.trig_l = pr.trig_r = pr.gc_l = pr.gc_r = 0;
+        }
+    } else {
+        read_slot(id, kind, 0, &pr);
+        if (merge && r1_ra_phase() != 2) pad_any_merge(kind, &pr);
+        else if ((id == 0 || !g_any_merging) && !room_after_on()) pad_any_note((int)id, &pr);                /* (in the match the merge notes every slot, raw) */
+    }
     uint64_t buttons = pr.buttons;
     int lx = pr.lx, ly = pr.ly, rx = pr.rx, ry = pr.ry, wired = pr.wired;
     trig_l = pr.trig_l; trig_r = pr.trig_r; gc_l = pr.gc_l; gc_r = pr.gc_r;
@@ -775,12 +789,6 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     if (gct && kind == 2 && (id == 0 || id == 1) && r1_on() && rbg_pad_synced((int)id)) {      /* the triggers from the synced L / R */
         trig_l = (buttons >> BTN_L & 1) ? 0x7fff : 0;
         trig_r = (buttons >> BTN_R & 1) ? 0x7fff : 0;
-    }
-    if (id == 0) { g_port1_buttons = buttons; g_port1_st[0] = lx; g_port1_st[1] = ly; g_port1_st[2] = rx; g_port1_st[3] = ry;
-                   if (g_room_after_swap && room_after_on()) { buttons &= 1ull << BTN_A; lx = ly = rx = ry = 0; } }      /* (room fixes) the joiner: port 1 = the other player, only A */
-    if (id == 1 && room_after_on()) {
-        if (g_room_after_swap) { buttons |= g_port1_buttons; lx = g_port1_st[0]; ly = g_port1_st[1]; rx = g_port1_st[2]; ry = g_port1_st[3]; }      /* (room fixes) the joiner's own player 2 */
-        else buttons |= g_port1_buttons & (1ull << BTN_A);      /* (0.2.17) the result screen's second player */
     }
     if (lx < -STICK_MAX / 2) buttons |= 1ull << BTN_SL_LEFT;
     if (lx > STICK_MAX / 2) buttons |= 1ull << BTN_SL_RIGHT;
@@ -1450,8 +1458,9 @@ static void th_gc_erm(uint32_t id, uint64_t command) {
     hid_SendVibrationGcErmCommand(&c);
 }
 static void th_rb_any(int on) { g_any_force = on; }
+static void th_room_after(int on, int swap) { nnhid_room_after(on); if (on) g_room_after_swap = swap != 0; }
 int nnhid_pad_selftest(void) {
-    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm, th_rb_any};
+    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm, th_rb_any, th_room_after};
     return nnpad_selftest(&h);
 }
 

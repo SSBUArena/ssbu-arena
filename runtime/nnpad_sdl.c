@@ -1319,6 +1319,73 @@ int nnpad_selftest(const NnHidHooks *h) {
         SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); settle();
     }
 
+    /* ---- room result screen: only the controller that played the match advances both cards (host and joiner) */
+    if (h->rb_any && h->room_after) {
+        uint64_t b0, b1; int32_t st0[4], st1[4]; uint32_t a0, a1;
+        int ok;
+        for (int i = 0; i < 8; i++) if (js[i]) vj_clear(js[i], SDL_GAMEPAD_BUTTON_COUNT, 6);
+        settle();
+        /* select player 2's pad (js[1]) as the match's active pad */
+        h->rb_any(1); h->state(0, &btn, st, &attr);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state(0, &btn, st, &attr);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_EAST, false); settle(); h->state(0, &btn, st, &attr);
+        h->rb_any(0);
+        /* host (swap=0): player 2's pad -> port 1 (full), port 2 (A only); port 1's pad ignored */
+        h->room_after(1, 0);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_EAST, true);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_SOUTH, true);
+        SDL_SetJoystickVirtualAxis(js[1], SDL_GAMEPAD_AXIS_LEFTX, 32767); settle();
+        h->state(0, &b0, st0, &a0); h->state(1, &b1, st1, &a1);
+        ok = (b0 & 3) == 3 && st0[0] == 32767 && b1 == 1 && st1[0] == 0;
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_EAST, false);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_SOUTH, false);
+        SDL_SetJoystickVirtualAxis(js[1], SDL_GAMEPAD_AXIS_LEFTX, 0); settle();
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, true);
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_SOUTH, true);
+        SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTX, -32768); settle();
+        h->state(0, &b0, st0, &a0); h->state(1, &b1, st1, &a1);
+        ok = ok && b0 == 0 && st0[0] == 0 && b1 == 0 && st1[0] == 0;
+        check(ok, "room result (host, pad 2 active): pad 2 drives port 1 (full) and port 2 (A only); pad 1 does not interfere");
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, false);
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_SOUTH, false);
+        SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTX, 0); settle();
+        /* joiner (swap=1): player 2's pad -> port 2 (full), port 1 (A only); port 1's pad still ignored */
+        h->room_after(1, 1);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_EAST, true);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_SOUTH, true);
+        SDL_SetJoystickVirtualAxis(js[1], SDL_GAMEPAD_AXIS_LEFTX, 32767); settle();
+        h->state(0, &b0, st0, &a0); h->state(1, &b1, st1, &a1);
+        ok = (b1 & 3) == 3 && st1[0] == 32767 && b0 == 1 && st0[0] == 0;
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_EAST, false);
+        SDL_SetJoystickVirtualButton(js[1], SDL_GAMEPAD_BUTTON_SOUTH, false);
+        SDL_SetJoystickVirtualAxis(js[1], SDL_GAMEPAD_AXIS_LEFTX, 0); settle();
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, true); settle();
+        h->state(0, &b0, st0, &a0); h->state(1, &b1, st1, &a1);
+        ok = ok && b0 == 0 && b1 == 0;
+        check(ok, "room result (joiner, pad 2 active): pad 2 drives port 2 (full) and port 1 (A only); pad 1 does not interfere");
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, false); settle();
+        h->room_after(0, 0);
+        /* select player 4's pad (js[3]), also after DisconnectNpad */
+        h->rb_any(1); h->state(0, &btn, st, &attr);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state(0, &btn, st, &attr);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); settle(); h->state(0, &btn, st, &attr);
+        h->rb_any(0);
+        nnpad_disconnect(3);
+        h->room_after(1, 1);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true);
+        SDL_SetJoystickVirtualAxis(js[3], SDL_GAMEPAD_AXIS_LEFTX, -32768); settle();
+        h->state(0, &b0, st0, &a0); h->state(1, &b1, st1, &a1);
+        ok = (b1 & 1) == 1 && st1[0] == -32767 && b0 == 1 && st0[0] == 0;
+        check(ok, "room result (joiner, pad 4 active, disconnected): pad 4 still drives port 2 (full) and port 1 (A only)");
+        SDL_SetJoystickVirtualAxis(js[3], SDL_GAMEPAD_AXIS_LEFTX, 0); settle(); nnpad_present(3);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); settle();
+        h->room_after(0, 0);
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, true); settle();
+        h->state(0, &b0, st0, &a0); h->state(1, &b1, st1, &a1);
+        check((b0 & 1) == 1 && b1 == 0, "room result off: normal per-port input restored (port 1 does not mirror A to port 2)");
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, false); settle();
+    }
+
     /* ---- remap from the ini, layout labels, hot reload */
     {
         char text[4096], g5[40];
