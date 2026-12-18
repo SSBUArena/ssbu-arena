@@ -1287,6 +1287,36 @@ void rbn_cost_note(double p99_ms, long long n_ticks) {
            p99_ms, n_ticks, before, g_v5_cost, g_v5_age, rbad_v5_cost_frames(g_v5_cost), auto_v5_on() ? "" : " (v5 off: SSBU_RB_AUTO_DELAY_V5=0)");
     fflush(stdout);
 }
+/* (rb-peer, SSBU_RB_AUTO_DELAY_PEER=1, default 0) the last match against the same opponent (rb_autodelay.h rbad_peer_*): noted at
+ * every rollback match's end (rb_rollback.c rbg_telemetry, also with the switch off: the log says what it would do), used by the
+ * next Auto decision against an opponent of the same name (rbn_peer_name; an unknown name never matches). In memory only. */
+static int auto_peer_on(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_DELAY_PEER"); on = e && atoi(e) > 0; }
+    return on;
+}
+static char g_pm_name[33]; static int g_pm_valid, g_pm_delay, g_pm_rough;
+void rbn_peer_note(long long frames, long long rollbacks, long long again, long long stalls) {
+    if (g_loop) return;
+    const char *n = rbn_peer_name();
+    snprintf(g_pm_name, sizeof g_pm_name, "%s", n);
+    g_pm_valid = n[0] != 0; g_pm_delay = g_delay; g_pm_rough = rbad_peer_rough(frames, rollbacks, again, stalls);
+    printf("[rbnet] input delay Auto, opponent memory%s: the match against %s at delay %d: %lld frames, %lld rollbacks (%.1f frames re-run each), %lld stalls (%.1f%% of the frames) -> %s\n",
+           auto_peer_on() ? " (SSBU_RB_AUTO_DELAY_PEER=1)" : " (off; SSBU_RB_AUTO_DELAY_PEER=1 turns it on)", g_pm_valid ? g_pm_name : "(name unknown)", g_delay, frames, rollbacks,
+           rollbacks > 0 ? (double)again / rollbacks : 0.0, stalls, frames > 0 ? 100.0 * stalls / frames : 0.0,
+           !g_pm_valid ? "nothing kept" : g_pm_rough ? "rough: the next match against them keeps at least this delay" : "not rough: nothing kept");
+    fflush(stdout);
+}
+static int auto_peer_floor(int d, int mx, int final) {
+    if (!auto_peer_on() || !g_pm_valid) return d;
+    const char *n = rbn_peer_name();
+    if (!n[0] || strcmp(n, g_pm_name)) return d;
+    int r = rbad_peer_frames(d, g_pm_delay, g_pm_rough, mx);
+    if (final) {
+        if (r != d) { printf("[rbnet] input delay Auto, opponent memory (SSBU_RB_AUTO_DELAY_PEER=1): the last match against %s was rough at delay %d: this game wishes %d instead of %d\n", g_pm_name, g_pm_delay, r, d); fflush(stdout); }
+        g_pm_valid = 0;                                 /* the very next match only */
+    }
+    return r;
+}
 static int hs_rtt_wait_ms(void) { return auto_v3_on() ? 4000 : 3000; }      /* the most an Auto CHOICE / proposal waits for its round trips */
 /* (0.2.80) the newest round trips (at most RBAD_V3_WINDOW, oldest first) into v (microseconds); returns how many */
 static int auto_v3_samples(long *v) {
@@ -1306,6 +1336,7 @@ static int auto_v3_rule(int final, int mx) {
     int d = auto_v5_on() ? rbad_v5_frames(rbad_v4_eff_us(p50, p90), auto_v5_cost(), mx)      /* (12/12) v5: v4 + this PC's rollback cost */
           : auto_v4_on() ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), mx)      /* (0.2.85) v4 */
           : auto_less1_on() ? rbad_v3_frames(p90, mx) : rbad_v3_0280_frames(p90, mx);      /* (0.2.81) v3 less one; 0.2.80: v3 */
+    d = auto_peer_floor(d, mx, final);                  /* (rb-peer) the last match against this opponent */
     if (final) { g_v3_frozen = d; g_v3_snap_n = k; g_v3_snap_p90 = p90; g_v3_snap_p50 = p50; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
     return d;
 }
