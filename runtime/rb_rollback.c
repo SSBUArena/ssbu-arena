@@ -806,6 +806,13 @@ static void rbg_step_body(Ctx *c) {
             LOG("r1: RB NET: ROLLBACK OFF FOR THIS MATCH: not enough memory for the snapshot ring (%s); the match goes on delay-based: every frame waits for the other player's pad\n",
                 g_rg_nomem == 1 ? "the base state needs about one copy of the game's memory in free commit" : "the ring broke on the way: off for the rest of this session");
             printf("[rbnet] rollback OFF for this match (not enough memory): delay-based, the game waits for the other player's input every frame\n"); fflush(stdout);
+            {   /* (rb-mem) said on screen too: the match plays with input delay 7 and stops for every late input, and the player
+                 * could not tell why (2026-12-17: two matches like that, found only in game.log) */
+                void menu_popup_ms(const char *title, const char *text, int ms);
+                menu_popup_ms("Rollback is off for this match", g_rg_nomem == 1
+                    ? "Not enough free memory for rollback's snapshot (game.log: FULL SAVE NOT MADE). This match uses input delay 7 and waits for every late input. Close other programs, or set Shader loading to For each match."
+                    : "Rollback stopped working earlier in this session. This match uses input delay 7 and waits for every late input. Restart the game to get rollback back.", 12000);
+            }
         }
         if (g_rbg_wdfix) g_ra_wd_pause = 1;
         g_rbg_in_match = 1;
