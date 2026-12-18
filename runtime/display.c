@@ -8,6 +8,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "gfx_options.h"
+#include "pace_auto.h"                              /* what vsync = auto locks to, and when it leaves the lock */
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -73,6 +74,8 @@ static void vsync_test_key(void);
  *     then lands in the middle between two vblanks: as far from the compositor's latch as it can be), so every game
  *     frame is on screen for exactly k refreshes. The game then runs at refresh / k frames per second (59.94 on a
  *     119.88 Hz panel: 0.1 % slow). Any other panel (75, 100, 144, 165 Hz): our own 60.000 Hz clock, presents at the tick.
+ *     vsync = auto locks at 60 / 120 Hz only, and goes back to our clock when the lock runs slow (pace_auto.h: a 360 Hz
+ *     G-Sync panel ran the game at 47-50 frames per second locked). vsync = display locks at any k x 60 Hz, as before.
  * (4) What the screen got: for every present, the vblank that follows it; a frame's time on screen = the vblanks between
  *     its present and the next frame's (0 = replaced before it was shown). Histogram in the report and per 600 frames
  *     with SSBU_PACESTAT=1. This is the compositor model "the last picture presented before a vblank is what the next
@@ -87,6 +90,7 @@ static volatile LONG64 g_vb_count, g_vb_qpc;           /* vblanks seen, time of 
 static double g_vb_period;                             /* QPC ticks per refresh, smoothed; 0 = not measured yet */
 static volatile LONG g_vb_state;                       /* 0 not started, 1 measuring, 2 measured, -1 no vblank source */
 static int g_pace_want = -1;                           /* 0 clock, 1 display lock when the refresh rate allows */
+static int g_pace_auto;                                /* vsync = auto: lock at 60 / 120 Hz only, leave the lock when it runs slow (pace_auto.h) */
 static int g_hold_on = -1;                             /* present at the tick */
 static volatile LONG g_lock_k;                         /* display lock: refreshes per game frame, 0 = our own clock */
 static double g_lock_phase = 0.5;                      /* the tick's place between two vblanks */
@@ -266,6 +270,7 @@ static void pace_options(void) {
     const char *e = getenv("SSBU_PACE"), *h = getenv("SSBU_PACE_HOLD"), *p = getenv("SSBU_PACE_PHASE");
     int opt = gfx_options()->present;                                  /* 0 clock, 1 on (fifo), 2 off, 3 mailbox, 4 display, 5 auto */
     g_pace_want = e ? !_stricmp(e, "display") || !_stricmp(e, "auto") : opt == 4 || opt == 5;
+    g_pace_auto = e ? !_stricmp(e, "auto") : opt == 5;
     g_hold_on = h ? atoi(h) != 0 : opt != 1 && opt != 2;               /* fifo: the swapchain holds the presents itself; off: at once, by request */
     { int latency_mode(void); if (!h && latency_mode() >= 2) g_hold_on = 0; }      /* L1: latency = lowest: the frame goes to the window as soon as it is ready */
     if (p && atof(p) > 0.02 && atof(p) < 0.98) g_lock_phase = atof(p);
@@ -275,9 +280,13 @@ static void pace_options(void) {
 /* vsync thread, once the refresh is measured: lock or not */
 static int pace_try_lock(void) {
     double hz = (double)g_freq.QuadPart / g_vb_period;
-    int k = (int)(hz / 60.0 + 0.5);
+    int k = pace_lock_k(hz);
     double per = k ? hz / k : 0, off = k ? (per - 60.0) / 60.0 : 1;
-    if (k >= 1 && k <= 8 && off > -0.011 && off < 0.011) {
+    if (k && g_pace_auto && !pace_auto_may_lock(k)) {
+        printf("display: %.3f Hz = %d x 60 Hz, vsync = auto: our own 60.000 Hz clock paces the game (auto locks to the display at 60 / 120 Hz only; vsync = display locks here)%c", hz, k, 10);
+        return 0;
+    }
+    if (k) {
         printf("display: DISPLAY LOCK: %.3f Hz = %d refresh%s per game frame: the game runs at %.3f frames per second (%+.2f %% against 60), tick %.0f %% of a refresh after every %s vblank%c", hz, k, k > 1 ? "es" : "", per, off * 100.0,
                g_lock_phase * 100.0, k == 1 ? "" : k == 2 ? "second" : "k-th", 10);
         return k;
@@ -796,6 +805,8 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         int lock_tried = 0;
         LONG64 vb_last = 0;
+        LONGLONG auto_t0 = 0;                                                     /* vsync = auto: the start of the window of locked ticks (pace_auto_slow) */
+        int auto_n = 0;
         pace_options();
         display_perf_thread();
         for (;;) {
@@ -824,6 +835,18 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
                 vb_last = vb_target + extra * k;
                 precise_wait_until(vq - (LONGLONG)((double)(vc - vb_last) * period) + (LONGLONG)(period * g_lock_phase), timer);
                 if (extra) InterlockedExchangeAdd64(&g_vsync_late, extra);
+                if (g_pace_auto) {                                                 /* auto: a lock that runs slow (variable refresh) goes back to our clock */
+                    QueryPerformanceCounter(&now);
+                    if (!auto_t0) auto_t0 = now.QuadPart;
+                    else if ((auto_n += 1 + (int)extra) >= PACE_AUTO_WINDOW) {
+                        double ms = (double)(now.QuadPart - auto_t0) * 1000.0 / (double)g_freq.QuadPart;
+                        if (pace_auto_slow(ms, auto_n)) {
+                            printf("display: vsync = auto: display lock gave %d ticks in %.1f ms (%.2f frames per second): display lock off, our own 60 Hz clock goes on%c", auto_n, ms, auto_n * 1000.0 / ms, 10);
+                            InterlockedExchange(&g_lock_k, 0);
+                        }
+                        auto_t0 = now.QuadPart; auto_n = 0;
+                    }
+                }
                 n += 1 + extra;
                 t0.QuadPart = 0;
             } else {
