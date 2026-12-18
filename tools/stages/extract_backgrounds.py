@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import struct
 import sys
 import zlib
@@ -224,6 +225,16 @@ def fog_off(A, tree, stage, out):
     return n
 
 
+def _rmtree(path):
+    def _clear_ro(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_ro)
+    else:
+        shutil.rmtree(path, onerror=_clear_ro)
+
+
 def do_stage(A, tree, stage, out):
     top = tree.dirs.get(hash40('stage/%s/normal' % stage))
     if top is None:
@@ -237,7 +248,7 @@ def do_stage(A, tree, stage, out):
     for sub in ('original', 'off'):
         p = os.path.join(base, sub)
         if os.path.isdir(p):
-            shutil.rmtree(p)
+            _rmtree(p)
     rows, n_files, n_bytes, n_off = [], 0, 0, 0
     for part in tree.children(model):
         files, regional = [], []
