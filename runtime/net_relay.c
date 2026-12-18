@@ -178,8 +178,11 @@ static char g_ticket[320];
  * 8 (0.2.57): the menu step's UI folders arena_elo_text / arena_rank_emblems out of the mod set (another build id "+m..." than
  * 0.2.56, and another game code): a 0.2.56 game never meets a 0.2.57 one, min_client_level = 8 tells it to update.
  * 9 (0.2.58, room_mastery.c): a room's rollback match sends RESULT ("RM" | match id) for the mastery points of Online Rooms and Squad
- * Strike (the lobby's rm_min_level: rooms between games below it earn nothing; nothing else changes for them). */
-#define NET_CLIENT_LEVEL 9
+ * Strike (the lobby's rm_min_level: rooms between games below it earn nothing; nothing else changes for them).
+ * 10 (0.2.92): nothing new on the wire; the lobby treats it exactly like 9 (all its checks are "level >= N": min_client_level,
+ * blocked_state's cv >= 2, rk_native_min_level 6, rm_min_level 9; the OpenSmash lobby's min_client the same). It is there so
+ * min_client_level = 10 can tell 0.2.91 and older to update (an older exe is another game code and never meets 0.2.92 anyway). */
+#define NET_CLIENT_LEVEL 10
 /* (0.2.37) SSBU_ONLINE_TICKET_FILE: a file the launcher writes again with a fresh ticket while the game runs (its pass is short);
  * read again when it changes (every 5 s at most) and sent at once with the same nonce: the lobby takes it as a renewal */
 static char g_ticket_file[MAX_PATH];
