@@ -208,7 +208,8 @@ static void dump_unregistered(void) {
  * through the handler the game gets and compared with an independent reference (the host C library, a closed
  * formula, a published test vector). Math: musl and the Microsoft CRT are not bit-identical, so the test only
  * demands agreement within 4 ulp and prints how many results differ in the last bits (that number is what the
- * game no longer sees with the lifted code). */
+ * game no longer sees with the lifted code). (#29) erfcf: 8 ulp. The host reference moves with Windows: on Windows 11
+ * build 26300 (Insider) the Microsoft CRT's erfcf differs from musl by 5 ulp over -3..6 with the same lifted code. */
 #include <math.h>
 static float callf1(Ctx *c, ImportFn f, float a) { memset(&c->v[0], 0, 16); c->v[0].f[0] = a; f(c); return c->v[0].f[0]; }
 static float callf2(Ctx *c, ImportFn f, float a, float b) { memset(&c->v[0], 0, 32); c->v[0].f[0] = a; c->v[1].f[0] = b; f(c); return c->v[0].f[0]; }
@@ -236,10 +237,10 @@ static long long ulp_d(double a, double b) {
 static void selftest_cmp_int(Ctx *c) { int a = (int)rd32(c->x[0]), b = (int)rd32(c->x[1]); c->x[0] = (uint64_t)(int64_t)((a > b) - (a < b)); }
 static int libc_selftest(Ctx *c) {
     int bad = 0;
-    static const struct { const char *name; float (*ref)(float); float lo, hi; } f1[] = {
+    static const struct { const char *name; float (*ref)(float); float lo, hi; int ulp; } f1[] = {      /* ulp: the limit, 0 = 4 */
         {"sinf", sinf, -20, 20}, {"cosf", cosf, -20, 20}, {"tanf", tanf, -1.5f, 1.5f}, {"asinf", asinf, -1, 1}, {"acosf", acosf, -1, 1},
         {"atanf", atanf, -50, 50}, {"expf", expf, -20, 20}, {"exp2f", exp2f, -30, 30}, {"logf", logf, 1e-6f, 1e6f}, {"log2f", log2f, 1e-6f, 1e6f},
-        {"log10f", log10f, 1e-6f, 1e6f}, {"sqrtf", sqrtf, 0, 1e6f}, {"floorf", floorf, -1000, 1000}, {"ceilf", ceilf, -1000, 1000}, {"erfcf", erfcf, -3, 6},
+        {"log10f", log10f, 1e-6f, 1e6f}, {"sqrtf", sqrtf, 0, 1e6f}, {"floorf", floorf, -1000, 1000}, {"ceilf", ceilf, -1000, 1000}, {"erfcf", erfcf, -3, 6, 8},
     };
     static const struct { const char *name; float (*ref)(float, float); float lo, hi; } f2[] = {
         {"atan2f", atan2f, -10, 10}, {"powf", powf, 0.01f, 12}, {"fmodf", fmodf, -100, 100},
@@ -256,8 +257,9 @@ static int libc_selftest(Ctx *c) {
             if (u) differ++;
             if (u > worst) worst = u;
         }
-        printf("  libm: %-7s %d of %d results differ from the host CRT in the last bits (largest %lld ulp): %s\n", f1[k].name, differ, N + 1, worst, worst <= 4 ? "ok" : "FAILED");
-        bad += worst > 4;
+        long long lim = f1[k].ulp ? f1[k].ulp : 4;
+        printf("  libm: %-7s %d of %d results differ from the host CRT in the last bits (largest %lld ulp, limit %lld): %s\n", f1[k].name, differ, N + 1, worst, lim, worst <= lim ? "ok" : "FAILED");
+        bad += worst > lim;
     }
     for (unsigned k = 0; k < sizeof f2 / sizeof f2[0]; k++) {
         ImportFn f = handler(f2[k].name);
