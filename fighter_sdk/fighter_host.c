@@ -1167,6 +1167,7 @@ static ImportFn g_fh_orig;
 static struct { uint64_t boma; int entry; long long frame; } g_fh_f[8];
 static int g_fh_n, g_fh_det, g_fh_detoff;
 static ULONGLONG g_fh_seen[8];                          /* (0.2.11) when each slot's frame line last ran */
+volatile uint64_t g_fh_first_seed;                      /* (M121) the agreed match seed of the newest first battle frame (r1_state.c: the entrance hold) */
 static uint64_t g_fh_seeded;                            /* the agreed match seed the generators were last set from */
 int rbn_match_cancelled(void);                          /* rb_net.c */
 static FILE *g_fh_out;
@@ -1219,6 +1220,7 @@ static void fh_hook(Ctx *c, void *user) {
             g_fh_n++;
             if (k > 0 || g_fh_n > 1) { printf("[fight] S20t: fighter slot %d: boma %llx entry %d, category word %x, frame line call %lld\n", k, (unsigned long long)boma, g_fh_f[k].entry, rd32(boma + 8), g_fh_f[0].frame); fflush(stdout); }
             if (k == 0) {
+                g_fh_first_seed = rbn_match_seed();      /* (M121) the entrance's first frame (rb_rollback.c rbg_entrance) */
                 uint64_t rb = fh_rng_base();
                 printf("[fight] first battle frame (fighter entry %d); input mark \"fight\" raised; script random generators at %llx\n", g_fh_f[k].entry, (unsigned long long)rb);
                 if (rb) { printf("[fight] generators before:"); for (int i = 0; i < 9; i++) printf(" %08x.%u", rd32(rb + 0x14ull * i + 12), rd32(rb + 0x14ull * i + 16)); printf("\n"); }

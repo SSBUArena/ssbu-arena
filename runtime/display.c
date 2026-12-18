@@ -926,6 +926,41 @@ static void clock_stat(LONG64 n, LARGE_INTEGER now) {
 }
 static void pb_present(LARGE_INTEGER now);             /* (0.2.58) perf_bench.c (end of this file): the player benchmark, SSBU_BENCH_OUT */
 static void lt_poll(LONG64 qpc); static void lat_trace_report(FILE *out); int lat_trace_on(void);      /* lat_trace.c (end of this file): SSBU_LAT_TRACE, test only */
+/* (M121) SSBU_GO_TRACE=<n> (default 0: off): present-to-present times around each online match's GO! (the base state, rb_rollback.c
+ * go_trace_mark 3) and its entrance hold (marks 1 / 2). n presents after the base one line per match: the entrance + countdown
+ * (the frames between the hold's end and the base), the hold's frame, the GO! frame and the frames after it, and every frame over
+ * 20 ms by its place (H = the hold's frame, G = the GO! frame). A mark names the present the work lands in (the next one). */
+#define GT_N 4096
+static double g_gt_ms[GT_N]; static LONG64 g_gt_at[4]; static int g_gt_on = -1, g_gt_after = 120; static LARGE_INTEGER g_gt_last;
+int go_trace_on(void) { if (g_gt_on < 0) { const char *e = getenv("SSBU_GO_TRACE"); g_gt_on = e && atoi(e) > 0; if (g_gt_on) g_gt_after = atoi(e) < 1000 ? atoi(e) : 1000; } return g_gt_on; }
+void go_trace_mark(int kind) {                          /* 1 = the hold begins, 2 = it ends, 3 = the base state (GO!) */
+    if (!go_trace_on() || kind < 1 || kind > 3) return;
+    if (kind == 1) { g_gt_at[2] = 0; g_gt_at[3] = 0; }
+    g_gt_at[kind] = g_frames + 1;
+}
+static void go_trace_present(LONG64 n, LARGE_INTEGER now) {
+    if (!go_trace_on()) return;
+    double ms = g_gt_last.QuadPart ? (double)(now.QuadPart - g_gt_last.QuadPart) * 1000.0 / (double)g_freq.QuadPart : 0; g_gt_last = now;
+    g_gt_ms[n % GT_N] = ms;
+    LONG64 g = g_gt_at[3];
+    if (!g || n != g + g_gt_after) return;
+    LONG64 h = g_gt_at[1], he = g_gt_at[2] ? g_gt_at[2] : h, from = h ? he + 1 : g - 420;
+    if (from < g - 1000) from = g - 1000; if (from < 1) from = 1;
+    double bmax = 0, amax = 0, asum = 0; LONG64 bat = 0, aat = 0; int bn = 0, bover = 0, an = 0, aover = 0;
+    for (LONG64 k = from; k < g; k++) { double v = g_gt_ms[k % GT_N]; bn++; if (v > bmax) { bmax = v; bat = k; } bover += v > 20; }
+    for (LONG64 k = g + 1; k <= n; k++) { double v = g_gt_ms[k % GT_N]; an++; asum += v; if (v > amax) { amax = v; aat = k; } aover += v > 20; }
+    char line[1400]; int o = 0;
+    o += snprintf(line + o, sizeof line - o, "go-trace: GO! frame %.1f ms (G-1 %.1f, G+1 %.1f, G+2 %.1f); ", g_gt_ms[g % GT_N], g_gt_ms[(g - 1) % GT_N], g_gt_ms[(g + 1) % GT_N], g_gt_ms[(g + 2) % GT_N]);
+    if (h) { double hs = 0; for (LONG64 k = h; k <= he; k++) hs += g_gt_ms[k % GT_N]; o += snprintf(line + o, sizeof line - o, "hold frame(s) %lld: %.1f ms; ", (long long)(he - h + 1), hs); }
+    else o += snprintf(line + o, sizeof line - o, "no hold; ");
+    o += snprintf(line + o, sizeof line - o, "entrance+countdown %d frames max %.1f ms (G%lld), over 20 ms %d; after %d frames max %.1f ms (G+%lld) mean %.2f, over 20 ms %d; over 20 ms:",
+                  bn, bmax, (long long)(bat - g), bover, an, amax, (long long)(aat - g), an ? asum / an : 0.0, aover);
+    for (LONG64 k = (h ? h : from); k <= n && o < (int)sizeof line - 24; k++) { double v = g_gt_ms[k % GT_N]; if (v <= 20) continue;
+        if (h && k >= h && k <= he) o += snprintf(line + o, sizeof line - o, " H%lld:%.0f", (long long)(k - h), v);
+        else o += snprintf(line + o, sizeof line - o, " G%+lld:%.0f", (long long)(k - g), v); }
+    printf("%s\n", line); fflush(stdout);
+    g_gt_at[1] = g_gt_at[2] = g_gt_at[3] = 0;
+}
 /* New pacing, part 1 (nvnQueuePresentTexture, after the frame is in the window): decides the refresh that shows it. */
 static void frame_queued(void) {
     static LARGE_INTEGER second_start;
@@ -934,6 +969,7 @@ static void frame_queued(void) {
     QueryPerformanceCounter(&now);
     if (!second_start.QuadPart) second_start = now;
     LONG64 n = InterlockedIncrement64(&g_frames);
+    go_trace_present(n, now);
     second_frames++;
     {   /* session 14: the game's thread on the performance cores (set once), and where it is seen at each present */
         static DWORD tid;
@@ -1446,6 +1482,7 @@ void display_pace(void) {
     QueryPerformanceCounter(&now);
     if (!next.QuadPart) { next = now; second_start = now; }
     LONG64 n = InterlockedIncrement64(&g_frames);
+    go_trace_present(n, now);
     second_frames++;
     clock_stat(n, now);
     pb_present(now);
