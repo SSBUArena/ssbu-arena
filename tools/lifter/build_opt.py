@@ -220,6 +220,7 @@ _mem_queue = collections.deque()
 def mem_acquire(n):
     """Wait until n bytes of MEM_BUDGET are free, first come first served (a large reservation is not overtaken forever)."""
     global _mem_used
+    n = min(n, MEM_BUDGET)                   # (#37) a request above the budget could never be granted and blocked every compile behind it
     me = object()
     with _mem_cv:
         _mem_queue.append(me)
@@ -232,6 +233,7 @@ def mem_acquire(n):
 
 def mem_release(n):
     global _mem_used
+    n = min(n, MEM_BUDGET)                   # (as mem_acquire)
     with _mem_cv:
         _mem_used -= n
         _mem_cv.notify_all()
@@ -610,7 +612,7 @@ def compile_file_inline(src, obj, base_flags, time_limit=None, key=None):
     if n == 1:
         hdr, count, lines = optnone_header(src, obj, OPTNONE_LINES)
         cmd = [CLANG, '-c', OPT] + EXTRA + [INLINE_FLAG] + base_flags + (['-include', hdr] if hdr else []) + [src, '-o', obj]
-        want = mem_estimate(src, function_sizes(src)) * 2 if MEM_BUDGET else 0
+        want = min(MEM_BUDGET, mem_estimate(src, function_sizes(src)) * 2) if MEM_BUDGET else 0      # (#37) never above the budget: mem_acquire would wait for ever
         if want:
             mem_acquire(want)
         try:
