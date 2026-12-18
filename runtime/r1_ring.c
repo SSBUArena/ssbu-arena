@@ -238,7 +238,7 @@ static int fast_sweep_on(void) {
 __attribute__((target("avx2"))) static void rg_psweep_part_avx2(int k) {
     size_t nb0 = g_psw_nq[0] >> 3, nb1 = g_psw_nq[1] >> 3, tot = nb0 + nb1;
     size_t ba = tot * (size_t)k / (size_t)g_psw_parts, bb = tot * (size_t)(k + 1) / (size_t)g_psw_parts;
-    uint32_t *ids = g_psw_ids[k]; size_t n = 0; int audio_free = g_audio_free;
+    uint32_t *ids = g_psw_ids[k]; size_t n = 0; int audio_free = g_audio_free, pf = rb_pf_on();
     __m256i z = _mm256_setzero_si256();
     for (int w = 0; w < 2; w++) {
         size_t s = w ? (ba > nb0 ? ba - nb0 : 0) : (ba < nb0 ? ba : nb0);
@@ -247,6 +247,7 @@ __attribute__((target("avx2"))) static void rg_psweep_part_avx2(int k) {
         uint8_t *map = w ? *pm2 : *pm1, *mem = w ? (uint8_t *)(uintptr_t)WIN2 : g_win1, *ns = w ? g_ns2 : g_ns1;
         uint32_t *bl = g_psw_bl[w]; size_t id_off = w ? g_rg_n1 : 0;
         for (size_t bi = s; bi < e; bi++) {
+            if (pf && bi + 8 < e) _mm_prefetch((const char *)(map + ((size_t)bl[bi + 8] << 6)), _MM_HINT_T0);
             size_t base = (size_t)bl[bi] << 6;
             __m256i v0 = _mm256_loadu_si256((const __m256i *)(map + base));
             __m256i v1 = _mm256_loadu_si256((const __m256i *)(map + base + 32));
@@ -270,12 +271,13 @@ __attribute__((target("avx2"))) static void rg_psweep_part_avx2(int k) {
     g_psw_n[k] = n;
 }
 __attribute__((target("avx2"))) static void rg_sweep_serial_avx2(void (*fn)(uint32_t id, int w, size_t j)) {
-    int audio_free = g_audio_free, is_load = (fn == rg_load_page);
+    int audio_free = g_audio_free, is_load = (fn == rg_load_page), pf = rb_pf_on();
     __m256i z = _mm256_setzero_si256();
     for (int w = 0; w < 2; w++) {
         uint8_t *map = w ? *pm2 : *pm1, *mem = w ? (uint8_t *)(uintptr_t)WIN2 : g_win1, *ns = w ? g_ns2 : g_ns1;
         uint32_t *bl = w ? g_blk2_list : g_blk1_list; size_t nb = w ? g_blk2_n : g_blk1_n, id_off = w ? g_rg_n1 : 0;
         for (size_t bi = 0; bi < nb; bi++) {
+            if (pf && bi + 8 < nb) _mm_prefetch((const char *)(map + ((size_t)bl[bi + 8] << 6)), _MM_HINT_T0);
             size_t base = (size_t)bl[bi] << 6;
             __m256i v0 = _mm256_loadu_si256((const __m256i *)(map + base));
             __m256i v1 = _mm256_loadu_si256((const __m256i *)(map + base + 32));
@@ -1074,6 +1076,7 @@ static int r1_ring_capture_i(long long frame, Ctx *c) {
     static uint8_t *xdiff; static size_t xdn; if (xdn < g_rg_nx + 1) { free(xdiff); xdn = g_rg_nx + 1; xdiff = calloc(xdn, 1); }   /* (hs12: the extras can change at a rebase) */
     double tq0 = now_ms();                                /* (rb-8ms) the capture's sweep part timed piece by piece (report: RING capture sweep part) */
     rg_helpers_on(g_rg_cap_far ? 1 : 0);                  /* (rb-8ms) captures: the helpers on main's L3 (DCFAR: a capture in the wait on the other) */
+    cp_hot_begin();
     rg_pww(g_rgx_q != NULL || g_rgx_qcap < g_rg_nx + 1);      /* (rb-8ms) the write-watch questions on every copy thread */
     {   /* (round 3) extras compared by main + the copy threads; (Arena perf) only those written since the last capture / load */
         if (g_rgx_qcap < g_rg_nx + 1) { free(g_rgx_q); free(g_rgx_res); g_rgx_qcap = g_rg_nx + 1; g_rgx_q = malloc(g_rgx_qcap * 4); g_rgx_res = malloc(g_rgx_qcap); if (!g_rgx_q || !g_rgx_res) { free(g_rgx_q); free(g_rgx_res); g_rgx_q = NULL; g_rgx_res = NULL; g_rgx_qcap = 0; } }
@@ -1111,6 +1114,7 @@ static int r1_ring_capture_i(long long frame, Ctx *c) {
         if (cf) InterlockedExchange(&g_rg_loading, 0);
         if (g_rg_capfault != cf0) LOG("r1: RING capture of frame %lld: a page only reserved was read (the copy / hash): committed (zeros) and copied (%lld so far, SSBU_RB_LOADFAULT)\n", frame, (long long)g_rg_capfault); }
     dc_copy_lock(0);
+    cp_hot_end();
     if (g_rg_fail_now && g_rg_poolfix) {                    /* (hs14) given up: this capture's pages back to their previous values, marked again */
         size_t undone = s->nent;
         for (size_t n = s->nent; n-- > 0;) { uint32_t id = s->ent[2 * n], old = s->ent[2 * n + 1]; rg_pool_put(g_rg_idx[id]); g_rg_idx[id] = old; rg_remark(id); }
@@ -1763,7 +1767,14 @@ static int g_rg_sn5;                                     /* (LOADSNAP=5) this lo
 static void r1_pool_map_update(void); static int r1_pool_page(const uint8_t *a); uint8_t *nvn_r1_snap_slot(const uint8_t *page);
 void nvn_r1_snap_page(const uint8_t *page); void nvn_r1_snap_fill(uint8_t *slot, const uint8_t *page);
 static void rg_load_list(long long frame, size_t from, size_t to, int clr) {
+    int pf = rb_pf_on();
     for (size_t n = from; n < to; n++) {
+        if (pf && n + 8 < to) {
+            uint32_t pid = g_rg_tl[n + 8];
+            _mm_prefetch((const char *)&g_rg_idx[pid], _MM_HINT_T0);
+            _mm_prefetch((const char *)&g_rg_touch[pid], _MM_HINT_T0);
+            if (g_rg_same && pid < g_rg_same_n) _mm_prefetch((const char *)&g_rg_same[pid], _MM_HINT_T0);
+        }
         uint32_t id = g_rg_tl[n]; if (clr) g_rg_touch[id] = 0;
         uint8_t *a = rg_addr(id), *src = rg_src(id);
         uint64_t lmk = 0; int lwhy = 0, ldef = 0;         /* (round 10, SSBU_RB_LINES) the lines to write back (0: the whole page; lwhy 1 other writer, 2 no line mark) */
@@ -1798,6 +1809,58 @@ static void rg_load_list(long long frame, size_t from, size_t to, int clr) {
         if (!src) { if (sn5) nvn_r1_snap_fill(sn5, a); memset(a, 0, PG); } else { cp_add(a, src); if (g_rg_same) cp_set_try(id < g_rg_same_n ? g_rg_same[id] : 0); if (g_rg_sn5) cp_set_snap(sn5);
             if (ldef) { cp_set_lk(); g_ln_defer_n++; } else if (lmk) { cp_set_lmask(lmk); g_ln_pg++; g_ln_lines += __builtin_popcountll(lmk); } else if (g_rg_lnload) { if (lwhy == 1) g_ln_host++; else if (lwhy == 2) g_ln_zero++; else g_ln_whole++; } }
     }
+}
+/* (perf-neon 10/12) SSBU_RB_SNAPOVL (default 1, =0: serial SNAPHELP then rg_load_list): builds the load copy jobs
+ * into a separate buffer g_ldj on main WHILE the copy helpers run SNAPHELP on g_cj, deferring rare zero/recommit pages
+ * until after nvn_r1_snap_end() so zero guest memory is written before the snapshot finishes. */
+static int g_rb_snapovl = -1;
+static int snap_ovl_on(void) { if (g_rb_snapovl < 0) { const char *e = getenv("SSBU_RB_SNAPOVL"); g_rb_snapovl = !(e && e[0] == '0'); } return g_rb_snapovl; }
+static CopyJob *g_ldj; static size_t g_nldj, g_ldjcap;
+static uint8_t *g_ldj_try; static size_t g_ldj_trycap;
+static struct { uint32_t id; uint8_t *src; } *g_ld_post; static size_t g_nld_post, g_ld_post_cap;
+static void rg_load_list_prep(size_t from, size_t to) {
+    int pf = rb_pf_on();
+    g_nldj = 0; g_nld_post = 0;
+    size_t want = to - from;
+    if (g_ldjcap < want) { size_t nc = want + 4096; CopyJob *p = realloc(g_ldj, nc * sizeof *p); if (p) { g_ldj = p; g_ldjcap = nc; } }
+    if (g_rg_same && g_ldj_trycap < g_ldjcap) { uint8_t *p = realloc(g_ldj_try, g_ldjcap); if (p) { g_ldj_try = p; g_ldj_trycap = g_ldjcap; } }
+    for (size_t n = from; n < to; n++) {
+        if (pf && n + 8 < to) {
+            uint32_t pid = g_rg_tl[n + 8];
+            _mm_prefetch((const char *)&g_rg_idx[pid], _MM_HINT_T0);
+            _mm_prefetch((const char *)&g_rg_touch[pid], _MM_HINT_T0);
+            if (g_rg_same && pid < g_rg_same_n) _mm_prefetch((const char *)&g_rg_same[pid], _MM_HINT_T0);
+        }
+        uint32_t id = g_rg_tl[n]; g_rg_touch[id] = 0;
+        uint8_t *a = rg_addr(id), *src = rg_src(id);
+        if (g_lb_active && id < g_rg_n1 + g_rg_n2 && g_rg_idx[id] == RG_FLAT && g_lb_st[id]) {
+            if (g_lb_st[id] == LB_PENDING) { g_lb_kept++; continue; }
+            while (g_lb_st[id] == LB_BUSY) YieldProcessor();
+        }
+        if (src == (uint8_t *)1 || (id < g_rg_n1 && g_dc[id]) || !src) {
+            if (g_nld_post >= g_ld_post_cap) { size_t nc = g_ld_post_cap ? g_ld_post_cap * 2 : 256; void *p = realloc(g_ld_post, nc * sizeof *g_ld_post); if (p) { g_ld_post = p; g_ld_post_cap = nc; } }
+            g_ld_post[g_nld_post].id = id; g_ld_post[g_nld_post].src = src; g_nld_post++;
+            continue;
+        }
+        g_ldj[g_nldj].d = a; g_ldj[g_nldj].s = src;
+        if (g_rg_same) g_ldj_try[g_nldj] = id < g_rg_same_n ? g_rg_same[id] : 0;
+        g_nldj++;
+    }
+}
+static void rg_load_post_run(long long frame) {
+    static int df = -1; if (df < 0) { const char *e = getenv("SSBU_RB_DECOMFIX"); df = !(e && e[0] == '0'); }
+    for (size_t i = 0; i < g_nld_post; i++) {
+        uint32_t id = g_ld_post[i].id; uint8_t *a = rg_addr(id), *src = g_ld_post[i].src;
+        if (src == (uint8_t *)1) {
+            if (df && id < g_rg_n1 && !g_dc[id]) { memset(a, 0, PG); g_rg_rezero++;
+                if (g_rg_rezero <= 10 || g_rg_rezero % 1000 == 0) LOG("r1: RING load of frame %lld: page %p decommitted then, committed since: zeroed (%lld so far)\n", frame, (void *)a, g_rg_rezero); }
+            continue;
+        }
+        if (id < g_rg_n1 && g_dc[id]) { VirtualAlloc(a, PG, MEM_COMMIT, PAGE_READWRITE); g_dc[id] = 0; g_rg_recommit++; if (!src) continue; }
+        if (!src) memset(a, 0, PG);
+        else { cp_add(a, src); if (g_rg_same) cp_set_try(id < g_rg_same_n ? g_rg_same[id] : 0); }
+    }
+    g_nld_post = 0;
 }
 static void rbg_rpause(int bit, int on);                  /* (rb_rollback.c) */
 static long long g_rg_ls_n; static double g_rg_ls_ms; static long long g_rg_sn_n; static double g_rg_sn_ms; static long long g_rg_sn_mainpg, g_rg_sn_helppg, g_rg_sn_help2;      /* (LOADSNAP=3) snapshot pages copied by main after the sweep / by the helpers during it */      /* (LOADSNAP) loads that made a snapshot, ms */      /* (LOADSYNC) loads that waited for the render thread, ms */
@@ -2050,19 +2113,26 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
     rgc_before();
     g_rg_ntl = 0;
     if (g_rgs_on > 0) rgv_before(si, r1_ring_newest());
+    { int pf = rb_pf_on();
     for (int i = g_rg_count - 1; i > si; i--) {           /* undo logs newest first: pointers only */
         RgSlot *s = rg_slot(i);
         for (size_t n = 0; n < s->nent; n++) {
+            if (pf && n + 8 < s->nent) {
+                uint32_t pid = s->ent[2 * (n + 8)];
+                _mm_prefetch((const char *)&g_rg_idx[pid], _MM_HINT_T0);
+                _mm_prefetch((const char *)&g_rg_touch[pid], _MM_HINT_T0);
+            }
             uint32_t id = s->ent[2 * n], old = s->ent[2 * n + 1];
             rg_pool_put(g_rg_idx[id]); g_rg_idx[id] = old; rg_touch(id);
         }
         rg_slot_drop(s, 0);
-    }
+    } }
     g_rg_count = si + 1;
     dc_copy_lock(1);                                      /* (crash phase) no decommit from here to the end of the copy */
     if (rg_fault_on()) InterlockedExchange(&g_rg_loading, 1);
     double tl0 = now_ms(), tlc = 0;                      /* (rb-8ms) the load's parts timed (report: RING load parts); tlc: the copy's start (round 9, SLOWLOAD) */
     rg_helpers_on(1);                                     /* (rb-8ms) loads: the helpers on the other L3 (SSBU_RB_COPYCCX) */
+    cp_hot_begin();
     /* (rb-8ms 13/11) SSBU_RB_LOADPIPE=1 (test, default 0): the pages of the undo logs (known before any sweep) are copied by the helpers
      * WHILE main sweeps the marks and asks the write watch (on main alone: the helpers are busy, cp_par refuses); the pages the sweep adds
      * are copied after. Each page is still copied once from its value at `frame` (rg_src is final once the undo logs are applied; the
@@ -2139,6 +2209,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
         else { nvn_r1_snap_waited(); if (nvn_r1_sync_submits()) { g_rg_ls_ms += now_ms() - ts; g_rg_ls_n++; } lsynced = 1; rbg_rpause(1, 1); }
         tsn5 = now_ms() - ts;
     }
+    int list_ready = 0;
     if (lsnap == 3 && !lsynced && !piped) {               /* (LOADSNAP=3) the helpers' part taken back, the sweep's pages, made visible */
         int st = snap3; double tsn1 = now_ms();
         if (st == 2) { cp_wait_async(); g_cp_mw = 1.0; g_cp_nt = 0; }
@@ -2154,7 +2225,16 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
         int helped = 0;
         if (st > 0 && g_rg_copy_ccx && g_ncj == 0 && rb_feat(2048, shelp)) {
             for (size_t n = snap_n1; n < g_rg_ntl; n++) { uint8_t *a = rg_addr(g_rg_tl[n]); if (!r1_pool_page(a)) continue; uint8_t *d = nvn_r1_snap_slot(a); if (d) { cp_add(d, a); g_rg_sn_helppg++; } }
-            if (g_ncj >= 64) { g_cp_cond = 0; g_cp_nt = 1; g_cp_mw = 0.0; g_cp_hmode = 0; cp_run(); g_cp_nt = 0; g_cp_mw = 1.0; g_rg_sn_help2++; }
+            if (g_ncj >= 64) {
+                g_cp_cond = 0; g_cp_nt = 1; g_cp_mw = 0.0; g_cp_hmode = 0;
+                if (snap_ovl_on() && !g_rg_lnload && !g_rg_full && nl1 == 0 && cp_start_async()) {
+                    rg_load_list_prep(0, g_rg_ntl);
+                    cp_wait_async(); g_cp_nt = 0; g_cp_mw = 1.0; g_rg_sn_help2++;
+                    list_ready = 1;
+                } else {
+                    cp_run(); g_cp_nt = 0; g_cp_mw = 1.0; g_rg_sn_help2++;
+                }
+            }
             else { for (size_t q = 0; q < g_ncj; q++) cp_page_nt(g_cj[q].d, g_cj[q].s); _mm_sfence(); g_ncj = 0; }      /* (too few for the helpers' chain: main, non-temporal) */
             helped = 1;
         }
@@ -2183,7 +2263,11 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
         else { nvn_r1_snap_waited(); if (nvn_r1_sync_submits()) { g_rg_ls_ms += now_ms() - ts; g_rg_ls_n++; } lsynced = 1; rbg_rpause(1, 1); }
     }
     RG_LSYNC();                                           /* (LOADSYNC) the render thread's queue replayed before the load writes guest memory */
-    { double t5 = now_ms(); rg_load_list(frame, nl1, g_rg_ntl, 1); if (snap5) tsn5 += now_ms() - t5; }      /* (=5: the slots listed in it) */
+    if (list_ready) {
+        CopyJob *tj = g_cj; size_t tc = g_cjcap; g_cj = g_ldj; g_cjcap = g_ldjcap; g_ldj = tj; g_ldjcap = tc; g_ncj = g_nldj; g_nldj = 0;
+        if (g_rg_same) { uint8_t *tt = g_cj_try; size_t ttc = g_cj_trycap; g_cj_try = g_ldj_try; g_cj_trycap = g_ldj_trycap; g_ldj_try = tt; g_ldj_trycap = ttc; }
+        if (g_nld_post) rg_load_post_run(frame);
+    } else { double t5 = now_ms(); rg_load_list(frame, nl1, g_rg_ntl, 1); if (snap5) tsn5 += now_ms() - t5; }      /* (=5: the slots listed in it) */
     g_rg_sn5 = 0;
     for (size_t n = 0; n < nl1; n++) g_rg_touch[g_rg_tl[n]] = 0;      /* (LOADPIPE) the first part's ids, kept listed during the sweep */
     {   /* (R3 net3) SSBU_RB_LOADCMP=1 (option, default off: measured no faster, na0 / na1): a page is written only if it differs from the value loaded;
@@ -2217,6 +2301,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
                 for (size_t o = 0; o < PG; o += step) acc += *(const volatile uint64_t *)(a + o); } (void)acc; } }
     { static LONG64 said; if (g_rg_loadfault != said) { said = g_rg_loadfault; LOG("r1: RING load of frame %lld: a page only reserved was written: committed and copied (%lld so far, SSBU_RB_LOADFAULT)\n", frame, (long long)said); } }
     dc_copy_lock(0);
+    cp_hot_end();
     rg_loadwarm(pages);                                   /* (round 12, option) SSBU_RB_LOADWARM */
     double t2 = now_ms();
     g_nfib = g->nfib; memcpy(g_fib, g->fib, (size_t)g->nfib * sizeof *g_fib);

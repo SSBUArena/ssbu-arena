@@ -2097,12 +2097,28 @@ static void cp_add_prev(uint8_t *d, const uint8_t *s, long long prev) {
 /* (round 9, option) SSBU_RB_CAPPF=<d>: a capture's copy + hash prefetches the whole source page of the job d places ahead (the pages
  * are the game's, written in the frame: in other cores' L2 / the L3 / DRAM; the hardware prefetcher stops at each 4 KB page) */
 static int g_cap_pf = -1;
-static void cp_part_hash(size_t a, size_t b, int k) {
+static int g_rb_pf_on = -1, g_rb_pf2_on = -1;
+static int rb_pf_on(void) { if (g_rb_pf_on < 0) { const char *e = getenv("SSBU_RB_PF"); g_rb_pf_on = !(e && e[0] == '0'); } return g_rb_pf_on; }
+/* (perf-neon 10/12) SSBU_RB_PF2 (default 1, =0: exact Round 3A prefetch/sfence):
+ * - Load: prefetch ONLY ps on non-hashed NT-copied pages (no DRAM RFO on pd), and ONLY pd+g_cph on hashed pages (90% skip ps).
+ * - Capture: 4-line source + prev-hash prefetch when SSBU_RB_CAPPF==0.
+ * - Single _mm_sfence() per helper at end of CPSTEAL loop instead of once per 32-page chunk. */
+static int rb_pf2_on(void) { if (g_rb_pf2_on < 0) { const char *e = getenv("SSBU_RB_PF2"); g_rb_pf2_on = !(e && e[0] == '0'); } return g_rb_pf2_on; }
+static void cp_part_hash(size_t a, size_t b, int k, int do_sfence) {
+    int pf2 = rb_pf2_on();
     if (g_cp_hmode == 1) {                                  /* capture: copy + hash (destination = pool buffer) */
         long long same = 0;
         if (g_cap_pf < 0) { const char *e = getenv("SSBU_RB_CAPPF"); g_cap_pf = e ? atoi(e) : 0; if (g_cap_pf < 0 || g_cap_pf > 8) g_cap_pf = 0; }
         for (size_t i = a; i < b; i++) {
             if (g_cap_pf && i + (size_t)g_cap_pf < b) { const char *q = (const char *)g_cj[i + (size_t)g_cap_pf].s; for (int o = 0; o < PG; o += 64) _mm_prefetch(q + o, _MM_HINT_T0); }
+            else if (pf2 && i + 1 < b) {
+                const char *ps = (const char *)g_cj[i + 1].s;
+                _mm_prefetch(ps, _MM_HINT_T0); _mm_prefetch(ps + 64, _MM_HINT_T0); _mm_prefetch(ps + 128, _MM_HINT_T0); _mm_prefetch(ps + 192, _MM_HINT_T0);
+                if (g_cph_dedup) {
+                    long long npv = g_cj_prev[i + 1];
+                    if (npv >= 0) { _mm_prefetch((const char *)&g_cph_ok[npv], _MM_HINT_T0); _mm_prefetch((const char *)&g_cph[2 * npv], _MM_HINT_T0); }
+                }
+            }
             long long x = cph_index(g_cj[i].d); uint64_t h[2];
             long long pv = g_cph_dedup && x >= 0 ? g_cj_prev[i] : -1;
             if (pv >= 0 && g_cph_ok[pv]) {
@@ -2114,11 +2130,33 @@ static void cp_part_hash(size_t a, size_t b, int k) {
             if (x >= 0) { g_cph[2 * x] = h[0]; g_cph[2 * x + 1] = h[1]; g_cph_ok[x] = 1; if (g_cph_dedup) g_cph_same[x] = 0; }
         }
         g_cph_same_n[k < 9 ? k : 8] += same;
-        if (g_cp_nt) _mm_sfence();
+        if (g_cp_nt && do_sfence) _mm_sfence();
         return;
     }
+    int pf = rb_pf_on();
     long long sk = 0, ck = 0, l = 0, w = 0;                 /* load: source = pool buffer with a hash -> skip when the page hashes the same */
     for (size_t i = a; i < b; i++) {
+        if (pf && i + 1 < b) {
+            if (pf2) {
+                int ntry = (g_cp_hmode != 3) || (i + 1 < g_cj_trycap && g_cj_try[i + 1]);
+                if (ntry) {
+                    const char *pd = (const char *)g_cj[i + 1].d;
+                    _mm_prefetch(pd, _MM_HINT_T0); _mm_prefetch(pd + 64, _MM_HINT_T0); _mm_prefetch(pd + 128, _MM_HINT_T0); _mm_prefetch(pd + 192, _MM_HINT_T0);
+                    long long nx = cph_index(g_cj[i + 1].s);
+                    if (nx >= 0) { _mm_prefetch((const char *)&g_cph_ok[nx], _MM_HINT_T0); _mm_prefetch((const char *)&g_cph[2 * nx], _MM_HINT_T0); }
+                } else {
+                    const char *ps = (const char *)g_cj[i + 1].s;
+                    _mm_prefetch(ps, _MM_HINT_T0); _mm_prefetch(ps + 64, _MM_HINT_T0); _mm_prefetch(ps + 128, _MM_HINT_T0); _mm_prefetch(ps + 192, _MM_HINT_T0);
+                }
+            } else {
+                const char *ps = (const char *)g_cj[i + 1].s;
+                const char *pd = (const char *)g_cj[i + 1].d;
+                _mm_prefetch(ps, _MM_HINT_T0); _mm_prefetch(ps + 64, _MM_HINT_T0); _mm_prefetch(ps + 128, _MM_HINT_T0); _mm_prefetch(ps + 192, _MM_HINT_T0);
+                _mm_prefetch(pd, _MM_HINT_T0); _mm_prefetch(pd + 64, _MM_HINT_T0);
+                long long nx = cph_index(g_cj[i + 1].s);
+                if (nx >= 0) { _mm_prefetch((const char *)&g_cph_ok[nx], _MM_HINT_T0); _mm_prefetch((const char *)&g_cph[2 * nx], _MM_HINT_T0); }
+            }
+        }
         if (g_cp_lmask && i < g_cj_lkcap && g_cj_lk[i]) { uint64_t m = rg_ln_job(g_cj[i].d, k); if (m) { CP_SN5(i); cp_page_lmask(g_cj[i].d, g_cj[i].s, m, g_cp_nt); continue; } }
         else if (CP_LM(i)) { if (g_cp_lskip) continue; CP_SN5(i); cp_page_lmask(g_cj[i].d, g_cj[i].s, g_cj_lmask[i], g_cp_nt); continue; }      /* (round 10) the lines written since the last load */
         long long x = cph_index(g_cj[i].s);
@@ -2129,15 +2167,33 @@ static void cp_part_hash(size_t a, size_t b, int k) {
         else if (g_cp_nt) cp_page_nt(g_cj[i].d, g_cj[i].s);
         else memcpy(g_cj[i].d, g_cj[i].s, PG);
     }
-    if (g_cp_nt) _mm_sfence();
+    if (g_cp_nt && do_sfence) _mm_sfence();
     g_cph_skip[k < 9 ? k : 8] += sk; g_cph_chk[k < 9 ? k : 8] += ck;
     if (g_cp_cond == 2) { g_cp_wrote[k < 9 ? k : 8] += w; g_cp_lines[k < 9 ? k : 8] += l; }
 }
+/* (perf-neon 10/12) SSBU_RB_CPSTEAL (default 1, =0: static 3-way split): dynamic 32-page work-stealing across helpers on loads (mw==0). */
+static int g_cp_steal_on = -1;
+static volatile LONG g_cp_next_job;
 static void cp_part(int k) {
+    if (g_cp_steal_on < 0) { const char *e = getenv("SSBU_RB_CPSTEAL"); g_cp_steal_on = !(e && e[0] == '0'); }
+    if (g_cp_steal_on && g_cp_mw == 0.0 && g_ncp > 0 && g_ncj >= 128 && !g_cp_cmp && g_cp_hmode != 1 && !g_cp_lmask && g_cp_cond == 0) {
+        if (k == 0) return;
+        int pf2 = rb_pf2_on();
+        for (;;) {
+            LONG c = InterlockedExchangeAdd(&g_cp_next_job, 32);
+            if (c >= (LONG)g_ncj) break;
+            size_t e = (size_t)c + 32 < g_ncj ? (size_t)c + 32 : g_ncj;
+            if (g_cp_hmode) cp_part_hash((size_t)c, e, k, !pf2);
+            else if (g_cp_nt) { for (size_t i = (size_t)c; i < e; i++) { CP_SN5(i); cp_page_nt(g_cj[i].d, g_cj[i].s); } }
+            else { for (size_t i = (size_t)c; i < e; i++) { CP_SN5(i); memcpy(g_cj[i].d, g_cj[i].s, PG); } }
+        }
+        if (g_cp_nt && (!g_cp_hmode || pf2)) _mm_sfence();
+        return;
+    }
     size_t a, b;
     if (g_cp_mw == 1.0) { a = g_ncj * (size_t)k / (size_t)(g_ncp + 1); b = g_ncj * (size_t)(k + 1) / (size_t)(g_ncp + 1); }
     else { double W = g_cp_mw + g_ncp; a = k == 0 ? 0 : (size_t)((double)g_ncj * (g_cp_mw + k - 1) / W); b = k >= g_ncp ? g_ncj : (size_t)((double)g_ncj * (g_cp_mw + k) / W); }
-    if (g_cp_hmode && !g_cp_cmp) { cp_part_hash(a, b, k); return; }
+    if (g_cp_hmode && !g_cp_cmp) { cp_part_hash(a, b, k, 1); return; }
     if (g_cp_cmp) { for (size_t i = a; i < b; i++) g_cp_cmp[i] = memcmp(g_cj[i].d, g_cj[i].s, PG) != 0; }
     else if (g_cp_cond == 2) { long long w = 0, l = 0; for (size_t i = a; i < b; i++) { long long n = cp_page_lines(g_cj[i].d, g_cj[i].s); l += n; w += n != 0; } g_cp_wrote[k < 9 ? k : 8] += w; g_cp_lines[k < 9 ? k : 8] += l; }
     else if (g_cp_cond) { long long w = 0; for (size_t i = a; i < b; i++) if (memcmp(g_cj[i].d, g_cj[i].s, PG)) { memcpy(g_cj[i].d, g_cj[i].s, PG); w++; } g_cp_wrote[k < 9 ? k : 8] += w; }
@@ -2148,14 +2204,60 @@ static void cp_part(int k) {
         if (g_cp_lmask && i < g_cj_lkcap && g_cj_lk[i]) { uint64_t m = rg_ln_job(g_cj[i].d, k); if (m) { cp_page_lmask(g_cj[i].d, g_cj[i].s, m, 0); continue; } memcpy(g_cj[i].d, g_cj[i].s, PG); continue; }
         if (CP_LM(i)) { if (!g_cp_lskip) cp_page_lmask(g_cj[i].d, g_cj[i].s, g_cj_lmask[i], 0); } else memcpy(g_cj[i].d, g_cj[i].s, PG); } }
 static volatile LONG g_cp_left; static int g_cp_chain, g_cp_chain_on = -1;
+/* (perf-neon 10/12) SSBU_RB_HOTCP (default 1, =0: chained SetEvent every phase): keeps copy helpers spinning on a per-helper
+ * atomic generation counter ONLY during the ~0.9 ms active capture/load window (g_cp_hot==1), waking all helpers simultaneously
+ * in ~100 ns with zero kernel syscalls across phases 2-4; sleeps in WaitForSingleObject immediately when g_cp_hot==0. */
+static int g_cp_hot_on = -1;
+static volatile LONG g_cp_hot;
+static struct { volatile LONG gen, asleep; char pad[56]; } g_cp_s[8];
+static void cp_hot_begin(void) { if (g_cp_hot_on > 0) InterlockedExchange(&g_cp_hot, 1); }
+static void cp_hot_end(void) { if (g_cp_hot_on > 0) InterlockedExchange(&g_cp_hot, 0); }
+static void cp_kick_helpers(int n) {
+    for (int k = 0; k < n; k++) {
+        InterlockedIncrement(&g_cp_s[k].gen);
+        if (g_cp_s[k].asleep) SetEvent(g_cp_go[k]);
+    }
+}
 static void (*volatile g_cp_task)(int k);             /* (rb-8ms) set: the helpers run g_cp_task(k) instead of their share of the copy (cp_par) */
 static void cp_work(int k) { void (*f)(int) = g_cp_task; if (f) f(k); else cp_part(k); }
-static DWORD WINAPI cp_thread(void *p) { int k = (int)(intptr_t)p; for (;;) { WaitForSingleObject(g_cp_go[k], INFINITE);
-    if (g_cp_chain) { if (k + 1 < g_ncp) SetEvent(g_cp_go[k + 1]); cp_work(k + 1); InterlockedDecrement(&g_cp_left); }
-    else { cp_work(k + 1); SetEvent(g_cp_done[k]); } } return 0; }
+static DWORD WINAPI cp_thread(void *p) {
+    int k = (int)(intptr_t)p;
+    LONG my_gen = 0;
+    for (;;) {
+        if (g_cp_hot_on > 0) {
+            LONG g = g_cp_s[k].gen;
+            if (g == my_gen) {
+                int spins = 0;
+                while (g_cp_hot && (g = g_cp_s[k].gen) == my_gen) {
+                    YieldProcessor();
+                    if (++spins >= 200000) break;
+                }
+            }
+            if (g == my_gen) {
+                InterlockedExchange(&g_cp_s[k].asleep, 1);
+                g = g_cp_s[k].gen;
+                if (g == my_gen) {
+                    WaitForSingleObject(g_cp_go[k], INFINITE);
+                    g = g_cp_s[k].gen;
+                }
+                InterlockedExchange(&g_cp_s[k].asleep, 0);
+                if (g == my_gen) continue;
+            }
+            my_gen = g;
+            if (g_cp_chain) { cp_work(k + 1); InterlockedDecrement(&g_cp_left); }
+            else { cp_work(k + 1); SetEvent(g_cp_done[k]); }
+            continue;
+        }
+        WaitForSingleObject(g_cp_go[k], INFINITE);
+        if (g_cp_chain) { if (k + 1 < g_ncp) SetEvent(g_cp_go[k + 1]); cp_work(k + 1); InterlockedDecrement(&g_cp_left); }
+        else { cp_work(k + 1); SetEvent(g_cp_done[k]); }
+    }
+    return 0;
+}
 static void cp_init(void) {
     if (g_ncp >= 0) return;
     cpu_simd_probe();
+    if (g_cp_hot_on < 0) { const char *eh = getenv("SSBU_RB_HOTCP"); g_cp_hot_on = !(eh && eh[0] == '0'); }
     const char *e = getenv("SSBU_RUNAHEAD_COPY_THREADS"); g_ncp = e ? atoi(e) : rgs_wanted() ? 3 : 2;      /* (R2 round 3: the ring, 6; Arena loop bench b4c3: 3 as fast, p99 rollback tick 49 -> 37 ms, less CPU) */ if (g_ncp > 8) g_ncp = 8; if (g_ncp < 0) g_ncp = 0;
     SYSTEM_INFO si; GetSystemInfo(&si); if (g_ncp > (int)si.dwNumberOfProcessors - 2) g_ncp = (int)si.dwNumberOfProcessors > 2 ? (int)si.dwNumberOfProcessors - 2 : 0;
     { const char *b = getenv("SSBU_R1_BIG_THREADS"); g_ncp_big = b ? atoi(b) : (int)si.dwNumberOfProcessors - 2;
@@ -2166,12 +2268,18 @@ static void cp_init(void) {
 TT_DEFV(cp_run, (void), (), 11)
 static void cp_run_tt(void) {                            /* every queued page, then the queue is empty */
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
+    g_cp_next_job = 0;
     if (g_ncp > 0 && g_ncj >= 64 && g_cp_chain_on && g_ncp <= 3) {      /* (rollback 8 ms) one kernel wake here, the helpers wake each other; main waits by spinning (they end within ~100 us of it) */
-        g_cp_chain = 1; g_cp_left = g_ncp; SetEvent(g_cp_go[0]); cp_part(0);
+        g_cp_chain = 1; g_cp_left = g_ncp;
+        if (g_cp_hot_on > 0) cp_kick_helpers(g_ncp); else SetEvent(g_cp_go[0]);
+        cp_part(0);
         for (int spins = 0; g_cp_left > 0; spins++) { YieldProcessor(); if ((spins & 1023) == 1023) SwitchToThread(); }
         g_cp_chain = 0;
     }
-    else if (g_ncp > 0 && g_ncj >= 64) { for (int k = 0; k < g_ncp; k++) SetEvent(g_cp_go[k]); cp_part(0); WaitForMultipleObjects((DWORD)g_ncp, g_cp_done, TRUE, INFINITE); }
+    else if (g_ncp > 0 && g_ncj >= 64) {
+        if (g_cp_hot_on > 0) cp_kick_helpers(g_ncp); else for (int k = 0; k < g_ncp; k++) SetEvent(g_cp_go[k]);
+        cp_part(0); WaitForMultipleObjects((DWORD)g_ncp, g_cp_done, TRUE, INFINITE);
+    }
     else { int keep = g_ncp; g_ncp = 0; cp_part(0); g_ncp = keep; }
     g_ncj = 0;
 }
@@ -2185,7 +2293,9 @@ static volatile int g_cp_async;
 static int cp_start_async(void) {
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
     if (g_ncp <= 0 || g_ncp > 3 || !g_cp_chain_on || g_cp_mw != 0.0 || g_ncj < 64 || g_cp_async) return 0;
-    g_cp_task = NULL; g_cp_chain = 1; g_cp_left = g_ncp; g_cp_async = 1; SetEvent(g_cp_go[0]);
+    g_cp_next_job = 0;
+    g_cp_task = NULL; g_cp_chain = 1; g_cp_left = g_ncp; g_cp_async = 1;
+    if (g_cp_hot_on > 0) cp_kick_helpers(g_ncp); else SetEvent(g_cp_go[0]);
     return 1;
 }
 static void cp_wait_async(void) {
@@ -2198,10 +2308,15 @@ static int cp_par(void (*fn)(int k)) {
     g_cp_task = fn;
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
     if (g_cp_chain_on && g_ncp <= 3) {
-        g_cp_chain = 1; g_cp_left = g_ncp; SetEvent(g_cp_go[0]); fn(0);
+        g_cp_chain = 1; g_cp_left = g_ncp;
+        if (g_cp_hot_on > 0) cp_kick_helpers(g_ncp); else SetEvent(g_cp_go[0]);
+        fn(0);
         for (int spins = 0; g_cp_left > 0; spins++) { YieldProcessor(); if ((spins & 1023) == 1023) SwitchToThread(); }
         g_cp_chain = 0;
-    } else { for (int k = 0; k < g_ncp; k++) SetEvent(g_cp_go[k]); fn(0); WaitForMultipleObjects((DWORD)g_ncp, g_cp_done, TRUE, INFINITE); }
+    } else {
+        if (g_cp_hot_on > 0) cp_kick_helpers(g_ncp); else for (int k = 0; k < g_ncp; k++) SetEvent(g_cp_go[k]);
+        fn(0); WaitForMultipleObjects((DWORD)g_ncp, g_cp_done, TRUE, INFINITE);
+    }
     g_cp_task = NULL;
     return 1;
 }
