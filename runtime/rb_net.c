@@ -335,7 +335,8 @@ const char *rbn_peer_name(void) {
 }
 int rbn_match_cancelled(void) { return g_hs_room ? 2 : (int)g_hs_cancelled; }      /* 0, 1 (not agreed: walk off) or 2 (pub2: a room fight, the game's own netcode) */
 /* (R3 lwr) debug_mode.c tells which set-up this is: 1 = a Local Wireless room's waiting-stage fight (the record builder called from
- * the waiting-stage set-up, one player), 0 = any other (the select screens' "ready to fight", also the room's match) */
+ * the waiting-stage set-up, one player), 2 = a one-fighter set-up of melee mode 28 (0.2.92: the Squad Strike sequence's after a
+ * Battle Arena match), 0 = any other (the select screens' "ready to fight", also the room's match) */
 static int g_setup_waiting, g_hs_lwr;
 void rbn_set_setup_waiting(int waiting) { g_setup_waiting = waiting; }
 int rbn_room_rollback(void) { return g_hs_lwr; }       /* (R3 lwr) the last agreed match is a Local Wireless room's match played with rollback */
@@ -735,7 +736,7 @@ int rbn_handshake(const RbhMatch *mine, RbhMatch *out) {
                 static int told; void menu_popup(const char *title, const char *text);
                 InterlockedExchange(&g_hs_room, 1);
                 printf("[rbnet] handshake %ld: this fight is set up inside a Local Wireless room (%s; %s): the game's own online netcode plays it; no rollback, no handshake, nothing changed\n", (long)round, nnldn_role() == 1 ? "made here" : "joined",
-                       g_setup_waiting ? "the room's waiting-stage fight" : !want ? "room rollback off (SSBU_RB_NET_ROOM_ROLLBACK=0)" : players != 2 ? "not a 1-on-1 room" : "the other player's game has rollback off (never heard)");
+                       g_setup_waiting == 2 ? "a one-fighter set-up of the game's own (melee mode 28), not a match of the two players" : g_setup_waiting ? "the room's waiting-stage fight" : !want ? "room rollback off (SSBU_RB_NET_ROOM_ROLLBACK=0)" : players != 2 ? "not a 1-on-1 room" : "the other player's game has rollback off (never heard)");
                 fflush(stdout);
                 if (!g_setup_waiting && !told++) menu_popup("Rollback netcode", "This room match uses the game's own online netcode: the other player's game has rollback off (or the room has more than 2 players). Rollback is used in a 1-on-1 room when both players have it on.");
                 return 0;

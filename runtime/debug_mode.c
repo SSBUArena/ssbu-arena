@@ -1155,7 +1155,15 @@ static void match_player_hook(Ctx *c, void *user) {
         if (g_dm.items >= 0) wr32(MELEE_INFO + 0x54, g_dm.items ? 2u : 0u);
     }
     if (idx == 0) { void nnhid_lwr_styles(int on, int gc0, int gc1); nnhid_lwr_styles(0, 0, 0); }      /* (R3 lwr) a new set-up: the ports in their own kinds again */
-    if (idx == 0) { void rbn_set_setup_waiting(int waiting); rbn_set_setup_waiting(c->x[30] == GA(0x71017911dcULL)); }      /* (R3 lwr) a Local Wireless room's waiting-stage fight: built from its own set-up (runs lwres2 / lwres3: return address 0x71017911dc; the room's match and the select screens: 0x710178f498) */
+    if (idx == 0) { void rbn_set_setup_waiting(int waiting); int nnldn_role(void);
+        /* (0.2.92, crash reports 5cb7c6c2 / 1d855438, Battle Arena room) right after a Squad Strike match both games' squad sequence set up
+         * a ONE-fighter fight of melee mode 28 (the builder 0x7103301f60, the one of Training's set-up: return 0x7103302aa0; player 1 = the
+         * winner's last fighter on both games, player 2 none). The handshake took it for the room's match and made it a 2-player rollback
+         * versus (28 -> 0): the battle builder then ran the squad object's init (0x710157c100) and abort()ed at 0x710156f708 on both games
+         * (there with a Mii Gunner). Melee mode 28 is never a match of the two players: inside a room it is the game's own (2 below: no
+         * handshake, nothing changed, as the room's waiting-stage fight). SSBU_RB_ROOM_MODE28=0: handshaked as before (0.2.91). */
+        static int m28 = -1; if (m28 < 0) { const char *e = getenv("SSBU_RB_ROOM_MODE28"); m28 = !(e && e[0] == '0'); }
+        rbn_set_setup_waiting(c->x[30] == GA(0x71017911dcULL) ? 1 : m28 && rd8(MELEE_INFO) == 28 && nnldn_role() ? 2 : 0); }      /* (R3 lwr) a Local Wireless room's waiting-stage fight: built from its own set-up (runs lwres2 / lwres3: return address 0x71017911dc; the room's match and the select screens: 0x710178f498) */
     {   uint64_t ra = c->x[30];
         g_tc_native = g_bacss == 1 && ra >= GA(0x7102311f00ULL) && ra <= GA(0x7102312620ULL) && idx >= 0 && idx < 2;
         g_tc_k = g_tc_native ? ((int)c->x[2] - idx) / 2 : 0; }
