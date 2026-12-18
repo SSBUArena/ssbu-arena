@@ -9,7 +9,8 @@
                neon_fast.h, fpexact.h and what they include), the DLL's shims and the lifter scripts that write the lifted C.
                Not the lifted C itself: that comes from each player's own dump (13.0.2 / 13.0.4 / 13.0.5 play together,
                SSBU_XVER), and the build already recompiles a lifted file whose content changed (build.py _srchash.json)
-  settings     the DLL's compile settings (runtime.h switches, R1_GAMEDLL, the extra flags, the shim): build_env of
+  settings     the DLL's compile settings (runtime.h switches, R1_GAMEDLL, the extra flags, the shim, the NEON generator's parts
+               (neon_parts; 0.2.93: default on for Windows x86-64, off on Linux / macOS)): build_env of
                scripts/setup.py, the same on every PC
 
 The exe carries its own part and the DLL part it was built with ("expects"); the DLL carries its DLL and settings parts:
@@ -37,7 +38,7 @@ DLL_HEADERS = ['runtime.h', 'neon.h', 'neon_fast.h', 'fpexact.h']
 DLL_SHIMS = ['game_shim.c', 'game_shim_eh.c', 'game_shim_r1.c']
 # the lifter scripts that write the lifted C or split it into units
 DLL_SCRIPTS = ['recomp.py', 'recomp_eh.py', 'recomp_partial.py', 'genflags.py', 'gensplit.py', 'tu_prepare.py', 'ctxscope.py',
-               'sdklift.py', 'relift_sites.py', 'gen_imports.py']
+               'sdklift.py', 'relift_sites.py', 'gen_imports.py', 'neongen.py']
 # files the build writes into the source folder (scripts/setup.py GENERATED_NAMES): never part of a code
 GENERATED = {'sdklift_gen.c', 'sdkdata.c', 'sdklift_install.h', 'zstd_gen.c', 'nro_registry.c', 'fake_whitelist.h', 'fake_openlist.h',
              'difftest_gen.c', 'eh_tests.h', 'quad_tests.h', 'sdktest_data.h', 'game_data.c', 'game_code_dll.c'}
@@ -85,6 +86,22 @@ def dll_part(folder=HERE):
     return _hash(folder, sorted(set(names)))[:8]
 
 
+def neon_parts(env=None):
+    """(NEON generator, on by default since 0.2.93) which parts of the NEON generator a build of the game DLL turns on, from its
+    environment: [] (off) or ['vec', ...] with 'const' / 'bits' / 'est' (tools/lifter/neongen.py rules, neon_vec.h's estimates) and
+    'check' (RECOMP_NEON_CHECK, test DLLs only). Default ON on Windows x86-64 (RECOMP_NEON_VEC / CONST / BITS / EST unset = 1); Linux /
+    macOS builds (RECOMP_TARGET linux / macos) default OFF (neon_vec.h is x86 inline assembly). RECOMP_NEON_VEC=0 = the old neon.h.
+    build_opt.py (the compile flags) and dll_settings (the game code) both read it, so they always agree."""
+    env = os.environ if env is None else env
+    on = lambda k, d: env.get(k, d) not in ('', '0')
+    d = '0' if env.get('RECOMP_TARGET') in ('linux', 'macos') else '1'
+    chk = on('RECOMP_NEON_CHECK', '0')
+    if not (on('RECOMP_NEON_VEC', d) or chk):
+        return []
+    return ['vec'] + [n for n, k in (('const', 'RECOMP_NEON_CONST'), ('bits', 'RECOMP_NEON_BITS'), ('est', 'RECOMP_NEON_EST')) if on(k, d)] + \
+        (['check'] if chk else [])
+
+
 def dll_settings(env=None):
     """4 hex: the DLL's compile settings, from the environment of the build (the same rules as build_opt.py GAME_DEFS)"""
     env = os.environ if env is None else env
@@ -94,6 +111,11 @@ def dll_settings(env=None):
     defs += ['-DR1_GAMEDLL'] if on('RECOMP_R1_GAMEDLL', '') else []
     text = ' '.join(defs) + '|' + ' '.join(env.get('RECOMP_CFLAGS', '').split()) + '|' + ' '.join(env.get('RECOMP_DATA_CFLAGS', '').split()) + \
            '|' + os.path.basename(env.get('RECOMP_SHIM', 'game_shim_eh.c')) + '|' + ' '.join(env.get('RECOMP_NF_FNS', '').split(','))
+    # (0.2.93) the NEON generator's parts: a NEON DLL and a plain one get different codes (the lobby does not pair them). Nothing is
+    # added when it is off, so a plain DLL keeps the settings part it had before.
+    neon = neon_parts(env)
+    if neon:
+        text += '|neon:' + ','.join(neon)
     return hashlib.sha256(text.encode()).hexdigest()[:4]
 
 
@@ -152,4 +174,4 @@ def read_code(path, tag):
 if __name__ == '__main__':
     d = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else HERE
     print('exe part  %s' % exe_part(d))
-    print('DLL part  %s (settings %s with this environment)' % (dll_part(d), dll_settings()))
+    print('DLL part  %s (settings %s with this environment; NEON generator: %s)' % (dll_part(d), dll_settings(), ','.join(neon_parts()) or 'off'))
