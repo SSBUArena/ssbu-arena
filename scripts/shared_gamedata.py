@@ -118,18 +118,62 @@ class NotUsable(Exception):
 DAMAGED_ACTION = 'opensmash_data_damaged'
 DAMAGED_HINT = ('Dump the game again in OpenSmash Ultimate (or check and repair its game files there), then press Install again; '
                 'or give SSBU Arena your own game files (the base game, the update and prod.keys) instead.')
+# (fix/0292-arc7) the hint when OpenSmash itself listed blocks it could not confirm (14 reports from 9 PCs since 14/12, always 7
+# blocks): its updated RomFS was rebuilt over a game file with an earlier update merged in (OpenSmash tools/update.py: over the
+# original release the 13.0.5 patch applies exactly, every block confirmed). Those blocks keep OpenSmash's best guess, which the
+# update's own hash tree proves wrong. Dumping "again" from the same file gives the same blocks: what changes it is another file.
+UNCONFIRMED_HINT = ("In OpenSmash Ultimate, set up its game files again from the game's original release (1.0.0) with the 13.0.5 "
+                    'update file next to it, or from a dump that already has 13.0.5 merged in: then OpenSmash confirms every block and '
+                    'SSBU Arena uses its game data as it is. The same game file as before gives the same blocks again. Or give SSBU '
+                    "Arena your own game files (the game's original release, the update 13.0.2, 13.0.4 or 13.0.5 and prod.keys).")
+
+
+def unverified_listing(root, max_lines=80):
+    """(fix/0292-arc7) OpenSmash's romfs.unverified.txt read: {'offsets': image offsets of its blocks (hex text, as written),
+    'loaded': how many of them hold bytes the game loads (an indented "loaded ..." line under the block; None when the file says
+    nothing of the kind: an older OpenSmash), 'lines': the file's lines without its comments, at most max_lines}. Only block
+    numbers, offsets and data.arc path hashes: nothing of the player's. None without the file."""
+    unv = os.path.join(root, 'dump', 'modules', 'romfs.unverified.txt') if root else None
+    if not unv or not os.path.isfile(unv):
+        return None
+    offsets, loaded, kinds, lines, cur = [], set(), 0, [], None
+    with open(unv, encoding='utf-8', errors='replace') as f:
+        for raw in f:
+            l = raw.rstrip('\r\n')
+            if not l.strip() or l.startswith('#'):
+                continue
+            if len(lines) < max_lines:
+                lines.append(l[:240])
+            if l[:1].isdigit():
+                parts = l.split()
+                cur = parts[0]
+                offsets.append(parts[1] if len(parts) > 1 else '')
+            elif cur is not None and l.strip().split(' ', 1)[0] in ('loaded', 'listed'):
+                kinds += 1
+                if l.strip().startswith('loaded'):
+                    loaded.add(cur)
+    return {'offsets': offsets, 'loaded': len(loaded) if kinds else None, 'lines': lines}
 
 
 class Damaged(NotUsable):
     """OpenSmash's data.arc is not the build's own byte for byte. .details: version, sha256, expected_sha256,
-    unverified_blocks (OpenSmash's own list, romfs.unverified.txt), unverified_list (that file or None), root"""
+    unverified_blocks (OpenSmash's own list, romfs.unverified.txt), unverified_list (that file or None), root;
+    (fix/0292-arc7) unverified_loaded (of those blocks, the ones in files the game loads, or None), unverified_offsets (their
+    image offsets, at most 32). .hint: what fixes it (UNCONFIRMED_HINT when OpenSmash listed blocks, else DAMAGED_HINT);
+    .listing: the list's lines, for the installer's log"""
 
     def __init__(self, root, version, got, want):
         unv = os.path.join(root, 'dump', 'modules', 'romfs.unverified.txt') if root else None
         n = unverified_blocks(root) if root else 0
+        lst = unverified_listing(root) if root else None
         self.details = {'opensmash': root, 'game_version': version, 'sha256': got, 'expected_sha256': want,
-                        'unverified_blocks': n, 'unverified_list': unv if unv and os.path.isfile(unv) else None}
-        NotUsable.__init__(self, damaged_text(version, got, want, n, self.details['unverified_list']))
+                        'unverified_blocks': n, 'unverified_list': unv if unv and os.path.isfile(unv) else None,
+                        'unverified_loaded': lst['loaded'] if lst else None,
+                        'unverified_offsets': lst['offsets'][:32] if lst else []}
+        self.hint = UNCONFIRMED_HINT if n else DAMAGED_HINT
+        self.listing = lst['lines'] if lst else []
+        NotUsable.__init__(self, damaged_text(version, got, want, n, self.details['unverified_list'],
+                                              self.details['unverified_loaded']))
 
 
 def arc_expected(version):
@@ -138,11 +182,17 @@ def arc_expected(version):
     return os.environ.get('SSBU_SHARED_TEST_ARC_SHA256', '').strip().lower() or ARC_SHA256.get(version)
 
 
-def damaged_text(version, got, want, blocks, unv):
+def damaged_text(version, got, want, blocks, unv, loaded=None):
+    if blocks:
+        # (fix/0292-arc7) the cause first (the reports' text is cut at 400 characters): not random damage but the blocks
+        # OpenSmash's own installer could not rebuild, and why OpenSmash still starts with them
+        return ("OpenSmash Ultimate's game data is not exactly game update %s: OpenSmash's installer could not confirm %d block(s) "
+                "of 16 KB of it against the update's own hashes%s, most often because its game file already had an earlier "
+                'update merged in. OpenSmash plays with its best guess for those bytes; SSBU Arena only uses game data that is '
+                'exact, the same for both players of a match (listed in %s; data.arc SHA-256 %s, expected %s)'
+                % (version, blocks, ', %d of them in files the game loads' % loaded if loaded is not None else '', unv, got, want))
     s = ("OpenSmash Ultimate's game data is damaged: its data.arc is not the one of game update %s (SHA-256 %s, expected %s)"
          % (version, got, want))
-    if blocks:
-        s += '; OpenSmash itself could not confirm %d block(s) of 16 KB of it (listed in %s)' % (blocks, unv)
     return s + '. SSBU Arena does not use damaged game data'
 
 

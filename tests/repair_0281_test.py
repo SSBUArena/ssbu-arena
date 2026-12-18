@@ -130,14 +130,50 @@ try:
         f.write('# made-up\n1234\n5678\n')
     e = sg.Damaged(os_root, '13.0.5', 'a' * 64, sg.ARC_SHA256['13.0.5'])
     t = str(e)
-    check('damaged: the text says damaged, the 2 blocks OpenSmash could not confirm and both SHA-256s',
-          "game data is damaged" in t and '2 block(s)' in t and 'a' * 64 in t and sg.ARC_SHA256['13.0.5'] in t and 'romfs.unverified.txt' in t)
+    # (fix/0292-arc7) with OpenSmash's own list the text says the cause (blocks its installer could not confirm, a game file with an
+    # earlier update merged in) and why OpenSmash starts anyway, not "damaged"; the hint says which file to set it up from
+    check('damaged: the text says the 2 blocks OpenSmash could not confirm, the merged-in update and both SHA-256s',
+          'not exactly game update 13.0.5' in t and '2 block(s)' in t and 'merged in' in t and 'best guess' in t and
+          'a' * 64 in t and sg.ARC_SHA256['13.0.5'] in t and 'romfs.unverified.txt' in t and 'damaged' not in t)
+    check('damaged: the blocks come first (the reports keep 400 characters)', t.index('2 block(s)') < 200 and len(t) < 900)
+    check('damaged: the hint names the original release / a 13.0.5 merged dump', e.hint == sg.UNCONFIRMED_HINT and
+          '1.0.0' in e.hint and '13.0.5 merged in' in e.hint)
     check('damaged: a NotUsable (never used), details for OpenSmash',
           isinstance(e, sg.NotUsable) and e.details['unverified_blocks'] == 2 and e.details['sha256'] == 'a' * 64 and
-          e.details['expected_sha256'] == sg.ARC_SHA256['13.0.5'] and e.details['game_version'] == '13.0.5')
+          e.details['expected_sha256'] == sg.ARC_SHA256['13.0.5'] and e.details['game_version'] == '13.0.5' and
+          e.details['unverified_loaded'] is None and e.details['unverified_offsets'] == ['', ''])
+    # OpenSmash's real format (tools/update.py report_unverified): 7 blocks, what each holds indented, loaded / listed
+    rep = ('# 16 KB blocks of the updated RomFS whose bytes are unconfirmed: <block> <image offset>, then what\n'
+           '# each holds, indented: "loaded" (the game reads it) or "listed" (music, movies, padding)\n'
+           '# 7 blocks, 5 inside files the game loads\n')
+    for k in range(7):
+        b = 613780 + 3 * k
+        rep += '%d %#x\n' % (b, b * 0x4000)
+        rep += ('  loaded file data.arc+0x%x (0x8000 bytes): path hash40 0x%010x\n' % (0x1000000 * k, 0x1234 + k) if k < 5
+                else '  listed no file: padding between files\n')
+        if k == 0:
+            rep += '  listed stream data.arc+0x10 (0x20 bytes): hash40 0x0000001234, music or a movie\n'
+    with open(os.path.join(os_root, 'dump', 'modules', 'romfs.unverified.txt'), 'w', newline='\n') as f:
+        f.write(rep)
+    e7 = sg.Damaged(os_root, '13.0.5', 'c' * 64, sg.ARC_SHA256['13.0.5'])
+    t7 = str(e7)
+    check('7 blocks: counted, 5 of them in files the game loads, their offsets in the details',
+          e7.details['unverified_blocks'] == 7 and e7.details['unverified_loaded'] == 5 and
+          e7.details['unverified_offsets'][0] == '%#x' % (613780 * 0x4000) and len(e7.details['unverified_offsets']) == 7 and
+          '7 block(s)' in t7 and '5 of them in files the game loads' in t7)
+    check('7 blocks: the list for the log has the block lines and what they hold, no comments',
+          len(e7.listing) == 15 and e7.listing[0].startswith('613780 ') and not any(l.startswith('#') for l in e7.listing))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        install.say_unverified(e7)
+    check('7 blocks: install.py says the list in its log', 'romfs.unverified.txt' in buf.getvalue() and
+          buf.getvalue().count('path hash40') == 5)
     shutil.rmtree(os.path.join(os_root, 'dump', 'modules'))
     e2 = sg.Damaged(os_root, '13.0.5', 'b' * 64, sg.ARC_SHA256['13.0.5'])
     check('damaged: without OpenSmash\'s list the text has no blocks', 'block' not in str(e2) and e2.details['unverified_list'] is None)
+    check('damaged: without OpenSmash\'s list it is said as damaged, with the old hint and an empty list',
+          "game data is damaged" in str(e2) and e2.hint == sg.DAMAGED_HINT and e2.listing == [] and
+          e2.details['unverified_offsets'] == [] and e2.details['unverified_loaded'] is None)
     # relink's JSON line
     orig = sg.relink
     try:

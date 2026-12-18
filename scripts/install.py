@@ -583,6 +583,7 @@ def step_shared(cx):
             cx.shared_why = '%s: %s' % (root, e)
             if isinstance(e, getattr(sg, 'Damaged', ())):
                 cx.shared_damaged = e       # (fix/0281) said as damaged if no own game files are found either (step_inputs)
+                say_unverified(e)
             return 'shared game data not used: %s' % cx.shared_why
         if verify == 'full' and not late:
             try:
@@ -618,6 +619,17 @@ SHARED_LATE_FAILED = 'shared_late_failed.txt'
 
 def shared_late_on():
     return os.environ.get('SSBU_SHARED_LATE', '1') not in ('', '0')
+
+
+def say_unverified(err):
+    """(fix/0292-arc7) the blocks OpenSmash could not confirm, as its romfs.unverified.txt lists them (block, image offset, what
+    each holds: data.arc offsets and path hashes only), into the installer's log: the logs a report sends then say which blocks
+    (14 reports from 9 PCs had 7 each, and no report said which)"""
+    lines = getattr(err, 'listing', None) or []
+    if lines:
+        say('   the blocks OpenSmash could not confirm (its romfs.unverified.txt):')
+        for l in lines:
+            say('     ' + l)
 
 
 def late_start(cx, out):
@@ -667,7 +679,9 @@ def late_join(cx):
         pass
     import shared_gamedata as sg
     if isinstance(err, getattr(sg, 'Damaged', ())):         # (fix/0281) said as damaged, with what fixes it
-        raise Stop('%s; the build made from it is not used' % err, sg.DAMAGED_HINT, sg.DAMAGED_ACTION, err.details)
+        say_unverified(err)
+        raise Stop('%s; the build made from it is not used' % err, getattr(err, 'hint', sg.DAMAGED_HINT), sg.DAMAGED_ACTION,
+                   err.details)
     raise Stop('the game data of OpenSmash Ultimate is not usable: %s; the build made from it is not used' % err,
                'Check or repair the game data in OpenSmash Ultimate (or give the installer your own game files), then press '
                'Install again: data.arc is then checked whole first and the game is built again.')
@@ -950,8 +964,8 @@ def step_inputs(cx):
             # (fix/0281) the cause first: OpenSmash's game data is damaged (2 blocks OpenSmash could not confirm and another SHA-256
             # were reported as "missing: the base game; the update; prod.keys", which sent a player to the wrong fix)
             import shared_gamedata as sg
-            raise Stop('%s, and no game files of your own were found on this PC (%s)' % (damaged, what), sg.DAMAGED_HINT,
-                       sg.DAMAGED_ACTION, dict(damaged.details, missing=list(cx.blockers)))
+            raise Stop('%s, and no game files of your own were found on this PC (%s)' % (damaged, what),
+                       getattr(damaged, 'hint', sg.DAMAGED_HINT), sg.DAMAGED_ACTION, dict(damaged.details, missing=list(cx.blockers)))
         raise Stop(("OpenSmash Ultimate's game files cannot be used (%s), so SSBU Arena needs a copy of its own; " % shared_why
                     if shared_why else '') + what, hint)
     _record_inputs(cx)
