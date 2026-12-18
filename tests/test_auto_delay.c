@@ -7,7 +7,8 @@
  * and 15 ms ("Wi-Fi"): 20 round trips = ping + jitter x the 20 quantiles of a normal distribution (jitter = its standard
  * deviation), so RTT_p90 = ping + 1.15 x jitter. Exit 0 = all passed; the table is printed.
  * (0.2.85) also the v4 rule (rbad_v4_frames / rbad_v4_eff_us / rbad_p50_us): edges, bands, never under 0.2.81, and the table of
- * pings 20..200 ms x jitter 3 / 10 / 20 ms printed for HANDOFF_0285_DELAY_OVERLAY.md. */
+ * pings 20..200 ms x jitter 3 / 10 / 20 ms printed for HANDOFF_0285_DELAY_OVERLAY.md.
+ * (rb-peer) also the opponent memory (rbad_peer_rough / rbad_peer_frames): a player's two matches, the pair tests, the edges. */
 #include <stdio.h>
 #include "../runtime/rb_autodelay.h"
 
@@ -208,6 +209,31 @@ int main(void) {
         printf("v5 table (frames), covered RTT x this PC's rollback p99:\n   RTT   none  30ms  45ms  70ms\n");
         for (int rtt = 20; rtt <= 200; rtt += 20)
             printf("  %4d %5d %5d %5d %5d\n", rtt, rbad_v5_frames(rtt * 1000L, -1, 7), rbad_v5_frames(rtt * 1000L, 30, 7), rbad_v5_frames(rtt * 1000L, 45, 7), rbad_v5_frames(rtt * 1000L, 70, 7));
+    }
+    /* (rb-peer) the last match against the same opponent (rb_autodelay.h rbad_peer_*) */
+    {
+        /* the player's matches of 12/17 (game.log report lines) */
+        eq("peer: match 1 (8413 frames, 329 rollbacks, 1691 again, 0 stalls) is rough", rbad_peer_rough(8413, 329, 1691, 0), 1);
+        eq("peer: match 2 (4200 frames, 993 rollbacks, 13487 again, 1798 stalls) is rough", rbad_peer_rough(4200, 993, 13487, 1798), 1);
+        eq("peer: match 1 then delay 5 -> 7", rbad_peer_frames(5, 7, rbad_peer_rough(8413, 329, 1691, 0), RBAD_V4_MAX), 7);
+        /* the pair tests (both games normal; slow opponent with the current time sync) */
+        eq("peer: both normal (3000 frames, 12 rollbacks, 34 again, 0 stalls) is not rough", rbad_peer_rough(3000, 12, 34, 0), 0);
+        eq("peer: slow opponent (3000, 144, 470, 24 stalls) is not rough", rbad_peer_rough(3000, 144, 470, 24), 0);
+        eq("peer: slow opponent (3600, 151, 525, 64 stalls) is rough (1.8 % stalls)", rbad_peer_rough(3600, 151, 525, 64), 1);
+        /* edges */
+        eq("peer: 4.0 frames per rollback from 20 rollbacks is rough", rbad_peer_rough(10000, 20, 80, 0), 1);
+        eq("peer: 3.95 frames per rollback is not", rbad_peer_rough(10000, 20, 79, 0), 0);
+        eq("peer: deep but only 19 rollbacks is not", rbad_peer_rough(10000, 19, 190, 0), 0);
+        eq("peer: stalls on 1 % of the frames is rough", rbad_peer_rough(1000, 0, 0, 10), 1);
+        eq("peer: stalls on 0.9 % is not", rbad_peer_rough(1000, 0, 0, 9), 0);
+        eq("peer: no frames is not rough", rbad_peer_rough(0, 50, 500, 50), 0);
+        eq("peer: a delay-based match (no ring: 0 rollbacks, 261 stalls in 5000) is rough", rbad_peer_rough(5000, 0, 0, 261), 1);
+        /* the floor */
+        eq("peer: not rough keeps the wish", rbad_peer_frames(5, 7, 0, 7), 5);
+        eq("peer: rough never lowers the wish", rbad_peer_frames(6, 4, 1, 7), 6);
+        eq("peer: rough at the same delay keeps it", rbad_peer_frames(5, 5, 1, 7), 5);
+        eq("peer: capped at mx", rbad_peer_frames(4, 7, 1, 6), 6);
+        eq("peer: mx under 1 counts as 1", rbad_peer_frames(4, 7, 1, 0), 1);
     }
     if (fails) { printf("%d FAILED\n", fails); return 1; }
     printf("all passed\n");
