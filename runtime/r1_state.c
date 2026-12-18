@@ -1779,7 +1779,7 @@ static int g_cp_cond; static volatile long long g_cp_wrote[9];
 /* (Arena perf) g_cp_nt set (ring captures, r1_ring.c): the destination (a pool buffer, read again only by a load) is written with
  * non-temporal stores: the copy does not evict the game's own data from the caches. Both pages are 4 KB aligned. */
 static int g_cp_nt;
-static void cp_page_nt(uint8_t *d, const uint8_t *s) {
+static void cp_page_nt_sse2(uint8_t *d, const uint8_t *s) {
     __m128i *D = (__m128i *)d; const __m128i *S = (const __m128i *)s;
     for (int i = 0; i < 4096 / 16; i += 8) {
         __m128i a0 = _mm_loadu_si128(S + i), a1 = _mm_loadu_si128(S + i + 1), a2 = _mm_loadu_si128(S + i + 2), a3 = _mm_loadu_si128(S + i + 3);
@@ -1788,6 +1788,8 @@ static void cp_page_nt(uint8_t *d, const uint8_t *s) {
         _mm_stream_si128(D + i + 4, a4); _mm_stream_si128(D + i + 5, a5); _mm_stream_si128(D + i + 6, a6); _mm_stream_si128(D + i + 7, a7);
     }
 }
+static void (*g_cp_nt_fn)(uint8_t *, const uint8_t *) = cp_page_nt_sse2;
+static inline void cp_page_nt(uint8_t *d, const uint8_t *s) { g_cp_nt_fn(d, s); }
 /* (round 10) the lines of mask m of page s written into page d (both 4 KB aligned), non-temporal with g_cp_nt as a whole page */
 /* (round 10, TEST ONLY) SSBU_RB_LINES_TRAP=1 (with SSBU_RB_LINES_CHECK=1): the first page the check finds with a line that changed without
  * a line mark is made read-only after the load; every write into it faults here: the page is opened for that one instruction (trap
@@ -1915,6 +1917,109 @@ static void cp_page_nt_h(uint8_t *d, const uint8_t *s, uint64_t out[2]) {      /
 #ifndef __AVX2INTRIN_H
 #include <avx2intrin.h>
 #endif
+#ifndef __WMMINTRIN_H
+#include <wmmintrin.h>
+#endif
+/* (perf-neon 10/12) SSBU_RB_NT_AVX2 (default 1, =0: SSE2 128-bit cp_page_nt): 256-bit AVX2 non-temporal page copy for loads,
+ * changed capture pages and LOADSNAP copies; falls back to SSE2 if destination is only 16-byte aligned (e.g. g_catch). */
+__attribute__((target("avx2"))) static void cp_page_nt_avx2(uint8_t *d, const uint8_t *s) {
+    if (((uintptr_t)d & 31) != 0) { cp_page_nt_sse2(d, s); return; }
+    __m256i *D = (__m256i *)d; const __m256i *S = (const __m256i *)s;
+    for (int i = 0; i < 4096 / 32; i += 8) {
+        __m256i a0 = _mm256_loadu_si256(S + i),     a1 = _mm256_loadu_si256(S + i + 1);
+        __m256i a2 = _mm256_loadu_si256(S + i + 2), a3 = _mm256_loadu_si256(S + i + 3);
+        __m256i a4 = _mm256_loadu_si256(S + i + 4), a5 = _mm256_loadu_si256(S + i + 5);
+        __m256i a6 = _mm256_loadu_si256(S + i + 6), a7 = _mm256_loadu_si256(S + i + 7);
+        _mm256_stream_si256(D + i,     a0); _mm256_stream_si256(D + i + 1, a1);
+        _mm256_stream_si256(D + i + 2, a2); _mm256_stream_si256(D + i + 3, a3);
+        _mm256_stream_si256(D + i + 4, a4); _mm256_stream_si256(D + i + 5, a5);
+        _mm256_stream_si256(D + i + 6, a6); _mm256_stream_si256(D + i + 7, a7);
+    }
+}
+/* (perf-neon 10/12) SSBU_RB_FASTHASH (default 1, =0: AVX2/SSE2 mul-xor hash): 8-lane AES-NI 128-bit page hash.
+ * Process-local only (never sent on the wire); every byte passes through >= 5 full AES rounds (SubBytes+ShiftRows+MixColumns)
+ * before the 128-bit output, and page_hash_aesni / cp_page_nt_h_aesni / cp_page_nt_h_aesni_avx2 produce identical hashes. */
+#define AES_H_INIT \
+    __m128i ha0 = _mm_set_epi64x((long long)g_hk[0], (long long)h_rotl(g_hk[0], 23)); \
+    __m128i ha1 = _mm_set_epi64x((long long)g_hk[1], (long long)h_rotl(g_hk[1], 23)); \
+    __m128i ha2 = _mm_set_epi64x((long long)g_hk[2], (long long)h_rotl(g_hk[2], 23)); \
+    __m128i ha3 = _mm_set_epi64x((long long)g_hk[3], (long long)h_rotl(g_hk[3], 23)); \
+    __m128i ha4 = _mm_set_epi64x((long long)g_hk[4], (long long)h_rotl(g_hk[4], 23)); \
+    __m128i ha5 = _mm_set_epi64x((long long)g_hk[5], (long long)h_rotl(g_hk[5], 23)); \
+    __m128i ha6 = _mm_set_epi64x((long long)g_hk[6], (long long)h_rotl(g_hk[6], 23)); \
+    __m128i ha7 = _mm_set_epi64x((long long)g_hk[7], (long long)h_rotl(g_hk[7], 23));
+#define AES_H_FOLD(out) do { \
+    __m128i _k0 = _mm_set_epi64x((long long)g_hk[0], (long long)g_hk[1]); \
+    __m128i _k1 = _mm_set_epi64x((long long)g_hk[2], (long long)g_hk[3]); \
+    __m128i _k2 = _mm_set_epi64x((long long)g_hk[4], (long long)g_hk[5]); \
+    __m128i _k3 = _mm_set_epi64x((long long)g_hk[6], (long long)g_hk[7]); \
+    ha0 = _mm_aesenc_si128(ha0, _k0); ha1 = _mm_aesenc_si128(ha1, _k1); \
+    ha2 = _mm_aesenc_si128(ha2, _k2); ha3 = _mm_aesenc_si128(ha3, _k3); \
+    ha4 = _mm_aesenc_si128(ha4, _k1); ha5 = _mm_aesenc_si128(ha5, _k2); \
+    ha6 = _mm_aesenc_si128(ha6, _k3); ha7 = _mm_aesenc_si128(ha7, _k0); \
+    ha0 = _mm_aesenc_si128(ha0, ha1); ha2 = _mm_aesenc_si128(ha2, ha3); \
+    ha4 = _mm_aesenc_si128(ha4, ha5); ha6 = _mm_aesenc_si128(ha6, ha7); \
+    ha0 = _mm_aesenc_si128(ha0, _k2); ha2 = _mm_aesenc_si128(ha2, _k3); \
+    ha4 = _mm_aesenc_si128(ha4, _k0); ha6 = _mm_aesenc_si128(ha6, _k1); \
+    __m128i _h0 = _mm_aesenc_si128(ha0, ha2); \
+    __m128i _h1 = _mm_aesenc_si128(ha4, ha6); \
+    _h0 = _mm_aesenc_si128(_h0, _k3); _h1 = _mm_aesenc_si128(_h1, _k0); \
+    __m128i _h = _mm_aesenc_si128(_h0, _h1); \
+    _h = _mm_aesenc_si128(_h, _k1); \
+    _h = _mm_aesenc_si128(_h, _k2); \
+    _mm_storeu_si128((__m128i *)(out), _h); \
+} while (0)
+__attribute__((target("aes"))) static void page_hash_aesni(const uint8_t *s, uint64_t out[2]) {
+    const __m128i *S = (const __m128i *)s; AES_H_INIT
+    for (int i = 0; i < 4096 / 16; i += 8) {
+        ha0 = _mm_aesenc_si128(ha0, _mm_loadu_si128(S + i));
+        ha1 = _mm_aesenc_si128(ha1, _mm_loadu_si128(S + i + 1));
+        ha2 = _mm_aesenc_si128(ha2, _mm_loadu_si128(S + i + 2));
+        ha3 = _mm_aesenc_si128(ha3, _mm_loadu_si128(S + i + 3));
+        ha4 = _mm_aesenc_si128(ha4, _mm_loadu_si128(S + i + 4));
+        ha5 = _mm_aesenc_si128(ha5, _mm_loadu_si128(S + i + 5));
+        ha6 = _mm_aesenc_si128(ha6, _mm_loadu_si128(S + i + 6));
+        ha7 = _mm_aesenc_si128(ha7, _mm_loadu_si128(S + i + 7));
+    }
+    AES_H_FOLD(out);
+}
+__attribute__((target("aes"))) static void cp_page_nt_h_aesni(uint8_t *d, const uint8_t *s, uint64_t out[2]) {
+    __m128i *D = (__m128i *)d; const __m128i *S = (const __m128i *)s; AES_H_INIT
+    for (int i = 0; i < 4096 / 16; i += 8) {
+        __m128i v0 = _mm_loadu_si128(S + i),     v1 = _mm_loadu_si128(S + i + 1);
+        __m128i v2 = _mm_loadu_si128(S + i + 2), v3 = _mm_loadu_si128(S + i + 3);
+        __m128i v4 = _mm_loadu_si128(S + i + 4), v5 = _mm_loadu_si128(S + i + 5);
+        __m128i v6 = _mm_loadu_si128(S + i + 6), v7 = _mm_loadu_si128(S + i + 7);
+        _mm_stream_si128(D + i,     v0); _mm_stream_si128(D + i + 1, v1);
+        _mm_stream_si128(D + i + 2, v2); _mm_stream_si128(D + i + 3, v3);
+        _mm_stream_si128(D + i + 4, v4); _mm_stream_si128(D + i + 5, v5);
+        _mm_stream_si128(D + i + 6, v6); _mm_stream_si128(D + i + 7, v7);
+        ha0 = _mm_aesenc_si128(ha0, v0); ha1 = _mm_aesenc_si128(ha1, v1);
+        ha2 = _mm_aesenc_si128(ha2, v2); ha3 = _mm_aesenc_si128(ha3, v3);
+        ha4 = _mm_aesenc_si128(ha4, v4); ha5 = _mm_aesenc_si128(ha5, v5);
+        ha6 = _mm_aesenc_si128(ha6, v6); ha7 = _mm_aesenc_si128(ha7, v7);
+    }
+    AES_H_FOLD(out);
+}
+__attribute__((target("avx2,aes"))) static void cp_page_nt_h_aesni_avx2(uint8_t *d, const uint8_t *s, uint64_t out[2]) {
+    if (((uintptr_t)d & 31) != 0) { cp_page_nt_h_aesni(d, s, out); return; }
+    __m256i *D = (__m256i *)d; const __m256i *S = (const __m256i *)s; AES_H_INIT
+    for (int i = 0; i < 4096 / 32; i += 4) {
+        __m256i y0 = _mm256_loadu_si256(S + i),     y1 = _mm256_loadu_si256(S + i + 1);
+        __m256i y2 = _mm256_loadu_si256(S + i + 2), y3 = _mm256_loadu_si256(S + i + 3);
+        _mm256_stream_si256(D + i,     y0); _mm256_stream_si256(D + i + 1, y1);
+        _mm256_stream_si256(D + i + 2, y2); _mm256_stream_si256(D + i + 3, y3);
+        ha0 = _mm_aesenc_si128(ha0, _mm256_castsi256_si128(y0));
+        ha1 = _mm_aesenc_si128(ha1, _mm256_extracti128_si256(y0, 1));
+        ha2 = _mm_aesenc_si128(ha2, _mm256_castsi256_si128(y1));
+        ha3 = _mm_aesenc_si128(ha3, _mm256_extracti128_si256(y1, 1));
+        ha4 = _mm_aesenc_si128(ha4, _mm256_castsi256_si128(y2));
+        ha5 = _mm_aesenc_si128(ha5, _mm256_extracti128_si256(y2, 1));
+        ha6 = _mm_aesenc_si128(ha6, _mm256_castsi256_si128(y3));
+        ha7 = _mm_aesenc_si128(ha7, _mm256_extracti128_si256(y3, 1));
+    }
+    AES_H_FOLD(out);
+}
 #define HSTEP8(acc, d, k) do { __m256i _x = _mm256_xor_si256((d), (k)); \
     (acc) = _mm256_add_epi64((acc), _mm256_add_epi64(_mm256_mul_epu32(_x, _mm256_srli_epi64(_x, 32)), _mm256_shuffle_epi32((d), 0x4e))); } while (0)
 #define H8_INIT __m256i acc[4], kv[4], ks = _mm256_set1_epi64x((long long)0x9e3779b97f4a7c15ull); \
@@ -1944,13 +2049,35 @@ __attribute__((target("avx2"))) static void cp_page_nt_h_avx2(uint8_t *d, const 
 }
 static void (*g_ph)(const uint8_t *, uint64_t *) = page_hash;
 static void (*g_cph_cp)(uint8_t *, const uint8_t *, uint64_t *) = cp_page_nt_h;
-static int g_cph_avx2;
+static int g_cph_avx2, g_cph_aesni, g_cpu_avx2, g_cpu_aes, g_cpu_simd_probed;
+__attribute__((target("xsave"))) static void cpu_simd_probe(void) {
+    if (g_cpu_simd_probed) return;
+    g_cpu_simd_probed = 1;
+    int r[4]; __cpuid(r, 0); int maxleaf = r[0]; if (maxleaf < 1) return;
+    __cpuid(r, 1);
+    if (r[2] & (1 << 25)) g_cpu_aes = 1;                                         /* AES-NI */
+    if (maxleaf >= 7 && (r[2] & (1 << 27)) && (r[2] & (1 << 28))) {              /* OSXSAVE, AVX */
+        unsigned long long x = _xgetbv(0);
+        if ((x & 6) == 6) {                                                      /* the OS saves YMM */
+            __cpuidex(r, 7, 0);
+            if (r[1] & (1 << 5)) g_cpu_avx2 = 1;                                 /* AVX2 */
+        }
+    }
+    { const char *e = getenv("SSBU_RB_NT_AVX2"); if (g_cpu_avx2 && !(e && e[0] == '0')) g_cp_nt_fn = cp_page_nt_avx2; }
+}
 __attribute__((target("xsave"))) static void cph_pick(void) {                              /* once, before the first capture */
-    const char *e = getenv("SSBU_RB_LOADHASH_AVX2"); if (e && e[0] == '0') return;
-    int r[4]; __cpuid(r, 0); if (r[0] < 7) return;
-    __cpuid(r, 1); if (!(r[2] & (1 << 27)) || !(r[2] & (1 << 28))) return;      /* OSXSAVE, AVX */
-    unsigned long long x = _xgetbv(0); if ((x & 6) != 6) return;                  /* the OS saves the YMM registers */
-    __cpuidex(r, 7, 0); if (!(r[1] & (1 << 5))) return;                           /* AVX2 */
+    cpu_simd_probe();
+    const char *e = getenv("SSBU_RB_LOADHASH_AVX2");
+    if (e && e[0] == '0') return;
+    const char *fh = getenv("SSBU_RB_FASTHASH");
+    int fast_h = !(fh && fh[0] == '0');
+    if (fast_h && g_cpu_aes) {
+        g_ph = page_hash_aesni;
+        g_cph_cp = g_cpu_avx2 ? cp_page_nt_h_aesni_avx2 : cp_page_nt_h_aesni;
+        g_cph_aesni = 1; g_cph_avx2 = g_cpu_avx2;
+        return;
+    }
+    if (!g_cpu_avx2) return;
     g_ph = page_hash_avx2; g_cph_cp = cp_page_nt_h_avx2; g_cph_avx2 = 1;
 }
 static inline long long cph_index(const uint8_t *p) {    /* a pool buffer's index (its hash slot), -1 = not a pool buffer */
@@ -2028,6 +2155,7 @@ static DWORD WINAPI cp_thread(void *p) { int k = (int)(intptr_t)p; for (;;) { Wa
     else { cp_work(k + 1); SetEvent(g_cp_done[k]); } } return 0; }
 static void cp_init(void) {
     if (g_ncp >= 0) return;
+    cpu_simd_probe();
     const char *e = getenv("SSBU_RUNAHEAD_COPY_THREADS"); g_ncp = e ? atoi(e) : rgs_wanted() ? 3 : 2;      /* (R2 round 3: the ring, 6; Arena loop bench b4c3: 3 as fast, p99 rollback tick 49 -> 37 ms, less CPU) */ if (g_ncp > 8) g_ncp = 8; if (g_ncp < 0) g_ncp = 0;
     SYSTEM_INFO si; GetSystemInfo(&si); if (g_ncp > (int)si.dwNumberOfProcessors - 2) g_ncp = (int)si.dwNumberOfProcessors > 2 ? (int)si.dwNumberOfProcessors - 2 : 0;
     { const char *b = getenv("SSBU_R1_BIG_THREADS"); g_ncp_big = b ? atoi(b) : (int)si.dwNumberOfProcessors - 2;

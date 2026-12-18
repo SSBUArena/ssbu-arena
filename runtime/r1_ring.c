@@ -227,7 +227,78 @@ TT_DEFV(rg_sweep, (void (*fn)(uint32_t id, int w, size_t j)), (fn), 10)
 #define PSW_MAX 9
 static uint32_t *g_psw_ids[PSW_MAX]; static size_t g_psw_n[PSW_MAX], g_psw_cap = 1u << 16; static volatile LONG g_psw_full;
 static size_t g_psw_nq[2]; static uint32_t *g_psw_bl[2]; static int g_psw_parts, g_psw_on = -1; static long long g_psw_runs, g_psw_fallback;
+static void rg_load_page(uint32_t id, int w, size_t j);
+static int g_fast_sweep = -1;
+static int fast_sweep_on(void) {
+    if (g_fast_sweep < 0) { cpu_simd_probe(); const char *e = getenv("SSBU_RB_FASTSWEEP"); g_fast_sweep = !(e && e[0] == '0'); }
+    return g_fast_sweep && g_cpu_avx2;
+}
+/* (perf-neon 10/12) SSBU_RB_FASTSWEEP (default 1 on AVX2, =0: scalar 8-byte sweep): scans each 64-byte mark block with
+ * two 256-bit AVX2 loads + testz, clearing marked blocks with two 32-byte zero stores and iterating only set bits via ctzll. */
+__attribute__((target("avx2"))) static void rg_psweep_part_avx2(int k) {
+    size_t nb0 = g_psw_nq[0] >> 3, nb1 = g_psw_nq[1] >> 3, tot = nb0 + nb1;
+    size_t ba = tot * (size_t)k / (size_t)g_psw_parts, bb = tot * (size_t)(k + 1) / (size_t)g_psw_parts;
+    uint32_t *ids = g_psw_ids[k]; size_t n = 0; int audio_free = g_audio_free;
+    __m256i z = _mm256_setzero_si256();
+    for (int w = 0; w < 2; w++) {
+        size_t s = w ? (ba > nb0 ? ba - nb0 : 0) : (ba < nb0 ? ba : nb0);
+        size_t e = w ? (bb > nb0 ? bb - nb0 : 0) : (bb < nb0 ? bb : nb0);
+        if (s >= e) continue;
+        uint8_t *map = w ? *pm2 : *pm1, *mem = w ? (uint8_t *)(uintptr_t)WIN2 : g_win1, *ns = w ? g_ns2 : g_ns1;
+        uint32_t *bl = g_psw_bl[w]; size_t id_off = w ? g_rg_n1 : 0;
+        for (size_t bi = s; bi < e; bi++) {
+            size_t base = (size_t)bl[bi] << 6;
+            __m256i v0 = _mm256_loadu_si256((const __m256i *)(map + base));
+            __m256i v1 = _mm256_loadu_si256((const __m256i *)(map + base + 32));
+            __m256i vo = _mm256_or_si256(v0, v1);
+            if (_mm256_testz_si256(vo, vo)) continue;
+            if (n + 64 > g_psw_cap) { g_psw_full = 1; g_psw_n[k] = n; return; }
+            _mm256_storeu_si256((__m256i *)(map + base), z);
+            _mm256_storeu_si256((__m256i *)(map + base + 32), z);
+            uint32_t m0 = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, z));
+            uint32_t m1 = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, z));
+            uint64_t mask = (uint64_t)m0 | ((uint64_t)m1 << 32);
+            while (mask) {
+                unsigned bit = (unsigned)__builtin_ctzll(mask); mask &= mask - 1;
+                size_t j = base + bit;
+                if (audio_free && is_async(mem + j * PG)) continue;
+                if (ns[j]) continue;
+                ids[n++] = (uint32_t)(id_off + j);
+            }
+        }
+    }
+    g_psw_n[k] = n;
+}
+__attribute__((target("avx2"))) static void rg_sweep_serial_avx2(void (*fn)(uint32_t id, int w, size_t j)) {
+    int audio_free = g_audio_free, is_load = (fn == rg_load_page);
+    __m256i z = _mm256_setzero_si256();
+    for (int w = 0; w < 2; w++) {
+        uint8_t *map = w ? *pm2 : *pm1, *mem = w ? (uint8_t *)(uintptr_t)WIN2 : g_win1, *ns = w ? g_ns2 : g_ns1;
+        uint32_t *bl = w ? g_blk2_list : g_blk1_list; size_t nb = w ? g_blk2_n : g_blk1_n, id_off = w ? g_rg_n1 : 0;
+        for (size_t bi = 0; bi < nb; bi++) {
+            size_t base = (size_t)bl[bi] << 6;
+            __m256i v0 = _mm256_loadu_si256((const __m256i *)(map + base));
+            __m256i v1 = _mm256_loadu_si256((const __m256i *)(map + base + 32));
+            __m256i vo = _mm256_or_si256(v0, v1);
+            if (_mm256_testz_si256(vo, vo)) continue;
+            _mm256_storeu_si256((__m256i *)(map + base), z);
+            _mm256_storeu_si256((__m256i *)(map + base + 32), z);
+            uint32_t m0 = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, z));
+            uint32_t m1 = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, z));
+            uint64_t mask = (uint64_t)m0 | ((uint64_t)m1 << 32);
+            while (mask) {
+                unsigned bit = (unsigned)__builtin_ctzll(mask); mask &= mask - 1;
+                size_t j = base + bit;
+                if (audio_free && is_async(mem + j * PG)) continue;
+                if (ns[j]) continue;
+                uint32_t id = (uint32_t)(id_off + j);
+                if (is_load) rg_touch(id); else fn(id, w, j);
+            }
+        }
+    }
+}
 static void rg_psweep_part(int k) {
+    if (fast_sweep_on() && !g_lines && g_psw_bl[0] && g_psw_bl[1]) { rg_psweep_part_avx2(k); return; }
     size_t tot = g_psw_nq[0] + g_psw_nq[1], a = tot * (size_t)k / (size_t)g_psw_parts, b = tot * (size_t)(k + 1) / (size_t)g_psw_parts;
     uint32_t *ids = g_psw_ids[k]; size_t n = 0;
     for (size_t x = a; x < b; x++) {
@@ -272,6 +343,7 @@ static void rg_sweep_tt(void (*fn)(uint32_t id, int w, size_t j)) {
             }
         }
     }
+    if (fast_sweep_on() && !g_lines && g_blk1) { rg_sweep_serial_avx2(fn); return; }
     for (int w = 0; w < 2; w++) {
         uint8_t *map = w ? *pm2 : *pm1; size_t np = (size_t)((w ? WN2 : g_wn1) >> 12);
         uint8_t *mem = w ? (uint8_t *)(uintptr_t)WIN2 : g_win1;
@@ -532,7 +604,10 @@ static int rg_init(void) {
         if (g_cph && g_cph_ok) { memset(g_cph_ok, 0, (size_t)RG_POOL_MAX); g_cph_pool = g_rg_pool; g_cph_n = RG_POOL_MAX; if (g_cph_same) { memset(g_cph_same, 0, (size_t)RG_POOL_MAX); g_cph_dedup = 1; } }
         else g_cph = NULL;
         cph_pick();
-        LOG("r1: RING: loads skip the pages that hash as the value loaded (SSBU_RB_LOADHASH=%d, hash %s)%s\n", rg_loadhash(), g_cph_avx2 ? "AVX2" : "SSE2", g_cph ? "" : ": NOT on (no memory for the hashes)");
+        LOG("r1: RING: loads skip the pages that hash as the value loaded (SSBU_RB_LOADHASH=%d, hash %s, nt %s, sweep %s)%s\n",
+            rg_loadhash(), g_cph_aesni ? "AES-NI" : g_cph_avx2 ? "AVX2" : "SSE2",
+            g_cp_nt_fn == cp_page_nt_avx2 ? "AVX2" : "SSE2", fast_sweep_on() ? "AVX2" : "scalar",
+            g_cph ? "" : ": NOT on (no memory for the hashes)");
     }
     LOG("r1: RING on: depth %d frames (%d states), pages: window 1 %zu, window 2 %zu, extras %zu (%.1f MB); pool up to %.0f GB; hold limit %.1f ms\n",
         g_rg_depth, g_rg_cap, g_rg_n1, g_rg_n2, g_rg_nx, g_rg_nx * PG / 1048576.0, (double)RG_POOL_MAX * PG / 1073741824.0, g_rg_park_ms);
@@ -1480,11 +1555,28 @@ int r1_ring_rebase(long long frame, Ctx *c) {
  * jmp_buf lies on a host stack that was copied back; the present entries of every other stack are put back.
  * SSBU_R1_CATCHFIX=0: the old way (test). */
 typedef struct { uint64_t cfa; uint64_t jb; } RgCatch;
-static int g_rgc_fix = -1; static long long g_rgc_kept, g_rgc_dropped, g_rgc_loads_changed;
+static int g_rgc_fix = -1, g_rgc_fast = -1, g_rgc_now_n; static long long g_rgc_kept, g_rgc_dropped, g_rgc_loads_changed;
 static RgCatch g_rgc_now[8192];
+static int rgc_fast_on(void) {
+    if (g_rgc_fast < 0) { cpu_simd_probe(); const char *e = getenv("SSBU_RB_FASTCATCH"); g_rgc_fast = !(e && e[0] == '0'); }
+    return g_rgc_fast && g_cpu_avx2;
+}
+/* (perf-neon 10/12) SSBU_RB_FASTCATCH (default 1 on AVX2, =0: full 128 KB memcpy + 2x8192 scalar scans):
+ * collects only live catch entries (typically ~10 of 8192) via AVX2 testz without dirtying 128 KB of L2 cache. */
+__attribute__((target("avx2"))) static int rgc_before_avx2(const RgCatch *src) {
+    int n = 0;
+    for (int i = 0; i < 8192; i += 2) {
+        __m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
+        if (_mm256_testz_si256(v, v)) continue;
+        if (src[i].cfa > 1) g_rgc_now[n++] = src[i];
+        if (src[i + 1].cfa > 1) g_rgc_now[n++] = src[i + 1];
+    }
+    return n;
+}
 static void rgc_before(void) {                          /* threads held, before the load copies: the table as it is now */
     if (g_rgc_fix < 0) { const char *e = getenv("SSBU_R1_CATCHFIX"); g_rgc_fix = !(e && e[0] == '0'); }
     if (!g_rgc_fix || !g_catch_addr) return;
+    if (rgc_fast_on()) { g_rgc_now_n = rgc_before_avx2((const RgCatch *)(uintptr_t)g_catch_addr); return; }
     memcpy(g_rgc_now, (void *)(uintptr_t)g_catch_addr, sizeof g_rgc_now);
 }
 void nnunwind_catch_reinsert(uint64_t cfa, uint64_t jb); void nnunwind_catch_free(unsigned i);   /* nnunwind.c (hs15: its hash and probing) */
@@ -1505,6 +1597,21 @@ static int rgc_dead(uint64_t jb) {                     /* jb on a host fiber sta
     for (int k = 0; k < g_nlive; k++) if (g_live_rsp[k] >= lo && g_live_rsp[k] < hi) return 0;     /* (live_rsps of fibers_restore_all: a thread is on it) */
     return 1;
 }
+__attribute__((target("avx2"))) static void rgc_after_avx2(RgCatch *t, int deadfix, long long *dropped_out, long long *kept_out) {
+    long long dropped = 0, kept = 0;
+    for (int i = 0; i < 8192; i += 2) {
+        __m256i v = _mm256_loadu_si256((const __m256i *)(t + i));
+        if (_mm256_testz_si256(v, v)) continue;
+        if (t[i].cfa > 1 && !rest_stack(t[i].jb)) { nnunwind_catch_free((unsigned)i); dropped++; }
+        if (t[i + 1].cfa > 1 && !rest_stack(t[i + 1].jb)) { nnunwind_catch_free((unsigned)(i + 1)); dropped++; }
+    }
+    for (int k = 0; k < g_rgc_now_n; k++) {
+        if (!g_rgc_now[k].jb || rest_stack(g_rgc_now[k].jb)) continue;
+        if (deadfix && rgc_dead(g_rgc_now[k].jb)) { g_rgc_dead++; continue; }
+        nnunwind_catch_reinsert(g_rgc_now[k].cfa, g_rgc_now[k].jb); kept++;
+    }
+    *dropped_out = dropped; *kept_out = kept;
+}
 TT_DEFV(rgc_after, (void), (), 15)
 static void rgc_after_tt(void) {                           /* after the copies and fibers_restore_all (g_rest_lo / g_rest_hi: the stacks copied back) */
     if (!g_rgc_fix || !g_catch_addr) return;
@@ -1513,13 +1620,18 @@ static void rgc_after_tt(void) {                           /* after the copies a
     if (deadfix) { g_rgc_nlive = 0; os_r1_fibers(rgc_live_cb); AcquireSRWLockShared(&g_bf_lock); }
     static int tr = -1; if (tr < 0) tr = getenv("SSBU_UNWIND_TRACE") != NULL;
     if (tr) { void nnunwind_trace_note(const char *what, uint64_t cfa, uint64_t jb);
+              int lim = rgc_fast_on() ? g_rgc_now_n : 8192;
               for (int i = 0; i < 8192; i++) if (t[i].cfa > 1) nnunwind_trace_note(rest_stack(t[i].jb) ? "load: restored record kept (its stack copied back)" : "load: restored record dropped", t[i].cfa, t[i].jb);
-              for (int k = 0; k < 8192; k++) if (g_rgc_now[k].cfa > 1) nnunwind_trace_note(rest_stack(g_rgc_now[k].jb) ? "load: present record not kept (its stack copied back)" : deadfix && rgc_dead(g_rgc_now[k].jb) ? "load: present record dead" : "load: present record kept", g_rgc_now[k].cfa, g_rgc_now[k].jb); }
-    for (int i = 0; i < 8192; i++) if (t[i].cfa > 1 && !rest_stack(t[i].jb)) { nnunwind_catch_free((unsigned)i); dropped++; }
-    for (int k = 0; k < 8192; k++) {                    /* nnunwind.c catch_put, without its lock (every guest thread is held) */
-        if (g_rgc_now[k].cfa <= 1 || !g_rgc_now[k].jb || rest_stack(g_rgc_now[k].jb)) continue;
-        if (deadfix && rgc_dead(g_rgc_now[k].jb)) { g_rgc_dead++; continue; }
-        nnunwind_catch_reinsert(g_rgc_now[k].cfa, g_rgc_now[k].jb); kept++;     /* (the records are per host stack: nnunwind.c catch_here) */
+              for (int k = 0; k < lim; k++) if (g_rgc_now[k].cfa > 1) nnunwind_trace_note(rest_stack(g_rgc_now[k].jb) ? "load: present record not kept (its stack copied back)" : deadfix && rgc_dead(g_rgc_now[k].jb) ? "load: present record dead" : "load: present record kept", g_rgc_now[k].cfa, g_rgc_now[k].jb); }
+    if (rgc_fast_on()) {
+        rgc_after_avx2(t, deadfix, &dropped, &kept);
+    } else {
+        for (int i = 0; i < 8192; i++) if (t[i].cfa > 1 && !rest_stack(t[i].jb)) { nnunwind_catch_free((unsigned)i); dropped++; }
+        for (int k = 0; k < 8192; k++) {                    /* nnunwind.c catch_put, without its lock (every guest thread is held) */
+            if (g_rgc_now[k].cfa <= 1 || !g_rgc_now[k].jb || rest_stack(g_rgc_now[k].jb)) continue;
+            if (deadfix && rgc_dead(g_rgc_now[k].jb)) { g_rgc_dead++; continue; }
+            nnunwind_catch_reinsert(g_rgc_now[k].cfa, g_rgc_now[k].jb); kept++;     /* (the records are per host stack: nnunwind.c catch_here) */
+        }
     }
     if (deadfix) ReleaseSRWLockShared(&g_bf_lock);
     g_rgc_dropped += dropped; g_rgc_kept += kept; if (dropped || kept) g_rgc_loads_changed++;
