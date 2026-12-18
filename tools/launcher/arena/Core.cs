@@ -473,7 +473,7 @@ namespace Arena
         }
 
         public static string StagesDir => Path.Combine(Build, "stages");
-        public static bool StagesReady() { return File.Exists(Path.Combine(StagesDir, "done_v3.txt")); }
+        public static bool StagesReady() { return File.Exists(Path.Combine(StagesDir, "done_v4.txt")); }
 
         /// <summary>(0.2.20) the stage backgrounds from this player's data.arc (tools/stages/extract_backgrounds.py, about 240 MB, game
         /// content: never in the repository or on the server). When a player first chooses a background that needs them.</summary>
@@ -487,7 +487,7 @@ namespace Arena
                 if (!File.Exists(py) || !File.Exists(script) || !ArcThere(arc)) return false;
                 var psi = new ProcessStartInfo(py, "\"" + script + "\" --arc \"" + arc + "\" --out \"" + StagesDir + "\"") { WorkingDirectory = Repo, UseShellExecute = false, CreateNoWindow = true };
                 using (var p = Process.Start(psi)) { p.WaitForExit(300000); if (p.ExitCode != 0) return false; }
-                File.WriteAllText(Path.Combine(StagesDir, "done_v3.txt"), "ok");
+                File.WriteAllText(Path.Combine(StagesDir, "done_v4.txt"), "ok");
                 return true;
             }
             catch { return false; }
