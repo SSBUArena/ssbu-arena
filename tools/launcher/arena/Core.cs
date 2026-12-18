@@ -93,6 +93,7 @@ namespace Arena
         // other player (SSBU_RB_NET_DELAY=auto, set at every start, ranked and rooms alike). The fixed choice (0.2.14..0.2.88:
         // launcher.ini input_delay = 1..7) is gone: a fixed value saved before is read as Auto and written back to "automatic" by
         // Load. SSBU_RB_NET_DELAY=<n> stays a test-only override of the game started by hand (runtime/rb_net.c): the launcher never sets it.
+        public static string MaxPing = "off";                             // (max opponent ping) graphics.ini max_ping as the file has it (runtime/net_latency.h): off, "<ms> strict" or "<ms> flexible <step> <seconds>"; the in-game menu writes it too
         public static bool Fps;                                           // graphics.ini stats_overlay: the FPS counter in the game                                   // graphics.ini volume (0..100), the game's start volume
         // (0.2.8) which controller button presses each game button ([type ...] map.* of controllers.ini, written for the
         // Xbox, PlayStation, Switch and other pads alike; GameCube controllers keep their own); the default is the
@@ -313,11 +314,13 @@ namespace Arena
             string sw = (Get(G, "shader_wait") ?? "auto").Trim().ToLowerInvariant();
             ShaderWait = sw == "hold" ? 1 : sw == "skip" ? 2 : 0;
             if (ShaderWait == 1 && WaitOldComment() >= 0 && WaitMigrate()) ShaderWait = 0;
+            MaxPing = (Get(G, "max_ping") ?? "off").Trim();      // (max opponent ping) one key for the launcher and the game; the in-game menu's choice wins
             if (Get(G, "ping_overlay") != null) Ping = Get(G, "ping_overlay") != "off";      // (0.2.8) the in-game menu's choice wins: one switch in both places
             Regions.Setting = Regions.ById(Get(G, "online_region"));      // (server region) one key for the launcher and the game; the in-game menu's choice wins
             if (Regions.ById(Get(G, "online_region_last")) >= 0) Regions.Last = Regions.ById(Get(G, "online_region_last"));
             gfxSeen = GfxValues().Where(kv => Get(G, kv.Key) != null).ToDictionary(kv => kv.Key, kv => kv.Value);      // a key not in the file yet is written
             if (Get(G, "shader_load") != null) gfxSeen["shader_load"] = Get(G, "shader_load");      // (0.2.19) as it is in the file: automatic may want another value
+            if (Get(G, "max_ping") == null) gfxSeen["max_ping"] = "off";      // (max opponent ping) off and not in the file: not written
         }
 
         /// <summary>(0.2.61) the comment line of the graphics.ini template from before shader_wait had auto: the game moves that
@@ -363,6 +366,31 @@ namespace Arena
             return "start";
         }
 
+        /// <summary>(max opponent ping) graphics.ini max_ping read as the game reads it (net_latency_parse): ms 0 = off, else
+        /// 20..200 and strict or flexible</summary>
+        public static void MaxPingParse(string v, out int ms, out bool strict, out int step, out int secs)
+        {
+            ms = 0; strict = false; step = 30; secs = 60;
+            var p = (v ?? "").Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);      // (as sscanf "%d %15s": "strict" exact, the leading digits)
+            var d = p.Length > 0 ? Regex.Match(p[0], @"^\d+") : Match.Empty;
+            if (!d.Success || !int.TryParse(d.Value, out int m) || m <= 0) return;
+            ms = Math.Max(20, Math.Min(200, m));
+            strict = p.Length > 1 && p[1] == "strict";
+            if (p.Length > 2 && int.TryParse(p[2], out int s)) step = Math.Max(5, Math.Min(200, s));
+            if (p.Length > 3 && int.TryParse(p[3], out int t)) secs = Math.Max(15, Math.Min(600, t));
+        }
+
+        /// <summary>(max opponent ping) the value for ms (0 = off) and the mode; flexible's step and seconds kept from the old value</summary>
+        public static string MaxPingValue(int ms, bool strict)
+        {
+            MaxPingParse(MaxPing, out int oldMs, out bool oldStrict, out int step, out int secs);
+            int shown = oldMs == 0 ? 0 : 20 + (oldMs - 15) / 10 * 10;      // (the box's 10 ms steps: a hand-written 25 shows as 30)
+            if (ms == shown && (ms == 0 || strict == oldStrict)) return MaxPing;      // unchanged: the file's own words stay
+            if (ms <= 0) return "off";
+            if (strict) return step == 30 && secs == 60 ? ms + " strict" : ms + " strict " + step + " " + secs;
+            return ms + " flexible " + step + " " + secs;
+        }
+
         static Dictionary<string, string> GfxValues()
         {
             var gfx = new Dictionary<string, string> {
@@ -370,7 +398,7 @@ namespace Arena
                 { "window", new[] { "windowed", "borderless", "fullscreen" }[Math.Max(0, Math.Min(2, WindowMode))] },
                 { "latency", "normal" },        // input latency: always normal (the option is gone)
                 { "shader_load", ShaderLoadValue() }, { "shader_wait", new[] { "auto", "hold", "skip" }[Math.Max(0, Math.Min(2, ShaderWait))] }, { "volume", Volume.ToString() }, { "stats_overlay", Fps ? "on" : "off" }, { "ping_overlay", Ping ? "on" : "off" },
-                { "online_region", Regions.Id(Regions.Setting) } };
+                { "online_region", Regions.Id(Regions.Setting) }, { "max_ping", MaxPing } };
             var m = Regex.Match(WindowSize.Trim(), @"^(\d{3,5})\s*[xX*]\s*(\d{3,5})$");
             if (m.Success) { gfx["width"] = m.Groups[1].Value; gfx["height"] = m.Groups[2].Value; }
             return gfx;
