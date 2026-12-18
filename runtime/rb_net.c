@@ -1163,6 +1163,15 @@ int rbn_gh_skip(int ring, uint32_t *diff, char *why, size_t n) {
     RbhGh q; int pf = 0;
     if (gh_peer(&pf, &q, NULL) && (pf & 8)) { printf("[rbnet] entrance hold: GO!: the other game goes to the start barrier (flag 8): the start barrier as before\n"); fflush(stdout); return 0; }      /* (M124.1) both games must agree on skipping it */
     if (!gh_peer(&pf, &q, NULL) || !(pf & 2) || !(pf & 1)) { printf("[rbnet] entrance hold: GO!: the other game's hold %s: the start barrier as before\n", (pf & 2) ? "came, but not the sign that it has ours" : "message never came"); fflush(stdout); return 0; }
+    /* (PR #23 test) the other game sends its G/H message every 20 ms from its hold until its own GO!, and both games reach GO! within a
+     * few frames of each other (the game's own netcode keeps them in step through the entrance). Nothing from it for over 2 s here =
+     * it closed or lost its connection after its hold message came (test e: it died 4 s after its hold, this game then skipped the
+     * barrier and played ~66 s against predicted pads until the lobby voided the match). Then the start barrier as before: it gives
+     * up on a silent game after 5 s and the prep check ends the match, as in 0.2.92. 2 s = 100 sends, far above relay jitter and the
+     * other game's long frames (its hold frame: up to ~0.5 s); a live game that reached GO! over 2 s earlier also lands here, which
+     * is safe: its pads end the barrier at once and its prep hashes are resent for 600 frames. */
+    long long sil = rbn_gh_peer_silent_ms();
+    if (sil < 0 || sil > 2000) { printf("[rbnet] entrance hold: GO!: nothing from the other game for %lld ms (it closed or lost its connection?): the start barrier as before\n", sil); fflush(stdout); return 0; }
     if (!ring || !g_gh_mine.mode || !q.mode) { printf("[rbnet] entrance hold: GO!: %s: the start barrier as before\n", !ring || !g_gh_mine.mode ? "this game has no ring" : "the other game had no ring at its hold"); fflush(stdout); return 0; }
     if (rbn_prep_active()) {
         if (!g_prep_mine_ok) return 0;
@@ -1178,7 +1187,7 @@ int rbn_gh_skip(int ring, uint32_t *diff, char *why, size_t n) {
         InterlockedExchange(&g_prep_peer_ok, 1);
     }
     gh_peer_ring_mode();
-    printf("[rbnet] entrance hold: GO!: both games held at the entrance with the ring on and the same hashes: no start barrier, no prep wait\n"); fflush(stdout);
+    printf("[rbnet] entrance hold: GO!: both games held at the entrance with the ring on and the same hashes: no start barrier, no prep wait (the other game last heard %lld ms ago)\n", sil); fflush(stdout);
     return 1;
 }
 
