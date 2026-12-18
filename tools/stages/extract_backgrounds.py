@@ -33,6 +33,8 @@ loose-file layer joins to the path through the crc32 combination. A file whose n
 import argparse
 import json
 import os
+import shutil
+import stat
 import struct
 import sys
 import zlib
@@ -58,9 +60,10 @@ PLAYABLE = {
                        0x14d5ce671a, 0x102ac7e828, 0x10ca9cd1a3, 0x12963e23fa, 0x1249ee0a19, 0x103bc02e8b,
                        0xc924d3c58, TRANSITION},
     'animal_village': {0x11cb38ced2, 0x1324f918c0, TRANSITION},
-    'animal_city':    {0x1ae09d28b4, 0x148ecbe207, 0x1aa41a6c97, 0x147b94986b, TRANSITION},
+    'animal_city':    {0x1ae09d28b4, 0x148ecbe207, 0x1aa41a6c97, 0x147b94986b,
+                       0x1126d56e9b, 0x17dd05cb48, 0x11497b1b16, TRANSITION},
 }
-CHECKED = {'battlefield', 'battlefield_s', 'end'}
+CHECKED = {'battlefield', 'battlefield_s', 'end', 'animal_village', 'animal_city'}
 STD_NAMES = ['model.numdlb', 'model.numshb', 'model.numatb', 'model.nusktb', 'model.numshexb', 'model.nuhlpb',
              'model.nusrcmdlb', 'model.xmb', 'model.adjb', 'model.nuanmb', 'model.nuflxb']
 EXTS = ['nutexb', 'numdlb', 'numshb', 'numatb', 'nusktb', 'nuanmb', 'numshexb', 'nuhlpb', 'nusrcmdlb', 'xmb', 'adjb',
@@ -222,6 +225,16 @@ def fog_off(A, tree, stage, out):
     return n
 
 
+def _rmtree(path):
+    def _clear_ro(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_ro)
+    else:
+        shutil.rmtree(path, onerror=_clear_ro)
+
+
 def do_stage(A, tree, stage, out):
     top = tree.dirs.get(hash40('stage/%s/normal' % stage))
     if top is None:
@@ -231,6 +244,11 @@ def do_stage(A, tree, stage, out):
         raise SystemExit('stage/%s/normal/model: not in the archive' % stage)
     keep = PLAYABLE.get(stage, set())
     base = os.path.join(out, stage)
+    # Remove stale generated copies (e.g. parts moved from background to playable) while leaving custom/ untouched.
+    for sub in ('original', 'off'):
+        p = os.path.join(base, sub)
+        if os.path.isdir(p):
+            _rmtree(p)
     rows, n_files, n_bytes, n_off = [], 0, 0, 0
     for part in tree.children(model):
         files, regional = [], []

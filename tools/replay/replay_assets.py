@@ -524,7 +524,7 @@ def write_files_motions(files, model, missing, d):
 # parts the replay does not draw: Final Destination's platforms (its other forms). Town and City's: its platforms are placed apart (PLATFORMS).
 HIDE_PARTS = {'poke_stadium2': {0x120e6baab0},
               'end': {0x1368726318, 0x12bf759851},
-              'animal_city': {0x1ae09d28b4, 0x148ecbe207, 0x1aa41a6c97}}
+              'animal_city': {0x1ae09d28b4, 0x148ecbe207, 0x1aa41a6c97, 0x17dd05cb48, 0x11497b1b16}}
 MOVING_PART = {'animal_village': 0x1324f918c0}        # the platform that moves: placed each frame on the recorded lines (moving.txt)
 # the part with a stage's several platforms: each one's meshes, by the name they start with, placed each frame on its recorded line (platforms.txt)
 PLATFORMS = {'animal_city': (0x1126d56e9b, {'city_L': 'city_L', 'city_R': 'city_R', 'village_L': 'village_L', 'village_C': 'village_C', 'village_R': 'village_R'})}      # (the leaves: cut-outs, not drawn)

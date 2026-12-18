@@ -472,25 +472,34 @@ namespace Arena
             catch { }
         }
 
+        static readonly object StagesLock = new object();
         public static string StagesDir => Path.Combine(Build, "stages");
-        public static bool StagesReady() { return File.Exists(Path.Combine(StagesDir, "done_v3.txt")); }
+        public static bool StagesReady() { return File.Exists(Path.Combine(StagesDir, "done_v4.txt")); }
 
         /// <summary>(0.2.20) the stage backgrounds from this player's data.arc (tools/stages/extract_backgrounds.py, about 240 MB, game
         /// content: never in the repository or on the server). When a player first chooses a background that needs them.</summary>
         public static bool MakeStages()
         {
-            try
+            lock (StagesLock)
             {
-                if (StagesReady()) return true;
-                if (Repo == null || RomFS == null) return false;
-                string py = Path.Combine(Repo, @"deps\python\python.exe"), script = Path.Combine(Repo, @"tools\stages\extract_backgrounds.py"), arc = Path.Combine(RomFS, "data.arc");
-                if (!File.Exists(py) || !File.Exists(script) || !ArcThere(arc)) return false;
-                var psi = new ProcessStartInfo(py, "\"" + script + "\" --arc \"" + arc + "\" --out \"" + StagesDir + "\"") { WorkingDirectory = Repo, UseShellExecute = false, CreateNoWindow = true };
-                using (var p = Process.Start(psi)) { p.WaitForExit(300000); if (p.ExitCode != 0) return false; }
-                File.WriteAllText(Path.Combine(StagesDir, "done_v3.txt"), "ok");
-                return true;
+                try
+                {
+                    if (StagesReady()) return true;
+                    if (Repo == null || RomFS == null) return false;
+                    string py = Path.Combine(Repo, @"deps\python\python.exe"), script = Path.Combine(Repo, @"tools\stages\extract_backgrounds.py"), arc = Path.Combine(RomFS, "data.arc");
+                    if (!File.Exists(py) || !File.Exists(script) || !ArcThere(arc)) return false;
+                    var psi = new ProcessStartInfo(py, "\"" + script + "\" --arc \"" + arc + "\" --out \"" + StagesDir + "\"") { WorkingDirectory = Repo, UseShellExecute = false, CreateNoWindow = true };
+                    using (var p = Process.Start(psi))
+                    {
+                        if (p == null) return false;
+                        if (!p.WaitForExit(300000)) { try { p.Kill(); } catch { } return false; }
+                        if (p.ExitCode != 0) return false;
+                    }
+                    File.WriteAllText(Path.Combine(StagesDir, "done_v4.txt"), "ok");
+                    return true;
+                }
+                catch { return false; }
             }
-            catch { return false; }
         }
 
         /// <summary>(0.2.21) what the replay viewer draws of this replay, from the player's data.arc (tools/replay/replay_assets.py): the
