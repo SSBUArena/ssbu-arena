@@ -1569,6 +1569,11 @@ def step_build(cx, P):
         cmd += ['--no-inline']
     if a.jobs:
         cmd += ['--jobs', str(a.jobs)]
+    elif sys.platform == 'win32':
+        # (0.2.93) the precheck's RAM rule (cx.jobs, about 1.5 GB a job): setup.py's own Windows default is the CPU threads
+        # (it reads no RAM there), so a 16 GB / 12-thread PC ran 12 compilers in a full recompile; off Windows setup.py shares
+        # the RAM by reservations itself
+        cmd += ['--jobs', str(cx.jobs)]
     if cx.rebuild_from and cx.rebuild_from in SETUP_STEPS:
         cmd += ['--from', cx.rebuild_from]
         say('   after the update, setup.py repeats from step %s (the compilers redo only what changed)' % cx.rebuild_from)
