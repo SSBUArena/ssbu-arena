@@ -62,6 +62,7 @@ namespace Arena.Tests
                 BaseSaveTests();       // (make-save) BaseSaveTests.cs
                 CodecTests();          // (fix/launcher-no-store) CodecTests.cs
                 UpdateProgressTests(); // (0.2.93) UpdateProgressTests.cs
+                SharedFileTests();     // (0.2.93) SharedFileTests.cs
                 Capture();
                 Placement();
                 Parity();

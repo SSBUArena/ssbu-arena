@@ -326,7 +326,7 @@ namespace Arena
         static int WaitOldComment()
         {
             if (!File.Exists(GfxIni)) return -1;
-            var lines = File.ReadAllLines(GfxIni);
+            var lines = SharedFile.ReadAllLines(GfxIni);
             for (int i = 0; i < lines.Length; i++) if (lines[i].TrimStart(' ', '\t').StartsWith(WaitOldLine, StringComparison.Ordinal)) return i;
             return -1;
         }
@@ -344,12 +344,12 @@ namespace Arena
         {
             int i = WaitOldComment();
             if (i < 0) return;
-            var lines = File.ReadAllLines(GfxIni).ToList();
+            var lines = SharedFile.ReadAllLines(GfxIni).ToList();
             lines.RemoveAt(i);
             lines.InsertRange(i, new[] { "; shader_wait = auto | hold | skip      (Vulkan)",
                 ";   auto: skip where the GPU draws with whole pipelines (AMD, or a driver without pipeline libraries: a missing pipeline",
                 ";   costs 0.1 to 1 s there), hold where pipeline libraries are in use (a missing one costs well under a frame)." });
-            File.WriteAllLines(GfxIni, lines, Encoding.ASCII);
+            SharedFile.WriteAllLines(GfxIni, lines, Encoding.ASCII);
         }
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetPhysicallyInstalledSystemMemory(out long kb);
@@ -421,7 +421,7 @@ namespace Arena
                 if (File.Exists(old)) File.Delete(old);
                 File.Move(OnlineIni, old);
             }
-            File.WriteAllLines(LauncherIni, new[] {
+            SharedFile.WriteAllLines(LauncherIni, new[] {
                 "# written by the launcher", "saves = " + Saves, "nickname = " + n,
                 "online = " + (Online ? "on" : "off"), "online_choice = 1",
                 "server = " + Server.Trim(), Regions.IniServer != null ? "online_server = " + Regions.IniServer : "# online_server = host:port   (a server set by hand: wins over the region)", "ping = " + (Ping ? "on" : "off"), OpenSmashPath != null ? "opensmash_path = " + OpenSmashPath : "# opensmash_path = <folder>   (OpenSmash Ultimate's folder or launcher exe, when the OpenSmash tab does not find it)", "shaders = " + ShaderStamp, "input_delay = automatic", "crash_reports = " + (CrashReports ? "on" : "off"), "telemetry = " + (Telemetry ? "on" : "off"), "close_to_tray = " + (CloseToTray ? "on" : "off"), "complete_save = " + (CompleteSave ? "on" : "off"), "complete_save_choice = " + (CompleteSaveChosen ? "1" : "0"), "shader_load = " + new[] { "auto", "start", "loading" }[ShaderLoad], "stage_bg = " + new[] { "original", "off", "custom" }[StageBg],
@@ -659,7 +659,7 @@ namespace Arena
             var h = new Dictionary<string, string>();
             if (!File.Exists(path)) return h;
             bool on = false;
-            foreach (var l in File.ReadAllLines(path))
+            foreach (var l in SharedFile.ReadAllLines(path))      // (0.2.93) shared, a few tries: 7820747b
             {
                 var s = Regex.Match(l, @"^\s*\[(.+?)\]\s*$");
                 if (s.Success) { on = string.Equals(s.Groups[1].Value.Trim(), section, StringComparison.OrdinalIgnoreCase); continue; }
@@ -676,7 +676,7 @@ namespace Arena
         {
             var h = new Dictionary<string, string>();
             if (!File.Exists(path)) return h;
-            foreach (var l in File.ReadAllLines(path))
+            foreach (var l in SharedFile.ReadAllLines(path))
             {
                 if (Regex.IsMatch(l, @"^\s*[#;]")) continue;
                 var m = Regex.Match(l, @"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$");
@@ -688,7 +688,7 @@ namespace Arena
         // ini files of the game: change some keys, keep everything else (comments, other sections) as it is
         static void SetIniValues(string path, string section, Dictionary<string, string> vals)
         {
-            var lines = File.Exists(path) ? File.ReadAllLines(path) : new string[0];
+            var lines = File.Exists(path) ? SharedFile.ReadAllLines(path) : new string[0];
             var outl = new List<string>();
             var left = vals.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
             bool inTarget = section == null, seen = section == null;
@@ -717,7 +717,7 @@ namespace Arena
                 if (!seen) { outl.Add(""); outl.Add("[" + section + "]"); }
                 foreach (var kv in left) outl.Add(kv.Key + " = " + kv.Value);
             }
-            File.WriteAllLines(path, outl, Encoding.ASCII);
+            SharedFile.WriteAllLines(path, outl, Encoding.ASCII);
         }
 
         // the account id from the name: the same name always gives the same id (two players must use two names)
