@@ -5,7 +5,9 @@ is replaced) and the menu's GIF download is never made (urlopen is replaced).
 
 Checks: step_build passes the precheck's RAM rule (cx.jobs) to setup.py as --jobs on Windows when the player gave none, and the
 player's own --jobs when given. tools/ui/loading_inhale.py --download: offline it prints one line (no traceback) and writes
-nothing; with the GIF already there it does not download it again and still makes the atlas.
+nothing; with the GIF already there it does not download it again and still makes the atlas. check_given_update says what an
+update's version number means ("v1310720, an older update than 13.0.2") and names 13.0.5; tools/extract/dump_folder.py says a
+program NCA with no ExeFS as install.py's "NOT THE GAME" line, not as an AssertionError.
 """
 import contextlib
 import io
@@ -115,6 +117,71 @@ if loading_inhale:
             f.truncate(100)
         out, err = run_inhale(d)
         check('kirby GIF cut short: downloaded again', len(calls) == 1 and err is None and 'not made this time' in out)
+
+
+# ---------------------------------------------------------------------------------------------- readable install messages
+print('update_age: %r' % install.update_age(1310720))
+check('update age: v1310720 (index 20) is older than 13.0.2', install.update_age(1310720) == ', an older update than 13.0.2')
+check('update age: v1900544 is 13.0.3', install.update_age(1900544) == ', that is 13.0.3')
+check('update age: 13.0.2 / 13.0.4 / 13.0.5 / junk: nothing added',
+      [install.update_age(v) for v in (1835008, 1966080, 2031616, None, 'x', 5)] == [''] * 6)
+with tempfile.TemporaryDirectory() as d:
+    import find_inputs
+    base = os.path.join(d, 'Super Smash Bros Ultimate [01006A800016E000][v0].nsp')
+    old = os.path.join(d, 'Super Smash Bros Ultimate [01006A800016E800][v1310720].nsp')
+    u3 = os.path.join(d, 'Super Smash Bros. Ultimate v13.0.3 [01006A800016E800].nsp')
+    for p in (base, old, u3):
+        open(p, 'wb').close()
+    items = [find_inputs.classify_game_file(p) for p in (base, old, u3)]
+    r = {'base': [i for i in items if i and i['kind'] == 'base'], 'updates': [i for i in items if i and i['kind'] == 'update']}
+
+    def stop(upd):
+        try:
+            install.check_given_update(upd, base, r)
+            return None
+        except install.Stop as e:
+            return e
+    e = stop(old)
+    print('message: %s | %s' % (e and e.msg, e and e.hint))
+    check('old update: stops, the number explained', e is not None and 'v1310720, an older update than 13.0.2' in e.msg)
+    check('old update: the hint names 13.0.5 first', e is not None and e.hint.startswith("Choose the game's last update, 13.0.5"))
+    e = stop(u3)
+    check('13.0.3 by name: no "that is 13.0.3" added', e is not None and 'version 13.0.3 (' in e.msg and 'that is' not in e.msg)
+
+sys.path.insert(0, os.path.join(HERE, '..', 'tools', 'extract'))
+try:
+    import dump_folder  # noqa: E402
+except ImportError as e:                         # pycryptodome (requirements.txt)
+    dump_folder = None
+    print('skip  dump_folder checks: %s' % e)
+if dump_folder:
+    class FakeNca:
+        def __init__(self, name):
+            self.name, self.nsp, self.header = name, self, bytes(0x220)
+
+        def section(self, i):
+            return {'fs': bytes(0x48), 'crypto': 4 if 'upd' in self.name else 3}
+
+        def read(self, sec, off, size):
+            return b'NOPE' + bytes(size - 4)
+    fake = types.SimpleNamespace(open_package=lambda p: p, Nca=lambda p: FakeNca(os.path.basename(p) + '.nca'),
+                                 check_game_title=lambda n, what, path: None, extract=lambda *a: None)
+    old_rx, old_argv = dump_folder.rx, sys.argv
+    dump_folder.rx = fake
+    out = io.StringIO()
+    with tempfile.TemporaryDirectory() as d:
+        sys.argv = ['dump_folder.py', 'base.nsp', 'upd.nsp', d]
+        try:
+            with contextlib.redirect_stdout(out):
+                rc = dump_folder.main()
+        except BaseException as e:               # noqa: BLE001
+            rc = e
+        finally:
+            dump_folder.rx, sys.argv = old_rx, old_argv
+    lines = [l for l in out.getvalue().splitlines() if l.startswith('NOT THE GAME: ')]
+    print(lines and lines[0])
+    check('no ExeFS: code 3 and install.py\'s NOT THE GAME line', rc == 3 and len(lines) == 1 and 'upd.nsp' in lines[0]
+          and 'no ExeFS' in lines[0])
 
 print('%d failed' % fails if fails else 'all passed')
 sys.exit(1 if fails else 0)

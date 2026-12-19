@@ -991,8 +991,28 @@ def check_given_update(upd, base, r):
     other = re.search(r'(?<![\d.])(13\.0\.[0136-9]|1[0-2]\.\d\.\d|[1-9]\.\d\.\d)(?![\d.])', name)
     if hit and hit.get('kind') == 'update' and not hit.get('build') and (hit.get('version') is not None or other):
         ver = other.group(1) if other else 'v%s' % hit.get('version')
+        ver += '' if other else update_age(hit.get('version'))
         raise Stop('the update you chose is version %s (%s): SSBU Arena runs only the updates 13.0.2, 13.0.4 and 13.0.5' % (ver, name),
-                   'Choose your game\'s update 13.0.2 (v1835008), 13.0.4 (v1966080) or 13.0.5 (v2031616), then press Install again.')
+                   'Choose the game\'s last update, 13.0.5 (its file name usually has [v2031616]); 13.0.2 [v1835008] and 13.0.4 '
+                   '[v1966080] work too. Then press Install again.')
+
+
+def update_age(version):
+    """(0.2.93) what a title version number means to a player (5 reports of "v1310720" that said nothing to them): the number
+    is the update's index x 65536 (13.0.2 = 28, 13.0.4 = 30, 13.0.5 = 31)"""
+    try:
+        n, rest = divmod(int(version), 65536)
+    except (TypeError, ValueError):
+        return ''
+    if rest or n <= 0:
+        return ''
+    if n < 28:
+        return ', an older update than 13.0.2'
+    if n == 29:
+        return ', that is 13.0.3'
+    if n > 31:
+        return ', a newer update than 13.0.5'
+    return ''
 
 
 def _record_inputs(cx):

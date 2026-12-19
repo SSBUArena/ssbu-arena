@@ -17,13 +17,18 @@ sys.path.insert(0, HERE)
 import romfs_extract as rx  # noqa: E402
 
 
+class NoExeFS(ValueError):
+    """(0.2.93) the program NCA holds no ExeFS (report 2eef66cc: a bare AssertionError in the install log)"""
+
+
 def extract_exefs(nca, out_dir):
     """The PartitionFs section (fs type 1) of a Program NCA is the ExeFS; its PFS0 starts at the hash table's data
     offset (fs header +0x40), as nca_exefs.py reads it."""
     sec = nca.section(1)
     pfs = struct.unpack('<Q', sec['fs'][0x40:0x48])[0]
     head = nca.read(sec, pfs, 16)
-    assert head[:4] == b'PFS0', 'no ExeFS in %s' % nca.name
+    if head[:4] != b'PFS0':
+        raise NoExeFS('no ExeFS in %s' % nca.name)
     count, strings_size = struct.unpack('<II', head[4:12])
     table = nca.read(sec, pfs + 16, 24 * count + strings_size)
     strings = table[24 * count:]
@@ -63,10 +68,17 @@ def main():
     if patch(base) and not patch(update):            # given the other way round (both carry the game's program id)
         print('base and update were given the other way round: swapped')
         base, update = update, base
+        base_path, update_path = update_path, base_path
     for label, nca in (('base', base), ('update', update)):
         print('%-6s %s  program NCA %s, title %016x' % (label, type(nca.nsp).__name__.upper(), nca.name,
                                                        struct.unpack('<Q', nca.header[0x210:0x218])[0]))
-    extract_exefs(update, os.path.join(out, 'exefs'))
+    try:
+        extract_exefs(update, os.path.join(out, 'exefs'))
+    except (NoExeFS, LookupError, struct.error):
+        # (0.2.93) said as install.py's "not the game files" (NOT THE GAME), not as a traceback
+        print('NOT THE GAME: %s: its program part (%s) holds no game program (no ExeFS): it is not the game\'s update, or the '
+              'file is damaged or incomplete' % (os.path.basename(update_path), update.name))
+        return 3
     if '--exefs-only' not in sys.argv:
         rx.extract(base, update, os.path.join(out, 'romfs'))
     if firmware:
