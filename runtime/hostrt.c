@@ -816,6 +816,7 @@ void fn_table_dump(FILE *f) {
     for (int i = 0; i < fn_table_count; i++) fprintf(f, "F %llx %llx\n", (unsigned long long)(uintptr_t)g_by_host[i].fn, (unsigned long long)g_by_host[i].addr);
     if (g_handlers) for (int i = 0; i < dyn_sym_count; i++)          /* the import handlers ("H <host address> <name>": lifted SDK code has no table entry) */
         if (g_handlers[i]) fprintf(f, "H %llx %s\n", (unsigned long long)(uintptr_t)g_handlers[i], dyn_syms[i].name);
+    { void sdk_fn_dump(FILE *f); sdk_fn_dump(f); }      /* (round 5) "S <host> <sdk guest> <name>": the lifted SDK, which has no table entry */
 }
 
 /* ---------------------------------------------------------------- host functions handed to the guest

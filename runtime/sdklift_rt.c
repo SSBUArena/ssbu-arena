@@ -124,6 +124,14 @@ static const SdkFn *find_fn(uint64_t addr) {
     return NULL;
 }
 
+/* (round 5 of NEON_NOTTE_1812, TEST tooling: SSBU_PMCMARK, hostrt.c fn_table_dump) the lifted SDK functions by host address,
+ * "S <host address> <sdk guest address> <name>": they have no entry in the game's function table, so the profilers used to put every
+ * SDK sample on the table entry before them (71039c7e80, an import stub). */
+void sdk_fn_dump(FILE *f) {
+    for (int i = 0; i < sdk_fn_count; i++)
+        fprintf(f, "S %llx %llx %s\n", (unsigned long long)(uintptr_t)sdk_fns[i].fn, (unsigned long long)sdk_fns[i].addr, sdk_fns[i].name ? sdk_fns[i].name : "?");
+}
+
 ImportFn sdk_lifted(const char *name) {
     if (!g_ready) return NULL;
     uint64_t a = sdk_symbol(name);
