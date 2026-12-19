@@ -4,11 +4,16 @@ is replaced) and the menu's GIF download is never made (urlopen is replaced).
     python tests/install_0293_test.py
 
 Checks: step_build passes the precheck's RAM rule (cx.jobs) to setup.py as --jobs on Windows when the player gave none, and the
-player's own --jobs when given.
+player's own --jobs when given. tools/ui/loading_inhale.py --download: offline it prints one line (no traceback) and writes
+nothing; with the GIF already there it does not download it again and still makes the atlas.
 """
+import contextlib
+import io
 import os
 import sys
+import tempfile
 import types
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
@@ -60,6 +65,56 @@ if sys.platform == 'win32':
           __import__('precheck').suggested_jobs(15.9) == min(10, os.cpu_count() or 2))
 else:
     check('build (not Windows): no --jobs given -> none passed (setup.py shares the RAM itself)', build_cmd(None, 10) is None)
+
+
+# ---------------------------------------------------------------------------------------------- the menu's Kirby GIF
+sys.path.insert(0, os.path.join(HERE, '..', 'tools', 'ui'))
+try:
+    import loading_inhale  # noqa: E402
+    from PIL import Image  # noqa: E402
+except ImportError as e:                         # numpy / Pillow are the installer's (requirements.txt)
+    loading_inhale = None
+    print('skip  Kirby GIF checks: %s' % e)
+if loading_inhale:
+    import urllib.error
+    calls = []
+
+    def offline(url, timeout=None):
+        calls.append(url)
+        raise urllib.error.URLError('[WinError 10061] refused')
+
+    def run_inhale(repo):
+        old = (loading_inhale.REPO, loading_inhale.urlopen, sys.argv)
+        loading_inhale.REPO, loading_inhale.urlopen, sys.argv = Path(repo), offline, ['loading_inhale.py', '--download']
+        out, err = io.StringIO(), None
+        try:
+            with contextlib.redirect_stdout(out):
+                loading_inhale.main()
+        except BaseException as e:               # noqa: BLE001
+            err = e
+        finally:
+            loading_inhale.REPO, loading_inhale.urlopen, sys.argv = old
+        return out.getvalue(), err
+
+    with tempfile.TemporaryDirectory() as d:
+        out, err = run_inhale(d)
+        check('kirby offline: no exception', err is None)
+        check('kirby offline: one quiet line', out.count('\n') == 1 and 'not made this time' in out and 'Traceback' not in out)
+        check('kirby offline: nothing written', not os.path.exists(os.path.join(d, 'media', 'loading_kirby.png'))
+              and not os.path.exists(os.path.join(d, 'media', 'sources', 'KirbyInhale.gif')))
+        # a whole GIF already there (made up: 18 frames of 687 x 463): no download, the atlas is made
+        os.makedirs(os.path.join(d, 'media', 'sources'))
+        frames = [Image.new('P', (687, 463), i) for i in range(18)]
+        frames[0].save(os.path.join(d, 'media', 'sources', 'KirbyInhale.gif'), save_all=True, append_images=frames[1:])
+        del calls[:]
+        out, err = run_inhale(d)
+        check('kirby GIF there: not downloaded again', not calls and err is None)
+        check('kirby GIF there: atlas made', os.path.isfile(os.path.join(d, 'media', 'loading_kirby.png')))
+        # a GIF cut short: downloaded again (offline here: the quiet line)
+        with open(os.path.join(d, 'media', 'sources', 'KirbyInhale.gif'), 'r+b') as f:
+            f.truncate(100)
+        out, err = run_inhale(d)
+        check('kirby GIF cut short: downloaded again', len(calls) == 1 and err is None and 'not made this time' in out)
 
 print('%d failed' % fails if fails else 'all passed')
 sys.exit(1 if fails else 0)
