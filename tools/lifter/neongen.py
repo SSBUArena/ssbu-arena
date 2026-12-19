@@ -27,25 +27,32 @@ import threading
 
 RO_LO, RO_HI = 0x7100000000 + 0x39c8000, 0x7100000000 + 0x4f15f60       # main.elf R-- segment (checked when the image is read)
 _img = None
+_img_lock = threading.Lock()
 
 
 def _image():
-    """main.elf's R segment bytes (read once): (start address, bytes); None when the file or the segment is not as expected"""
+    """main.elf's R segment bytes (read once): (start address, bytes); None when the file or the segment is not as expected.
+    (0.2.93) Under a lock: build_opt.py prepares units in threads, and before, the first thread set _img = False and then read the
+    file, so a thread that asked meanwhile got None and folded nothing in its functions: the folded loads of a build depended on
+    the threads' timing (3749 or a few dozen fewer; the code exact either way, but not the same from one build to the next)."""
     global _img
     if _img is None:
-        _img = False
-        b = os.environ.get('RECOMP_BIN')
-        p = os.path.join(b, 'main.elf') if b else None
-        if p and os.path.exists(p):
-            with open(p, 'rb') as f:
-                d = f.read()
-            phoff, = struct.unpack_from('<Q', d, 0x20)
-            phes, phn = struct.unpack_from('<HH', d, 0x36)
-            for i in range(phn):
-                t, fl, off, va, pa, fsz, msz, al = struct.unpack_from('<IIQQQQQQ', d, phoff + i * phes)
-                # the one read-only, not executable load segment, exactly where it was when these rules were written
-                if t == 1 and fl == 4 and 0x7100000000 + va == RO_LO and 0x7100000000 + va + fsz == RO_HI:
-                    _img = (RO_LO, d[off:off + fsz])
+        with _img_lock:
+            if _img is None:
+                img = False
+                b = os.environ.get('RECOMP_BIN')
+                p = os.path.join(b, 'main.elf') if b else None
+                if p and os.path.exists(p):
+                    with open(p, 'rb') as f:
+                        d = f.read()
+                    phoff, = struct.unpack_from('<Q', d, 0x20)
+                    phes, phn = struct.unpack_from('<HH', d, 0x36)
+                    for i in range(phn):
+                        t, fl, off, va, pa, fsz, msz, al = struct.unpack_from('<IIQQQQQQ', d, phoff + i * phes)
+                        # the one read-only, not executable load segment, exactly where it was when these rules were written
+                        if t == 1 and fl == 4 and 0x7100000000 + va == RO_LO and 0x7100000000 + va + fsz == RO_HI:
+                            img = (RO_LO, d[off:off + fsz])
+                _img = img
     return _img or None
 
 
