@@ -1007,6 +1007,8 @@ namespace Arena
             PrepPct.Text = (int)(f * 100) + "%";
             SetPrepBar(f);
             if (ev == "step" && v.TryGetValue("state", out var s2) && s2 == "start") PrepDetail.Text = UpdateStepName(id);
+            var files = UpdateProgress.Detail(ev, id, v);      // (0.2.93) "Rebuilding the game: N / M files" in a long compile
+            if (files != null) PrepDetail.Text = files;
         }
 
         internal static string UpdateStepName(string id)

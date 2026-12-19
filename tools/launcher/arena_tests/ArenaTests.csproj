@@ -30,6 +30,7 @@
     <Compile Include="..\arena\BaseSave.cs" Link="BaseSave.cs" />      <!-- (make-save) BaseSaveTests.cs -->
     <Compile Include="..\arena\KillOnExit.cs" Link="KillOnExit.cs" />      <!-- (make-save) BaseSaveTests.cs -->
     <Compile Include="..\arena\CodecInstall.cs" Link="CodecInstall.cs" />      <!-- (fix/launcher-no-store) CodecTests.cs -->
+    <Compile Include="..\arena\UpdateProgress.cs" Link="UpdateProgress.cs" />      <!-- (0.2.93) UpdateProgressTests.cs -->
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.IO.Compression" />      <!-- (fix/0290-install) PythonSetup.cs -->
     <Reference Include="System.IO.Compression.FileSystem" />

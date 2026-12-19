@@ -160,6 +160,8 @@ namespace Arena
             if (ev == "step" && v.TryGetValue("state", out var st) && st != "start") inside = 1;
             Progress((i + inside) / n);
             if (ev == "step" && v.TryGetValue("state", out var s2) && s2 == "start") detail.Text = MainWindow.UpdateStepName(id);
+            var files = UpdateProgress.Detail(ev, id, v);      // (0.2.93) "Rebuilding the game: N / M files" in a long compile
+            if (files != null) detail.Text = files;
         }
 
         void UpdateEnded(int code)
