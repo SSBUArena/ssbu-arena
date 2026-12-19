@@ -130,21 +130,30 @@ static __attribute__((noinline)) uint32_t nv_arm_2(int op, uint32_t a, uint32_t 
     float x = nv_bf(a), y = nv_bf(b), v = op == F_ADD || op == F_ADDP ? x + y : op == F_SUB ? x - y : op == F_MUL ? x * y : x / y;
     return v != v ? NV_DNAN : nv_fb(v);
 }
+/* (0.2.93) The cold ways below RETURN the register's new value (the caller stores it) and are `const` __vectorcall functions (the
+ * vectors go and come back in xmm registers: nothing through memory). Before, they stored through the register's pointer, so for the
+ * compiler every vector FP op of the game ended in a call that may write any memory, and it reloaded the guest registers it held
+ * after each one. Same results bit for bit (tools/lifter/neon_vec_test.c). A test hook (NV_COLD_HOOK) writes memory: no `const` then. */
+#ifdef NV_COLD_HOOK
+#define NV_PURE
+#else
+#define NV_PURE __attribute__((const))
+#endif
 /* the lanes of `bad` (a bit per lane) by the rules above, the others kept from the vector result r (upper lanes of a 64-bit form: 0) */
-static __attribute__((noinline, cold)) void nv_cold_2(V128 *d, nv_u4 a, nv_u4 b, int op, int n, nv_u4 r, int bad) {
+static __attribute__((noinline, cold)) NV_PURE nv_u4 __vectorcall nv_cold_2(nv_u4 a, nv_u4 b, nv_u4 r, int op, int n, int bad) {
 #ifdef NV_COLD_HOOK
     NV_COLD_HOOK(10 + op, bad, a, a, b, r);
 #endif
     for (int i = 0; i < 4; i++) r[i] = i >= n ? 0 : (bad >> i) & 1 ? nv_arm_2(op, a[i], b[i]) : r[i];
-    nv_st(d, r);
+    return r;
 }
 /* kind 0: acc + a * b (a already negated for FMLS); 1 FRECPS; 2 FRSQRTS */
-static __attribute__((noinline, cold)) void nv_cold_fma(V128 *d, nv_u4 acc, nv_u4 a, nv_u4 b, int kind, int n, nv_u4 r, int bad) {
+static __attribute__((noinline, cold)) NV_PURE nv_u4 __vectorcall nv_cold_fma(nv_u4 acc, nv_u4 a, nv_u4 b, nv_u4 r, int kind, int n, int bad) {
 #ifdef NV_COLD_HOOK
     NV_COLD_HOOK(kind, bad, acc, a, b, r);      /* (test builds only) */
 #endif
     for (int i = 0; i < 4; i++) r[i] = i >= n ? 0 : !((bad >> i) & 1) ? r[i] : kind ? nv_arm_step(a[i], b[i], kind == 2) : nv_arm_fma(acc[i], a[i], b[i]);
-    nv_st(d, r);
+    return r;
 }
 
 /* rt_fmaf's test on four doubles (two vectors), refined: bit i set = lane i may not be exactly its (float): a float halfway point that
@@ -173,6 +182,19 @@ static inline int nv_dfma(nv_f4 *out, nv_f4 acc, nv_f4 a, nv_f4 b, double scale,
     return nv_dbad(lo, hi, elo, ehi);
 }
 
+/* (0.2.93) the fused ops' way for CPUs without FMA3 as one out-of-line copy, called from every site: the same code, but a site no
+ * longer carries the ~60 x86 instructions of nv_dfma that a CPU with FMA3 never runs (they sat in the middle of the hot code: the
+ * build keeps the guest's block order). __vectorcall: the vectors go and come back in xmm registers, nothing through memory, so
+ * `const` is true and the compiler keeps the guest registers it holds across the call (a call it knows nothing about would make
+ * it reload everything after every fused op). The result: the 4 lanes and, in m[0], the lanes that need the cold way. */
+typedef struct { nv_f4 r, m; } nv_dfma2;
+static __attribute__((noinline, const)) nv_dfma2 __vectorcall nv_dfma_ool(nv_f4 acc, nv_f4 a, nv_f4 b, double scale, int n) {
+    nv_dfma2 o;
+    int bad = nv_dfma(&o.r, acc, a, b, scale, n);
+    o.m = nv_f((nv_u4){ (uint32_t)bad, 0, 0, 0 });
+    return o;
+}
+
 static inline nv_u4 nv_lomask(int n) { nv_u4 m = { ~0u, ~0u, n == 4 ? ~0u : 0, n == 4 ? ~0u : 0 }; return m; }
 
 /* The single-precision part of v_f3v: n = 2 or 4 lanes */
@@ -181,14 +203,14 @@ static inline void nv_f3s(V128 *d, nv_u4 A, nv_u4 B, nv_u4 C, int op, int n, int
     switch (op) {
     case F_ADD: case F_SUB: case F_MUL: case F_DIV:
         r = op == F_ADD ? a + b : op == F_SUB ? a - b : op == F_MUL ? a * b : a / b;
-        { int bad = nv_nanmask(r) & ((1 << n) - 1); if (__builtin_expect(bad, 0)) { nv_cold_2(d, A, B, op, n, nv_u(r), bad); return; } }
+        { int bad = nv_nanmask(r) & ((1 << n) - 1); if (__builtin_expect(bad, 0)) { nv_st(d, nv_cold_2(A, B, nv_u(r), op, n, bad)); return; } }
         nv_st(d, nv_u(r) & nv_lomask(n));
         return;
     case F_ADDP: {
         nv_u4 x = n == 4 ? __builtin_shufflevector(A, B, 0, 2, 4, 6) : __builtin_shufflevector(A, B, 0, 4, 2, 2);
         nv_u4 y = n == 4 ? __builtin_shufflevector(A, B, 1, 3, 5, 7) : __builtin_shufflevector(A, B, 1, 5, 3, 3);
         r = nv_f(x) + nv_f(y);
-        { int bad = nv_nanmask(r) & ((1 << n) - 1); if (__builtin_expect(bad, 0)) { nv_cold_2(d, x, y, F_ADD, n, nv_u(r), bad); return; } }
+        { int bad = nv_nanmask(r) & ((1 << n) - 1); if (__builtin_expect(bad, 0)) { nv_st(d, nv_cold_2(x, y, nv_u(r), F_ADD, n, bad)); return; } }
         nv_st(d, nv_u(r) & nv_lomask(n));
         return;
     }
@@ -209,9 +231,9 @@ static inline void nv_f3s(V128 *d, nv_u4 A, nv_u4 B, nv_u4 C, int op, int n, int
                 r *= (nv_f4){ 0.5f, 0.5f, 0.5f, 0.5f };
             }
             bad = _mm_movemask_ps((__m128)m);
-        } else bad = nv_dfma(&r, acc, nv_f(An), b, kind == 2 ? 0.5 : 1.0, n);
+        } else { nv_dfma2 o = nv_dfma_ool(acc, nv_f(An), b, kind == 2 ? 0.5 : 1.0, n); r = o.r; bad = (int)nv_u(o.m)[0]; }
         bad &= (1 << n) - 1;
-        if (__builtin_expect(bad, 0)) { nv_cold_fma(d, C, An, B, kind, n, nv_u(r), bad); return; }
+        if (__builtin_expect(bad, 0)) { nv_st(d, nv_cold_fma(C, An, B, nv_u(r), kind, n, bad)); return; }
         nv_st(d, nv_u(r) & nv_lomask(n));
         return;
     }
