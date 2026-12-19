@@ -262,15 +262,24 @@ namespace Arena
             try
             {
                 using (var rs = (HttpWebResponse)rq.GetResponse())
-                using (var sr = new StreamReader(rs.GetResponseStream(), Encoding.UTF8)) return sr.ReadToEnd();
+                using (var sr = new StreamReader(rs.GetResponseStream(), Encoding.UTF8))
+                {
+                    PcClock.NoteHttpDate(rs.Headers["Date"]);      // (0.2.93) how far this PC's clock is
+                    return sr.ReadToEnd();
+                }
             }
             catch (WebException e) when (e.Response is HttpWebResponse hr)
             {
+                PcClock.NoteHttpDate(hr.Headers["Date"]);
                 string text = "";
                 try { using (var sr = new StreamReader(hr.GetResponseStream(), Encoding.UTF8)) text = sr.ReadToEnd(); } catch { }
                 throw new ArenaHttpException((int)hr.StatusCode, text);
             }
-            catch (WebException e) { throw new ServerUnreachableException("Cannot reach the Arena server: " + e.Message, e); }
+            catch (WebException e)
+            {
+                string clock = PcClock.TlsHint(e);      // (0.2.93) a certificate refused: usually a wrong date on this PC
+                throw new ServerUnreachableException("Cannot reach the Arena server: " + e.Message + (clock != null ? " " + clock : ""), e);
+            }
         }
 
         // the refresh token, for this Windows user only (DPAPI)

@@ -75,7 +75,11 @@ namespace Arena
             }
             using (var rs = rq.GetResponse())
             using (var s = rs.GetResponseStream())
-            using (var m = new MemoryStream()) { s.CopyTo(m); return m.ToArray(); }
+            using (var m = new MemoryStream())
+            {
+                if (rs is HttpWebResponse hr) PcClock.NoteHttpDate(hr.Headers["Date"]);      // (0.2.93) how far this PC's clock is
+                s.CopyTo(m); return m.ToArray();
+            }
         }
 
         static string Api => (Environment.GetEnvironmentVariable("SSBU_ARENA_API") ?? "https://api.github.com").TrimEnd('/');
@@ -161,6 +165,7 @@ namespace Arena
                 rq.UserAgent = "ssbu-arena-launcher/" + Current;
                 using (var rs = (HttpWebResponse)rq.GetResponse())
                 {
+                    PcClock.NoteHttpDate(rs.Headers["Date"]);      // (0.2.93)
                     string loc = rs.Headers["Location"];
                     if ((int)rs.StatusCode < 300 || (int)rs.StatusCode >= 400 || string.IsNullOrEmpty(loc))
                         throw new WebException("github.com's releases/latest did not redirect (HTTP " + (int)rs.StatusCode + ")");

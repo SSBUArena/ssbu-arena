@@ -1228,7 +1228,7 @@ namespace Arena
                 PlayButton.IsEnabled = true;
                 if (t.IsFaulted) Updater.Log("PLAY: online pass not received: " + LogReport.Mask(t.Exception.GetBaseException().Message));      // (0.2.89) for Send logs
                 else Updater.Log("PLAY: online pass " + (string.IsNullOrEmpty(t.Result) ? "none (not signed in, nothing handed over)" : own ? "received from the Arena server" : "handed over by " + Handoff.From));
-                if (t.IsFaulted) { SetState(); Show("Online", "Could not get your online pass: " + t.Exception.GetBaseException().Message, null, ("Play offline", () => { Core.Online = false; OnlineBox.IsChecked = false; SaveQuiet(); RefreshOnline(); StartGame(); }, false), ("OK", null, true)); return; }
+                if (t.IsFaulted) { SetState(); Show("Online", PcClock.With("Could not get your online pass: " + t.Exception.GetBaseException().Message), null, ("Play offline", () => { Core.Online = false; OnlineBox.IsChecked = false; SaveQuiet(); RefreshOnline(); StartGame(); }, false), ("OK", null, true)); return; }
                 Core.Ticket = t.Result;
                 SetState();
                 StartGame();

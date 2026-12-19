@@ -152,8 +152,8 @@ namespace Arena
             if (online)
             {
                 if (!Handoff.Active)
-                    throw new Stop(OsCode.NoPass, a.TicketStdin || Handoff.From != "none" ? "The online pass handed over is missing, expired or not a lobby ticket: get a fresh one, then start again"
-                                                                                          : "No online pass: pass a fresh lobby ticket with --ticket-stdin (or play --offline)");
+                    throw new Stop(OsCode.NoPass, PcClock.With(a.TicketStdin || Handoff.From != "none" ? "The online pass handed over is missing, expired or not a lobby ticket: get a fresh one, then start again"
+                                                                                          : "No online pass: pass a fresh lobby ticket with --ticket-stdin (or play --offline)"));      // (0.2.93) + a wrong clock
                 var bad = Core.CheckOnline();
                 if (bad.Count > 0) throw new Stop(OsCode.OnlineSettings, string.Join("; ", bad));
                 AccountCheck();

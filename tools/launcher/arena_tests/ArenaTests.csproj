@@ -32,6 +32,7 @@
     <Compile Include="..\arena\CodecInstall.cs" Link="CodecInstall.cs" />      <!-- (fix/launcher-no-store) CodecTests.cs -->
     <Compile Include="..\arena\UpdateProgress.cs" Link="UpdateProgress.cs" />      <!-- (0.2.93) UpdateProgressTests.cs -->
     <Compile Include="..\arena\SharedFile.cs" Link="SharedFile.cs" />      <!-- (0.2.93) SharedFileTests.cs -->
+    <Compile Include="..\arena\PcClock.cs" Link="PcClock.cs" />      <!-- (0.2.93) PcClockTests.cs -->
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.IO.Compression" />      <!-- (fix/0290-install) PythonSetup.cs -->
     <Reference Include="System.IO.Compression.FileSystem" />

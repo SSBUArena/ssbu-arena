@@ -63,6 +63,7 @@ namespace Arena.Tests
                 CodecTests();          // (fix/launcher-no-store) CodecTests.cs
                 UpdateProgressTests(); // (0.2.93) UpdateProgressTests.cs
                 SharedFileTests();     // (0.2.93) SharedFileTests.cs
+                PcClockTests();        // (0.2.93) PcClockTests.cs
                 Capture();
                 Placement();
                 Parity();
