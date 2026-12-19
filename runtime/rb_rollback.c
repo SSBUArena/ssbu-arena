@@ -31,6 +31,7 @@ void rbn_set_lockstep(int on); int rbn_loop(void);      /* (hs13) */
 static int g_rbg_noring; static long long g_rbg_noring_matches;
 static int rbg_noring_now(void) { return g_rbg_noring; }
 int r1_ring_rebase(long long frame, Ctx *c);            /* r1_ring.c (hs12) */
+void r1_ring_match_end(void);                          /* r1_ring.c (round 10, SSBU_RB_SHCOW: the shadow given back) */
 void input_mark(const char *what);                      /* nnhid.c: the input sequence can wait for it (@match1on, @match1over, ...) */
 /* (hs12) matches in one session: 0 = between matches, 1 = an online match runs (its base state made), 2 = a match that was
  * not agreed (handshake failed / given up) runs locally (Final Destination, one stock): no ring, and rbg_pad walks player 1 off the stage */
@@ -41,7 +42,7 @@ static int g_rbg_holdbase; static uint64_t g_rbg_holdsig; static uint32_t g_rbg_
 static int rbg_holdbase_on(void) { return g_rbg_holdbase; }
 static void rbg_holdbase_drop(const char *why) {        /* the match did not start: the kept base let go (else the fiber deleter stays stopped: ~1 GB/min) */
     if (!g_rbg_holdbase) return;
-    r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); ls_fight_off(); g_rbg_rebase = 1; g_rbg_holdbase = 0;
+    r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); r1_ring_match_end(); ls_fight_off(); g_rbg_rebase = 1; g_rbg_holdbase = 0;
     LOG("r1: RB NET: the base kept from the entrance hold dropped: %s\n", why);
 }
 /* (R3 net3, runs pe3 / pe4: DESYNC from frame 2) the base state is the first capture of the fight; when it cannot be made at the
@@ -784,7 +785,7 @@ static void rbg_step_body(Ctx *c) {
                      * minute in fights. The ring emptied now, as at the end of a rollback match (the newest values, the shadow and the marks
                      * stay: the rebase works as from the second match on). SSBU_RB_PREWARM_DROP=0: kept, as before. */
                     static int pd = -1; if (pd < 0) { const char *e = getenv("SSBU_RB_PREWARM_DROP"); pd = !(e && e[0] == '0'); }
-                    if (pd) { r1_ring_let_go(); r1_ring_release(); LOG("r1: RB NET: the waiting stage's base state dropped from the ring (SSBU_RB_PREWARM_DROP): the ring is ready, empty until the match's rebase\n"); } }
+                    if (pd) { r1_ring_let_go(); r1_ring_release(); r1_ring_match_end(); LOG("r1: RB NET: the waiting stage's base state dropped from the ring (SSBU_RB_PREWARM_DROP): the ring is ready, empty until the match's rebase\n"); } }
                 else LOG("r1: RB NET: the ring's first full save at the waiting stage was not made (%s): it will be made at the match\n", g_rg_nomem ? "not enough memory" : "not now");
                 if (g_rbg_wdfix) g_ra_wd_pause = 1;
             }
@@ -1296,9 +1297,9 @@ static void rbg_fight_off(void) {
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */
     if (g_rbg_in_match == 1) { void room_mastery_fight_end(long long real_frames); room_mastery_fight_end(g_rbg_real); }      /* (0.2.58) a room match's RESULT (mastery points, room_mastery.c) */
     if (g_rbg_in_match == 1 && !g_rbg_pg) { void rbn_quit_notice_arm(void); rbn_quit_notice_arm(); }      /* (10/12, SSBU_QUIT_NOTICE / SSBU_QUIT_NOERR, rb_net.c) the other game gone after this end: a notice, no game error */
-    if (g_rbg_in_match == 1) { rbg_report(); rbg_telemetry(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; }
+    if (g_rbg_in_match == 1) { rbg_report(); rbg_telemetry(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); r1_ring_match_end(); g_rbg_rebase = 1; }
     else if (g_rbg_in_match == 2 && g_rbg_prep_abort) {      /* (0.2.83) the match the prep check stopped: its base let go, the Online records back */
-        r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;
+        r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); r1_ring_match_end(); g_rbg_rebase = 1;
         { void nnhid_vib_match_end(void); nnhid_vib_match_end(); }
         { void dm_room_restore(void); dm_room_restore(); }
         LOG("r1: RB NET: the match the prep check stopped is over after %.1f s (player 1 walked off; not played, not counted)\n", (now_ms() - g_rbg_quit_t0) / 1000.0);

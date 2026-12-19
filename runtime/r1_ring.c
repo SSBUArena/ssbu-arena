@@ -828,6 +828,8 @@ static void rg_stack_ww_tt(Ctx *main_c) {
  * after they are let go: a fiber no guest fiber object (g_fib, just saved), no ring slot (its fibers' host fibers and objects), no
  * held thread (TEB FiberData) and not main uses, made more than 4 rings ago, can never be switched to again. */
 static void *g_fr_pick[256]; static int g_fr_npick; static volatile LONG g_lb_active;      /* (below) */
+static volatile LONG g_lb_cowrun;      /* (round 10, SSBU_RB_SHCOW, below) a lazy pass without copy threads: pages taken at their first write until the match ends */
+static volatile LONG g_lb_ending; static HANDLE g_lb_end_th;      /* (round 10) that pass being ended by its own thread (lb_cow_end) */
 static long long g_fo_fin_forgot, g_fo_stale;
 static int fo_fin_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_FIB_REAP_FIN"); on = !(e && e[0] == '0'); } return on; }
 TT_DEFV(fib_reap_pick, (void), (), 14)
@@ -835,7 +837,9 @@ static void fib_reap_pick_tt(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_FIBREAP"); on = !(e && e[0] == '0'); }
     g_rg_caps_seen = g_rg_caps;
     if (g_fr_npick) return;                               /* picked before, not deleted yet (threads kept for a load): nothing can use them still */
-    if (!on || g_lb_active || (g_rg_caps & 15) || !TryAcquireSRWLockExclusive(&g_fr_lock)) return;
+    /* (round 10) a copy-on-first-write pass lasts the whole match: the reaper is not held back by it (no copy thread walks the page list;
+     * host fiber stacks are never in it: hs_exclude, taken during the hold), or the host fibers would pile up as in 0.2.50 (~1 GB / min) */
+    if (!on || (g_lb_active && !g_lb_cowrun) || (g_rg_caps & 15) || !TryAcquireSRWLockExclusive(&g_fr_lock)) return;
     static uint64_t th_f[256]; int nth = 0;
     for (int i = 0; i < g_nth && nth < 256; i++) { uint64_t fd, sb, sl; live_teb(g_th[i].h, &fd, &sb, &sl); th_f[nth++] = fd; }
     void *me = GetCurrentFiber();
@@ -886,7 +890,7 @@ static int fo_on(void) { static int on = -1; if (on < 0) { const char *e = geten
  * then also keeps any host fiber a kept ring state still lists (as the ring's own reaper does). Inside a rollback match: as before. */
 static int rbg_no_loads(void);                            /* rb_rollback.c */
 static int fo_idle_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_FIB_REAP_IDLE"); on = !(e && e[0] == '0'); } return on; }
-static int fo_ring_idle(void) { return g_rg_count == 0 || (fo_idle_on() && rbg_on() && rbg_no_loads() && !g_lb_active); }      /* (no lazy-base pass running, as the ring's reaper) */
+static int fo_ring_idle(void) { return g_rg_count == 0 || (fo_idle_on() && rbg_on() && rbg_no_loads() && (!g_lb_active || g_lb_cowrun)); }      /* (no lazy-base pass running, as the ring's reaper) */
 static int fo_out(void) { return fo_on() && fo_ring_idle() && !g_rg_kept && !g_rg_keep && !g_fr_npick && g_ra_phase == 0; }
 static int r1_fiber_out(void) { return fo_out(); }
 static void r1_fiber_dead(void *f) {
@@ -1189,6 +1193,7 @@ static void lb_drain(void);
 static int g_lb_chunk = LB_CHUNK, g_lb_prio, g_lb_avoid_on;
 static volatile unsigned long long g_lb_avoid;            /* main's core (set by rbg_pin when SSBU_RB_LAZY_AVOID=1) */
 static volatile LONG64 g_lbs_work_us, g_lbs_prot_us, g_lbs_prot_n, g_lbs_flt_us, g_lbs_flt_max_us, g_lbs_flt_n, g_lbs_busy_n;
+static volatile LONG64 g_lbs_tb_n[4], g_lbs_tb_us[4];      /* (round 10, SSBU_RB_SHCOW) first-write faults by time after the base: <1 s, 1-5 s, 5-30 s, later */
 static double lb_us(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart * 1e6 / g_qpf; }
 static double lb_avail_mb(void) { MEMORYSTATUSEX m; m.dwLength = sizeof m; return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys / 1048576.0 : -1; }      /* (the PC's free RAM, logged) */
 static int g_lb_on = -1, g_lb_nth; static size_t g_lb_ns;      /* g_lb_ns: host stack pages met in this base (taken in the hold) */
@@ -1242,7 +1247,11 @@ static int lb_take(uint32_t id) {
         return 0;
     }
     uint8_t *a = lb_page(id), *sh = lb_shadow(id);
-    if (lb_commit(id) && memcmp(sh, a, PG)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
+    if (g_lb_cowrun) {                                    /* (round 10, SSBU_RB_SHCOW) a fresh shadow page: copied without reading it first */
+        if (g_lb_ending) {}                               /* (the match is over, the pass ends: made writable without a copy) */
+        else if (lb_commit(id)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
+        else if (g_rg_nomem != 2) { g_rg_nomem = 2; LOG("r1: SHADOW COW: a shadow commit FAILED (out of memory): no rollback ring for the rest of this session\n"); }
+    } else if (lb_commit(id) && memcmp(sh, a, PG)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
     DWORD old; VirtualProtect(a, PG, PAGE_READWRITE, &old);
     MemoryBarrier(); g_lb_st[id] = LB_DONE;
     if (InterlockedDecrement64(&g_lb_left) == 0) lb_finished();
@@ -1285,6 +1294,7 @@ static LONG CALLBACK lb_veh(EXCEPTION_POINTERS *e) {
         double t0 = lb_us();
         if (lb_take(id)) InterlockedIncrement64(&g_lb_by_fault);
         LONG64 d = (LONG64)(lb_us() - t0); InterlockedAdd64(&g_lbs_flt_us, d); InterlockedIncrement64(&g_lbs_flt_n);
+        if (g_lb_cowrun) { double ms = now_ms() - g_lb_t0; int b = ms < 1000 ? 0 : ms < 5000 ? 1 : ms < 30000 ? 2 : 3; InterlockedIncrement64(&g_lbs_tb_n[b]); InterlockedAdd64(&g_lbs_tb_us[b], d); }
         for (LONG64 m = g_lbs_flt_max_us; d > m && InterlockedCompareExchange64(&g_lbs_flt_max_us, d, m) != m; m = g_lbs_flt_max_us) {}
         return EXCEPTION_CONTINUE_EXECUTION;              /* the write again, on a writable page */
     }
@@ -1389,7 +1399,7 @@ static void lb_start(long long frame, double hold_t0) {
     double t0 = now_ms();
     static int early = -1; if (early < 0) { const char *e = getenv("SSBU_LB_EARLY"); early = !(e && e[0] == '0'); }
     g_lb_next = 0; g_lb_left = (LONG64)g_lb_n + (early ? 1 : 0); g_lb_copied = g_lb_by_fault = g_lb_by_hook = 0; g_lb_kept = 0; g_lb_frame = frame;
-    g_lbs_work_us = g_lbs_prot_us = g_lbs_prot_n = g_lbs_flt_us = g_lbs_flt_max_us = g_lbs_flt_n = g_lbs_busy_n = 0;
+    g_lbs_work_us = g_lbs_prot_us = g_lbs_prot_n = g_lbs_flt_us = g_lbs_flt_max_us = g_lbs_flt_n = g_lbs_busy_n = 0; for (int b = 0; b < 4; b++) g_lbs_tb_n[b] = g_lbs_tb_us[b] = 0;
     size_t eager = 0, runs = 0, bad = 0;
     /* (match-start crash; SSBU_LB_EARLY, default 1; 0 = the old order) the fault handler was enabled (g_lb_active) only after the VirtualProtect
      * loop, so a write that faulted on an already read-only page inside the loop was not served by lb_veh and crashed. Only the fault handler goes up
@@ -1419,12 +1429,81 @@ static void lb_start(long long frame, double hold_t0) {
         if (g_lb_left == 0) { LOG("r1: LAZY BASE (frame %lld): nothing pending (%zu pages taken during the hold)\n", frame, eager); return; }
         g_lb_active = 1;
     }
+    if (shcow_on()) {                                     /* (round 10, SSBU_RB_SHCOW) no copy threads: a page goes into the shadow only at its first write */
+        g_lb_cowrun = 1;
+        LOG("r1: LAZY BASE (frame %lld): %lld pages pending (read-only in %.1f ms, %zu runs%s), %zu taken during the hold, %zu host stack pages left writable; SHADOW COW: no copy threads, each page copied at its first write until the match ends; the PC's free RAM %.0f MB\n", frame, (long long)g_lb_left, t1 - t0, runs, bad ? ", SOME REFUSED: taken" : "", eager, g_lb_ns, lb_avail_mb());
+        return;
+    }
     InterlockedExchange64(&g_lb_workers, g_lb_nth);
     ReleaseSemaphore(g_lb_go, g_lb_nth, NULL);
     LOG("r1: LAZY BASE (frame %lld): %lld pages pending (read-only in %.1f ms, %zu runs%s), %zu taken during the hold, %zu host stack pages left writable; %d copy threads behind the game; the PC's free RAM %.0f MB\n", frame, (long long)g_lb_left, t1 - t0, runs, bad ? ", SOME REFUSED: taken" : "", eager, g_lb_ns, g_lb_nth, lb_avail_mb());
 }
+/* (round 10, SSBU_RB_SHCOW) the end of a copy-on-first-write pass (the match is over: no load can come): the pages still pending are
+ * made writable WITHOUT a copy (their shadow value is never needed again), then the whole shadow is decommitted (its commit flags
+ * cleared): the next base starts from an empty shadow and takes each page again at its first write. Safe while the game runs: a page
+ * is taken from PENDING to BUSY first (a write that faults on it meanwhile waits in lb_take until it is DONE, then goes on), and only
+ * runs still committed read-only (VirtualQuery) are made writable: a range released and given to other memory is left alone. */
+static void lb_cow_end_work(const char *why) {
+    double t0 = now_ms(); size_t freed = 0, runs = 0, skipped = 0;
+    if (g_lb_st && g_lb_active) {
+        for (size_t j = 0; j < g_lb_n; ) {
+            uint32_t id = g_lb_list[j];
+            if (g_lb_st[id] != LB_PENDING || __sync_val_compare_and_swap((volatile char *)&g_lb_st[id], (char)LB_PENDING, (char)LB_BUSY) != LB_PENDING) { j++; continue; }
+            size_t r = j + 1;
+            while (r < g_lb_n && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (id < g_rg_n1) && r - j < 4096
+                   && g_lb_st[g_lb_list[r]] == LB_PENDING && __sync_val_compare_and_swap((volatile char *)&g_lb_st[g_lb_list[r]], (char)LB_PENDING, (char)LB_BUSY) == LB_PENDING) r++;
+            uint8_t *a = lb_page(id), *e = a + (r - j) * PG;
+            for (uint8_t *p = a; p < e; ) {                 /* by the OS's regions: only committed read-only parts */
+                MEMORY_BASIC_INFORMATION mi; size_t n;
+                if (!VirtualQuery(p, &mi, sizeof mi)) { skipped += (size_t)(e - p) / PG; break; }
+                n = (size_t)((uint8_t *)mi.BaseAddress + mi.RegionSize - p); if (p + n > e) n = (size_t)(e - p);
+                DWORD old;
+                if (mi.State == MEM_COMMIT && (mi.Protect & 0xff) == PAGE_READONLY) { VirtualProtect(p, n, PAGE_READWRITE, &old); runs++; } else skipped += n / PG;
+                p += n;
+            }
+            MemoryBarrier();
+            for (size_t q = j; q < r; q++) g_lb_st[g_lb_list[q]] = LB_DONE;
+            freed += r - j; j = r;
+        }
+        g_lb_active = 0;
+    }
+    g_lb_cowrun = 0; g_lb_left = 0; MemoryBarrier();
+    while (g_lb_workers > 0) YieldProcessor();
+    double t1 = now_ms(); size_t ch1 = 0, ch2 = 0;
+    for (size_t i = 0; i < g_rg_n1; i += 16) ch1 += g_sh1c && g_sh1c[i];
+    for (size_t i = 0; i < g_rg_n2; i += 16) ch2 += g_sh2c && g_sh2c[i];
+    if (g_sh1) VirtualFree(g_sh1, 0, MEM_DECOMMIT);
+    if (g_sh2) VirtualFree(g_sh2, 0, MEM_DECOMMIT);
+    if (g_sh1c) memset(g_sh1c, 0, g_rg_n1);
+    if (g_sh2c) memset(g_sh2c, 0, g_rg_n2);
+    MemoryBarrier(); g_lb_ending = 0;
+    LOG("r1: SHADOW COW end (%s): %lld pages had been copied at their first write (%lld by faults, %lld by host writes / commits), %zu still pending made writable without a copy (%zu calls, %zu pages not committed read-only any more) in %.1f ms; shadow decommitted: %.1f MB of commit (%.1f + %.1f MB) in %.1f ms; the PC's free RAM now %.0f MB\n",
+        why, (long long)g_lb_copied, (long long)g_lb_by_fault, (long long)g_lb_by_hook, freed, runs, skipped, t1 - t0, (ch1 + ch2) * 16.0 * PG / 1048576.0, ch1 * 16.0 * PG / 1048576.0, ch2 * 16.0 * PG / 1048576.0, now_ms() - t1, lb_avail_mb());
+}
+/* the end of the pass: at the match's end on its own low-priority thread (the ~500k pages made writable cost 60-70 ms: not on main at the
+ * fight's end); a new base (lb_drain) waits for that thread, or ends the pass itself. Faults meanwhile take their page without a copy. */
+static DWORD WINAPI lb_cow_end_thread(void *why) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); lb_cow_end_work((const char *)why); return 0; }
+static void lb_cow_end_wait(void) {
+    if (!g_lb_end_th) return;
+    double t0 = now_ms(); WaitForSingleObject(g_lb_end_th, INFINITE); CloseHandle(g_lb_end_th); g_lb_end_th = NULL;
+    if (now_ms() - t0 > 1) LOG("r1: SHADOW COW: a new base waited %.1f ms for the end of the last pass\n", now_ms() - t0);
+}
+static void lb_cow_end(const char *why, int async) {
+    lb_cow_end_wait();
+    if (!g_lb_cowrun) return;
+    g_lb_ending = 1; MemoryBarrier();
+    if (async && (g_lb_end_th = CreateThread(NULL, 0, lb_cow_end_thread, (void *)why, 0, NULL)) != NULL) return;
+    lb_cow_end_work(why);
+}
+/* rb_rollback.c: a rollback match is over (its ring released); also the bench / the next base through lb_drain */
+void r1_ring_match_end(void) {
+    if (!g_lb_cowrun) return;
+    if (g_lb_end_th) { if (WaitForSingleObject(g_lb_end_th, 0) != WAIT_OBJECT_0) return; CloseHandle(g_lb_end_th); g_lb_end_th = NULL; }      /* (this pass is being ended already) */
+    lb_cow_end("the match is over", 1);
+}
 /* the pass finished (main helps), every page writable and the shadow whole */
 static void lb_drain(void) {
+    if (g_lb_cowrun || g_lb_end_th) { lb_cow_end("a new base", 0); return; }      /* (round 10, SSBU_RB_SHCOW) */
     if (!g_lb_st || !g_lb_active) { while (g_lb_workers > 0) YieldProcessor(); return; }
     double t0 = now_ms();
     lb_work();
@@ -1468,7 +1547,7 @@ int r1_ring_rebase(long long frame, Ctx *c) {
                 int w2 = cm == g_sh2c;
                 if (w2 ? g_ns2[pi] : g_ns1[pi]) continue;                    /* not simulation (a host stack) */
                 in[w2 ? g_rg_n1 + pi : pi] = 1;
-                if (!sh_commit(sh, cm, pi)) { cp_clear(); free(in); g_rg_nomem = 2; unpark(); LOG("r1: RING rebase: commit of the shadow FAILED (out of memory): no rollback ring for the rest of this session\n"); return 0; }
+                if (!(lazy && shcow_on()) && !sh_commit(sh, cm, pi)) {      /* (round 10, SSBU_RB_SHCOW: committed at the first write, lb_take) */ cp_clear(); free(in); g_rg_nomem = 2; unpark(); LOG("r1: RING rebase: commit of the shadow FAILED (out of memory): no rollback ring for the rest of this session\n"); return 0; }
                 if (lazy) lb_add(a, r->xrw); else cp_add(sh, a); copied++;      /* (0.2.11) pending (the lazy base) / compared and copied below */
                 if (!w2) g_dc[pi] = 0;
             } else if (nnx < 8192) {
@@ -3288,6 +3367,9 @@ static void rgs_report(void) {
         g_sk_on, g_sk_asked, g_sk_skipped, g_sk_ctl_n, g_sk_ctl_pages, g_sk_qfail, g_sw_calls ? (double)g_sk_asked / g_sw_calls : 0.0, g_sw_calls ? (double)(g_sk_skipped + g_sk_ctl_n) / g_sw_calls : 0.0);
     LOG("r1: RING report: %lld captures (%lld skipped: a thread not at a wait), %lld loads, %u pool buffers made (%.1f MB), %u free; log overflows %lld\n",
         g_rg_caps, g_rg_cap_fail, g_rg_loads, g_rg_bump, g_rg_bump * (double)PG / 1048576.0, g_rg_nfree, g_rg_overflow);
+    if (g_lb_cowrun) LOG("r1: SHADOW COW so far: %lld pages copied at their first write (%.1f MB; %lld by faults, %lld by host writes / commits), %lld left as they were by loads; faults %lld: %.1f ms in all, longest %.2f ms; by time after the base: <1 s %lld (%.1f ms), 1-5 s %lld (%.1f ms), 5-30 s %lld (%.1f ms), later %lld (%.1f ms)\n",
+        (long long)g_lb_copied, g_lb_copied * (double)PG / 1048576.0, (long long)g_lb_by_fault, (long long)g_lb_by_hook, g_lb_kept, (long long)g_lbs_flt_n, g_lbs_flt_us / 1000.0, g_lbs_flt_max_us / 1000.0,
+        (long long)g_lbs_tb_n[0], g_lbs_tb_us[0] / 1000.0, (long long)g_lbs_tb_n[1], g_lbs_tb_us[1] / 1000.0, (long long)g_lbs_tb_n[2], g_lbs_tb_us[2] / 1000.0, (long long)g_lbs_tb_n[3], g_lbs_tb_us[3] / 1000.0);
     { void cxxrt_readable_report(FILE *out); if (g_log) cxxrt_readable_report(g_log); }      /* (rb-8ms) the C++ runtime's VirtualQuery count */
     LOG("r1: RING capture sweep part (means ms): extras + write watch questions %.4f, stack write watch %.4f, sweep + undo log + queue %.4f (%lld captures)\n", g_cqn ? g_cq[0] / g_cqn : 0.0, g_cqn ? g_cq[1] / g_cqn : 0.0, g_cqn ? g_cq[2] / g_cqn : 0.0, g_cqn);
     LOG("r1: RING sweeps on the copy threads (SSBU_RB_PSWEEP): %lld, a list full (rest swept on main) %lld\n", g_psw_runs, g_psw_fallback);

@@ -1467,6 +1467,14 @@ static int pf_wanted(void) {
     if (g_pf_on < 0) { const char *e = getenv("SSBU_RB_PREFILL"); g_pf_on = e ? atoi(e) : 1; }
     return g_pf_on;
 }
+/* (round 10, memory: 19/12) SSBU_RB_SHCOW=1 (default 0 = as before): THE SHADOW ONLY FOR THE PAGES THE MATCH WRITES. The lazy base
+ * (r1_ring.c lb_start) leaves every page of the windows read-only and pending, but no copy thread brings the shadow up to date behind
+ * the game: a page is copied into the shadow only when it is first written (lb_veh, or r1_wrote / commit hooks for the kernel's writes:
+ * lb_open), for the whole match. Its shadow value is the same one the copy threads would have taken (a pending page has not been written
+ * since the base). The shadow is committed page group by page group at those first writes (not by the rebase / the prefill: the
+ * prefill only touches the ring's pool), and decommitted whole at the match's end (r1_ring_match_end / the next base: lb_cow_end).
+ * Before: the shadow was a full copy of the guest memory (~1.9 GB resident in a rollback match, committed for the rest of the run). */
+static int shcow_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_SHCOW"); on = e ? atoi(e) > 0 : 0; } return on; }
 static uint8_t *pf_window(size_t *n) {                     /* window 1 as mark_setup picks it */
     size_t big = 0; uint8_t *base = NULL;
     for (int i = 0; i < g_nheap; i++) {
@@ -1490,6 +1498,7 @@ static void pf_sweep(void) {
         g_pf_pool_com = c;
     }
     MEMORY_BASIC_INFORMATION m;
+    if (shcow_on()) { g_pf_ms += now_ms() - t0; g_pf_sweeps++; return; }      /* (round 10, SSBU_RB_SHCOW) the shadow is not prefilled: only the pages written get a frame */
     for (uint8_t *p = g_pf_base; p < g_pf_base + g_pf_n && !g_pf_stop && VirtualQuery(p, &m, sizeof m); p = (uint8_t *)m.BaseAddress + m.RegionSize) {
         if (m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE) continue;
         uint8_t *a = (uint8_t *)m.BaseAddress, *e = a + m.RegionSize; if (e > g_pf_base + g_pf_n) e = g_pf_base + g_pf_n;
