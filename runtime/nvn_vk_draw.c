@@ -563,10 +563,16 @@ static void cmd_wait_all(void) { cmd_submit(NULL, NULL); for (int i = 0; i < NSL
 static void cb_ring_wrap(void);
 /* (rb-8ms, SSBU_RB_LOADSNAP, nvn_gl.c) guest reads / writes of a replayed submission that a load made stale */
 void nvn_snap_copy(void *dst, uint64_t addr, uint64_t n); const void *nvn_snap_ptr(uint64_t addr, uint64_t n, void **tmp); void nvn_snap_wrote(uint64_t addr, uint64_t n);
+static LONG64 g_ring_wrap_ticks;                      /* (round 12) QPC ticks the render thread waited at the stream ring's wraps */
+static double ring_wait_ms(void) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (double)g_ring_wrap_ticks * 1000.0 / (double)f.QuadPart; }
 static uint64_t ring_raw(const void *p, uint64_t n) {
     R.ring_pos = (R.ring_pos + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
     if (n > R.ring_size / 4) vkd_fail("a range of %llu bytes does not fit the stream ring (%llu MB)", (unsigned long long)n, (unsigned long long)(R.ring_size >> 20));
-    if (R.ring_pos + n > R.ring_size) { cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.gen++; R.ring_wraps++; }     /* everything that reads the ring has finished */
+    if (R.ring_pos + n > R.ring_size) {
+        LARGE_INTEGER w0, w1; QueryPerformanceCounter(&w0);
+        cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.gen++; R.ring_wraps++;     /* everything that reads the ring has finished */
+        QueryPerformanceCounter(&w1); g_ring_wrap_ticks += w1.QuadPart - w0.QuadPart;      /* (round 12) the render thread's wait at a wrap, in the totals line */
+    }
     uint64_t off = R.ring_pos;
     if (p) memcpy((uint8_t *)R.ring_mem.map + off, p, (size_t)n);
     R.ring_pos += n;
@@ -4729,9 +4735,9 @@ swap: ;
         memcpy(last, g_tm, sizeof last); last_sets = R.sets; last_flush = R.flushes; last_reused = R.sets_reused; last_disp = R.dispatches;
     }
     if (frame % 600 == 0)
-        printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps, %lld feedback passes, %lld MB device memory\n",
+        printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps (%.1f ms waited, ring %llu MB), %lld feedback passes, %lld MB device memory\n",
                (long long)frame, (long long)R.images, (long long)R.images_live, (long long)R.views, (long long)R.uploads, (long long)(R.upload_bytes >> 20), (long long)R.modules, (long long)R.pipelines, (long long)R.sets,
-               (long long)R.flushes, (long long)R.ring_wraps, (long long)R.feedback, (long long)(g_mem_total >> 20));
+               (long long)R.flushes, (long long)R.ring_wraps, ring_wait_ms(), (unsigned long long)(R.ring_size >> 20), (long long)R.feedback, (long long)(g_mem_total >> 20));
     if (frame % 600 == 0 && R.dispatches) {
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         printf("nvn_vk: compute at frame %lld: %lld dispatches, %lld KB copied back to guest memory, draws using a vertex buffer written by compute in the same batch: %lld, copy-backs forced inside a batch: %lld, waits for the GPU before a copy-back: %lld (%.1f ms in all), %lld buffers made; words the guest wrote into a range pending copy-back: %lld (also written by compute: %lld)\n",
@@ -4965,6 +4971,7 @@ static void vkd_init(void) {
         VKC(vkCreateFence(V.device, &fi, NULL, &R.slot[i].fence));
     }
     R.ring_size = 256ull << 20;
+    { const char *e = getenv("SSBU_VK_RING_MB"); if (e && atoi(e) >= 64 && atoi(e) <= 1024) R.ring_size = (uint64_t)atoi(e) << 20; }      /* (round 11 / 12) test: the stream ring's size (default 256 MB): fewer wraps = fewer waits for the GPU */
     R.ring = vbuf_new(R.ring_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &R.ring_mem);      /* TRANSFER_DST: cb_assemble */
     R.zero = vbuf_new(65536 + 64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &R.zero_mem);
     memset(R.zero_mem.map, 0, 65536 + 64);

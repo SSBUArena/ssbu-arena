@@ -32,6 +32,8 @@
  *              SSBU_AUDIO_LOG=1         print the statistics every second instead of every 10 s
  *              SSBU_AUDIO_MUTE=1        no host device (clock-driven)
  *              SSBU_AUDIO_TONE=1        add a quiet 440 Hz test tone to the first second (checks the host path)
+ *              SSBU_AUDIO_QUIET=1       (round 12, default off) while nothing can be heard (no host device, or host volume 0:
+ *                                       the test copies) the game's reverb effect 0x71039964f0 is not run (see audio_quiet_install)
  *              SSBU_OPUS_DLL=<file>     libopus DLL for the Opus decoder (default libopus-0.dll, then MSYS2's)
  *
  * HardwareOpusDecoder: the game only imports the constructor; everything else goes through the object's
@@ -112,6 +114,8 @@ static FILE *g_wav;
 static int g_tone_left, g_heard;
 static unsigned long long g_tone_phase;
 static unsigned long long g_wav_bytes;
+static ImportFn g_reverb_orig;                       /* (round 12) SSBU_AUDIO_QUIET: audio_quiet_install */
+static volatile long long g_reverb_run, g_reverb_skip;     /* (written by the sound thread only) */
 
 static LONGLONG now_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 
@@ -226,8 +230,9 @@ static DWORD WINAPI audio_thread(LPVOID arg) {
         LeaveCriticalSection(&g_lock);
         if (n && ev) os_signal_event(ev);
         if (report) {
-            printf("nn::audio: t=%us appended %u released %u polls %u (empty %u) queued %u peak %u, total %llu buffers, %llu s with sound\n",
-                   seconds, acc_appended, acc_released, acc_polls, acc_empty, queued, acc_peak, g_total_appended, g_nonsilent_seconds);
+            printf("nn::audio: t=%us appended %u released %u polls %u (empty %u) queued %u peak %u, total %llu buffers, %llu s with sound%s",
+                   seconds, acc_appended, acc_released, acc_polls, acc_empty, queued, acc_peak, g_total_appended, g_nonsilent_seconds, g_reverb_orig ? "" : "\n");
+            if (g_reverb_orig) printf(", reverb run %lld skipped %lld\n", (long long)g_reverb_run, (long long)g_reverb_skip);
             fflush(stdout);
             acc_appended = acc_released = acc_peak = acc_polls = acc_empty = 0;
         }
@@ -238,6 +243,41 @@ static void audio_InitializeAudioOutParameter(Ctx *c) {   /* (AudioOutParameter 
     wr32(A0, 0);
     wr16(A0 + 4, 0);
     wr16(A0 + 6, 0);
+}
+
+/* (round 12) SSBU_AUDIO_QUIET=1, default off. The thread "nus3::audio update" costs ~1.3-1.5 ms of CPU per frame even when the host
+ * volume is 0 (every test copy): the game mixes 512 frames per buffer whatever the volume. 36 % of it is one function, 0x71039964f0: a
+ * stereo reverb of the Freeverb kind (8 comb + 4 all-pass filters per channel, scalar floats sample by sample), called through the
+ * effect chain's virtual table (blr) from the mixer 0x7103987890 with (effect, in L, in R, out L, out R, frames, stride); it writes only
+ * its own object (filter states, the coefficient flag +0x25), its own delay lines and the two output rows (out = dry * in + wet). In the
+ * rollback DLL every one of its ~75 stores per sample also marks its page (R1M). Nothing of the simulation reads any of that: the rows go
+ * on into the mix that ends in the PCM buffer this file copies (and the game reads back only the buffer pointers / the event). So while
+ * NOTHING CAN BE HEARD (no host device, SSBU_AUDIO_MUTE, or host volume 0) the hook returns without running it: the output rows keep
+ * what they held (silence anyway). Voices, positions, buffer order and the release event are the same as before: only the reverb's own
+ * memory and the (inaudible) samples differ. When the volume comes back the reverb runs again from the state it was left in (its tail
+ * starts from there: a fraction of a second). Never with SSBU_WAV (it wants the real samples; SSBU_AUDIO_HASH hashes what is handed over,
+ * so a muted run with both shows the skip). Installed on 13.0.4
+ * only, and only if the function's first 8 words are the ones read off the 13.0.4 main.elf. Counts in audio_report. */
+static int audio_silent(void) { return !g_wave || g_host_percent == 0; }
+static void audio_reverb_hook(Ctx *c, void *user) {
+    (void)user;
+    if (audio_silent() && !g_wav) { g_reverb_skip++; return; }
+    g_reverb_run++;
+    g_reverb_orig(c);
+}
+static void audio_quiet_install(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    const char *e = getenv("SSBU_AUDIO_QUIET");
+    if (!e || atoi(e) != 1) return;
+    if (getenv("SSBU_WAV")) { printf("nn::audio: SSBU_AUDIO_QUIET ignored (SSBU_WAV wants the real samples)\n"); return; }
+    static const uint32_t words[8] = {0x39409408u, 0x34000928u, 0xbd401c01u, 0x1e2c1003u, 0x1e2e1002u, 0x1e230824u, 0x1e213841u, 0xbd400c00u};
+    uint64_t a = GUEST_BASE + 0x39964f0ull;
+    if (g_game_build != GAME_13_0_4 || memcmp((const void *)(uintptr_t)a, words, sizeof words)) { printf("nn::audio: SSBU_AUDIO_QUIET: not the 13.0.4 reverb at %llx: off\n", (unsigned long long)a); return; }
+    int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);      /* fighter_sdk\hook_host.c */
+    if (!hook_install(a, audio_reverb_hook, NULL, &g_reverb_orig)) { printf("nn::audio: SSBU_AUDIO_QUIET: hook FAILED: off\n"); return; }
+    printf("nn::audio: SSBU_AUDIO_QUIET: the reverb 0x71039964f0 is skipped while nothing can be heard (host volume 0 / no device)\n");
 }
 
 static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::SystemEvent *, const AudioOutParameter &) -> Result */
@@ -300,6 +340,7 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
     LeaveCriticalSection(&g_lock);
     printf("nn::audio: OpenDefaultAudioOut: game asks %u Hz, %u channels -> %d Hz, %d channels, 16-bit, %s\n",
            want_rate, want_channels, g_rate, g_channels, g_wave ? "waveOut device open" : "no host device");
+    audio_quiet_install();
     RET(0);
 }
 
@@ -396,6 +437,7 @@ void audio_report(FILE *out) {
             g_rate, g_channels, g_total_appended, g_total_released, g_total_dropped, g_queue_max,
             g_underruns, (double)g_underrun_ticks * 1000.0 / f, (double)g_underrun_longest * 1000.0 / f, g_nonsilent_seconds);
     fprintf(out, "nn::audio: appends that found the device's own play position at the end of everything submitted (the output had no samples left): %llu of %llu\n", g_starved, g_total_appended);
+    if (g_reverb_orig) fprintf(out, "nn::audio: SSBU_AUDIO_QUIET: reverb calls run %lld, skipped (nothing audible) %lld\n", (long long)g_reverb_run, (long long)g_reverb_skip);
 }
 
 static void audio_StartAudioOut(Ctx *c) {             /* (AudioOut *) -> Result */
