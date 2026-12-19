@@ -1362,7 +1362,10 @@ def _cmd_main(jobs):
         shave = None
     # (game code +30%) objects compiled with other runtime.h switches (GAME_DEFS) or RECOMP_PIPE_SCOPE are compiled again, both kinds. No stamp:
     # objects of before the switches existed (as with every switch off), so a first build with them compiles everything once.
-    dstamp, dwant = os.path.join(build.OBJ, '_defs.txt'), ' '.join(GAME_DEFS + (['scope'] if PIPE_SCOPE and PIPE == 'llvm19' else []) + (['r1scope'] if PIPE_SCOPE and PIPE == 'llvm19' and os.environ.get('RECOMP_R1SCOPE', '0') not in ('', '0') else [])) or 'none'
+    # (0.2.93) + the NEON generator's rules (neongen.py parts const / bits / ...): they change the prepared code, not GAME_DEFS, so
+    # turning one on or off alone must compile again too (before, RECOMP_NEON_BITS=0 after a build with it on compiled nothing).
+    dstamp, dwant = os.path.join(build.OBJ, '_defs.txt'), ' '.join(GAME_DEFS + (['scope'] if PIPE_SCOPE and PIPE == 'llvm19' else []) + (['r1scope'] if PIPE_SCOPE and PIPE == 'llvm19' and os.environ.get('RECOMP_R1SCOPE', '0') not in ('', '0') else []) +
+                                                                    (['neongen:' + ','.join(_NG)] if _NG else [])) or 'none'
     try:
         dhave = open(dstamp).read().strip()
     except OSError:
