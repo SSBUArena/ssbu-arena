@@ -30,7 +30,7 @@ import re
 import threading
 
 import neongen      # (NEON generator 2) the generator's rules on each optimised function (RECOMP_NEONGEN, set by build_opt.py)
-import spromo       # (round 22) RECOMP_SPROMO: -O0 stack reloads served from host variables, write-through (default off: no change)
+import spromo       # (round 22) RECOMP_SPROMO: -O0 stack reloads served from host variables, write-through (test 0.2.94: default jem on Windows; =0 off)
 
 # bump when the way parts are made changes: it is part of build_opt's hint key and split stamp
 VERSION = 2

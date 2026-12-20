@@ -94,7 +94,8 @@ os.environ['RECOMP_NEONGEN'] = ','.join(_NG)
 if 'est' in _NEON:
     GAME_DEFS = GAME_DEFS + ['-DRECOMP_NEON_EST']
 tu_prepare.neongen.ON_CONST, tu_prepare.neongen.ON_BITS = 'const' in _NG, 'bits' in _NG
-# (round 22) RECOMP_SPROMO (tools/lifter/spromo.py, called by tu_prepare.py; default off = the prepared code is unchanged): the -O0
+# (round 22) RECOMP_SPROMO (tools/lifter/spromo.py, called by tu_prepare.py; test 0.2.94: unset = jem on Windows x86-64, off on Linux /
+# macOS; =0 = the prepared code is unchanged): the -O0
 # functions' stack reloads served from host variables, every store still made (write-through). jem = jemalloc's range, all, or
 # <hex>-<hex>; RECOMP_SPROMO_INLINE=<n> (default 60, 0 = off): the range's functions of <= n statements always_inline into their callers
 # of the same unit. On, it is part of the objects' stamp (_defs.txt: turning it on / off compiles everything again, like the NEON parts).

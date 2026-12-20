@@ -23,7 +23,7 @@ Functions not rewritten at all: a jump table (L_dispatch: any label is a target)
 x31 / x29 in an unrecognised form, an access statement through the frame this parser does not fully understand, a goto to an unknown
 label. Their text is left exactly as it was (objects of files with no rewritten function are byte-identical).
 
-RECOMP_SPROMO: '' / 0 off (default: the DLL is unchanged); `jem` = the jemalloc range only; `all` = every optimised function;
+RECOMP_SPROMO: '' / 0 off (the DLL is unchanged); unset = `jem` on Windows x86-64 (test 0.2.94), off on Linux / macOS; `jem` = the jemalloc range only; `all` = every optimised function;
 `lo-hi` = a hex guest address range. RECOMP_SPROMO_CHECK=1 (TEST DLL ONLY): every forwarded load becomes
 a statement expression that reads memory as before and keeps the MEMORY value (behaviour unchanged), counting the loads and the
 differences into rt_nchk[0] / [1] (game_shim.c; exe: the NEONCHK lines, "two ways differ" must stay 0), the first 8 differences as
@@ -36,7 +36,10 @@ register restores of -O2 code): do not use it without its own CHECK run and pair
     rewrite(name, lines) -> lines;  stamp() / report() -> str;  python spromo.py <file.c> [range] [out.c] : statistics (and output)"""
 import os, re, sys, threading
 
-MODE = os.environ.get('RECOMP_SPROMO', '').strip().lower()
+# (test 0.2.94) default `jem` on Windows x86-64 (unset = jem, as the NEON parts: game_code.neon_parts); Linux / macOS builds
+# (RECOMP_TARGET linux / macos) default off. RECOMP_SPROMO=0 (or empty) turns it off: the DLL of before.
+_SP_DEFAULT = '' if os.environ.get('RECOMP_TARGET') in ('linux', 'macos') else 'jem'
+MODE = os.environ.get('RECOMP_SPROMO', _SP_DEFAULT).strip().lower()
 CHECK = os.environ.get('RECOMP_SPROMO_CHECK', '0') not in ('', '0')
 # RECOMP_SPROMO_INLINE=<n> (with RECOMP_SPROMO; default 60, 0 = off): functions of the range with at most n statements (not calling
 # themselves) get __attribute__((always_inline)): LLVM's mandatory inliner puts them into their callers IN THE SAME UNIT (the definition
