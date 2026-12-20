@@ -2554,7 +2554,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
     rg_loadwarm(pages);                                   /* (round 12, option) SSBU_RB_LOADWARM */
     double t2 = now_ms();
     g_nfib = g->nfib; memcpy(g_fib, g->fib, (size_t)g->nfib * sizeof *g_fib);
-    if (g->fpool_used) memcpy(g_fpool, g->fpool, g->fpool_used);
+    if (g->fpool_used && fpool_room(g->fpool_used)) memcpy(g_fpool, g->fpool, g->fpool_used);      /* (round 19) fpool_room: always 1 (committed at the capture); SSBU_RB_FPOOL_LAZY */
     g_fpool_used = g->fpool_used;
     restore_thread_regs(); double t2a = now_ms();
     fibers_restore_all(); double t2b = now_ms();

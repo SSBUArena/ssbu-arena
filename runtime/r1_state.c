@@ -589,6 +589,18 @@ static void fls_index_find(void) {
 
 
 static uint8_t *g_fpool; static size_t g_fpool_used, g_fpool_cap = 256u << 20;
+/* (round 19, memory) SSBU_RB_FPOOL_LAZY=1 (default 0 = malloc of the whole 256 MB as before): the full save's fiber pool is only reserved and
+ * committed 1 MB at a time as the bump below reaches it (a save uses ~20 KB of it): -256 MB of private commit, nothing else changes (a
+ * commit refused = the pool full: the fiber is not kept, as when the 256 MB run out). */
+static int g_fpool_lazy = -1; static size_t g_fpool_com;
+static int fpool_lazy_on(void) { if (g_fpool_lazy < 0) { const char *e = getenv("SSBU_RB_FPOOL_LAZY"); g_fpool_lazy = e && e[0] == '1'; } return g_fpool_lazy; }
+static int fpool_room(size_t need) {                 /* 1 = [0, need) of the pool may be written */
+    if (need > g_fpool_cap) return 0;
+    if (!fpool_lazy_on() || need <= g_fpool_com) return 1;
+    size_t to = (need + (1u << 20) - 1) & ~(size_t)((1u << 20) - 1); if (to > g_fpool_cap) to = g_fpool_cap;
+    if (!VirtualAlloc(g_fpool + g_fpool_com, to - g_fpool_com, MEM_COMMIT, PAGE_READWRITE)) return 0;
+    g_fpool_com = to; return 1;
+}
 static size_t g_fib_bytes;
 static int fib_switched_away(Ctx *c) { return !c->in_import || strstr(c->in_import, "SwitchToFiber") != NULL; }
 static int fib_host(void *fiber, uint64_t *rsp, uint64_t *base) {
@@ -683,7 +695,7 @@ static void fib_cb(uint64_t key, Ctx *c, uint64_t stack, uint64_t size, void *fi
     uint64_t rsp, base;
     if (!tid && fib_host(fiber, &rsp, &base)) {
         size_t n = (size_t)(base - rsp) + 64;
-        if (g_fpool_used + n <= g_fpool_cap) {
+        if (g_fpool_used + n <= g_fpool_cap && fpool_room(g_fpool_used + n)) {
             f->stk = g_fpool + g_fpool_used; g_fpool_used += (n + 63) & ~(size_t)63;
             f->rsp = rsp - 64; f->n = n; memcpy(f->stk, (void *)(uintptr_t)f->rsp, n);
             memcpy(f->blk, fiber, FIB_BLOCK); f->susp = 1; g_fib_bytes += n + FIB_BLOCK + sizeof(Ctx);
@@ -961,7 +973,7 @@ static void save(Ctx *c) {
             r->async = calloc(r->n / PG, 1);
             if (!r->s || !r->dirty || !r->async) { bad = 1; LOG("r1: FULL SAVE NOT MADE: allocation of %.1f MB for range %d of %d FAILED%s\n", r->n / 1048576.0, i, g_nr, rb_test_nomem() == 2 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=2)" : ""); }
         }
-        if (!bad && !g_fpool) { g_fpool = malloc(g_fpool_cap); if (!g_fpool) { bad = 1; LOG("r1: FULL SAVE NOT MADE: fiber pool allocation FAILED\n"); } rt_memtag("rb_fiber_pool", g_fpool, g_fpool_cap); }
+        if (!bad && !g_fpool) { g_fpool = fpool_lazy_on() ? VirtualAlloc(NULL, g_fpool_cap, MEM_RESERVE, PAGE_READWRITE) : malloc(g_fpool_cap); g_fpool_com = 0; if (!g_fpool) { bad = 1; LOG("r1: FULL SAVE NOT MADE: fiber pool allocation FAILED\n"); } rt_memtag("rb_fiber_pool", g_fpool, g_fpool_cap); }
         if (!bad && g_ecap < 65536) { void *ne = realloc(g_e, 65536 * sizeof *g_e); if (ne) { g_e = ne; g_ecap = 65536; } else { bad = 1; LOG("r1: FULL SAVE NOT MADE: list allocation FAILED\n"); } }   /* no allocation while threads are held */
         if (!bad) {                                      /* (0.2.11) the copy threads' job list and the compare results, before the hold */
             size_t np = 0; for (int i = 0; i < g_nr; i++) np += g_r[i].n / PG;
