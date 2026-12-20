@@ -576,6 +576,57 @@ static void rbg_skipf_init(void) {
  * re-run passes, rollback tick -0.7 ms, normal tick -0.35 ms (alternated). Off with fewer than 4 cores, or SSBU_RB_PIN=0; given back at the end of the match.
  * SSBU_RB_PIN=main,copy,workers,dispatch,other: hex masks (test). */
 static int g_rbg_pinned; static unsigned long long g_rbg_pm[5]; static unsigned long long g_rbg_main_core;
+/* (round 16) SSBU_RB_PIN_SOFT (default 0 = as before: main hard-pinned to ONE logical CPU). With that hard mask any other program's thread of
+ * main's priority or higher that runs on the same CPU (an encoder, another game, the second game of a pair on one PC: round 15) takes main's
+ * time and Windows may not move main elsewhere. The other threads keep today's masks in every mode.
+ *   =1 main's hard mask is its whole physical core (both logical CPUs on SMT);
+ *   =2 main has no hard mask (the process mask): the same CPU is its IDEAL processor (Windows keeps it there while it is free, moves it when not);
+ *   =3 main on a CPU set of that one CPU (SetThreadSelectedCpuSets) instead of a hard mask;
+ *   =4 as 2 but main's hard mask is its L3 (its core + the copy helpers' cores): it may move, but not off its caches' CCX;
+ *   =5 as 1 for main, and NO hard mask for any other thread (copy helpers, task workers, render dispatch, the rest: the process mask; the
+ *      copy helpers' L3 switch SSBU_RB_COPYCCX and the task workers' move SSBU_RB_TWMOVE off). Round 16: under a load on every CPU the hard
+ *      masks of those threads made the rollback tick 20-24 ms, with no placement at all 8.8.
+ * With a mode on, a line every 600 safe points says on which CPUs main ran.
+ * Round 16 (Ryzen 5 3600, BF bench, rollback tick ms / rollback-segment frames > 17.5 ms; neon93\r16): no load: hard 6.67 / 6.54, =1 6.56 / 6.68,
+ * =2 8.48 (main wanders over all CPUs), =3 6.55, =5 8.65. One busy thread at main's priority on main's CPU: hard 7.48 / 351 frames (normal match
+ * tick 3.7 -> 7.4), =1 7.05 / 31 (main moves to its SMT sibling), =2 8.17 / 34, =3 7.32 / 322 (a CPU set is as hard as the mask), =5 7.40.
+ * Ten busy threads (all CPUs): hard 21.9, =1 24.6, =3 23.0, =4 20.0, =5 8.7 (SSBU_RB_PIN=0: 8.8). Candidate for the default: =1. */
+static int g_rbg_soft = -1; static unsigned long long g_rbg_l3; static long long g_rbg_cpu_n[64]; static DWORD g_rbg_ideal_old = (DWORD)-1;
+static int rbg_soft_mode(void) { if (g_rbg_soft < 0) { const char *e = getenv("SSBU_RB_PIN_SOFT"); g_rbg_soft = e ? atoi(e) : 0; if (g_rbg_soft < 0 || g_rbg_soft > 5) g_rbg_soft = 0; } return g_rbg_soft; }
+static void rbg_pin_apply(unsigned long long mm, unsigned long long mc, unsigned long long mw, unsigned long long md, unsigned long long mo);
+static void rbg_soft_main(unsigned long long mm) {      /* main's placement for SSBU_RB_PIN_SOFT 1-5 (after rbg_pin_apply gave it the hard one-CPU mask) */
+    int cpu = 0; while (cpu < 63 && !(mm >> cpu & 1)) cpu++;
+    DWORD_PTR pa = 0, sa = 0; GetProcessAffinityMask(GetCurrentProcess(), &pa, &sa);
+    HANDLE me = GetCurrentThread(); int md = g_rbg_soft; unsigned long long hm = pa;
+    if (md == 1 || md == 5) hm = g_rbg_main_core && (g_rbg_main_core & mm) ? g_rbg_main_core : mm;
+    if (md == 5) { g_rg_copy_ccx = 0; g_rbg_pm[1] = g_rbg_pm[2] = g_rbg_pm[3] = g_rbg_pm[4] = pa; rbg_pin_apply(0, pa, pa, pa, pa); }      /* the others: no hard mask */
+    else if (md == 4) hm = g_rbg_l3 && (g_rbg_l3 & mm) ? g_rbg_l3 : pa;
+    SetThreadAffinityMask(me, (DWORD_PTR)hm);
+    if (md == 2 || md == 4) { PROCESSOR_NUMBER pn = {0}; pn.Group = 0; pn.Number = (BYTE)cpu; PROCESSOR_NUMBER old = {0}; if (SetThreadIdealProcessorEx(me, &pn, &old)) g_rbg_ideal_old = old.Number; }
+    if (md == 3) {
+        ULONG len = 0, id = 0; int found = 0; GetSystemCpuSetInformation(NULL, 0, &len, GetCurrentProcess(), 0);
+        uint8_t *buf = len ? malloc(len) : NULL;
+        if (buf && GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)buf, len, &len, GetCurrentProcess(), 0))
+            for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len; ) { PSYSTEM_CPU_SET_INFORMATION s = (PSYSTEM_CPU_SET_INFORMATION)(buf + at); if (!s->Size) break;
+                if (s->Type == CpuSetInformation && s->CpuSet.Group == 0 && s->CpuSet.LogicalProcessorIndex == cpu) { id = s->CpuSet.Id; found = 1; } at += s->Size; }
+        free(buf);
+        if (!found || !SetThreadSelectedCpuSets(me, &id, 1)) { SetThreadAffinityMask(me, (DWORD_PTR)mm); hm = mm; LOG("r1: RB NET: SSBU_RB_PIN_SOFT=3: no CPU set for CPU %d, main hard-pinned as by default\n", cpu); }
+    }
+    memset(g_rbg_cpu_n, 0, sizeof g_rbg_cpu_n);
+    LOG("r1: RB NET: SSBU_RB_PIN_SOFT=%d: main's hard mask %llx%s, CPU %d %s\n", md, hm, md == 3 ? " + CPU set" : "", cpu,
+        md == 1 ? "(its whole core)" : md == 5 ? "(its whole core; no other thread placed)" : md == 3 ? "(its only CPU set)" : "(its ideal processor)");
+}
+void rbg_soft_report(int every) {                      /* main's CPUs at the safe points since the last report (every <every> of them; 0 = now), then counted again */
+    long long t = 0; for (int k = 0; k < 64; k++) t += g_rbg_cpu_n[k];
+    if (!t || (every && t < every)) return;
+    char b[512]; int at = 0; for (int k = 0; k < 64 && at < 480; k++) if (g_rbg_cpu_n[k]) at += snprintf(b + at, sizeof b - at, " cpu%d %.1f%%", k, 100.0 * g_rbg_cpu_n[k] / t);
+    LOG("r1: RB NET: SSBU_RB_PIN_SOFT=%d: main's ticks by CPU (%lld):%s\n", g_rbg_soft, t, b); memset(g_rbg_cpu_n, 0, sizeof g_rbg_cpu_n);
+}
+static void rbg_soft_unpin(void) {                      /* the match is over: main's CPUs, and its ideal processor / CPU set given back */
+    rbg_soft_report(0);
+    if (g_rbg_soft == 3) SetThreadSelectedCpuSets(GetCurrentThread(), NULL, 0);
+    if (g_rbg_ideal_old != (DWORD)-1) { PROCESSOR_NUMBER pn = {0}; pn.Number = (BYTE)g_rbg_ideal_old; SetThreadIdealProcessorEx(GetCurrentThread(), &pn, NULL); g_rbg_ideal_old = (DWORD)-1; }
+}
 static int rbg_pin_topology(unsigned long long m[5]) {
     DWORD len = 0; GetLogicalProcessorInformationEx(RelationAll, NULL, &len);
     uint8_t *buf = malloc(len); if (!buf || !GetLogicalProcessorInformationEx(RelationAll, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) { free(buf); return 0; }
@@ -588,6 +639,7 @@ static int rbg_pin_topology(unsigned long long m[5]) {
     free(buf);
     if (nc < 4) return 0;
     if (!l3) for (int i = 0; i < nc; i++) l3 |= core[i];
+    g_rbg_l3 = l3;                                      /* (round 16, SSBU_RB_PIN_SOFT=4) */
     int in = 0, lastc = -1; unsigned long long all = 0, rest = 0;
     for (int i = 0; i < nc; i++) { all |= core[i]; if ((core[i] & l3) == core[i]) { in++; lastc = i; } }
     if (in < 3) return 0;
@@ -635,7 +687,7 @@ static void rbg_tw_mask(unsigned long long mk) {
 static void rbg_tw_move(int out) {
     if (g_rbg_twm < 0) { const char *e = getenv("SSBU_RB_TWMOVE"); g_rbg_twm = 1;      /* (default on from round 14) */
         if (e && *e) { unsigned long long v = strtoull(e, NULL, 16); g_rbg_twm = v != 0; g_rbg_twm_mask = v > 1 ? v : 0; } }
-    if (!g_rbg_twm || !g_rbg_pinned || !g_rbg_pm[2]) return;
+    if (!g_rbg_twm || !g_rbg_pinned || !g_rbg_pm[2] || g_rbg_soft == 5) return;      /* (round 16) SSBU_RB_PIN_SOFT=5: the workers not moved */
     unsigned long long other = g_rbg_twm_mask ? g_rbg_twm_mask : g_rg_cm_other;
     if (!other) return;
     if (out && !g_rbg_tw_moved) { rbg_tw_mask(other); g_rbg_tw_moved = 1; g_rbg_twm_n++; }
@@ -652,10 +704,12 @@ static void rbg_pin(int on) {
          * the rest, on the copy helpers' 4 logical CPUs (2 cores) */
         {   const char *t = getenv("SSBU_RB_PIN_TW"); if (t && *t) { unsigned long long tw = strtoull(t, NULL, 16); if (tw) m[2] = tw; } }
         rbg_pin_apply(m[0], m[1], m[2], m[3], m[4]); g_rbg_pinned = 1;
+        if (rbg_soft_mode() && m[0]) rbg_soft_main(m[0]);      /* (round 16) SSBU_RB_PIN_SOFT */
         if (g_lb_avoid_on) g_lb_avoid = g_rbg_main_core ? g_rbg_main_core : m[0];      /* (feat/rb-start) the lazy base's copy threads keep off main's core */
         LOG("r1: RB NET: threads placed: main %llx, copy helpers %llx, task workers %llx, render dispatch %llx, others %llx\n", m[0], m[1], m[2], m[3], m[4]);
     } else if (g_rbg_pinned) {
         g_rg_copy_ccx = 0; g_rbg_tw_moved = 0; g_lb_avoid = 0;
+        if (g_rbg_soft > 0) rbg_soft_unpin();          /* (round 16) */
         DWORD_PTR pa = 0, sa = 0; GetProcessAffinityMask(GetCurrentProcess(), &pa, &sa); g_rbg_pinned = 0;
         rbg_pin_apply(pa, pa, pa, pa, pa);
     }
@@ -760,6 +814,7 @@ static void rbg_step_body(Ctx *c) {
     rbg_herolog("S", i);
     rbg_fd_note(g_ra_phase == 2 ? "safe point after a re-run pass" : "safe point after a real pass", i);
     g_rbg_refused_tick = 0;
+    if (g_rbg_soft > 0 && g_rbg_pinned) { void rbg_soft_report(int every); g_rbg_cpu_n[GetCurrentProcessorNumber() & 63]++; rbg_soft_report(600); }      /* (round 16, SSBU_RB_PIN_SOFT) main's CPU at each safe point */
     if (g_rbg_defcap >= 0 && g_rbg_defcap != i) { g_rbg_defcap = -1; g_rbg_dc_drop++; }      /* (rb-8ms, RECAP=7) never made (no wait came): dropped */
     if (g_rbg_wdfix < 0) { const char *e = getenv("SSBU_RB_NET_WDFIX"); g_rbg_wdfix = !e || atoi(e) != 0; e = getenv("SSBU_RB_NET_DETAIL"); g_rbg_detail = e && atoi(e) > 0;
         e = getenv("SSBU_RB_NET_RECAP"); g_rbg_recap = e ? atoi(e) : 7;      /* (rb-8ms: 7, the last re-run pass captured in the wait; =3 at once as before) */ e = getenv("SSBU_RB_NET_KEEP"); g_rbg_keep = e ? atoi(e) : 2; }
