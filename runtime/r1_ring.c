@@ -123,6 +123,7 @@ static double *g_rgc[5]; static size_t *g_rgc_pg, *g_rgc_xp; static int g_rgc_n;
 #define RG_NL 4096
 static double g_rgl[RG_MAXSLOT][RG_NL][3]; static size_t g_rgl_pg[RG_MAXSLOT][RG_NL]; static int g_rgl_n[RG_MAXSLOT];
 
+void rt_memtag(const char *owner, const void *p, unsigned long long n);      /* (round 19) hostrt.c, SSBU_MEMTAG=1 */
 static uint8_t *rg_vres(size_t n) { return VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE); }
 static int rg_vcom(uint8_t *base, size_t *com, size_t need, size_t step) {   /* commit [0, need) of a reservation */
     if (need <= *com) return 1;
@@ -189,7 +190,7 @@ static volatile long long g_ln_kpg[9], g_ln_klines[9], g_ln_khost[9], g_ln_kzero
 static void rg_full_init(void) {
     if (g_rg_full || !g_lines) return;
     { const char *e = getenv("SSBU_RB_LINES_CHECK"); g_ln_check = e && atoi(e) > 0; e = getenv("SSBU_RB_LINES"); g_ln_mode = e && *e ? atoi(e) : 1; }
-    g_rg_full = VirtualAlloc(NULL, (size_t)g_rg_n1 + g_rg_n2 + 64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    g_rg_full = VirtualAlloc(NULL, (size_t)g_rg_n1 + g_rg_n2 + 64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); rt_memtag("rb_ring_fullflags", g_rg_full, (size_t)g_rg_n1 + g_rg_n2 + 64);
     if (!g_rg_full) { g_ln_off = 1; LOG("r1: RING: the line loads' page flags could not be made: SSBU_RB_LINES off\n"); }
 }
 static uint64_t ln_take(uint32_t id);
@@ -582,6 +583,7 @@ static int rg_init(void) {
     if (g_pf_pool_ready) { g_rg_pool = g_pf_pool_ready; g_rg_pcom = g_pf_pool_ready_com; g_pf_pool_ready = NULL; }      /* (feat/rb-start, r1_state.c SSBU_RB_PREFILL_POOL) reserved early, its first MB in memory */
     else g_rg_pool = rg_vres((size_t)RG_POOL_MAX * PG);
     g_rg_free = VirtualAlloc(NULL, (size_t)RG_POOL_MAX * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    rt_memtag("rb_ring_idx", g_rg_idx, tot * 4); rt_memtag("rb_ring_touch", g_rg_touch, tot); rt_memtag("rb_ring_tl", g_rg_tl, g_rg_tlcap * 4); rt_memtag("rb_ring_pool", g_rg_pool, (size_t)RG_POOL_MAX * PG); rt_memtag("rb_ring_free", g_rg_free, (size_t)RG_POOL_MAX * 4);
     g_rg_xa = malloc((g_rg_nx + 1) * sizeof *g_rg_xa); g_rg_xb = malloc((g_rg_nx + 1) * sizeof *g_rg_xb);
     g_rg = calloc((size_t)g_rg_cap, sizeof *g_rg);
     if (rb_test_nomem() == 3 || !g_rg_idx || !g_rg_touch || !g_rg_tl || !g_rg_pool || !g_rg_free || !g_rg_xa || !g_rg_xb || !g_rg) { LOG("r1: RING: allocation FAILED%s\n", rb_test_nomem() == 3 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=3)" : ""); rg_free_all(); return 0; }
@@ -1372,7 +1374,7 @@ static int lb_prepare(size_t np) {
     if (!lb_wanted()) return 0;
     lb_drain();
     if (!g_lb_st) {
-        g_lb_st = VirtualAlloc(NULL, g_rg_n1 + g_rg_n2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        g_lb_st = VirtualAlloc(NULL, g_rg_n1 + g_rg_n2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); rt_memtag("rb_lazybase_state", g_lb_st, g_rg_n1 + g_rg_n2);
         g_lb_go = CreateSemaphoreA(NULL, 0, 64, NULL);
         if (!g_lb_st || !g_lb_go) { g_lb_on = 0; LOG("r1: LAZY BASE: allocation FAILED: the shadow is brought up to date during the hold\n"); return 0; }
         for (int k = 0; k < g_lb_nth; k++) { HANDLE t = CreateThread(NULL, 0, lb_thread, NULL, 0, NULL); if (t) CloseHandle(t); }

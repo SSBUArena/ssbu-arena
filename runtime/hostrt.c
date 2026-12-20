@@ -2194,3 +2194,13 @@ long long log_flush_count(void) { return g_lf_n; }
 void log_flush_tick(void) {}
 long long log_flush_count(void) { return 0; }
 #endif
+
+/* (round 19, memory map) SSBU_MEMTAG=1 (default off: nothing is logged): one line "memtag: <owner> <base> <bytes>" per big block the
+ * runtime reserves or allocates itself (guest windows' shadow, ring pool and tables, fiber pool, Vulkan memory blocks, ...), so an outside
+ * map of the process (neon93/r19/memmap.py: VirtualQueryEx + QueryWorkingSet, grouped by allocation base) can name the owner of each one. */
+void rt_memtag(const char *owner, const void *p, unsigned long long n) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_MEMTAG"); on = e && e[0] == '1'; }
+    if (!on || !p) return;
+    printf("memtag: %s %p %llu\n", owner, p, n); fflush(stdout);
+}

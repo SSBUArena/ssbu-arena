@@ -302,6 +302,7 @@ typedef struct { VkDeviceMemory mem; uint64_t size; void *map; uint32_t type; in
 static VBlock *g_blk[2048];
 static int g_nblk;
 static LONG64 g_mem_total, g_mem_leak;
+void rt_memtag(const char *owner, const void *p, unsigned long long n);      /* (round 19) hostrt.c, SSBU_MEMTAG=1 */
 static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
     VMem m = {-1, 0, 0, NULL, NULL};
     uint32_t type = 32;
@@ -335,6 +336,9 @@ static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
         VkResult r = vkAllocateMemory(V.device, &ai, NULL, &k->mem);
         if (r != VK_SUCCESS) vkd_fail("vkAllocateMemory of %llu MB (type %u): %s; %lld MB allocated so far", (unsigned long long)(k->size >> 20), type, vk_result_name(r), (long long)(g_mem_total >> 20));
         if (D.mp.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) VKC(vkMapMemory(V.device, k->mem, 0, VK_WHOLE_SIZE, 0, &k->map));
+        {   char tg[64]; uint32_t pf = D.mp.memoryTypes[type].propertyFlags;      /* (round 19) SSBU_MEMTAG: a host-visible block by its mapping; a device-only one by its size alone */
+            snprintf(tg, sizeof tg, "vk_block_%s%s_t%u_c%d", (pf & 1) ? "dev" : "", (pf & 2) ? "host" : "", type, k->cls);
+            rt_memtag(tg, k->map ? k->map : (void *)(uintptr_t)1, k->size); }
         k->nfree = 1; k->fr[0].off = 0; k->fr[0].size = k->size;
         g_blk[b] = k; if (b == g_nblk) g_nblk++;
         g_mem_total += (LONG64)k->size;

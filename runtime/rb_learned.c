@@ -416,6 +416,7 @@ static void ls_init(void) {                              /* r1_init */
         g_lpm = VirtualAlloc((void *)(uintptr_t)hint, sizeof(LpMeta), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_lpb_p = calloc(LPB_N, 8); g_lpb_s = calloc(LPB_N, 2);
     if (!g_lp || !g_lpm) { LOG("r1: LS: presentation pool: allocation FAILED: off\n"); g_lps_n = 0; return; }
+    { void rt_memtag(const char *, const void *, unsigned long long); rt_memtag("rb_learned_pool", g_lp, LP_RES); }
     int h = !!hook_install(GA(0x710392dce0ull), lph_aa, NULL, &g_lpo_aa);
     h += !!hook_install(GA(0x710392dc40ull), lph_pm, NULL, &g_lpo_pm);
     h += !!hook_install(GA(0x710392dd80ull), lph_ra, NULL, &g_lpo_ra);

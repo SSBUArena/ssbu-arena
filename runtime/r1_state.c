@@ -961,7 +961,7 @@ static void save(Ctx *c) {
             r->async = calloc(r->n / PG, 1);
             if (!r->s || !r->dirty || !r->async) { bad = 1; LOG("r1: FULL SAVE NOT MADE: allocation of %.1f MB for range %d of %d FAILED%s\n", r->n / 1048576.0, i, g_nr, rb_test_nomem() == 2 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=2)" : ""); }
         }
-        if (!bad && !g_fpool) { g_fpool = malloc(g_fpool_cap); if (!g_fpool) { bad = 1; LOG("r1: FULL SAVE NOT MADE: fiber pool allocation FAILED\n"); } }
+        if (!bad && !g_fpool) { g_fpool = malloc(g_fpool_cap); if (!g_fpool) { bad = 1; LOG("r1: FULL SAVE NOT MADE: fiber pool allocation FAILED\n"); } rt_memtag("rb_fiber_pool", g_fpool, g_fpool_cap); }
         if (!bad && g_ecap < 65536) { void *ne = realloc(g_e, 65536 * sizeof *g_e); if (ne) { g_e = ne; g_ecap = 65536; } else { bad = 1; LOG("r1: FULL SAVE NOT MADE: list allocation FAILED\n"); } }   /* no allocation while threads are held */
         if (!bad) {                                      /* (0.2.11) the copy threads' job list and the compare results, before the hold */
             size_t np = 0; for (int i = 0; i < g_nr; i++) np += g_r[i].n / PG;
@@ -1551,10 +1551,10 @@ void r1_prefill_kick(int why) {
     if (!g_pf_sh) {
         g_pf_sh = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_NOACCESS); g_pf_c = calloc(n >> 12, 1); g_pf_tp = calloc(n >> 12, 1);
         if (!g_pf_sh || !g_pf_c || !g_pf_tp) { if (g_pf_sh) VirtualFree(g_pf_sh, 0, MEM_RELEASE); free(g_pf_c); free(g_pf_tp); g_pf_sh = g_pf_c = g_pf_tp = NULL; return; }
-        g_pf_base = b; g_pf_n = n;
+        g_pf_base = b; g_pf_n = n; rt_memtag("rb_prefill_shadow_w1", g_pf_sh, n);
     }
     if (g_pf_pool_mb < 0) { const char *e = getenv("SSBU_RB_PREFILL_POOL"); g_pf_pool_mb = e ? atoi(e) : 64; if (g_pf_pool_mb > 1024) g_pf_pool_mb = 1024; }
-    if (g_pf_pool_mb > 0 && !g_pf_pool) { g_pf_pool = VirtualAlloc(NULL, (size_t)(1u << 20) * PG, MEM_RESERVE, PAGE_READWRITE);      /* (r1_ring.c RG_POOL_MAX pages, as rg_vres) */ g_pf_pool_com = 0; }
+    if (g_pf_pool_mb > 0 && !g_pf_pool) { g_pf_pool = VirtualAlloc(NULL, (size_t)(1u << 20) * PG, MEM_RESERVE, PAGE_READWRITE);      /* (r1_ring.c RG_POOL_MAX pages, as rg_vres) */ g_pf_pool_com = 0; rt_memtag("rb_prefill_pool", g_pf_pool, (size_t)(1u << 20) * PG); }
     if (!g_pf_go) {
         g_pf_go = CreateSemaphoreA(NULL, 0, 4, NULL);
         HANDLE t = g_pf_go ? CreateThread(NULL, 0, pf_thread, NULL, 0, NULL) : NULL;
@@ -1602,7 +1602,7 @@ static int mark_setup(void) {
     for (int i = 0; i < g_nheap; i++) LOG("r1: MARK: reservation >= 16 GB at %p%s\n", (void *)g_heap_base[i], g_heap_base[i] == base ? " (window 1)" : g_heap_base[i] == g_ar ? " (malloc arena)" : " (NOT a window: its pages are extras)");
     if (!pf_adopt(g_win1, g_wn1)) { g_sh1 = VirtualAlloc(NULL, g_wn1, MEM_RESERVE, PAGE_NOACCESS); g_sh1c = calloc(g_wn1 >> 12, 1); }      /* (feat/rb-start) the prefilled shadow, or a new reservation */
     g_dc = calloc(g_wn1 >> 12, 1); g_ns1 = calloc(g_wn1 >> 12, 1); g_ns2 = calloc(WN2 >> 12, 1);
-    g_sh2 = VirtualAlloc(NULL, WN2, MEM_RESERVE, PAGE_NOACCESS); g_sh2c = calloc(WN2 >> 12, 1);
+    g_sh2 = VirtualAlloc(NULL, WN2, MEM_RESERVE, PAGE_NOACCESS); g_sh2c = calloc(WN2 >> 12, 1); rt_memtag("rb_shadow_w1", g_sh1, g_wn1); rt_memtag("rb_shadow_w2", g_sh2, WN2);
     if (!g_sh1 || !g_sh1c || !g_dc || !g_ns1 || !g_ns2 || !g_sh2 || !g_sh2c) { LOG("r1: MARK setup: allocation of the shadow / its maps FAILED: marks OFF\n"); mark_undo(); return 0; }
     hs_exclude_all();
     g_nx = 0; g_xbytes = 0;
@@ -3810,6 +3810,7 @@ void r1_register_heap(void) {
     g_ar = VirtualAlloc(NULL, AR_SIZE, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);      /* (Arena perf) write watch: an extra of the ring (r1_ring.c rgx_each) */
     if (!g_ar) g_ar = VirtualAlloc(NULL, AR_SIZE, MEM_RESERVE, PAGE_NOACCESS);
     if (!g_ar || !VirtualAlloc(g_ar, 1u << 20, MEM_COMMIT, PAGE_READWRITE)) { g_ar = NULL; LOG("r1: guest heap reservation FAILED\n"); return; }
+    rt_memtag("guest_malloc_arena", g_ar, AR_SIZE);
     ARH->bump = 4096; ARH->committed = 1u << 20;
     static const ImportDef defs[] = {
         {"malloc", r_malloc}, {"free", r_free}, {"calloc", r_calloc}, {"realloc", r_realloc},
