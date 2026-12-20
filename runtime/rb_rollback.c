@@ -209,10 +209,57 @@ static void rbg_sleep_until(double t, HANDLE ev) {      /* (SSBU_PMCMARK: the pa
     if (g_pmk_on <= 1) { rbg_sleep_until_i(t, ev); return; }
     int sg = g_rgp_seg; pmk_mark(7); rbg_sleep_until_i(t, ev); pmk_mark(sg);
 }
+/* (round 13) THE PACING WAIT'S SPIN. The high-resolution timer of this PC wakes in steps of 0.5 ms: a timer due in d ms returns
+ * 0.2-0.75 ms late (median ~0.5, p99 ~1.0; neon93\r13\timerlat.py). rbg_wait_until_i (default) therefore asks the timer for
+ * left - 1.0 ms, then Sleep(0) down to 0.3 ms left, then spins: ~0.3-0.8 ms of a core per wait. SSBU_RB_PACE_TIMER (default 0 =
+ * as before): 1 = the timer for left - margin, margin = the p90 of this PC's last 64 timer latenesses + 0.05 ms (0.15-1.0 ms;
+ * 1.0 until 16 are known), then a plain spin (no Sleep(0)); 2 = the timer only, no spin (the tick starts as late as the timer
+ * wakes: ~0.5 ms; the present queue counts from the scheduled tick, not from the late start). Wait statistics (SSBU_PACESTAT=1 or
+ * SSBU_RB_PACE_WSTAT=1, measure only): a "PACEWAIT" line every 300 ticks. */
+static int g_pw_mode = -1, g_pw_stat = -1, g_pw_nl, g_pw_li, g_pw_nlat; static float g_pw_lat[64]; static double g_pw_margin = 1.0;
+static long long g_pw_waits, g_pw_tw, g_pw_s0, g_pw_late01, g_pw_ticks, g_pw_last_i = -1; static double g_pw_spin_ms, g_pw_s0_ms, g_pw_sched_late, g_pw_sched_max, g_pw_tlat_sum;
+static ULONG64 g_pw_cyc_wait, g_pw_cyc_tick0; static double g_pw_t0;
+static void pw_opts(void) {
+    if (g_pw_mode >= 0) return;
+    const char *e = getenv("SSBU_RB_PACE_TIMER"); g_pw_mode = e ? atoi(e) : 0; if (g_pw_mode < 0 || g_pw_mode > 2) g_pw_mode = 0;
+    e = getenv("SSBU_RB_PACE_WSTAT"); g_pw_stat = e ? atoi(e) != 0 : (getenv("SSBU_PACESTAT") && atoi(getenv("SSBU_PACESTAT")) != 0);
+    if (g_pw_mode) LOG("r1: RB NET pacing wait: SSBU_RB_PACE_TIMER=%d (%s)\n", g_pw_mode, g_pw_mode == 1 ? "timer up to an adaptive margin, then a spin" : "timer only, no spin");
+}
+static void pw_note_lat(double lat) {      /* one timer lateness (woke - asked), ms */
+    g_pw_tw++; g_pw_tlat_sum += lat; g_pw_lat[g_pw_li] = (float)lat; g_pw_li = (g_pw_li + 1) & 63; if (g_pw_nlat < 64) g_pw_nlat++;
+    if (g_pw_mode == 1 && g_pw_nlat >= 16 && (g_pw_tw & 15) == 0) {
+        float s[64]; int n = g_pw_nlat; memcpy(s, g_pw_lat, sizeof(float) * (size_t)n);
+        for (int a = 1; a < n; a++) { float v = s[a]; int b = a - 1; while (b >= 0 && s[b] > v) { s[b + 1] = s[b]; b--; } s[b + 1] = v; }
+        double m = s[(n * 9) / 10] + 0.05; g_pw_margin = m < 0.15 ? 0.15 : m > 1.0 ? 1.0 : m;
+    }
+}
+static void pw_timer(double left_ms, HANDLE ev) {      /* the timer for left_ms (and the receive event); notes the lateness when the timer woke it */
+    double t0 = now_ms(); LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(left_ms * 10000.0); SetWaitableTimer(g_rbg_timer, &due, 0, NULL, NULL, FALSE);
+    HANDLE hs[2] = { g_rbg_timer, ev }; DWORD r = WaitForMultipleObjects(ev ? 2 : 1, hs, FALSE, 100);
+    if (r == WAIT_OBJECT_0) pw_note_lat(now_ms() - t0 - left_ms);
+}
+/* (round 13) at each go: the tick's place against its schedule; a PACEWAIT line every 300 ticks */
+static void pw_go(long long i, double go, double sched) {
+    if (g_pw_stat <= 0) return;
+    ULONG64 cy = 0; QueryThreadCycleTime(GetCurrentThread(), &cy);
+    if (sched > 0) { double l = go - sched; g_pw_sched_late += l; if (l > g_pw_sched_max) g_pw_sched_max = l; if (l > 0.1) g_pw_late01++; }
+    if (g_pw_ticks == 0) { g_pw_cyc_tick0 = cy; g_pw_t0 = go; g_pw_last_i = i; }
+    if (++g_pw_ticks > 300) {
+        long long n = g_pw_ticks - 1; float s[64]; int k = g_pw_nlat; memcpy(s, g_pw_lat, sizeof(float) * (size_t)k);
+        for (int a = 1; a < k; a++) { float v = s[a]; int b = a - 1; while (b >= 0 && s[b] > v) { s[b + 1] = s[b]; b--; } s[b + 1] = v; }
+        if (g_pw_nl++ < 4000) LOG("r1: RB PACEWAIT frame %lld (from %lld): %lld ticks in %.1f ms: main %.3f Mcyc/tick, of them in the pacing wait %.3f; spin %.3f ms/tick (Sleep(0) part %.3f), waits %lld, timer wakes %lld (lateness mean %.3f, last 64: med %.3f p90 %.3f max %.3f ms), margin %.2f; tick start vs schedule mean %.3f max %.3f ms, %lld over 0.1 ms; mode %d\n",
+            i, g_pw_last_i, n, go - g_pw_t0, (double)(cy - g_pw_cyc_tick0) / 1e6 / n, (double)g_pw_cyc_wait / 1e6 / n, g_pw_spin_ms / n, g_pw_s0_ms / n, g_pw_waits, g_pw_tw,
+            g_pw_tw ? g_pw_tlat_sum / g_pw_tw : 0.0, k ? s[k / 2] : 0.0f, k ? s[(k * 9) / 10] : 0.0f, k ? s[k - 1] : 0.0f, g_pw_margin, g_pw_sched_late / n, g_pw_sched_max, g_pw_late01, g_pw_mode);
+        g_pw_ticks = 1; g_pw_cyc_tick0 = cy; g_pw_t0 = go; g_pw_last_i = i; g_pw_cyc_wait = 0; g_pw_spin_ms = g_pw_s0_ms = 0; g_pw_waits = g_pw_tw = g_pw_late01 = 0; g_pw_tlat_sum = g_pw_sched_late = g_pw_sched_max = 0;
+    }
+}
 static void rbg_sleep_until_i(double t, HANDLE ev) {      /* (phase 3 v2) sleep on the timer (and the receive event), no spin */
+    pw_opts();
     double left = t - now_ms();
     if (left <= 0.05) return;
     if (!g_rbg_timer) { Sleep(0); return; }
+    if (g_pw_stat > 0 || g_pw_mode) { ULONG64 c0 = 0, c1 = 0; if (g_pw_stat > 0) QueryThreadCycleTime(GetCurrentThread(), &c0);
+        pw_timer(left, ev); if (g_pw_stat > 0) { QueryThreadCycleTime(GetCurrentThread(), &c1); g_pw_cyc_wait += c1 - c0; } return; }
     LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(left * 10000.0); SetWaitableTimer(g_rbg_timer, &due, 0, NULL, NULL, FALSE);
     HANDLE hs[2] = { g_rbg_timer, ev }; WaitForMultipleObjects(ev ? 2 : 1, hs, FALSE, 100);
 }
@@ -258,6 +305,28 @@ static void rbg_wait_until(double t) {                  /* (SSBU_PMCMARK: the pa
     int sg = g_rgp_seg; pmk_mark(7); rbg_wait_until_i(t); pmk_mark(sg);
 }
 static void rbg_wait_until_i(double t) {                  /* a high-resolution timer for the long part, a spin for the last 0.3 ms */
+    pw_opts();
+    if (g_pw_stat > 0 || g_pw_mode) {                      /* (round 13) the same wait, measured; or SSBU_RB_PACE_TIMER 1 / 2 */
+        ULONG64 c0 = 0, c1 = 0; if (g_pw_stat > 0) QueryThreadCycleTime(GetCurrentThread(), &c0);
+        double s0 = -1, sp = -1; g_pw_waits++;
+        for (;;) {
+            double now = now_ms(), left = t - now;
+            if (left <= 0) break;
+            if (g_pw_mode == 0) {
+                if (left > 1.3 && g_rbg_timer) { pw_timer(left - 1.0, NULL); continue; }
+                if (left > 0.3) { if (s0 < 0) s0 = now; Sleep(0); continue; }
+                if (sp < 0) sp = now; YieldProcessor(); continue;
+            }
+            double m = g_pw_mode == 2 ? 0.0 : g_pw_margin;
+            if (g_rbg_timer && left > m + 0.05) { pw_timer(left - m, NULL); if (g_pw_mode == 2) break; continue; }
+            if (g_pw_mode == 2) break;
+            if (sp < 0) sp = now; YieldProcessor();
+        }
+        double end = now_ms();
+        if (s0 >= 0) { g_pw_s0_ms += (sp >= 0 ? sp : end) - s0; g_pw_spin_ms += end - s0; } else if (sp >= 0) g_pw_spin_ms += end - sp;
+        if (g_pw_stat > 0) { QueryThreadCycleTime(GetCurrentThread(), &c1); g_pw_cyc_wait += c1 - c0; }
+        return;
+    }
     for (;;) {
         double now = now_ms(), left = t - now;
         if (left <= 0) return;
@@ -954,7 +1023,7 @@ static void rbg_step_body(Ctx *c) {
         if (g_rbg_noring && rbn_loop()) {               /* (hs13) loop test: the bot's pads start at frame 1 (on a network frames 1..delay are empty on both sides) */
             double tw = now_ms(); while (rbn_confirmed() < 1 && now_ms() - tw < 5000) { rbn_drain(i); rbg_wait_until(now_ms() + 0.5); }
         }
-        g_rbg_tick0 = now_ms(); g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now(); rbg_pace_reset();
+        g_rbg_tick0 = now_ms(); g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now(); rbg_pace_reset(); g_pw_ticks = 0;
         return;
     }
     if (g_rbg_in_match == 1 && g_ra_phase != 2 && g_rgs_left <= 0 && rbn_prep_peer_left() && g_rbg_real < 600) {      /* (0.2.83) the other game's prep check failed after this one's passed */
@@ -1121,7 +1190,12 @@ static void rbg_step_body(Ctx *c) {
             if (now - ts >= 2000 && now - last_log >= 2000) { last_log = now; char st[200]; rbn_status(st, sizeof st);
                 LOG("r1: RB NET: waiting for the other player at frame %lld for %.0f ms: %s\n", i, now - ts, st); }
         }
-        rbg_wait_until(now_ms() + 0.5);
+        /* (round 15) with SSBU_RB_PACE_TIMER=1 the 0.5 ms wait above was a plain spin (no Sleep(0)): with both games' main threads placed
+         * on the same logical CPU (rbg_pin, two games on one PC) and this one at a higher dynamic priority (12 against 10-11), the other
+         * game's main stayed READY with no CPU for 15 s and its pads never came (neon93\r15: pairsnap r15_m3a). Here the wait sleeps on
+         * the timer or the receive event: no CPU while the other game is awaited. */
+        if (g_pw_mode == 1 && g_rbg_timer) rbg_sleep_until(now_ms() + 0.5, rbn_rx_event());
+        else rbg_wait_until(now_ms() + 0.5);
     }
     if (stalled) { g_rbg_stall_ms += now_ms() - ts; g_gl_stall += now_ms() - ts; }
     r1_ring_let_go();
@@ -1214,6 +1288,7 @@ static void rbg_step_body(Ctx *c) {
     g_rbg_go_sched = g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : go;      /* (0.2.38) the present queue counts from the tick's place on the match clock */
     if (g_rbg_last_go > 0 && g_rbg_ng < RBG_NT) g_rbg_gap[g_rbg_ng++] = (float)(go - g_rbg_last_go);
     rbg_pace_go(g_rbg_last_go > 0 ? go - g_rbg_last_go : 0, pace_extra, g_rbg_real);
+    pw_opts(); pw_go(i, go, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : -1.0);      /* (round 13) PACEWAIT lines (SSBU_PACESTAT / SSBU_RB_PACE_WSTAT) */
     g_rbg_last_go = go; g_rbg_tick0 = go; g_rbg_tick_k = 0; g_rbg_tick_go = 0; g_rbg_cyc_go = rgs_cyc_now();
     rbg_pace_spin();
     if (g_rbg_gocheck < 0) { const char *e = getenv("SSBU_RB_NET_GOCHECK"); g_rbg_gocheck = !e || atoi(e) != 0; e = getenv("SSBU_RB_NET_TEST_GOLATE"); g_rbg_golate = e ? atoi(e) : 0; }
