@@ -270,6 +270,17 @@ def step_update(cx):
     if a.no_self_update:
         return 'skip', 'self-update is off (--no-self-update)'
     if TEST_BUILD:
+        # an install last built by another version (a git checkout switched to this branch, a ZIP copied over): no update.py ran
+        # to name the step to repeat, so setup.py would find every step done and build nothing. Repeat from tables once (the
+        # compilers redo only what changed; the new objects' stamp compiles the game DLL again); build\test_build.txt after a good build.
+        try:
+            with open(os.path.join(BUILD, 'test_build.txt'), encoding='utf-8') as f:
+                have = f.read().strip()
+        except OSError:
+            have = ''
+        if have != TEST_BUILD and os.path.isfile(os.path.join(BUILD, 'state.json')) and not a.dry_run:
+            cx.rebuild_from = 'tables'
+            return 'skip', 'test build %s: no self-update; built before by %s: setup.py repeats from tables once' % (TEST_BUILD, have or 'another version')
         return 'skip', 'test build %s: no self-update (it would bring back the published release)' % TEST_BUILD
     if a.dry_run:
         return 'dry', 'would ask GitHub for a newer version (scripts/update.py) and start again if files changed'
@@ -1998,6 +2009,12 @@ def main(argv=None):
             return 0
         say('== Build the game')
         step_build(cx, P)
+        if TEST_BUILD and not a.dry_run:          # (test 0.2.94) see step_update
+            try:
+                with open(os.path.join(BUILD, 'test_build.txt'), 'w', encoding='utf-8') as f:
+                    f.write(TEST_BUILD + '\n')
+            except OSError:
+                pass
         run_step(cx, P, 'menu', step_menu)
         run_step(cx, P, 'files', step_files)
         if not a.no_shortcuts:
