@@ -133,7 +133,7 @@ static uint8_t *rg_vres(size_t n) { return VirtualAlloc(NULL, n, MEM_RESERVE, PA
 static int g_tbl_lazy = -1;
 static int tbl_lazy_on(void) { if (g_tbl_lazy < 0) { const char *e = getenv("SSBU_RB_TBL_LAZY"); g_tbl_lazy = e && e[0] == '1'; } return g_tbl_lazy; }
 #define TBL_MAX 8
-static struct { uint8_t *volatile lo; volatile size_t n; } g_tbl[TBL_MAX];
+static struct { uint8_t *volatile lo; volatile size_t n; uint8_t *bits; } g_tbl[TBL_MAX];      /* bits: 1 per 64 KB piece committed */
 static volatile LONG64 g_tbl_commits, g_tbl_fail;
 static LONG CALLBACK tbl_veh(EXCEPTION_POINTERS *e) {
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || e->ExceptionRecord->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
@@ -142,7 +142,7 @@ static LONG CALLBACK tbl_veh(EXCEPTION_POINTERS *e) {
         uint8_t *lo = g_tbl[i].lo; size_t n = g_tbl[i].n;
         if (!lo || a < lo || a >= lo + n) continue;
         uint8_t *c0 = lo + ((size_t)(a - lo) & ~(size_t)0xffff); size_t len = 0x10000; if (c0 + len > lo + n) len = (size_t)(lo + n - c0);
-        for (int t = 0; t < 40; t++) { if (VirtualAlloc(c0, len, MEM_COMMIT, PAGE_READWRITE)) { InterlockedIncrement64(&g_tbl_commits); return EXCEPTION_CONTINUE_EXECUTION; } Sleep(5); }
+        for (int t = 0; t < 40; t++) { if (VirtualAlloc(c0, len, MEM_COMMIT, PAGE_READWRITE)) { InterlockedIncrement64(&g_tbl_commits); if (g_tbl[i].bits) g_tbl[i].bits[(size_t)(c0 - lo) >> 16] = 1; return EXCEPTION_CONTINUE_EXECUTION; } Sleep(5); }
         InterlockedIncrement64(&g_tbl_fail);
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -153,14 +153,37 @@ static void *tbl_alloc(size_t n) {                     /* a table: committed who
     static int veh; if (!veh) { veh = 1; AddVectoredExceptionHandler(1, tbl_veh); }
     uint8_t *p = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE);
     if (!p) return NULL;
-    for (int i = 0; i < TBL_MAX; i++) if (!g_tbl[i].lo) { g_tbl[i].n = (n + PG - 1) & ~(size_t)(PG - 1); MemoryBarrier(); g_tbl[i].lo = p; return p; }
+    for (int i = 0; i < TBL_MAX; i++) if (!g_tbl[i].lo) {
+        size_t nr = (n + PG - 1) & ~(size_t)(PG - 1), nb = ((nr + 0xffff) >> 16) + 1;
+        g_tbl[i].bits = VirtualAlloc(NULL, nb, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);      /* zeros: no piece committed */
+        if (!g_tbl[i].bits) break;
+        g_tbl[i].n = nr; MemoryBarrier(); g_tbl[i].lo = p; return p;
+    }
     VirtualFree(p, 0, MEM_RELEASE);
     return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);      /* no free slot: committed whole */
 }
 static void tbl_free(void *p) {
     if (!p) return;
-    for (int i = 0; i < TBL_MAX; i++) if (g_tbl[i].lo == p) { g_tbl[i].lo = NULL; MemoryBarrier(); g_tbl[i].n = 0; }
+    for (int i = 0; i < TBL_MAX; i++) if (g_tbl[i].lo == p) { g_tbl[i].lo = NULL; MemoryBarrier(); g_tbl[i].n = 0; if (g_tbl[i].bits) VirtualFree(g_tbl[i].bits, 0, MEM_RELEASE); g_tbl[i].bits = NULL; }
     VirtualFree(p, 0, MEM_RELEASE);
+}
+static int tbl_find(const void *p) { for (int i = 0; i < TBL_MAX; i++) if (g_tbl[i].lo && (const uint8_t *)p >= g_tbl[i].lo && (const uint8_t *)p < g_tbl[i].lo + g_tbl[i].n) return i; return -1; }
+/* 0 = the 64 KB piece of p is a lazy table's and was never committed (all zeros: a scan may skip it), 1 = otherwise */
+static int tbl_piece_on(const void *p) { int i = tbl_find(p); return i < 0 || !g_tbl[i].bits || g_tbl[i].bits[(size_t)((const uint8_t *)p - g_tbl[i].lo) >> 16]; }
+/* the rebase's whole-table work without committing the pieces never touched: dst (new, zeros) gets only src's committed pieces */
+static void tbl_copy(void *dst, const void *src, size_t n) {
+    int i = tbl_find(src);
+    if (i < 0 || !g_tbl[i].bits) { memcpy(dst, src, n); return; }
+    for (size_t o = 0; o < n; o += (size_t)1 << 16) { size_t k = n - o < ((size_t)1 << 16) ? n - o : ((size_t)1 << 16); if (g_tbl[i].bits[o >> 16]) memcpy((uint8_t *)dst + o, (const uint8_t *)src + o, k); }
+}
+static void tbl_zero(void *p, size_t n) {          /* p = a table's start: the committed pieces decommitted (zeros again, commit given back) */
+    int i = tbl_find(p);
+    if (i < 0 || !g_tbl[i].bits || (uint8_t *)p != g_tbl[i].lo) { memset(p, 0, n); return; }
+    for (size_t o = 0; o < n; o += (size_t)1 << 16) {
+        size_t k = n - o < ((size_t)1 << 16) ? n - o : ((size_t)1 << 16);
+        if (!g_tbl[i].bits[o >> 16]) continue;
+        if (k == ((size_t)1 << 16) && VirtualFree((uint8_t *)p + o, k, MEM_DECOMMIT)) g_tbl[i].bits[o >> 16] = 0; else memset((uint8_t *)p + o, 0, k);
+    }
 }
 static int rg_vcom(uint8_t *base, size_t *com, size_t need, size_t step) {   /* commit [0, need) of a reservation */
     if (need <= *com) return 1;
@@ -1608,6 +1631,7 @@ int r1_ring_rebase(long long frame, Ctx *c) {
     /* (0.2.11) the pool buffers given back and the shadow pages of pages no longer committed dropped: only the 8-byte words of the
      * maps that hold something are looked at (it went through every one of the ~18 M page ids), and the drops go by runs */
     for (size_t w = 0; w < nwin / 2; w++) {
+        if (!(w & 8191) && !tbl_piece_on((uint64_t *)g_rg_idx + w)) { w += 8191; continue; }      /* (round 20) SSBU_RB_TBL_LAZY: a piece never touched is all RG_FLAT */
         if (!((uint64_t *)g_rg_idx)[w]) continue;
         for (size_t id = w * 2; id < w * 2 + 2; id++) if (g_rg_idx[id] != RG_FLAT) { if (g_rg_idx[id] >= 2) freed++; rg_pool_put(g_rg_idx[id]); g_rg_idx[id] = RG_FLAT; }
     }
@@ -1634,11 +1658,11 @@ int r1_ring_rebase(long long frame, Ctx *c) {
         for (size_t e = 0; e < g_rg_nx; e++) rg_pool_put(g_rg_idx[nwin + e]);
         static size_t s_idx_cap;                          /* (0.2.11) the tables reused when big enough (made again and copied, ~90 MB, every time) */
         uint32_t *nidx; uint8_t *ntouch;
-        if (s_idx_cap >= tot) { nidx = g_rg_idx; ntouch = g_rg_touch; for (size_t e2 = nwin; e2 < tot; e2++) nidx[e2] = RG_FLAT; memset(ntouch, 0, tot); }
+        if (s_idx_cap >= tot) { nidx = g_rg_idx; ntouch = g_rg_touch; for (size_t e2 = nwin; e2 < tot; e2++) nidx[e2] = RG_FLAT; tbl_zero(ntouch, tot); }      /* (round 20) tbl_zero: memset, or with SSBU_RB_TBL_LAZY the touched pieces decommitted */
         else { nidx = tbl_alloc((tot + 65536) * 4); ntouch = tbl_alloc(tot + 65536); }
         uint8_t **nxa = malloc((npg + 1) * sizeof *nxa), **nxb = malloc((npg + 1) * sizeof *nxb);
         if (!nidx || !ntouch || !nxa || !nxb) { LOG("r1: RING rebase: allocation FAILED (out of memory): no rollback ring for the rest of this session\n"); g_rg_nomem = 2; unpark(); return 0; }
-        if (nidx != g_rg_idx) { memcpy(nidx, g_rg_idx, nwin * 4); tbl_free(g_rg_idx); tbl_free(g_rg_touch); s_idx_cap = tot + 65536; }
+        if (nidx != g_rg_idx) { tbl_copy(nidx, g_rg_idx, nwin * 4); tbl_free(g_rg_idx); tbl_free(g_rg_touch); s_idx_cap = tot + 65536; }
         free(g_rg_xa); free(g_rg_xb);
         for (int i = 0; i < g_nx; i++) free(g_x[i].b);
         g_rg_idx = nidx; g_rg_touch = ntouch; g_rg_xa = nxa; g_rg_xb = nxb;
@@ -1698,6 +1722,7 @@ int r1_ring_prebase(Ctx *c) {
     }
     tq[1] = now_ms();
     for (size_t w = 0; w < nwin / 2; w++) {              /* (as r1_ring_rebase) */
+        if (!(w & 8191) && !tbl_piece_on((uint64_t *)g_rg_idx + w)) { w += 8191; continue; }      /* (round 20) SSBU_RB_TBL_LAZY */
         if (!((uint64_t *)g_rg_idx)[w]) continue;
         for (size_t id = w * 2; id < w * 2 + 2; id++) if (g_rg_idx[id] != RG_FLAT) { if (g_rg_idx[id] >= 2) freed++; rg_pool_put(g_rg_idx[id]); g_rg_idx[id] = RG_FLAT; }
     }
