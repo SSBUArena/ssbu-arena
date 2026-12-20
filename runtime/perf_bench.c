@@ -78,17 +78,17 @@ static const double PB_EDGES[] = {8, 12, 17, 20, 25, 34, 50, 100};
 static int pb_phase_json(int ph, const char *name, char *o, int cap) {
     int n = g_pb_n[ph], at = 0, m = n > 1 ? n - 1 : 0;
     double *d = m ? malloc((size_t)m * sizeof *d) : NULL, fq = (double)g_freq.QuadPart, sum = 0;
-    long long hist[9] = {0}, late = 0, stut = 0;
+    long long hist[9] = {0}, late = 0, stut = 0, g175 = 0, g20 = 0, g33 = 0;      /* (round 13 / 16) frames over 17.5 / 20 / 33 ms */
     for (int i = 0; d && i < m; i++) { d[i] = (double)(g_pb_t[ph][i + 1] - g_pb_t[ph][i]) * 1000.0 / fq; sum += d[i];
         int b = 0; while (b < 8 && d[i] >= PB_EDGES[b]) b++; hist[b]++;
-        late += d[i] > 1000.0 / 60.0 * 1.25; stut += d[i] > 50.0; }
+        late += d[i] > 1000.0 / 60.0 * 1.25; stut += d[i] > 50.0; g175 += d[i] > 17.5; g20 += d[i] > 20.0; g33 += d[i] > 33.0; }
     double avg = m ? sum / m : 0, p50 = 0, p95 = 0, p99 = 0, mx = 0, low1 = 0;
     if (d && m) { qsort(d, (size_t)m, sizeof *d, pb_cmpd); p50 = d[m / 2]; p95 = d[(m * 95) / 100 < m ? (m * 95) / 100 : m - 1]; p99 = d[(m * 99) / 100 < m ? (m * 99) / 100 : m - 1]; mx = d[m - 1];
         int k = m / 100; if (k < 1) k = 1; double s = 0; for (int i = m - k; i < m; i++) s += d[i]; low1 = s > 0 ? 1000.0 * k / s : 0; }
     free(d);
     at += snprintf(o + at, (size_t)(cap - at), "\"%s\": {\"frames\": %d, \"seconds\": %.3f, \"fps_avg\": %.2f, \"fps_low1\": %.2f, \"ft_avg\": %.3f, \"ft_p50\": %.3f, \"ft_p95\": %.3f, \"ft_p99\": %.3f, \"ft_max\": %.3f, "
-                   "\"late_pct\": %.2f, \"stutters\": %lld, \"shader_holds\": %lld, \"shader_hold_ms\": %.1f, \"hist\": {",
-                   name, m, sum / 1000.0, sum > 0 ? 1000.0 * m / sum : 0, low1, avg, p50, p95, p99, mx, m ? 100.0 * late / m : 0, stut,
+                   "\"late_pct\": %.2f, \"n_gt17_5\": %lld, \"n_gt20\": %lld, \"n_gt33\": %lld, \"stutters\": %lld, \"shader_holds\": %lld, \"shader_hold_ms\": %.1f, \"hist\": {",
+                   name, m, sum / 1000.0, sum > 0 ? 1000.0 * m / sum : 0, low1, avg, p50, p95, p99, mx, m ? 100.0 * late / m : 0, g175, g20, g33, stut,
                    g_pb_h1[ph] - g_pb_h0[ph], g_pb_hms1[ph] - g_pb_hms0[ph]);
     static const char *hn[9] = {"<8", "8-12", "12-17", "17-20", "20-25", "25-34", "34-50", "50-100", ">100"};
     for (int b = 0; b < 9; b++) at += snprintf(o + at, (size_t)(cap - at), "%s\"%s\": %lld", b ? ", " : "", hn[b], hist[b]);
