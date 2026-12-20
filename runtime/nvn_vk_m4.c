@@ -24,6 +24,7 @@ typedef struct VStage {
     VkShaderModule mod; struct VStage *next, *next_h;
     VkPipeline lib, lib2; volatile LONG lib_state, lib2_state;      /* session 9 (SSBU_VK_GPL=2): the stage's pipeline library; lib2: a vertex stage with the empty fragment shader state */
     uint64_t hp;                                   /* (amd-shader-prep) the code's hash before the version / resolution-scale parts (ssrc_hpre): what the seed list names; 0 = not known (a stage from a record without its code) */
+    uint64_t spv; LONG mod_use;                    /* (round 20) SSBU_VK_MOD_DROP: the SPIR-V the module was made from (0 = not known: never dropped); builds using mod now (g_mod_lock) */
 } VStage;
 /* MX_VK_VERSION, part of every hash: change it when mx_translate's Vulkan text or these records change. (amd-fixes) 7 = the
  * text with exact float -> half conversions (MxIn.f16exact); 6 = the text of 0.2.62 (packHalf2x16), kept for
@@ -312,7 +313,7 @@ static void vstage_from_rec(VStage *v, const StageRec *r, uint64_t vh, VkShaderM
     v->h = vh; v->hb = r->hb; v->code_len = r->code_len; memcpy(v->key, r->key, 16); v->fo = r->fo;
     v->cbufs = r->cbufs; v->ssbos = r->ssbos; v->ssbo_w = r->ssbo_w; v->images = r->images; v->dep = r->dep; v->tex_units = r->tex_units; v->in_attr = r->in_attr; v->out_attr = r->out_attr;
     v->uses_alpha = r->uses_alpha; v->nsmp = r->nsmp; memcpy(v->smp, r->smp, sizeof v->smp);
-    v->mod = mod; v->ok = 1;
+    v->mod = mod; v->ok = 1; v->spv = r->spv;
 }
 static int key_fits(int s, const uint32_t *want, const uint32_t *have, uint32_t dep, uint32_t tex) {
     uint32_t da = s == 0 ? dep | dep << 16 : 0;      /* 2026-10-20: bit 16 + n of key[0] = attribute n decoded from A2B10G10R10 SNORM (records made before carry no such bits) */
@@ -335,6 +336,98 @@ static VStage *vstage_new(uint64_t hb, int s, int code_len, const uint32_t *key,
     v->hb = hb; v->stage = s; v->code_len = code_len; memcpy(v->key, key, 16); v->fo = fo; v->id = ++g_vstage_ids; v->state = 1;
     v->next = g_vstage[hb & 4095]; g_vstage[hb & 4095] = v;
     return v;
+}
+/* (round 20, memory) SSBU_VK_MOD_DROP=1 (any GPU) or 2 (AMD only) (default 0 = as before): on AMD's Windows driver every VkShaderModule keeps a private copy of
+ * its SPIR-V in the process heap (~14 000 modules, ~1.15 GB, round 19), and the same SPIR-V is in shaders_v1.pack. A module is only
+ * needed while a pipeline is made from it. 2 s into every fight a thread at the lowest priority destroys the modules of the made
+ * stages no build is using (whole pipelines only: off with pipeline libraries, whose stage libraries are made later from the module);
+ * a pipeline made later (a worker, the seed list, a draw) makes its stage's module again from the pack first (stage_mod_get), and the
+ * module then stays until the next fight's sweep. The pipelines are untouched: Vulkan allows a module to go once its pipelines are made.
+ * Counted: modules made again, in a fight, on the render thread, their ms. */
+static int g_mod_drop = -1;
+static SRWLOCK g_mod_lock = SRWLOCK_INIT;          /* VStage.mod / mod_use while the switch is on; taken after g_sh_lock, never before it */
+static LONG64 g_mod_re, g_mod_re_tk, g_mod_re_max_tk, g_mod_re_fight, g_mod_re_render, g_mod_dropped, g_mod_sweeps;      /* under g_mod_lock */
+static DWORD g_render_tid;
+static int mod_drop_on(void) {                     /* after the device is made (pipe_build, compute_pipe_make, the render thread) */
+    if (g_mod_drop < 0) {                          /* 1 = any GPU, 2 = AMD only (where the module copies were measured), 0 / unset = off */
+        const char *e = getenv("SSBU_VK_MOD_DROP");
+        int m = e && e[0] ? atoi(e) : 0;
+        g_mod_drop = (m == 1 || (m == 2 && V.props.vendorID == 0x1002)) && !D.has_gpl && !g_offline;
+        if (m) { printf("nvn_vk: SSBU_VK_MOD_DROP=%d: shader modules destroyed 2 s into every fight and made again from the pack when a pipeline needs one: %s\n", m,
+                        g_mod_drop ? "ON" : D.has_gpl ? "off (pipeline libraries are in use)" : g_offline ? "off (no device)" : "off (not an AMD GPU)"); fflush(stdout); }
+    }
+    return g_mod_drop;
+}
+static void stage_mod_get(VStage *v) {             /* any thread, no lock held: v->mod is there until stage_mod_put */
+    if (!v || !mod_drop_on()) return;
+    AcquireSRWLockExclusive(&g_mod_lock);
+    v->mod_use++;
+    if (!v->mod && v->spv) {
+        LONG64 t0 = tk();
+        v->mod = module_from_spv(v->spv);
+        LONG64 dt = tk() - t0;
+        g_mod_re++; g_mod_re_tk += dt; if (dt > g_mod_re_max_tk) g_mod_re_max_tk = dt;
+        if (g_in_fight) g_mod_re_fight++;
+        if (GetCurrentThreadId() == g_render_tid) g_mod_re_render++;
+        if (!v->mod) vkd_fail("SSBU_VK_MOD_DROP: the shader module of stage %u (SPIR-V %016llx) could not be made again", v->id, (unsigned long long)v->spv);
+    }
+    ReleaseSRWLockExclusive(&g_mod_lock);
+}
+static void stage_mod_put(VStage *v) { if (!v || !mod_drop_on()) return; AcquireSRWLockExclusive(&g_mod_lock); v->mod_use--; ReleaseSRWLockExclusive(&g_mod_lock); }
+static void mod_drop_report(const char *when) {
+    if (!mod_drop_on()) return;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    AcquireSRWLockShared(&g_mod_lock);
+    printf("nvn_vk: SSBU_VK_MOD_DROP (%s): %lld sweeps, %lld modules destroyed; made again from the pack: %lld (%lld in a fight, %lld on the render thread), %.1f ms in all, longest %.2f ms\n", when,
+           (long long)g_mod_sweeps, (long long)g_mod_dropped, (long long)g_mod_re, (long long)g_mod_re_fight, (long long)g_mod_re_render,
+           (double)g_mod_re_tk * 1000.0 / (double)fq.QuadPart, (double)g_mod_re_max_tk * 1000.0 / (double)fq.QuadPart);
+    ReleaseSRWLockShared(&g_mod_lock);
+    fflush(stdout);
+}
+static volatile LONG g_mod_sweep_busy;
+static DWORD WINAPI mod_sweep_thread(LPVOID a) {
+    (void)a;
+    size_t n = 0, cap = 16384;
+    VkShaderModule *list = malloc(cap * sizeof *list);
+    LONG64 t0 = tk();
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    PROCESS_MEMORY_COUNTERS_EX pc0, pc1; pc0.cb = pc1.cb = sizeof pc0;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pc0, sizeof pc0);
+#endif
+    EnterCriticalSection(&g_sh_lock);
+    AcquireSRWLockExclusive(&g_mod_lock);
+    for (int i = 0; list && i < 4096; i++)
+        for (VStage *v = g_vstage[i]; v; v = v->next) {
+            if (v->state != 2 || !v->ok || v->temp || !v->spv || !v->mod || v->mod == (VkShaderModule)(uintptr_t)1 || v->mod_use) continue;
+            if (n == cap) { VkShaderModule *nl = realloc(list, cap * 2 * sizeof *list); if (!nl) break; list = nl; cap *= 2; }
+            list[n++] = v->mod; v->mod = NULL;
+        }
+    g_mod_dropped += (LONG64)n; g_mod_sweeps++;
+    ReleaseSRWLockExclusive(&g_mod_lock);
+    LeaveCriticalSection(&g_sh_lock);
+    LONG64 t1 = tk();
+    for (size_t i = 0; i < n; i++) { vkDestroyShaderModule(V.device, list[i], NULL); if ((i & 255) == 255) Sleep(0); }
+    free(list);
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+#ifdef _WIN32
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pc1, sizeof pc1);
+    printf("nvn_vk: SSBU_VK_MOD_DROP sweep: %llu shader modules destroyed (%.1f ms under the stage lock, %.1f ms destroying): private %llu -> %llu MB, working set %llu -> %llu MB\n",
+           (unsigned long long)n, (double)(t1 - t0) * 1000.0 / (double)fq.QuadPart, (double)(tk() - t1) * 1000.0 / (double)fq.QuadPart,
+           (unsigned long long)(pc0.PrivateUsage >> 20), (unsigned long long)(pc1.PrivateUsage >> 20), (unsigned long long)(pc0.WorkingSetSize >> 20), (unsigned long long)(pc1.WorkingSetSize >> 20));
+#endif
+    mod_drop_report("so far");
+    InterlockedExchange(&g_mod_sweep_busy, 0);
+    return 0;
+}
+static void mod_drop_frame(int fight) {            /* render thread, once per frame: a sweep 120 frames into every fight */
+    static int run, idle, done;
+    if (!mod_drop_on()) return;
+    if (!fight) { if (++idle >= 60) { run = 0; done = 0; } return; }
+    idle = 0;
+    if (done || ++run < 120) return;
+    done = 1;
+    if (InterlockedCompareExchange(&g_mod_sweep_busy, 1, 0) == 0) { HANDLE t = CreateThread(NULL, 64 << 10, mod_sweep_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL); if (t) CloseHandle(t); else g_mod_sweep_busy = 0; }
 }
 /* The translator's input of a stage variant (vstage_build; (amd-black) lumdiag's shader dumps translate the same text again). */
 static void mxin_fill(MxIn *in, const SSrc *src, const uint32_t *key, uint32_t fo) {
@@ -387,6 +480,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
             uint64_t spv_hash = 0;
             if (in.screen_scale) { InterlockedIncrement64(&g_rs_stages); if (strstr(out.glsl, "mx_fcs)")) InterlockedIncrement64(&g_rs_fcs); if (strstr(out.glsl, "mx_tf(")) InterlockedIncrement64(&g_rs_tf); }
             v->mod = module_from_glsl(s, out.glsl, what, &spv_hash, nomod);
+            v->spv = spv_hash;
             v->cbufs = out.cbufs; v->ssbos = out.ssbos; v->ssbo_w = out.ssbo_written; v->images = out.images; v->in_attr = out.in_attr; v->out_attr = out.out_attr;
             v->dep = s == 0 ? out.int_dep : 0; v->tex_units = out.tex_units; v->uses_alpha = out.uses_alpha; v->nsmp = out.nsmp;
             for (int i = 0; i < out.nsmp && i < 64; i++) {
@@ -867,7 +961,15 @@ static void gpl_optimise(Pipe *p) {                /* a worker */
 }
 /* Makes the pipeline of p->k (any thread, no lock: the device calls are thread-safe, the pipeline cache is synchronised by
  * the driver), then marks it made. Returns the milliseconds it took. */
-static double pipe_build(Pipe *p) {
+static double pipe_build0(Pipe *p);
+static double pipe_build(Pipe *p) {                /* (round 20) SSBU_VK_MOD_DROP: the stages' modules are there while it is made */
+    if (!mod_drop_on()) return pipe_build0(p);
+    stage_mod_get(p->vs); stage_mod_get(p->fs);
+    double ms = pipe_build0(p);
+    stage_mod_put(p->vs); stage_mod_put(p->fs);
+    return ms;
+}
+static double pipe_build0(Pipe *p) {
     const PKey *k = &p->k;
     VStage *vs = p->vs, *fs = p->fs;
     LONG64 t0 = tk();

@@ -2906,6 +2906,7 @@ static void compute_dispatch(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
 }
 static void compute_pipe_make(VStage *v) {         /* any thread */
+    stage_mod_get(v);                              /* (round 20) SSBU_VK_MOD_DROP: the module is there while the pipeline is made */
     {
         VkDescriptorSetLayoutBinding b0[40], b1[64];
         int n0 = 0, n1 = 0;
@@ -2929,6 +2930,7 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
     }
+    stage_mod_put(v);
 }
 static void ld_dispatch(const Prog *p, VStage *v, const BufRef *bufs);      /* (amd-black) nvn_vk_lumdiag.c */
 static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uint32_t gy, uint32_t gz) {
@@ -4635,7 +4637,7 @@ swap: ;
     g_tm[4] += tp[5] - t_present;
     nvn_front_frame_end(R.frame_draws, R.frame_skipped, R.frame_clears);
     tp[6] = tk();
-    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches; mem_trim_frame(g_in_fight);      /* (round 19) SSBU_MEM_TRIM */
+    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches; mem_trim_frame(g_in_fight); mod_drop_frame(g_in_fight);      /* (round 19) SSBU_MEM_TRIM, (round 20) SSBU_VK_MOD_DROP */
       { static int idle; if (g_in_fight) idle = 0; else if (++idle >= 10 && g_bgc_on > 0) bgc_reset(); }      /* SSBU_VK_BGCOMPUTE: between matches */ if (g_in_fight) { g_fight_last = frame; if (g_prep_state == 1) g_prep_fight_frames++; } }      /* a frame with compute dispatches (skinning): fighters are on screen */
     {   /* session 9: per-frame record for the "nvn_vk_gpu_fight:" line */
         static LONG64 t_prev;
@@ -4742,6 +4744,7 @@ swap: ;
         printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps (%.1f ms waited, ring %llu MB), %lld feedback passes, %lld MB device memory\n",
                (long long)frame, (long long)R.images, (long long)R.images_live, (long long)R.views, (long long)R.uploads, (long long)(R.upload_bytes >> 20), (long long)R.modules, (long long)R.pipelines, (long long)R.sets,
                (long long)R.flushes, (long long)R.ring_wraps, ring_wait_ms(), (unsigned long long)(R.ring_size >> 20), (long long)R.feedback, (long long)(g_mem_total >> 20));
+    if (frame % 3000 == 0) { char w[40]; snprintf(w, sizeof w, "at frame %lld", (long long)frame); mod_drop_report(w); }      /* (round 20) SSBU_VK_MOD_DROP */
     if (frame % 600 == 0 && R.dispatches) {
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         printf("nvn_vk: compute at frame %lld: %lld dispatches, %lld KB copied back to guest memory, draws using a vertex buffer written by compute in the same batch: %lld, copy-backs forced inside a batch: %lld, waits for the GPU before a copy-back: %lld (%.1f ms in all), %lld buffers made; words the guest wrote into a range pending copy-back: %lld (also written by compute: %lld)\n",
