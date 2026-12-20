@@ -634,6 +634,28 @@ static uint8_t *live_teb_addr(HANDLE h); static uint8_t *live_teb_addr_k(HANDLE 
 int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h);
 DWORD guest_thread_tid(int i, HANDLE h);          /* (round 9) os_threads.c: GetThreadId(h) without the system call (SSBU_TIDCACHE) */
 static int g_live_cache = -1; static long long g_live_cached, g_live_asked;
+/* (round 23) a thread not held here can end while this scan runs (it was not finished when guest_thread_info gave its handle), and then
+ * its TEB is freed: the cached TEB address faults (HOST EXCEPTION at live_rsps_tt + 0x237 reading TEB + 0x20, main thread at the capture
+ * of a fight's start after a stage change, perf_1812 run r22_k_off1; that TEB was no thread's in the minidump). The read is guarded:
+ * such a thread runs no fiber (FiberData 0) and its cached TEB is dropped. No system call (the r1_ring.c scan uses ReadProcessMemory;
+ * this one runs at every hold). SSBU_R1_TEBGUARD=0: the unguarded read (the old way, test). */
+static long long g_teb_faults; static int g_teb_guard = -1;
+static void teb_cache_drop(HANDLE h);
+/* the load in a function of its own: clang's __try covers the CALLS inside it, not a faulting load written inline (tested with this
+ * compiler: an inline read of a freed page is not caught, the same read in a noinline function is) */
+__declspec(noinline) static uint64_t teb_read_raw(const volatile uint64_t *a) { return *a; }
+static uint64_t teb_fiberdata(uint8_t *t, HANDLE h) {
+    if (g_teb_guard < 0) { const char *e = getenv("SSBU_R1_TEBGUARD"); g_teb_guard = e && e[0] ? atoi(e) : 1; }
+    if (!g_teb_guard) return *(volatile uint64_t *)(t + 0x20);
+    if (g_teb_guard == 2) {                      /* (TEST ONLY) the first read goes to a page just released: the guard must catch it */
+        static int once; if (!once) { once = 1; uint8_t *p = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (p && VirtualFree(p, 0, MEM_RELEASE)) t = p; }
+    }
+    uint64_t v = 0; int bad = 0;
+    __try { v = teb_read_raw((const volatile uint64_t *)(t + 0x20)); }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { v = 0; bad = 1; }
+    if (bad) { teb_cache_drop(h); if (++g_teb_faults <= 8) LOG("r1: live threads: a thread's TEB %p is gone (the thread ended during the scan): read guarded, taken as running no fiber (%lld so far)\n", (void *)t, g_teb_faults); }
+    return v;
+}
 TT_DEFV(live_rsps, (void), (), 6)
 static void live_rsps_tt(void) {
     if (g_live_cache < 0) { const char *e = getenv("SSBU_R1_LIVECACHE"); g_live_cache = !(e && e[0] == '0'); }      /* (hs16) =0: every thread asked again (the old way) */
@@ -647,7 +669,7 @@ static void live_rsps_tt(void) {
         int got = 0;
         if (g_live_cache) for (int j = 0; j < g_nth; j++) if (g_th[j].h == h) { if (g_th[j].held && g_th[j].cok) { x.Rsp = g_th[j].rsp; x.Rip = g_th[j].rip; got = 1; g_live_cached++; } break; }
         if (!got) { got = GetThreadContext(h, &x) != 0; g_live_asked++; }
-        if (got) { uint8_t *t = live_teb_addr_k(h, tid, 1); g_live_rsp[g_nlive] = x.Rsp; g_live_rip[g_nlive] = x.Rip; g_live_nm[g_nlive] = nm ? nm : "?"; g_live_h[g_nlive] = h; g_live_fib[g_nlive] = t ? *(volatile uint64_t *)(t + 0x20) : 0; g_nlive++; }
+        if (got) { uint8_t *t = live_teb_addr_k(h, tid, 1); g_live_rsp[g_nlive] = x.Rsp; g_live_rip[g_nlive] = x.Rip; g_live_nm[g_nlive] = nm ? nm : "?"; g_live_h[g_nlive] = h; g_live_fib[g_nlive] = t ? teb_fiberdata(t, h) : 0; g_nlive++; }
     }
 }
 static void live_teb(HANDLE h, uint64_t *fd, uint64_t *sb, uint64_t *sl) {     /* (diagnosis) that thread's TEB: FiberData, StackBase, StackLimit */
@@ -661,6 +683,7 @@ static void live_teb(HANDLE h, uint64_t *fd, uint64_t *sb, uint64_t *sl) {     /
 }
 static struct { HANDLE h; DWORD tid; uint8_t *teb; } g_teb_cache[512]; static int g_nteb;
 static uint8_t *live_teb_addr(HANDLE h) { return live_teb_addr_k(h, 0, 0); }
+static void teb_cache_drop(HANDLE h) { for (int i = 0; i < g_nteb; ) if (g_teb_cache[i].h == h) g_teb_cache[i] = g_teb_cache[--g_nteb]; else i++; }
 /* (round 9) tid: the thread's id when the caller knows it (guest_thread_tid), 0 = asked; alive: the handle came from guest_thread_info
  * just now (a run not finished: its thread has not ended), so the "ended?" question (a system call per thread) is not asked when the
  * TEB is cached. SSBU_TIDCACHE=0: asked as before. */
