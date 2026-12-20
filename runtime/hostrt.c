@@ -830,6 +830,37 @@ static volatile LONG64 g_hostfn_seq;
 static SRWLOCK g_hostfn_lock = SRWLOCK_INIT;
 static __declspec(thread) int t_hostfn;
 
+/* (round 14 of the game optimisation) NAME INDEXES. The lookups by name of the start-up (import_lookup, import_data,
+ * import_set_address, register_imports, main_export: main's ~7100 dynamic symbols; sdk_symbol: the SDK's ~22500 symbols;
+ * hostfn_address: the run-time host functions) scanned their whole list with strcmp on every call: ~0.25 s of the main thread
+ * at boot (round 13: strcmp 125 ms, the scans' own loops). Each list now has a hash table built once, which gives the same
+ * answer by construction: the FIRST entry of a name, and for the calls that set every entry of a name, all of them in the same
+ * order. SSBU_SYMIDX=0: the old scans. SSBU_SYMIDX_CHECK=1 (test): each table is compared with the old scan for every name it
+ * holds (and for a near name: the name less its last character) when it is built, and every lookup of the run is made both ways;
+ * a mismatch prints a line, and audit_startup prints the totals ("symidx: ..."). */
+unsigned symidx_hash(const char *s) { unsigned h = 2166136261u; while (*s) h = (h ^ (unsigned char)*s++) * 16777619u; return h; }
+int symidx_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_SYMIDX"); v = !(e && e[0] == '0'); } return v; }
+int symidx_check_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_SYMIDX_CHECK"); v = e && e[0] && e[0] != '0'; } return v; }
+static volatile LONG64 g_symidx_compared, g_symidx_bad;
+void symidx_compare(const char *what, const char *name, long long got, long long want) {
+    InterlockedIncrement64(&g_symidx_compared);
+    if (got == want) return;
+    if (InterlockedIncrement64(&g_symidx_bad) <= 50) printf("symidx: MISMATCH (%s) \"%s\": index %lld, scan %lld\n", what, name, got, want);
+}
+#define HFX_SLOTS (2 * MAX_HOSTFN)
+static int g_hfx[HFX_SLOTS];                       /* 1 + index of the first host function of a name, 0 = free slot */
+static int hfx_find(const char *name, unsigned *slot) {    /* under g_hostfn_lock */
+    for (unsigned h = symidx_hash(name) & (HFX_SLOTS - 1);; h = (h + 1) & (HFX_SLOTS - 1)) {
+        int k = g_hfx[h];
+        if (!k) { if (slot) *slot = h; return -1; }
+        if (strcmp(g_hostfn[k - 1].name, name) == 0) return k - 1;
+    }
+}
+static void hfx_add(int i) {                       /* entry i was just appended: it is the first of its (stored) name unless one is already there */
+    unsigned slot;
+    if (symidx_on() && hfx_find(g_hostfn[i].name, &slot) < 0) g_hfx[slot] = i + 1;
+}
+
 static void audit_hostfn(const char *name, ImportFn fn);
 static int audit_path_hostfn(const char *name);
 static void audit_path_hit(const char *list, const char *name, uint64_t from);
@@ -837,11 +868,20 @@ static void audit_exit_counts(void);
 uint64_t hostfn_address(const char *name, ImportFn fn) {
     AcquireSRWLockExclusive(&g_hostfn_lock);
     int i, fresh = 0;
-    for (i = 0; i < g_hostfn_count; i++) if (strcmp(g_hostfn[i].name, name) == 0) break;
+    if (symidx_on()) {
+        i = hfx_find(name, NULL);
+        if (symidx_check_on()) {
+            int l;
+            for (l = 0; l < g_hostfn_count; l++) if (strcmp(g_hostfn[l].name, name) == 0) break;
+            symidx_compare("host function", name, i, l < g_hostfn_count ? l : -1);
+        }
+        if (i < 0) i = g_hostfn_count;
+    } else for (i = 0; i < g_hostfn_count; i++) if (strcmp(g_hostfn[i].name, name) == 0) break;
     if (i == g_hostfn_count && i < MAX_HOSTFN) {
         strncpy(g_hostfn[i].name, name, sizeof g_hostfn[i].name - 1);
         g_hostfn[i].fn = fn;
         g_hostfn_count = i + 1;
+        hfx_add(i);
         fresh = 1;
     }
     ReleaseSRWLockExclusive(&g_hostfn_lock);
@@ -857,6 +897,7 @@ uint64_t hostfn_closure(const char *name, void (*fn)(Ctx *, void *), void *user)
         strncpy(g_hostfn[i].name, name, sizeof g_hostfn[i].name - 1);
         g_hostfn[i].fnu = fn; g_hostfn[i].user = user;
         g_hostfn_count = i + 1;
+        hfx_add(i);
     }
     ReleaseSRWLockExclusive(&g_hostfn_lock);
     if (i >= MAX_HOSTFN) guest_trap("hostfn_closure: table full", 0);
@@ -1042,7 +1083,105 @@ ImportFn extra_import_lookup(const char *name) {
         if (strcmp(g_extra[i].name, name) == 0) return g_extra[i].fn;
     return NULL;
 }
+/* (round 14) the index of main's dynamic symbols (see NAME INDEXES above): per name its first undefined symbol, then the next
+ * undefined ones of the same name in increasing order (g_dsx_next), and its first defined symbol. Built at the first lookup
+ * (main's table is fixed by then: it is the game DLL's). */
+typedef struct { const char *name; int undef, tail, def; } DsxSlot;
+static DsxSlot *g_dsx;
+static int *g_dsx_next, g_dsx_on;
+static unsigned g_dsx_mask;
+static INIT_ONCE g_dsx_once = INIT_ONCE_STATIC_INIT;
+static int lin_undef(const char *name) {
+    for (int i = 0; i < dyn_sym_count; i++) if (!dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) return i;
+    return -1;
+}
+static int lin_def(const char *name) {
+    for (int i = 0; i < dyn_sym_count; i++) if (dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) return i;
+    return -1;
+}
+static const DsxSlot *dsx_find(const char *name) {
+    for (unsigned h = symidx_hash(name) & g_dsx_mask; g_dsx[h].name; h = (h + 1) & g_dsx_mask)
+        if (strcmp(g_dsx[h].name, name) == 0) return &g_dsx[h];
+    return NULL;
+}
+static void dsx_selfcheck(void) {
+    LARGE_INTEGER q0, q1, fq; QueryPerformanceCounter(&q0);
+    long long bad0 = g_symidx_bad, cmp0 = g_symidx_compared;
+    char nm1[512];
+    for (int i = 0; i < dyn_sym_count; i++) {
+        const char *name = dyn_syms[i].name;
+        const DsxSlot *s = dsx_find(name);
+        symidx_compare("main, first undefined", name, s ? s->undef : -2, lin_undef(name));
+        symidx_compare("main, first defined", name, s ? s->def : -2, lin_def(name));
+        int k = s ? s->undef : -1;                  /* every undefined symbol of the name, in order */
+        for (int j = 0; j < dyn_sym_count; j++)
+            if (!dyn_syms[j].defined && strcmp(dyn_syms[j].name, name) == 0) { symidx_compare("main, same-name list", name, k, j); if (k >= 0) k = g_dsx_next[k]; }
+        symidx_compare("main, end of the same-name list", name, k, -1);
+        size_t n = strlen(name);
+        if (n && n < sizeof nm1) {
+            memcpy(nm1, name, n - 1); nm1[n - 1] = 0;
+            s = dsx_find(nm1);
+            symidx_compare("main, near name undefined", nm1, s ? s->undef : -1, lin_undef(nm1));
+            symidx_compare("main, near name defined", nm1, s ? s->def : -1, lin_def(nm1));
+        }
+    }
+    QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&fq);
+    printf("symidx: self-check of main's %d dynamic symbols: %lld comparisons, %lld mismatches (%.0f ms)\n", dyn_sym_count,
+           (long long)(g_symidx_compared - cmp0), (long long)(g_symidx_bad - bad0), (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)fq.QuadPart);
+}
+static BOOL CALLBACK dsx_build(PINIT_ONCE once, PVOID p, PVOID *ctx) {
+    (void)once; (void)p; (void)ctx;
+    int n = dyn_sym_count;
+    if (!symidx_on() || n <= 0) return TRUE;
+    unsigned cap = 64;
+    while (cap < (unsigned)n * 2u) cap <<= 1;
+    DsxSlot *t = calloc(cap, sizeof *t);
+    int *next = malloc(sizeof(int) * (size_t)n);
+    if (!t || !next) { free(t); free(next); return TRUE; }
+    for (int i = 0; i < n; i++) {
+        const char *name = dyn_syms[i].name;
+        unsigned h = symidx_hash(name) & (cap - 1);
+        while (t[h].name && strcmp(t[h].name, name) != 0) h = (h + 1) & (cap - 1);
+        if (!t[h].name) { t[h].name = name; t[h].undef = t[h].tail = t[h].def = -1; }
+        next[i] = -1;
+        if (dyn_syms[i].defined) { if (t[h].def < 0) t[h].def = i; }
+        else { if (t[h].undef < 0) t[h].undef = i; else next[t[h].tail] = i; t[h].tail = i; }
+    }
+    g_dsx = t; g_dsx_next = next; g_dsx_mask = cap - 1; g_dsx_on = 1;
+    if (symidx_check_on()) dsx_selfcheck();
+    return TRUE;
+}
+static int dsx_ready(void) { InitOnceExecuteOnce(&g_dsx_once, dsx_build, NULL, NULL); return g_dsx_on; }
+static int sym_undef(const char *name) {           /* first undefined (imported) symbol of main with that name, -1 if none */
+    if (!dsx_ready()) return lin_undef(name);
+    const DsxSlot *s = dsx_find(name);
+    int i = s ? s->undef : -1;
+    if (symidx_check_on()) symidx_compare("main, undefined", name, i, lin_undef(name));
+    return i;
+}
+static int sym_def(const char *name) {             /* first symbol main defines with that name, -1 if none */
+    if (!dsx_ready()) return lin_def(name);
+    const DsxSlot *s = dsx_find(name);
+    int i = s ? s->def : -1;
+    if (symidx_check_on()) symidx_compare("main, defined", name, i, lin_def(name));
+    return i;
+}
+void symidx_report(void) {
+    if (symidx_on() && !symidx_check_on()) return;
+    printf("symidx: name indexes %s; self-check %s: %lld lookups compared with the old scans, %lld mismatches\n",
+           symidx_on() ? "on (SSBU_SYMIDX=0: the old scans)" : "OFF (SSBU_SYMIDX=0)", symidx_check_on() ? "on" : "off",
+           (long long)g_symidx_compared, (long long)g_symidx_bad);
+}
+
 void register_imports(const ImportDef *defs, int count) {
+    if (dsx_ready()) {
+        for (int d = 0; d < count; d++) {
+            int i = sym_undef(defs[d].name);
+            if (i < 0) { extra_add(defs[d].name, defs[d].fn); continue; }
+            for (; i >= 0; i = g_dsx_next[i]) g_handlers[i] = defs[d].fn;      /* every undefined symbol of the name, as the scan */
+        }
+        return;
+    }
     for (int d = 0; d < count; d++) {
         int found = 0;
         for (int i = 0; i < dyn_sym_count; i++) {
@@ -1111,14 +1250,14 @@ int hostentry_hook(uint64_t addr, void (*fn)(Ctx *, void *), void *user, uint64_
 
 /* Handler currently registered for an imported function, or NULL (not imported / still a stub). */
 ImportFn import_lookup(const char *name) {
-    for (int i = 0; i < dyn_sym_count; i++)
-        if (!dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) return g_handlers[i];
-    return NULL;
+    int i = sym_undef(name);
+    return i >= 0 ? g_handlers[i] : NULL;
 }
 
 static uint64_t *g_import_addr;                    /* per-symbol address override, 0 = use the placeholder */
 void import_set_address(const char *name, void *addr) {
     if (!g_import_addr) g_import_addr = calloc((size_t)dyn_sym_count, sizeof *g_import_addr);
+    if (dsx_ready()) { for (int i = sym_undef(name); i >= 0; i = g_dsx_next[i]) g_import_addr[i] = (uint64_t)(uintptr_t)addr; return; }
     for (int i = 0; i < dyn_sym_count; i++)
         if (!dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) g_import_addr[i] = (uint64_t)(uintptr_t)addr;
 }
@@ -1126,18 +1265,15 @@ void import_set_address(const char *name, void *addr) {
 /* Address of the placeholder that stands for a data symbol of another module (IMPORT_SLOT bytes,
  * zero-filled), so the host can give it its real value. NULL if the game does not import it. */
 void *import_data(const char *name) {
-    for (int i = 0; i < dyn_sym_count; i++)
-        if (!dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0)
-            return (void *)(uintptr_t)(IMPORT_BASE + (uint64_t)i * IMPORT_SLOT);
-    return NULL;
+    int i = sym_undef(name);
+    return i >= 0 ? (void *)(uintptr_t)(IMPORT_BASE + (uint64_t)i * IMPORT_SLOT) : NULL;
 }
 
 /* Guest address of a function or object that main itself defines and exports (malloc, free, aligned_alloc ...), 0 if
  * there is none. Read from main's symbol table, so it holds for every game build without a GA() table entry. */
 uint64_t main_export(const char *name) {
-    for (int i = 0; i < dyn_sym_count; i++)
-        if (dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) return GUEST_BASE + dyn_syms[i].value;
-    return 0;
+    int i = sym_def(name);
+    return i >= 0 ? GUEST_BASE + dyn_syms[i].value : 0;
 }
 
 /* What the relocations of main use for imported symbol `sym`: its redirected address or its placeholder
@@ -2005,6 +2141,7 @@ void audit_startup(void) {
         bad++;
         if (audit_mode() == 1 || audit_mode() == 2) { audit_describe(what, sizeof what, kind, x0, sets); printf("STRICT: import \"%s\" is bound to a do-nothing handler (%s)\n", name, what); }
     }
+    { void symidx_report(void); symidx_report(); }     /* (round 14) the name indexes' self-check (SSBU_SYMIDX_CHECK=1) */
     printf("fake audit: %d imports bound to do-nothing handlers, %d without handler or data; %d white-listed as correct by semantics, %d NOT white-listed%s\n",
            trivial, unbound, listed, bad, audit_mode() ? "" : " (SSBU_STRICT=1 lists them and stops)");
     if (dump && dump[0]) { audit_write(dump, 0); fflush(stdout); ExitProcess(0); }

@@ -595,6 +595,7 @@ int main(int argc, char **argv) {
     /* track V: `--prepare-shaders [folder]` translates every stage of the shader containers in the folder (default
      * ..\cache\vk_containers, filled by tools_vk/bnsh_extract.py) into ..\cache\vk; no game, no window, no GPU (nvn_vk_m4.c) */
     if (argc > 1 && !strcmp(argv[1], "--prepare-shaders")) { int nvn_vk_prepare_shaders(const char *); return nvn_vk_prepare_shaders(argc > 2 ? argv[2] : NULL); }
+    LARGE_INTEGER reg_q0; QueryPerformanceCounter(&reg_q0);   /* (round 14) the time of the handler registration, in the log */
     /* data symbols the game imports from the SDK module get their real values (see gen_sdkdata.py) */
     for (int i = 0; i < sdk_data_count; i++) {
         void *copy = _aligned_malloc(sdk_data[i].size, 16);
@@ -640,6 +641,9 @@ int main(int argc, char **argv) {
     register_sdk2_imports();                 /* SDK families (lifted sdk.elf code + offline service answers): fills only; after the C runtime because its self-test needs every handler */
     { void register_online_imports(void); register_online_imports(); }   /* nnonline.c: SSBU_ONLINE_NEX=1 only (online answers for the game's Online mode, test) */
     { void audit_startup(void); audit_startup(); }   /* hostrt.c: fake audit / SSBU_STRICT (plan\FAKE_AUDIT.md) */
+    {   LARGE_INTEGER q1, fq; QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&fq);
+        printf("boot: import handlers registered in %.1f ms (runtime set-up included; SSBU_SYMIDX=%s)\n",
+               (double)(q1.QuadPart - reg_q0.QuadPart) * 1000.0 / (double)fq.QuadPart, getenv("SSBU_SYMIDX") ? getenv("SSBU_SYMIDX") : "default"); }
     display_init();
     /* (0.2.40, from Rsoto95 84bb87b) ABOVE NORMAL priority for the game's process (not HIGH: that can starve the mouse, the sound
      * driver or voice chat), so other programs take the processor from it less often. SSBU_PRIORITY=normal: Windows' default. */

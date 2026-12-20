@@ -52,9 +52,8 @@ const char *cxx_string_data(uint64_t str, size_t *n);
 
 /* ---------------------------------------------------------------- small helpers shared with nncxxlib.c */
 uint64_t cxxrt_main_symbol(const char *name) {           /* address of a function the game itself defines and exports */
-    for (int i = 0; i < dyn_sym_count; i++)
-        if (dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) return GUEST_BASE + dyn_syms[i].value;
-    return 0;
+    uint64_t main_export(const char *name);                /* hostrt.c: the same scan, through the name index (round 14) */
+    return main_export(name);
 }
 /* P3 (hitch log: 150 + 70 ms per throw of lua2cpp::L2CExceptionShutdown, tests/logs/p3b_eh.log): VirtualQuery walks the
  * page tables to the end of the run of pages with the same state, which takes 2-3 ms inside the game's heap (gigabytes

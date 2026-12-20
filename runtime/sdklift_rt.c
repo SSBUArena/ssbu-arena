@@ -104,14 +104,73 @@ static int load_image(void) {
     return 1;
 }
 
-uint64_t sdk_symbol(const char *name) {
-    if (!g_ready) return 0;
+static uint64_t sdk_symbol_scan(const char *name) {
     uint8_t *img = (uint8_t *)(uintptr_t)SDK_BASE;
     for (uint64_t i = 0; i < g_nsym; i++) {
         uint8_t *s = img + g_symtab + i * 24;
         if (*(uint16_t *)(s + 6) && strcmp((const char *)img + g_strtab + *(uint32_t *)s, name) == 0) return SDK_BASE + *(uint64_t *)(s + 8);
     }
     return 0;
+}
+/* (round 14, hostrt.c NAME INDEXES) the SDK's defined symbols by name: 1 + the index of the FIRST defined symbol of each name,
+ * as the scan finds it. Built at the first lookup after the image is mapped. SSBU_SYMIDX=0: the scan. */
+unsigned symidx_hash(const char *s);
+int symidx_on(void), symidx_check_on(void);
+void symidx_compare(const char *what, const char *name, long long got, long long want);
+static uint32_t *g_sx;
+static unsigned g_sx_mask;
+static int g_sx_on;
+static INIT_ONCE g_sx_once = INIT_ONCE_STATIC_INIT;
+static uint64_t sx_find(const char *name) {
+    uint8_t *img = (uint8_t *)(uintptr_t)SDK_BASE;
+    for (unsigned h = symidx_hash(name) & g_sx_mask; g_sx[h]; h = (h + 1) & g_sx_mask) {
+        uint8_t *s = img + g_symtab + (uint64_t)(g_sx[h] - 1) * 24;
+        if (strcmp((const char *)img + g_strtab + *(uint32_t *)s, name) == 0) return SDK_BASE + *(uint64_t *)(s + 8);
+    }
+    return 0;
+}
+static BOOL CALLBACK sx_build(PINIT_ONCE once, PVOID p, PVOID *ctx) {
+    (void)once; (void)p; (void)ctx;
+    if (!symidx_on() || !g_nsym || g_nsym > 0x7fffffffu) return TRUE;
+    uint8_t *img = (uint8_t *)(uintptr_t)SDK_BASE;
+    unsigned cap = 64;
+    while (cap < (unsigned)g_nsym * 2u) cap <<= 1;
+    uint32_t *t = calloc(cap, sizeof *t);
+    if (!t) return TRUE;
+    for (uint64_t i = 0; i < g_nsym; i++) {
+        uint8_t *s = img + g_symtab + i * 24;
+        if (!*(uint16_t *)(s + 6)) continue;
+        const char *name = (const char *)img + g_strtab + *(uint32_t *)s;
+        unsigned h = symidx_hash(name) & (cap - 1);
+        for (; t[h]; h = (h + 1) & (cap - 1))
+            if (strcmp((const char *)img + g_strtab + *(uint32_t *)(img + g_symtab + (uint64_t)(t[h] - 1) * 24), name) == 0) break;
+        if (!t[h]) t[h] = (uint32_t)i + 1;           /* a later symbol of the same name is never the answer */
+    }
+    g_sx = t; g_sx_mask = cap - 1; g_sx_on = 1;
+    if (symidx_check_on()) {                         /* every defined name, and the name less its last character */
+        LARGE_INTEGER q0, q1, fq; QueryPerformanceCounter(&q0);
+        long long n = 0; char nm1[512];
+        for (uint64_t i = 0; i < g_nsym; i++) {
+            uint8_t *s = img + g_symtab + i * 24;
+            if (!*(uint16_t *)(s + 6)) continue;
+            const char *name = (const char *)img + g_strtab + *(uint32_t *)s;
+            symidx_compare("SDK", name, (long long)sx_find(name), (long long)sdk_symbol_scan(name)); n++;
+            size_t len = strlen(name);
+            if (len && len < sizeof nm1) { memcpy(nm1, name, len - 1); nm1[len - 1] = 0; symidx_compare("SDK, near name", nm1, (long long)sx_find(nm1), (long long)sdk_symbol_scan(nm1)); n++; }
+        }
+        QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&fq);
+        printf("symidx: self-check of the SDK's %llu symbols: %lld names compared (%.0f ms; mismatches are printed above, totals in the symidx line)\n",
+               (unsigned long long)g_nsym, n, (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)fq.QuadPart);
+    }
+    return TRUE;
+}
+uint64_t sdk_symbol(const char *name) {
+    if (!g_ready) return 0;
+    InitOnceExecuteOnce(&g_sx_once, sx_build, NULL, NULL);
+    if (!g_sx_on) return sdk_symbol_scan(name);
+    uint64_t a = sx_find(name);
+    if (symidx_check_on()) symidx_compare("SDK", name, (long long)a, (long long)sdk_symbol_scan(name));
+    return a;
 }
 
 static const SdkFn *find_fn(uint64_t addr) {
@@ -182,9 +241,8 @@ void sdk_host_override(const char *name, ImportFn fn) {
 /* Address of a function the game itself defines (the SDK module imports malloc, free, calloc, realloc and
  * aligned_alloc from the application). */
 static uint64_t game_symbol(const char *name) {
-    for (int i = 0; i < dyn_sym_count; i++)
-        if (dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) return GUEST_BASE + dyn_syms[i].value;
-    return 0;
+    uint64_t main_export(const char *name);           /* hostrt.c: the same scan, through the name index (round 14) */
+    return main_export(name);
 }
 
 void sdk_host_call(Ctx *c, int index) {
