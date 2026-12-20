@@ -601,6 +601,21 @@ static int fpool_room(size_t need) {                 /* 1 = [0, need) of the poo
     if (!VirtualAlloc(g_fpool + g_fpool_com, to - g_fpool_com, MEM_COMMIT, PAGE_READWRITE)) return 0;
     g_fpool_com = to; return 1;
 }
+/* (round 20, memory) SSBU_RB_ELIST_LAZY=1 (default 0 = realloc of the whole list as before): the full save's page list g_e (65 536 entries of
+ * an address + a 4 KB copy = 256.5 MB, the 257 MB private block "committed, never touched" of round 19, found with an ETW VirtualAlloc
+ * stack: save() -> realloc) is only reserved, and committed 1 MB at a time when an entry is written. In a rollback match only the first
+ * save's async-page note writes it (at most 40 entries); the whole list is used by the test cycle's restore() / verify() (SSBU_R1 test
+ * runs). -256 MB of private commit. Commits happen with VirtualAlloc (no heap lock), so also while threads are held. */
+static int g_elist_lazy = -1; static size_t g_ecom;      /* entries [0, g_ecom) committed */
+static int elist_lazy_on(void) { if (g_elist_lazy < 0) { const char *e = getenv("SSBU_RB_ELIST_LAZY"); g_elist_lazy = e && e[0] == '1'; } return g_elist_lazy; }
+static int elist_room(size_t n) {                    /* 1 = entries [0, n) of g_e may be written */
+    if (n > g_ecap) return 0;
+    if (!elist_lazy_on() || n <= g_ecom) return 1;
+    size_t per = (1u << 20) / sizeof *g_e, to = (n + per - 1) / per * per; if (to > g_ecap) to = g_ecap;
+    uintptr_t lo = (uintptr_t)(g_e + g_ecom) & ~(uintptr_t)(PG - 1), hi = (uintptr_t)(g_e + to);
+    if (!VirtualAlloc((void *)lo, hi - lo, MEM_COMMIT, PAGE_READWRITE)) return 0;
+    g_ecom = to; return 1;
+}
 static size_t g_fib_bytes;
 static int fib_switched_away(Ctx *c) { return !c->in_import || strstr(c->in_import, "SwitchToFiber") != NULL; }
 static int fib_host(void *fiber, uint64_t *rsp, uint64_t *base) {
@@ -974,6 +989,11 @@ static void save(Ctx *c) {
             if (!r->s || !r->dirty || !r->async) { bad = 1; LOG("r1: FULL SAVE NOT MADE: allocation of %.1f MB for range %d of %d FAILED%s\n", r->n / 1048576.0, i, g_nr, rb_test_nomem() == 2 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=2)" : ""); }
         }
         if (!bad && !g_fpool) { g_fpool = fpool_lazy_on() ? VirtualAlloc(NULL, g_fpool_cap, MEM_RESERVE, PAGE_READWRITE) : malloc(g_fpool_cap); g_fpool_com = 0; if (!g_fpool) { bad = 1; LOG("r1: FULL SAVE NOT MADE: fiber pool allocation FAILED\n"); } rt_memtag("rb_fiber_pool", g_fpool, g_fpool_cap); }
+        if (!bad && elist_lazy_on() && !g_e) {          /* (round 20) SSBU_RB_ELIST_LAZY: reserved; the async-page note's entries committed now (before the hold) */
+            g_e = VirtualAlloc(NULL, 65536 * sizeof *g_e, MEM_RESERVE, PAGE_READWRITE); g_ecom = 0;
+            if (g_e) { g_ecap = 65536; rt_memtag("rb_save_page_list", g_e, 65536 * sizeof *g_e); }
+            if (!g_e || !elist_room(64)) { bad = 1; LOG("r1: FULL SAVE NOT MADE: list allocation FAILED\n"); }
+        }
         if (!bad && g_ecap < 65536) { void *ne = realloc(g_e, 65536 * sizeof *g_e); if (ne) { g_e = ne; g_ecap = 65536; } else { bad = 1; LOG("r1: FULL SAVE NOT MADE: list allocation FAILED\n"); } }   /* no allocation while threads are held */
         if (!bad) {                                      /* (0.2.11) the copy threads' job list and the compare results, before the hold */
             size_t np = 0; for (int i = 0; i < g_nr; i++) np += g_r[i].n / PG;
@@ -1009,7 +1029,7 @@ static void save(Ctx *c) {
                     if (g_save_diff[q++]) {
                         r->async[p] = 1; np++; if (g_audio_free) async_add(r->a + p * PG);
                         memcpy(r->s + p * PG, r->a + p * PG, PG);
-                        if (g_cycle == 0 && shown < 40) g_e[shown++].a = r->a + p * PG;
+                        if (g_cycle == 0 && shown < 40 && elist_room((size_t)shown + 1)) g_e[shown++].a = r->a + p * PG;
                     }
             }
         }
@@ -1098,7 +1118,7 @@ static void restore(Ctx *c) {
             uint8_t *a = r->a + p * PG, *s = r->s + p * PG;
             if (r->async && r->async[p]) continue;
             if (memcmp(a, s, PG)) {
-                if (g_ne >= g_ecap) continue;          /* (65,536 pages = 256 MB: not reached) */
+                if (g_ne >= g_ecap || !elist_room(g_ne + 1)) continue;          /* (65,536 pages = 256 MB: not reached); (round 20) SSBU_RB_ELIST_LAZY: committed as written */
                 g_e[g_ne].a = a; memcpy(g_e[g_ne].d, a, PG); g_ne++;
                 memcpy(a, s, PG);
                 r->dirty[p] = 1; hit++;
