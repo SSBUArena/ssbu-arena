@@ -799,25 +799,52 @@ static double g_rbg_ad_hi = 0.25, g_rbg_ad_lo = 0.12, g_rbg_ad_calm_s = 4.0, g_r
 static unsigned long long g_rbg_ad_sys, g_rbg_ad_proc; static long long g_rbg_ad_n, g_rbg_ad_ndrop, g_rbg_ad_nback;
 static int rbg_adapt_on(void) {
     if (g_rbg_adapt < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT"); g_rbg_adapt = e ? atoi(e) : 0; if (g_rbg_adapt < 0) g_rbg_adapt = 0;
+        if (g_rbg_adapt == 2) g_rbg_ad_hi = 0.40;       /* (round 18) =2: 40 % (2 busy threads or a BELOW_NORMAL encoder on 4 still gain from the placement) */
         if ((e = getenv("SSBU_RB_PIN_ADAPT_HI")) && atof(e) > 0) g_rbg_ad_hi = atof(e) / 100.0;
         if ((e = getenv("SSBU_RB_PIN_ADAPT_LO")) && atof(e) > 0) g_rbg_ad_lo = atof(e) / 100.0;
         if ((e = getenv("SSBU_RB_PIN_ADAPT_CALM")) && atof(e) > 0) g_rbg_ad_calm_s = atof(e); }
     return g_rbg_adapt;
 }
 static unsigned long long rbg_ft(FILETIME f) { return (unsigned long long)f.dwHighDateTime << 32 | f.dwLowDateTime; }
+static int g_rbg_ad_log = -1; static unsigned long long g_rbg_ad_su, g_rbg_ad_pu;      /* (round 18) user times (=2), SSBU_RB_PIN_ADAPT_LOG (test) */
 static int rbg_adapt_sample(double *frac) {             /* other programs' share of all logical CPUs since the last sample; 0 = no number yet */
     FILETIME si, sk, su, pc, pe, pk, pu;
     if (!GetSystemTimes(&si, &sk, &su) || !GetProcessTimes(GetCurrentProcess(), &pc, &pe, &pk, &pu)) return 0;
     unsigned long long sys = rbg_ft(sk) + rbg_ft(su) - rbg_ft(si), pr = rbg_ft(pk) + rbg_ft(pu); double t = now_ms();      /* (kernel time includes idle) */
     int ok = g_rbg_ad_t > 0 && t > g_rbg_ad_t + 1.0;
     if (ok) { double o = ((double)(long long)(sys - g_rbg_ad_sys) - (double)(long long)(pr - g_rbg_ad_proc)) / 1e4 / (t - g_rbg_ad_t) / g_rbg_ad_ncpu;
-        *frac = o < 0 ? 0 : o > 1 ? 1 : o; }
+        if (g_rbg_adapt == 2)                           /* (round 18) =2: other programs' USER time only (their kernel share was the noisy part) */
+            o = ((double)(long long)(rbg_ft(su) - g_rbg_ad_su) - (double)(long long)(rbg_ft(pu) - g_rbg_ad_pu)) / 1e4 / (t - g_rbg_ad_t) / g_rbg_ad_ncpu;
+        *frac = o < 0 ? 0 : o > 1 ? 1 : o;
+        if (g_rbg_ad_log > 0) {                         /* (round 18, TEST) SSBU_RB_PIN_ADAPT_LOG=1: every sample, other programs' user / kernel share and our own */
+            unsigned long long su2 = rbg_ft(su), pu2 = rbg_ft(pu); double w = 1e4 * (t - g_rbg_ad_t) * g_rbg_ad_ncpu;
+            double oa = ((double)(long long)(sys - g_rbg_ad_sys) - (double)(long long)(pr - g_rbg_ad_proc)) / w, ou = ((double)(long long)(su2 - g_rbg_ad_su) - (double)(long long)(pu2 - g_rbg_ad_pu)) / w;
+            LOG("r1: RB NET: SSBU_RB_PIN_ADAPT sample: other %.1f%% (user %.1f%%, kernel %.1f%%), this game %.1f%% of the %d CPUs, %.0f ms\n", 100 * oa,
+                100 * ou, 100 * (oa - ou), 100 * (double)(long long)(pr - g_rbg_ad_proc) / w, g_rbg_ad_ncpu, t - g_rbg_ad_t); }
+    }
+    if (g_rbg_ad_log < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT_LOG"); g_rbg_ad_log = e && atoi(e) > 0; }
+    g_rbg_ad_su = rbg_ft(su); g_rbg_ad_pu = rbg_ft(pu);
     g_rbg_ad_sys = sys; g_rbg_ad_proc = pr; g_rbg_ad_t = t; return ok;
 }
 static void rbg_adapt_ncpu(void) {                      /* the CPUs the share is counted on */
     g_rbg_ad_ncpu = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     if (g_rbg_ad_ncpu < 1) g_rbg_ad_ncpu = 1;
 }
+/* (round 18) SSBU_RB_PIN_ADAPT=2: the same samples, decided on their means. Round 18 logs (SSBU_RB_PIN_ADAPT_LOG): one 250 ms sample is
+ * noisy (no load: median 1.6 %, p90 14 %, up to 49 %; 2 busy threads, ~17 %: 42 of 182 samples >= 25 %, up to 55 %), so =1 dropped the
+ * placement under 2 threads, where it still gains ~2 ms of rollback tick. =2: dropped when the mean of the last 4 samples (1 s) is at or
+ * over HI (default 40 % with =2), or the mean of the last 2 (0.5 s) at or over twice HI; the calm time counts while the 1 s mean stays
+ * under LO. And =2 counts other programs' USER time only: their kernel time (p90 14 % under a load, up to 63 % in one sample) was most
+ * of the noise, their user time is steady (no load ~1 %, 2 threads ~17 %, the encoder ~32 %). Bench (rollback tick, hard placement against none): 2 busy threads 6.62 / 8.92 ms, 4 BELOW_NORMAL threads (~35 %) 7.10 / 8.85,
+ * 5 busy threads (~45 %) 8.70 with 32 frames > 20 ms / 8.55 with 4, 10 threads 22 / 8.7. */
+static double g_rbg_ad_w[4]; static int g_rbg_ad_wn, g_rbg_ad_wi;
+static void rbg_ad_push(double f) { g_rbg_ad_w[g_rbg_ad_wi] = f; g_rbg_ad_wi = (g_rbg_ad_wi + 1) & 3; if (g_rbg_ad_wn < 4) g_rbg_ad_wn++; }
+static double rbg_ad_mean(int k) { if (g_rbg_ad_wn < k) return -1; double m = 0; for (int j = 1; j <= k; j++) m += g_rbg_ad_w[(g_rbg_ad_wi - j) & 3]; return m / k; }
+static int rbg_ad_busy(double f) {                       /* drop now? (=1: g_rbg_ad_hot already counts this sample) */
+    if (g_rbg_adapt == 2) return rbg_ad_mean(4) >= g_rbg_ad_hi || rbg_ad_mean(2) >= 2 * g_rbg_ad_hi;
+    return g_rbg_ad_hot >= 2 || f >= 2 * g_rbg_ad_hi;
+}
+static int rbg_ad_calm(double f) { if (g_rbg_adapt == 2 && g_rbg_ad_wn >= 4) return rbg_ad_mean(4) < g_rbg_ad_lo; return f < g_rbg_ad_lo; }
 /* (round 18) SSBU_RB_PIN_ADAPT_PRE (default on with SSBU_RB_PIN_ADAPT; =0 as round 17): the same 250 ms samples already at the safe points
  * before the match's base (the entrance, rbg_entrance), so a match that starts on a busy PC starts without the placement: at the base, the
  * last sample (if under 1 s old) counts as the first of the match (two at or over HI in a row, or one at or over twice HI: dropped at
@@ -829,9 +856,9 @@ static void rbg_adapt_pre(void) {
     double t = now_ms(), f = 0;
     if (!g_rbg_ad_pre || (g_rbg_ad_t > 0 && t - g_rbg_ad_t < 250.0)) return;
     if (!g_rbg_ad_ncpu) rbg_adapt_ncpu();
-    if (g_rbg_ad_t > 0 && t - g_rbg_ad_t > 2000.0) { g_rbg_ad_t = 0; g_rbg_ad_pre_hot = 0; }      /* (no safe point for a while, e.g. loading: a new baseline) */
+    if (g_rbg_ad_t > 0 && t - g_rbg_ad_t > 2000.0) { g_rbg_ad_t = 0; g_rbg_ad_pre_hot = 0; g_rbg_ad_wn = 0; }      /* (no safe point for a while, e.g. loading: a new baseline) */
     if (!rbg_adapt_sample(&f)) return;
-    g_rbg_ad_pre_hot = f >= g_rbg_ad_hi ? g_rbg_ad_pre_hot + 1 : 0; g_rbg_ad_pre_f = f; g_rbg_ad_pre_t = t; g_rbg_ad_pre_n++;
+    g_rbg_ad_pre_hot = f >= g_rbg_ad_hi ? g_rbg_ad_pre_hot + 1 : 0; g_rbg_ad_pre_f = f; g_rbg_ad_pre_t = t; g_rbg_ad_pre_n++; rbg_ad_push(f);
 }
 static void rbg_adapt_begin(void) {                     /* the match's placement was just made (rbg_pin(1)) */
     g_rbg_ad_active = 0;
@@ -840,13 +867,14 @@ static void rbg_adapt_begin(void) {                     /* the match's placement
     int pre = g_rbg_ad_pre > 0 && g_rbg_ad_pre_n > 0 && g_rbg_ad_t > 0 && now_ms() - g_rbg_ad_pre_t <= 1000.0, hot = pre ? g_rbg_ad_pre_hot : 0;
     g_rbg_ad_active = 1; g_rbg_ad_drop = 0; g_rbg_ad_hot = hot; g_rbg_ad_calm_k = 1; g_rbg_ad_t_back = 0; g_rbg_ad_calm_t = 0; g_rbg_ad_drop_ms = 0; g_rbg_ad_max = 0; g_rbg_ad_sum = 0;
     g_rbg_ad_n = g_rbg_ad_ndrop = g_rbg_ad_nback = 0;
-    if (!pre) { double f; g_rbg_ad_t = 0; rbg_adapt_sample(&f); }      /* (with a fresh pre-match sample its time is the baseline) */
-    LOG("r1: RB NET: SSBU_RB_PIN_ADAPT=%d: placement dropped when other programs use >= %.0f%% of the %d CPUs (2 samples of 250 ms; one >= %.0f%%), back after %.1f s under %.0f%% (doubled after a quick drop)\n",
-        g_rbg_adapt, g_rbg_ad_hi * 100, g_rbg_ad_ncpu, g_rbg_ad_hi * 200, g_rbg_ad_calm_s, g_rbg_ad_lo * 100);
+    if (!pre) { double f; g_rbg_ad_t = 0; g_rbg_ad_wn = 0; rbg_adapt_sample(&f); }      /* (with a fresh pre-match sample its time is the baseline) */
+    LOG("r1: RB NET: SSBU_RB_PIN_ADAPT=%d: placement dropped when other programs use >= %.0f%% of the %d CPUs (%s; %s >= %.0f%%), back after %.1f s under %.0f%% (doubled after a quick drop)\n",
+        g_rbg_adapt, g_rbg_ad_hi * 100, g_rbg_ad_ncpu, g_rbg_adapt == 2 ? "mean of 4 samples of 250 ms" : "2 samples of 250 ms", g_rbg_adapt == 2 ? "mean of 2" : "one",
+        g_rbg_ad_hi * 200, g_rbg_ad_calm_s, g_rbg_ad_lo * 100);
     if (g_rbg_ad_pre > 0) LOG("r1: RB NET: SSBU_RB_PIN_ADAPT_PRE: %lld samples before the match, the last %s: other programs %.0f%%, %d hot in a row\n",
         g_rbg_ad_pre_n, pre ? "used" : "too old (not used)", g_rbg_ad_pre_f * 100, g_rbg_ad_pre_hot);
     g_rbg_ad_pre_n = 0; g_rbg_ad_pre_hot = 0;
-    if (pre && (hot >= 2 || g_rbg_ad_pre_f >= 2 * g_rbg_ad_hi)) {
+    if (pre && rbg_ad_busy(g_rbg_ad_pre_f)) {
         g_rbg_ad_n = 1; g_rbg_ad_sum = g_rbg_ad_max = g_rbg_ad_pre_f;
         rbg_pin(0); g_rbg_ad_drop = 1; g_rbg_ad_t_drop = now_ms(); g_rbg_ad_calm_t = 0; g_rbg_ad_ndrop++;
         LOG("r1: RB NET: SSBU_RB_PIN_ADAPT: other programs use %.0f%% of the CPUs before the match: it starts without thread placement (back after %.0f s calm)\n", g_rbg_ad_pre_f * 100, g_rbg_ad_calm_s);
@@ -855,16 +883,16 @@ static void rbg_adapt_begin(void) {                     /* the match's placement
 static void rbg_adapt_step(void) {                      /* at every safe point of the match (rbg_step_body) */
     double t = now_ms(), f = 0;
     if (t - g_rbg_ad_t < 250.0 || !rbg_adapt_sample(&f)) return;
-    g_rbg_ad_n++; g_rbg_ad_sum += f; if (f > g_rbg_ad_max) g_rbg_ad_max = f;
+    g_rbg_ad_n++; g_rbg_ad_sum += f; if (f > g_rbg_ad_max) g_rbg_ad_max = f; rbg_ad_push(f);
     if (!g_rbg_ad_drop) {
         g_rbg_ad_hot = f >= g_rbg_ad_hi ? g_rbg_ad_hot + 1 : 0;
         if (g_rbg_ad_t_back && t - g_rbg_ad_t_back >= 30000.0) { g_rbg_ad_calm_k = 1; g_rbg_ad_t_back = 0; }      /* placed 30 s without a drop: the base calm time again */
-        if (g_rbg_ad_hot >= 2 || f >= 2 * g_rbg_ad_hi) {
+        if (rbg_ad_busy(f)) {
             if (g_rbg_ad_t_back && g_rbg_ad_calm_k < 16) g_rbg_ad_calm_k *= 2;      /* dropped again soon after coming back: wait longer next time */
             rbg_pin(0); g_rbg_ad_drop = 1; g_rbg_ad_t_drop = t; g_rbg_ad_calm_t = 0; g_rbg_ad_ndrop++;
             LOG("r1: RB NET: SSBU_RB_PIN_ADAPT: other programs use %.0f%% of the CPUs: thread placement dropped (%lld; back after %.0f s calm)\n", f * 100, g_rbg_ad_ndrop, g_rbg_ad_calm_s * g_rbg_ad_calm_k); }
     } else {
-        if (f >= g_rbg_ad_lo) g_rbg_ad_calm_t = 0;
+        if (!rbg_ad_calm(f)) g_rbg_ad_calm_t = 0;
         else if (!g_rbg_ad_calm_t) g_rbg_ad_calm_t = t;
         else if (t - g_rbg_ad_calm_t >= g_rbg_ad_calm_s * g_rbg_ad_calm_k * 1000.0) {
             g_rbg_ad_drop = 0; g_rbg_ad_hot = 0; g_rbg_ad_drop_ms += t - g_rbg_ad_t_drop; g_rbg_ad_nback++; g_rbg_ad_t_back = t; rbg_pin(1);
