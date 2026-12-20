@@ -94,6 +94,12 @@ os.environ['RECOMP_NEONGEN'] = ','.join(_NG)
 if 'est' in _NEON:
     GAME_DEFS = GAME_DEFS + ['-DRECOMP_NEON_EST']
 tu_prepare.neongen.ON_CONST, tu_prepare.neongen.ON_BITS = 'const' in _NG, 'bits' in _NG
+# (round 22) RECOMP_SPROMO (tools/lifter/spromo.py, called by tu_prepare.py; default off = the prepared code is unchanged): the -O0
+# functions' stack reloads served from host variables, every store still made (write-through). jem = jemalloc's range, all, or
+# <hex>-<hex>; RECOMP_SPROMO_INLINE=<n> (default 60, 0 = off): the range's functions of <= n statements always_inline into their callers
+# of the same unit. On, it is part of the objects' stamp (_defs.txt: turning it on / off compiles everything again, like the NEON parts).
+# RECOMP_SPROMO_CHECK=1 (TEST DLL ONLY): each served load also reads memory and counts the differences (rt_nchk, the exe's NEONCHK
+# lines; written inline by spromo.py). Round 22: jem = boot main -10 % instructions, -0.46 s warm boot (OTTIMIZZAZIONE_GIOCO_1912 22).
 # RECOMP_INLINE=1: the helpers of runtime.h / neon.h / fpexact.h (every guest load / store, flag, NEON op) inlined into the
 # lifted code. clang 9 at -O1 runs only the always-inline inliner, so without this each helper is a real call: measured
 # 2026-10-13 (private round 15): main thread -25-30 %, audio update 9-17 -> 2-4 ms, per-frame hash identical. Same
@@ -1364,8 +1370,10 @@ def _cmd_main(jobs):
     # objects of before the switches existed (as with every switch off), so a first build with them compiles everything once.
     # (0.2.93) + the NEON generator's rules (neongen.py parts const / bits / ...): they change the prepared code, not GAME_DEFS, so
     # turning one on or off alone must compile again too (before, RECOMP_NEON_BITS=0 after a build with it on compiled nothing).
+    # (round 22) the same for RECOMP_SPROMO (its range, inline size, check): off adds nothing, so a build without it keeps its objects.
     dstamp, dwant = os.path.join(build.OBJ, '_defs.txt'), ' '.join(GAME_DEFS + (['scope'] if PIPE_SCOPE and PIPE == 'llvm19' else []) + (['r1scope'] if PIPE_SCOPE and PIPE == 'llvm19' and os.environ.get('RECOMP_R1SCOPE', '0') not in ('', '0') else []) +
-                                                                    (['neongen:' + ','.join(_NG)] if _NG else [])) or 'none'
+                                                                    (['neongen:' + ','.join(_NG)] if _NG else []) +
+                                                                    ([tu_prepare.spromo.stamp()] if tu_prepare.spromo.ON else [])) or 'none'
     try:
         dhave = open(dstamp).read().strip()
     except OSError:
@@ -1432,6 +1440,8 @@ def _cmd_main(jobs):
     data_thread.join()
     report(build.OBJ)
     print(tu_prepare.neongen.report(), flush=True)
+    if tu_prepare.spromo.ON:
+        print(tu_prepare.spromo.report(), flush=True)
     if _split_stats and _split_stats.get('files', [0])[0]:
         s = _split_stats
         print('-O0 units: %d files, %.0fs of compiler time; functions over %d statements: %d (%d statements); never executed '

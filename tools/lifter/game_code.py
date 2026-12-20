@@ -38,7 +38,7 @@ DLL_HEADERS = ['runtime.h', 'neon.h', 'neon_fast.h', 'fpexact.h']
 DLL_SHIMS = ['game_shim.c', 'game_shim_eh.c', 'game_shim_r1.c']
 # the lifter scripts that write the lifted C or split it into units
 DLL_SCRIPTS = ['recomp.py', 'recomp_eh.py', 'recomp_partial.py', 'genflags.py', 'gensplit.py', 'tu_prepare.py', 'ctxscope.py',
-               'sdklift.py', 'relift_sites.py', 'gen_imports.py', 'neongen.py']
+               'sdklift.py', 'relift_sites.py', 'gen_imports.py', 'neongen.py', 'spromo.py']
 # files the build writes into the source folder (scripts/setup.py GENERATED_NAMES): never part of a code
 GENERATED = {'sdklift_gen.c', 'sdkdata.c', 'sdklift_install.h', 'zstd_gen.c', 'nro_registry.c', 'fake_whitelist.h', 'fake_openlist.h',
              'difftest_gen.c', 'eh_tests.h', 'quad_tests.h', 'sdktest_data.h', 'game_data.c', 'game_code_dll.c'}
