@@ -4635,7 +4635,7 @@ swap: ;
     g_tm[4] += tp[5] - t_present;
     nvn_front_frame_end(R.frame_draws, R.frame_skipped, R.frame_clears);
     tp[6] = tk();
-    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches;
+    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches; mem_trim_frame(g_in_fight);      /* (round 19) SSBU_MEM_TRIM */
       { static int idle; if (g_in_fight) idle = 0; else if (++idle >= 10 && g_bgc_on > 0) bgc_reset(); }      /* SSBU_VK_BGCOMPUTE: between matches */ if (g_in_fight) { g_fight_last = frame; if (g_prep_state == 1) g_prep_fight_frames++; } }      /* a frame with compute dispatches (skinning): fighters are on screen */
     {   /* session 9: per-frame record for the "nvn_vk_gpu_fight:" line */
         static LONG64 t_prev;

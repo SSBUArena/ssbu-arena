@@ -185,6 +185,47 @@ static uint64_t hb_fin(uint64_t h, int stage) {
 }
 static uint64_t ssrc_hb(const SSrc *o) { return hb_fin(ssrc_hpre(o), o->stage); }
 #include "nvn_vk_pack.inc"                         /* (0.2.21) the small files joined into one */
+/* (round 19, memory) SSBU_MEM_TRIM=1 (default 0 = nothing): 2 s into every fight a thread at the lowest priority takes the pages of the
+ * two read-only file views, shaders_v1.pack (~1.2 GB in the working set after the load: the SPIR-V the stages were made from) and the
+ * pipeline binaries file (~130 MB), out of the working set (VirtualUnlock on pages not locked), 64 MB at a time. They are clean file
+ * pages: nothing is written, they stay in memory on the standby list (a touch brings one back without reading the disk) and Windows
+ * gives them to other uses first instead of the game's own memory. Nothing the game or the GPU computes changes. */
+#ifdef _WIN32
+#include <psapi.h>
+#endif
+static volatile LONG g_trim_busy; static LONG64 g_trim_n;
+static DWORD WINAPI mem_trim_thread(LPVOID a) {
+    (void)a;
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    PROCESS_MEMORY_COUNTERS pc0, pc1; pc0.cb = pc1.cb = sizeof pc0;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &pc0, sizeof pc0);
+    LONG64 t0 = tk();
+    struct { const uint8_t *p; uint64_t n; } v[2] = {{g_vkp_view, g_vkp_size}, {(const uint8_t *)g_pb_view, g_pb_view_size}};
+    for (int i = 0; i < 2; i++)
+        for (uint64_t o = 0; v[i].p && o < v[i].n; o += 64u << 20) { uint64_t k = v[i].n - o < (64u << 20) ? v[i].n - o : (64u << 20); VirtualUnlock((LPVOID)(v[i].p + o), (SIZE_T)k); Sleep(0); }
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &pc1, sizeof pc1);
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    printf("nvn_vk: SSBU_MEM_TRIM %lld: the pack (%llu MB) and the pipeline binaries (%llu MB) out of the working set in %.1f ms: working set %llu -> %llu MB\n", (long long)++g_trim_n,
+           (unsigned long long)(g_vkp_size >> 20), (unsigned long long)(g_pb_view_size >> 20), (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart,
+           (unsigned long long)(pc0.WorkingSetSize >> 20), (unsigned long long)(pc1.WorkingSetSize >> 20)); fflush(stdout);
+#endif
+    InterlockedExchange(&g_trim_busy, 0);
+    return 0;
+}
+static void mem_trim_frame(int fight) {             /* render thread, once per frame */
+    static int on = -1, run, idle, done;
+    if (on < 0) { const char *e = getenv("SSBU_MEM_TRIM"); on = e && e[0] == '1'; }
+#ifndef _WIN32
+    on = 0;
+#endif
+    if (!on) return;
+    if (!fight) { if (++idle >= 60) { run = 0; done = 0; } return; }
+    idle = 0;
+    if (done || ++run < 120) return;
+    done = 1;
+    if (InterlockedCompareExchange(&g_trim_busy, 1, 0) == 0) { HANDLE t = CreateThread(NULL, 64 << 10, mem_trim_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL); if (t) CloseHandle(t); else g_trim_busy = 0; }
+}
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
     char path[VKC_PATH];
     VkShaderModule mod = NULL;
