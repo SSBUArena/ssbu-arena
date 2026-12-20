@@ -2050,6 +2050,76 @@ void nvn_vk_program_set(void *prog) {
     LeaveCriticalSection(&g_sh_lock);
 }
 static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(PipeRec)); }
+/* (round 15, cold start) SSBU_VK_PACK_ORDER (default 0 = as before). On a start after the PC was turned on, the history workers read the
+ * records of the pipelines of earlier runs (stage record + SPIR-V of each stage, ~7.9k records, 359 MB) out of shaders_v1.pack (2.3 GB,
+ * mapped) in the list's order, i.e. all over the file: each record is a page fault that reads a cluster around it, and the boot read
+ * 1408 MB of the pack in 27k hard faults (neon93\r15 kernel trace r15_cold1; the first batch waited 1.8 s). Here the byte ranges of
+ * exactly those records are read ahead in FILE order with PrefetchVirtualMemory (pages only of these records): first the stage records
+ * (their SPIR-V hash is inside), then the SPIR-V. Same bytes, same records: only when and how the pages come in changes.
+ * 1 = the workers start after the read-ahead; 2 = the read-ahead on its own thread beside the workers. A pack-less start: nothing. */
+static int pw_order_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("SSBU_VK_PACK_ORDER"); m = e ? atoi(e) : 0; if (m < 0 || m > 2) m = 0; } return m; }
+typedef struct { PVOID va; SIZE_T n; } PwRange;
+typedef struct { int n; int start_workers; uint32_t *st; uint64_t *vh; } PwOrder;
+static int pwr_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const PwRange *)a)->va, y = (uintptr_t)((const PwRange *)b)->va; return x < y ? -1 : x > y; }
+static void pw_workers_start(void);
+static size_t pwr_prefetch(PwRange *r, size_t n, double *mb, double *ms_out) {      /* page-aligned, sorted, merged, then one PrefetchVirtualMemory */
+    typedef BOOL (WINAPI *Prefetch)(HANDLE, ULONG_PTR, PwRange *, ULONG);
+    static Prefetch p; if (!p) p = (Prefetch)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "PrefetchVirtualMemory");
+    for (size_t i = 0; i < n; i++) { uintptr_t a = (uintptr_t)r[i].va & ~(uintptr_t)4095, e = ((uintptr_t)r[i].va + r[i].n + 4095) & ~(uintptr_t)4095; r[i].va = (PVOID)a; r[i].n = e - a; }
+    qsort(r, n, sizeof *r, pwr_cmp);
+    size_t k = 0; double bytes = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (k && (uintptr_t)r[i].va <= (uintptr_t)r[k - 1].va + r[k - 1].n) { uintptr_t e = (uintptr_t)r[i].va + r[i].n, ke = (uintptr_t)r[k - 1].va + r[k - 1].n; if (e > ke) r[k - 1].n = e - (uintptr_t)r[k - 1].va; }
+        else r[k++] = r[i];
+    }
+    for (size_t i = 0; i < k; i++) bytes += (double)r[i].n;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); LONG64 t0 = tk();
+    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;      /* (a PC short of free RAM: not read ahead, the workers fault the pages in as before) */
+    if (!GlobalMemoryStatusEx(&ms) || (double)ms.ullAvailPhys < bytes + 512.0 * 1048576.0) { *mb = bytes / 1048576.0; *ms_out = -1; return 0; }
+    if (p && k) p(GetCurrentProcess(), (ULONG_PTR)k, r, 0);
+    *mb = bytes / 1048576.0; *ms_out = (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart;
+    return k;
+}
+static DWORD WINAPI pw_order_thread(void *arg) {
+    PwOrder *o = arg;
+    PwRange *r = malloc(sizeof *r * ((size_t)o->n + 1));
+    double mb1 = 0, ms1 = 0, mb2 = 0, ms2 = 0; size_t k1 = 0, k2 = 0, n = 0, sz;
+    if (r) {
+        for (int i = 0; i < o->n; i++) { const void *a = vkp_get(0x200u | o->st[i], o->vh[i], &sz); if (a) { r[n].va = (PVOID)a; r[n].n = sz; n++; } }
+        k1 = pwr_prefetch(r, n, &mb1, &ms1);
+        n = 0;
+        for (int i = 0; i < o->n; i++) {
+            const uint8_t *a = vkp_get(0x200u | o->st[i], o->vh[i], &sz); uint32_t mg; uint64_t spv;
+            if (!a || sz != sizeof(StageRec)) continue;
+            memcpy(&mg, a + offsetof(StageRec, magic), 4); memcpy(&spv, a + offsetof(StageRec, spv), 8);
+            const void *s = mg == STAGEREC_MAGIC ? vkp_get(0x100, spv, &sz) : NULL;
+            if (s) { r[n].va = (PVOID)s; r[n].n = sz; n++; }
+        }
+        k2 = pwr_prefetch(r, n, &mb2, &ms2);
+        free(r);
+    }
+    printf("nvn_vk_pack: the records of the pipelines of earlier runs read ahead in file order (SSBU_VK_PACK_ORDER=%d): %d stages; stage records %zu ranges, %.1f MB in %.0f ms; SPIR-V %zu ranges, %.1f MB in %.0f ms (0 ranges, -1 ms: skipped, too little free RAM)\n",
+           o->start_workers ? 1 : 2, o->n, k1, mb1, ms1, k2, mb2, ms2); fflush(stdout);
+    if (o->start_workers) pw_workers_start();
+    free(o->st); free(o->vh); free(o);
+    return 0;
+}
+static int pw_order_start(void) {                  /* 1 = the read-ahead thread runs (with SSBU_VK_PACK_ORDER=1 it starts the workers) */
+    int m = pw_order_mode();
+    if (!m || !g_vkp_index || !g_pw_n) return 0;
+    PwOrder *o = calloc(1, sizeof *o);
+    if (!o || !(o->st = malloc(sizeof(uint32_t) * 2 * (size_t)g_pw_n)) || !(o->vh = malloc(sizeof(uint64_t) * 2 * (size_t)g_pw_n))) { if (o) { free(o->st); free(o); } return 0; }
+    for (int i = 0; i < g_pw_n; i++) {            /* a copy: prewarm_wait frees g_pw_rec when the workers are done, the read-ahead may still run (=2) */
+        o->st[o->n] = g_pw_rec[i].compute ? 5 : 0; o->vh[o->n++] = g_pw_rec[i].vs_h;
+        if (!g_pw_rec[i].compute && g_pw_rec[i].fs_h) { o->st[o->n] = 1; o->vh[o->n++] = g_pw_rec[i].fs_h; }
+    }
+    o->start_workers = m == 1;
+    HANDLE t = CreateThread(NULL, 0, pw_order_thread, o, 0, NULL);
+    if (!t) { free(o->st); free(o->vh); free(o); return 0; }
+    CloseHandle(t);
+    return 1;
+}
+static void pw_workers_start(void) { for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 0, pw_main, (void *)(uintptr_t)i, 0, NULL); }
 static void cache_wipe_stale(void);                /* SSBU_PREPARE_ONLY: the records of an older shader version (below prep_start) */
 static void prewarm_start(void) {
     if (getenv("SSBU_PREPARE_ONLY") && atoi(getenv("SSBU_PREPARE_ONLY"))) cache_wipe_stale();
@@ -2113,7 +2183,7 @@ static void prewarm_start(void) {
     InitializeConditionVariable(&g_pw_load_cv);
     g_pw_profile_on = getenv("SSBU_VK_PREWARM_PROFILE") && atoi(getenv("SSBU_VK_PREWARM_PROFILE"));      /* PR #33: nvn_vk_prewarm.h */
     g_pw_t0 = tk();
-    for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 0, pw_main, (void *)(uintptr_t)i, 0, NULL);
+    if (!(pw_order_start() && pw_order_mode() == 1)) pw_workers_start();      /* (round 15) SSBU_VK_PACK_ORDER=1: started by the read-ahead thread */
     g_m4_on = !(getenv("SSBU_VK_HANDOVER") && !atoi(getenv("SSBU_VK_HANDOVER")));
     printf("nvn_vk: %d pipelines listed in ../cache/vk/pipes.bin; %d worker threads; programs are handed to them when the game sets their shaders: %s; key prediction: %s\n", g_pw_n, g_pw_nthread,
            g_m4_on ? "yes" : "no (SSBU_VK_HANDOVER=0)", g_predict ? "blind (SSBU_VK_PREDICT=1)" : g_scan_on ? "look-ahead of every batch" : D.has_eds3 ? "none (SSBU_VK_LOOKAHEAD=0)" : "none (blend state is part of the key on this GPU)");
