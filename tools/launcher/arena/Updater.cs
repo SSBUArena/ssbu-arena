@@ -45,6 +45,20 @@ namespace Arena
         static Updater() { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
 
         public static Version Current => Assembly.GetExecutingAssembly().GetName().Version;
+        /// <summary>(test 0.2.94) the version as shown and logged: the assembly's informational version ("0.2.94-test1" for a test
+        /// build), else Current as x.y.z. Comparisons (updates, protocol) keep using Current.</summary>
+        public static string Label => label ?? (label = FindLabel());
+        static string label;
+        static string FindLabel()
+        {
+            try
+            {
+                string v = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                if (!string.IsNullOrEmpty(v)) { int p = v.IndexOf('+'); return p > 0 ? v.Substring(0, p) : v; }
+            }
+            catch { }
+            return Current.ToString(3);
+        }
         /// <summary>this exe. (fix/install-launcher-errors) Process.MainModule opens the process for reading its modules, which some
         /// security programs refuse ("Win32Exception: Access is denied" at the start, 0.2.74): the assembly's own path then</summary>
         public static string ExePath => exePath ?? (exePath = FindExePath());

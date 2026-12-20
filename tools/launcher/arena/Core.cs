@@ -1280,7 +1280,7 @@ namespace Arena
                                       "SSBU_PREPARE_ONLY", "SSBU_SHOW", "SSBU_ONLINE_REGION_AUTO", "SSBU_ONLINE_TICKET", "SSBU_ONLINE_TICKET_FILE", "SSBU_RB_NET_DELAY", "SSBU_RB_TELEMETRY", "SSBU_STAGE_BG", "SSBU_MENU", "SSBU_ARENA_MENU_WHY", "SSBU_MASTERY_FILE", "SSBU_ARENA_MY_TAG" })
                 env.Remove(v);
             env["SSBU_ROMFS"] = RomFS ?? "";
-            env["SSBU_LAUNCHER"] = Updater.Current.ToString(3);      // (0.2.50) the game logs whether the launcher started it (runtime/competitive.c)
+            env["SSBU_LAUNCHER"] = Updater.Label;      // (0.2.50) the game logs whether the launcher started it (runtime/competitive.c)
             env["SSBU_USERDATA"] = Saves;
             env["SSBU_FONTS"] = Fonts;
             if (GcSwitch) env["SSBU_GC_SWITCH"] = "1";      // opt-in (Settings > Controllers): off leaves it as the environment has it, the game default is off

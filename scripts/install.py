@@ -114,7 +114,12 @@ TOOLS = {   # checked 2026-10-19: SDL3 and glslang equal GitHub's own asset dige
 # (None, None) until the maintainer has uploaded the package made from this commit and written its hash here; the
 # download is refused when the hash does not match, and setup.py uses the package only with the tree it was built from.
 # SSBU Arena has no runtime release yet (the package of ssbu-recomp is built from another tree and would be refused).
-RUNTIME_RELEASE = ('https://github.com/ssbuarena/ssbu-arena/releases/download/v0.2.93/ssbu-runtime-f68abed237.zip', 'ce24fd01a69eed5f7d37ea188a02983fdedd8fe22d59a49f097cfa75c508de9e')
+# (test 0.2.94) TEST BUILD: no package is pinned, so nothing is downloaded (not 0.2.92's or 0.2.93's runtime: setup.py would refuse
+# them for these sources anyway). The runtime is a ssbu-runtime-<commit>.zip of THIS commit put into deps\ (or --runtime <zip>), or,
+# without one, built here (MSVC Build Tools). TEST_0294.md says how.
+RUNTIME_RELEASE = (None, None)
+# (test 0.2.94) a test build never updates itself: update.py would put the published release's sources over this folder
+TEST_BUILD = '0.2.94-test1'
 
 SETUP_STEPS = ['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'rollback', 'check']
 # expected seconds with 12 jobs (compile and nro scale with 12 / jobs), measured 2026-10-24 on a Ryzen 5 3600 (6 cores,
@@ -264,6 +269,8 @@ def step_update(cx):
     a = cx.a
     if a.no_self_update:
         return 'skip', 'self-update is off (--no-self-update)'
+    if TEST_BUILD:
+        return 'skip', 'test build %s: no self-update (it would bring back the published release)' % TEST_BUILD
     if a.dry_run:
         return 'dry', 'would ask GitHub for a newer version (scripts/update.py) and start again if files changed'
     lines = []

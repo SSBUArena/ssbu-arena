@@ -66,7 +66,7 @@ namespace Arena
             track = new Border { Background = Res("Line"), CornerRadius = new CornerRadius(2), Height = 4, ClipToBounds = true, Child = fill };
             Grid.SetRow(track, 3); inner.Children.Add(track);
 
-            detail = new TextBlock { Text = "Version " + Updater.Current.ToString(3), Foreground = Res("Muted"), FontFamily = (FontFamily)Application.Current.Resources["Body"], FontSize = 13, Margin = new Thickness(0, 10, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            detail = new TextBlock { Text = "Version " + Updater.Label, Foreground = Res("Muted"), FontFamily = (FontFamily)Application.Current.Resources["Body"], FontSize = 13, Margin = new Thickness(0, 10, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
             Grid.SetRow(detail, 4); inner.Children.Add(detail);
 
             buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
@@ -105,7 +105,7 @@ namespace Arena
             Checked = true;
             Updater.CleanUp();
             try { System.IO.File.Delete(System.IO.Path.Combine(Core.Repo, @"build\launcher_update.log")); } catch { }
-            Updater.Log("launcher " + Updater.Current + ", repo " + Core.Repo + ", build " + Core.Build + " (update window)");
+            Updater.Log("launcher " + Updater.Label + ", repo " + Core.Repo + ", build " + Core.Build + " (update window)");
             Task.Run(() => { try { return Updater.Latest(); } catch (Exception ex) { Updater.Log("release check failed: " + ex.Message); return null; } }).ContinueWith(t =>
             {
                 Release = t.Result;
@@ -118,7 +118,7 @@ namespace Arena
 
         void GameCheck()
         {
-            if (!Updater.GameOutdated(Release)) { Progress(1); pct.Text = ""; Say("Up to date", "SSBU Arena " + Updater.Current.ToString(3)); Later(500, OpenLauncher); return; }
+            if (!Updater.GameOutdated(Release)) { Progress(1); pct.Text = ""; Say("Up to date", "SSBU Arena " + Updater.Label); Later(500, OpenLauncher); return; }
             if (Core.GameExeInUse()) { GameLeft = true; OpenLauncher(); return; }      // the launcher says "close the game to update" (fix/0281: probes too: the exe is in use)
             UpdateGame();
         }

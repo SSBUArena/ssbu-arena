@@ -163,7 +163,7 @@ namespace Arena
                       "  GAME ENDED WITHOUT ITS CRASH HANDLER: exit code " + ExitCodes.Describe(code) + "\n");
             sb.Append("no crash file in this run (work\\*_crash.txt): the process ended before its own handler could write one (a fast-fail, heap " +
                       "corruption, a stack overflow, abort(), or another program or a driver ended it)\n");
-            sb.Append("the game ran " + Math.Max(0, (int)(DateTime.UtcNow - started).TotalSeconds) + " s; launcher " + Updater.Current.ToString(3) + "\n");
+            sb.Append("the game ran " + Math.Max(0, (int)(DateTime.UtcNow - started).TotalSeconds) + " s; launcher " + Updater.Label + "\n");
             sb.Append("last lines of game.log (its whole end is in this report's log):\n");
             foreach (var l in tail ?? new string[0]) sb.Append("  " + l + "\n");
             return sb.ToString();
@@ -227,7 +227,7 @@ namespace Arena
                 { "kind", kind }, { "send", true }, { "product", "arena" }, { "stamp", stamp },
                 { "crash_file", crashPath }, { "log_file", logPath },
                 { "exception", first }, { "stack", stack }, { "gpu", gpu },
-                { "version", Updater.Current.ToString(3) }, { "commit", Updater.Installed ? Updater.InstalledCommit() : null },
+                { "version", Updater.Label }, { "commit", Updater.Installed ? Updater.InstalledCommit() : null },
                 { "windows", Environment.OSVersion.Version.ToString() }, { "exit_code", exitCode.HasValue ? (object)exitCode.Value : null },
             };
         }
@@ -250,7 +250,7 @@ namespace Arena
                 if (logPath != null) Put(logPath, logText);
                 var args = new Dictionary<string, object>
                 {
-                    { "p_version", Updater.Current.ToString(3) }, { "p_commit", Updater.Installed ? Updater.InstalledCommit() : null },
+                    { "p_version", Updater.Label }, { "p_commit", Updater.Installed ? Updater.InstalledCommit() : null },
                     { "p_exception", first }, { "p_stack", stackText },
                     { "p_gpu", gpuText }, { "p_windows", Environment.OSVersion.Version.ToString() },
                     { "p_log_path", logPath }, { "p_crash_path", crashPath },

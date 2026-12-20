@@ -328,6 +328,8 @@ static void print_build_identity(void) {
     plat_print_build_identity(exe, dl);
 #endif
     { const char *game_code(void); (void)game_code(); }      /* (online-mm 15/11) the "game code:" line (game_code.c) */
+    printf("build: SSBU Arena 0.2.94-test1 (TEST BUILD: the round-23 optimizations on by default, each off with its variable =0)\n");      /* (test 0.2.94) */
+    fflush(stdout);
 }
 
 /* SSBU_CRASH_TEST=<seconds>: a write to address 0 after that time, on a thread of its own: tries the whole crash path of a

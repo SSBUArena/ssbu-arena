@@ -15,7 +15,10 @@
     <DebugType>none</DebugType>
     <Product>SSBU Arena</Product>
     <Description>SSBU Arena launcher</Description>
-    <Version>0.2.93</Version>
+    <Version>0.2.94</Version>
+    <!-- (test 0.2.94) the label shown and logged (Updater.Label): a test build, not a release -->
+    <InformationalVersion>0.2.94-test1</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\Fonts\*.ttf" />
