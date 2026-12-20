@@ -125,6 +125,43 @@ static double g_rgl[RG_MAXSLOT][RG_NL][3]; static size_t g_rgl_pg[RG_MAXSLOT][RG
 
 void rt_memtag(const char *owner, const void *p, unsigned long long n);      /* (round 19) hostrt.c, SSBU_MEMTAG=1 */
 static uint8_t *rg_vres(size_t n) { return VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE); }
+/* (round 20, memory) SSBU_RB_TBL_LAZY=1 (default 0 = committed whole as before): the ring's page tables (idx 4 B, touch 1 B per page of the
+ * two guest windows = ~88 MB; the touched list, 32 MB; the pool's free list, 4 MB) are only reserved; the first access to a 64 KB piece
+ * commits it (tbl_veh, the pattern of ln_veh / lb_shadow_fault: zeros, as a committed page that was never written). In a match ~2 MB of
+ * them are ever touched: ~120 MB less private commit. Every access is a plain load / store of this code (no system call writes into
+ * them); the lazy base's state map stays committed (lb_veh reads it inside an exception handler). */
+static int g_tbl_lazy = -1;
+static int tbl_lazy_on(void) { if (g_tbl_lazy < 0) { const char *e = getenv("SSBU_RB_TBL_LAZY"); g_tbl_lazy = e && e[0] == '1'; } return g_tbl_lazy; }
+#define TBL_MAX 8
+static struct { uint8_t *volatile lo; volatile size_t n; } g_tbl[TBL_MAX];
+static volatile LONG64 g_tbl_commits, g_tbl_fail;
+static LONG CALLBACK tbl_veh(EXCEPTION_POINTERS *e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || e->ExceptionRecord->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    uint8_t *a = (uint8_t *)(uintptr_t)e->ExceptionRecord->ExceptionInformation[1];
+    for (int i = 0; i < TBL_MAX; i++) {
+        uint8_t *lo = g_tbl[i].lo; size_t n = g_tbl[i].n;
+        if (!lo || a < lo || a >= lo + n) continue;
+        uint8_t *c0 = lo + ((size_t)(a - lo) & ~(size_t)0xffff); size_t len = 0x10000; if (c0 + len > lo + n) len = (size_t)(lo + n - c0);
+        for (int t = 0; t < 40; t++) { if (VirtualAlloc(c0, len, MEM_COMMIT, PAGE_READWRITE)) { InterlockedIncrement64(&g_tbl_commits); return EXCEPTION_CONTINUE_EXECUTION; } Sleep(5); }
+        InterlockedIncrement64(&g_tbl_fail);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+static void *tbl_alloc(size_t n) {                     /* a table: committed whole, or (SSBU_RB_TBL_LAZY) reserved and committed on first access */
+    if (!tbl_lazy_on()) return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    static int veh; if (!veh) { veh = 1; AddVectoredExceptionHandler(1, tbl_veh); }
+    uint8_t *p = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return NULL;
+    for (int i = 0; i < TBL_MAX; i++) if (!g_tbl[i].lo) { g_tbl[i].n = (n + PG - 1) & ~(size_t)(PG - 1); MemoryBarrier(); g_tbl[i].lo = p; return p; }
+    VirtualFree(p, 0, MEM_RELEASE);
+    return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);      /* no free slot: committed whole */
+}
+static void tbl_free(void *p) {
+    if (!p) return;
+    for (int i = 0; i < TBL_MAX; i++) if (g_tbl[i].lo == p) { g_tbl[i].lo = NULL; MemoryBarrier(); g_tbl[i].n = 0; }
+    VirtualFree(p, 0, MEM_RELEASE);
+}
 static int rg_vcom(uint8_t *base, size_t *com, size_t need, size_t step) {   /* commit [0, need) of a reservation */
     if (need <= *com) return 1;
     size_t to = (need + step - 1) / step * step;
@@ -549,11 +586,11 @@ static void rg_meta_capture_tt(RgSlot *s, Ctx *c) {       /* threads still held:
     if (!rg_cb_capture(s)) s->ncbs = 0;
 }
 static void rg_free_all(void) {                         /* (hs13) a ring that could not be made: what it took is given back */
-    if (g_rg_idx) VirtualFree(g_rg_idx, 0, MEM_RELEASE);
-    if (g_rg_touch) VirtualFree(g_rg_touch, 0, MEM_RELEASE);
-    if (g_rg_tl) VirtualFree(g_rg_tl, 0, MEM_RELEASE);
+    tbl_free(g_rg_idx);
+    tbl_free(g_rg_touch);
+    tbl_free(g_rg_tl);
     if (g_rg_pool) VirtualFree(g_rg_pool, 0, MEM_RELEASE);
-    if (g_rg_free) VirtualFree(g_rg_free, 0, MEM_RELEASE);
+    tbl_free(g_rg_free);
     free(g_rg_xa); free(g_rg_xb);
     for (int i = 0; g_rg && i < g_rg_cap; i++) {
         RgSlot *s = &g_rg[i];
@@ -577,12 +614,12 @@ static int rg_init(void) {
     size_t tot = g_rg_n1 + g_rg_n2 + g_rg_nx;
     { const char *e = getenv("SSBU_RB_DEPTH"); if (e) g_rg_depth = atoi(e); if (g_rg_depth < 1) g_rg_depth = 1; if (g_rg_depth > RG_MAXSLOT - 1) g_rg_depth = RG_MAXSLOT - 1; }
     g_rg_cap = g_rg_depth + 1;
-    g_rg_idx = VirtualAlloc(NULL, tot * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    g_rg_touch = VirtualAlloc(NULL, tot, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    g_rg_tlcap = 8u << 20; g_rg_tl = VirtualAlloc(NULL, g_rg_tlcap * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    g_rg_idx = tbl_alloc(tot * 4);                     /* (round 20) SSBU_RB_TBL_LAZY: reserved, committed on first access */
+    g_rg_touch = tbl_alloc(tot);
+    g_rg_tlcap = 8u << 20; g_rg_tl = tbl_alloc(g_rg_tlcap * 4);
     if (g_pf_pool_ready) { g_rg_pool = g_pf_pool_ready; g_rg_pcom = g_pf_pool_ready_com; g_pf_pool_ready = NULL; }      /* (feat/rb-start, r1_state.c SSBU_RB_PREFILL_POOL) reserved early, its first MB in memory */
     else g_rg_pool = rg_vres((size_t)RG_POOL_MAX * PG);
-    g_rg_free = VirtualAlloc(NULL, (size_t)RG_POOL_MAX * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    g_rg_free = tbl_alloc((size_t)RG_POOL_MAX * 4);
     rt_memtag("rb_ring_idx", g_rg_idx, tot * 4); rt_memtag("rb_ring_touch", g_rg_touch, tot); rt_memtag("rb_ring_tl", g_rg_tl, g_rg_tlcap * 4); rt_memtag("rb_ring_pool", g_rg_pool, (size_t)RG_POOL_MAX * PG); rt_memtag("rb_ring_free", g_rg_free, (size_t)RG_POOL_MAX * 4);
     g_rg_xa = malloc((g_rg_nx + 1) * sizeof *g_rg_xa); g_rg_xb = malloc((g_rg_nx + 1) * sizeof *g_rg_xb);
     g_rg = calloc((size_t)g_rg_cap, sizeof *g_rg);
@@ -1598,10 +1635,10 @@ int r1_ring_rebase(long long frame, Ctx *c) {
         static size_t s_idx_cap;                          /* (0.2.11) the tables reused when big enough (made again and copied, ~90 MB, every time) */
         uint32_t *nidx; uint8_t *ntouch;
         if (s_idx_cap >= tot) { nidx = g_rg_idx; ntouch = g_rg_touch; for (size_t e2 = nwin; e2 < tot; e2++) nidx[e2] = RG_FLAT; memset(ntouch, 0, tot); }
-        else { nidx = VirtualAlloc(NULL, (tot + 65536) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); ntouch = VirtualAlloc(NULL, tot + 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
+        else { nidx = tbl_alloc((tot + 65536) * 4); ntouch = tbl_alloc(tot + 65536); }
         uint8_t **nxa = malloc((npg + 1) * sizeof *nxa), **nxb = malloc((npg + 1) * sizeof *nxb);
         if (!nidx || !ntouch || !nxa || !nxb) { LOG("r1: RING rebase: allocation FAILED (out of memory): no rollback ring for the rest of this session\n"); g_rg_nomem = 2; unpark(); return 0; }
-        if (nidx != g_rg_idx) { memcpy(nidx, g_rg_idx, nwin * 4); VirtualFree(g_rg_idx, 0, MEM_RELEASE); VirtualFree(g_rg_touch, 0, MEM_RELEASE); s_idx_cap = tot + 65536; }
+        if (nidx != g_rg_idx) { memcpy(nidx, g_rg_idx, nwin * 4); tbl_free(g_rg_idx); tbl_free(g_rg_touch); s_idx_cap = tot + 65536; }
         free(g_rg_xa); free(g_rg_xb);
         for (int i = 0; i < g_nx; i++) free(g_x[i].b);
         g_rg_idx = nidx; g_rg_touch = ntouch; g_rg_xa = nxa; g_rg_xb = nxb;
@@ -3363,6 +3400,7 @@ static void rgs_report(void) {
     LOG("r1: RING memory (hs14, fix %s): captures given up for lack of pool memory %lld (pages put back and marked again), old states freed early %lld, captures skipped to keep the oldest needed state %lld; test refusals %lld\n",
         g_rg_poolfix ? "on" : "OFF", g_rg_short_n, g_rg_freed_slots, g_rg_skip_full, g_rg_tp_refused);
     int n = g_rgc_n; double pg = 0, xp = 0; for (int i = 0; i < n; i++) { pg += (double)g_rgc_pg[i]; xp += (double)g_rgc_xp[i]; }
+    if (tbl_lazy_on()) LOG("r1: RING tables committed on first access (SSBU_RB_TBL_LAZY): %lld pieces of 64 KB (%.1f MB), %lld refused\n", (long long)g_tbl_commits, g_tbl_commits / 16.0, (long long)g_tbl_fail);
     LOG("r1: RING stack write watch: %lld calls, %.4f ms each, %.1f pages each; ranges not watched %lld; SPs in no registered stack %lld\n",
         g_sw_calls, g_sw_calls ? g_sw_ms / g_sw_calls : 0.0, g_sw_calls ? (double)g_sw_pages / g_sw_calls : 0.0, g_sw_fail, g_sw_badsp);
     LOG("r1: RING stack questions (SSBU_RB_STKSKIP=%d): asked %lld, skipped (owner thread not run since) %lld, control: would skip %lld with %lld pages written (must be 0), cycle-time failures %lld; per question round asked %.1f skipped %.1f\n",
