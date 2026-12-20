@@ -216,7 +216,7 @@ static DWORD WINAPI mem_trim_thread(LPVOID a) {
 }
 static void mem_trim_frame(int fight) {             /* render thread, once per frame */
     static int on = -1, run, idle, done;
-    if (on < 0) { const char *e = getenv("SSBU_MEM_TRIM"); on = e && e[0] == '1'; }
+    if (on < 0) { const char *e = getenv("SSBU_MEM_TRIM"); on = e && e[0] ? e[0] == '1' : 1; }
 #ifndef _WIN32
     on = 0;
 #endif
@@ -351,7 +351,7 @@ static DWORD g_render_tid;
 static int mod_drop_on(void) {                     /* after the device is made (pipe_build, compute_pipe_make, the render thread) */
     if (g_mod_drop < 0) {                          /* 1 = any GPU, 2 = AMD only (where the module copies were measured), 0 / unset = off */
         const char *e = getenv("SSBU_VK_MOD_DROP");
-        int m = e && e[0] ? atoi(e) : 0;
+        int m = e && e[0] ? atoi(e) : 2;      /* (test 0.2.94) default 2 = AMD only */
         g_mod_drop = (m == 1 || (m == 2 && V.props.vendorID == 0x1002)) && !D.has_gpl && !g_offline;
         if (m) { printf("nvn_vk: SSBU_VK_MOD_DROP=%d: shader modules destroyed 2 s into every fight and made again from the pack when a pipeline needs one: %s\n", m,
                         g_mod_drop ? "ON" : D.has_gpl ? "off (pipeline libraries are in use)" : g_offline ? "off (no device)" : "off (not an AMD GPU)"); fflush(stdout); }
@@ -2200,7 +2200,7 @@ static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeo
  * exactly those records are read ahead in FILE order with PrefetchVirtualMemory (pages only of these records): first the stage records
  * (their SPIR-V hash is inside), then the SPIR-V. Same bytes, same records: only when and how the pages come in changes.
  * 1 = the workers start after the read-ahead; 2 = the read-ahead on its own thread beside the workers. A pack-less start: nothing. */
-static int pw_order_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("SSBU_VK_PACK_ORDER"); m = e ? atoi(e) : 0; if (m < 0 || m > 2) m = 0; } return m; }
+static int pw_order_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("SSBU_VK_PACK_ORDER"); m = e && e[0] ? atoi(e) : 2; if (m < 0 || m > 2) m = 0; } return m; }
 typedef struct { PVOID va; SIZE_T n; } PwRange;
 typedef struct { int n; int start_workers; uint32_t *st; uint64_t *vh; } PwOrder;
 static int pwr_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const PwRange *)a)->va, y = (uintptr_t)((const PwRange *)b)->va; return x < y ? -1 : x > y; }

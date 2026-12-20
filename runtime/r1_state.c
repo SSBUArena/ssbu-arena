@@ -593,7 +593,7 @@ static uint8_t *g_fpool; static size_t g_fpool_used, g_fpool_cap = 256u << 20;
  * committed 1 MB at a time as the bump below reaches it (a save uses ~20 KB of it): -256 MB of private commit, nothing else changes (a
  * commit refused = the pool full: the fiber is not kept, as when the 256 MB run out). */
 static int g_fpool_lazy = -1; static size_t g_fpool_com;
-static int fpool_lazy_on(void) { if (g_fpool_lazy < 0) { const char *e = getenv("SSBU_RB_FPOOL_LAZY"); g_fpool_lazy = e && e[0] == '1'; } return g_fpool_lazy; }
+static int fpool_lazy_on(void) { if (g_fpool_lazy < 0) { const char *e = getenv("SSBU_RB_FPOOL_LAZY"); g_fpool_lazy = e && e[0] ? e[0] == '1' : 1; } return g_fpool_lazy; }
 static int fpool_room(size_t need) {                 /* 1 = [0, need) of the pool may be written */
     if (need > g_fpool_cap) return 0;
     if (!fpool_lazy_on() || need <= g_fpool_com) return 1;
@@ -607,7 +607,7 @@ static int fpool_room(size_t need) {                 /* 1 = [0, need) of the poo
  * save's async-page note writes it (at most 40 entries); the whole list is used by the test cycle's restore() / verify() (SSBU_R1 test
  * runs). -256 MB of private commit. Commits happen with VirtualAlloc (no heap lock), so also while threads are held. */
 static int g_elist_lazy = -1; static size_t g_ecom;      /* entries [0, g_ecom) committed */
-static int elist_lazy_on(void) { if (g_elist_lazy < 0) { const char *e = getenv("SSBU_RB_ELIST_LAZY"); g_elist_lazy = e && e[0] == '1'; } return g_elist_lazy; }
+static int elist_lazy_on(void) { if (g_elist_lazy < 0) { const char *e = getenv("SSBU_RB_ELIST_LAZY"); g_elist_lazy = e && e[0] ? e[0] == '1' : 1; } return g_elist_lazy; }
 static int elist_room(size_t n) {                    /* 1 = entries [0, n) of g_e may be written */
     if (n > g_ecap) return 0;
     if (!elist_lazy_on() || n <= g_ecom) return 1;
@@ -1529,7 +1529,7 @@ static int pf_wanted(void) {
  * since the base). The shadow is committed page group by page group at those first writes (not by the rebase / the prefill: the
  * prefill only touches the ring's pool), and decommitted whole at the match's end (r1_ring_match_end / the next base: lb_cow_end).
  * Before: the shadow was a full copy of the guest memory (~1.9 GB resident in a rollback match, committed for the rest of the run). */
-static int shcow_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_SHCOW"); on = e ? atoi(e) > 0 : 0; } return on; }
+static int shcow_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_SHCOW"); on = e && e[0] ? atoi(e) > 0 : 1; } return on; }
 static uint8_t *pf_window(size_t *n) {                     /* window 1 as mark_setup picks it */
     size_t big = 0; uint8_t *base = NULL;
     for (int i = 0; i < g_nheap; i++) {

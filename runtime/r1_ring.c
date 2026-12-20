@@ -131,7 +131,7 @@ static uint8_t *rg_vres(size_t n) { return VirtualAlloc(NULL, n, MEM_RESERVE, PA
  * them are ever touched: ~120 MB less private commit. Every access is a plain load / store of this code (no system call writes into
  * them); the lazy base's state map stays committed (lb_veh reads it inside an exception handler). */
 static int g_tbl_lazy = -1;
-static int tbl_lazy_on(void) { if (g_tbl_lazy < 0) { const char *e = getenv("SSBU_RB_TBL_LAZY"); g_tbl_lazy = e && e[0] == '1'; } return g_tbl_lazy; }
+static int tbl_lazy_on(void) { if (g_tbl_lazy < 0) { const char *e = getenv("SSBU_RB_TBL_LAZY"); g_tbl_lazy = e && e[0] ? e[0] == '1' : 1; } return g_tbl_lazy; }
 #define TBL_MAX 8
 static struct { uint8_t *volatile lo; volatile size_t n; uint8_t *bits; } g_tbl[TBL_MAX];      /* bits: 1 per 64 KB piece committed */
 static volatile LONG64 g_tbl_commits, g_tbl_fail;

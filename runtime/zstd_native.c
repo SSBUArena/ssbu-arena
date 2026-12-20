@@ -145,7 +145,7 @@ void zstd_native_install(void) {
     if (done) return;
     done = 1;
     const char *e = getenv("SSBU_ZSTD_NATIVE");
-    if (!e || atoi(e) != 1) return;
+    if (e && e[0] && atoi(e) != 1) return;      /* (test 0.2.94) default on; =0 off */
     static const uint32_t w0[8] = {0xa9ba6ffcu, 0xa90167fau, 0xa9025ff8u, 0xa90357f6u, 0xa9044ff4u, 0xa9057bfdu, 0x910143fdu, 0xd10743ffu};
     static const uint32_t w1[8] = {0x528e0788u, 0x8b080006u, 0x39400068u, 0xaa0303f6u, 0xaa0203f4u, 0xaa0103f3u, 0xaa0003f9u, 0x72000517u};    /* +0x64: dctx + 0x703c (entropy.rep) */
     static const uint64_t tab[3] = {0x7104ad84d8ull, 0x7104ad87e0ull, 0x7104ad88e8ull};

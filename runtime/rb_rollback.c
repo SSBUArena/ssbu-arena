@@ -221,7 +221,7 @@ static long long g_pw_waits, g_pw_tw, g_pw_s0, g_pw_late01, g_pw_ticks, g_pw_las
 static ULONG64 g_pw_cyc_wait, g_pw_cyc_tick0; static double g_pw_t0;
 static void pw_opts(void) {
     if (g_pw_mode >= 0) return;
-    const char *e = getenv("SSBU_RB_PACE_TIMER"); g_pw_mode = e ? atoi(e) : 0; if (g_pw_mode < 0 || g_pw_mode > 2) g_pw_mode = 0;
+    const char *e = getenv("SSBU_RB_PACE_TIMER"); g_pw_mode = e && e[0] ? atoi(e) : 1; if (g_pw_mode < 0 || g_pw_mode > 2) g_pw_mode = 0;
     e = getenv("SSBU_RB_PACE_WSTAT"); g_pw_stat = e ? atoi(e) != 0 : (getenv("SSBU_PACESTAT") && atoi(getenv("SSBU_PACESTAT")) != 0);
     if (g_pw_mode) LOG("r1: RB NET pacing wait: SSBU_RB_PACE_TIMER=%d (%s)\n", g_pw_mode, g_pw_mode == 1 ? "timer up to an adaptive margin, then a spin" : "timer only, no spin");
 }
@@ -798,7 +798,7 @@ static int g_rbg_adapt = -1, g_rbg_ad_active, g_rbg_ad_drop, g_rbg_ad_hot, g_rbg
 static double g_rbg_ad_hi = 0.25, g_rbg_ad_lo = 0.12, g_rbg_ad_calm_s = 4.0, g_rbg_ad_calm_k = 1, g_rbg_ad_t_back, g_rbg_ad_t, g_rbg_ad_t_drop, g_rbg_ad_calm_t, g_rbg_ad_drop_ms, g_rbg_ad_max, g_rbg_ad_sum;
 static unsigned long long g_rbg_ad_sys, g_rbg_ad_proc; static long long g_rbg_ad_n, g_rbg_ad_ndrop, g_rbg_ad_nback;
 static int rbg_adapt_on(void) {
-    if (g_rbg_adapt < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT"); g_rbg_adapt = e ? atoi(e) : 0; if (g_rbg_adapt < 0) g_rbg_adapt = 0;
+    if (g_rbg_adapt < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT"); g_rbg_adapt = e && e[0] ? atoi(e) : 2; if (g_rbg_adapt < 0) g_rbg_adapt = 0;
         if (g_rbg_adapt == 2) g_rbg_ad_hi = 0.40;       /* (round 18) =2: 40 % (2 busy threads or a BELOW_NORMAL encoder on 4 still gain from the placement) */
         if ((e = getenv("SSBU_RB_PIN_ADAPT_HI")) && atof(e) > 0) g_rbg_ad_hi = atof(e) / 100.0;
         if ((e = getenv("SSBU_RB_PIN_ADAPT_LO")) && atof(e) > 0) g_rbg_ad_lo = atof(e) / 100.0;
