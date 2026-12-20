@@ -814,15 +814,43 @@ static int rbg_adapt_sample(double *frac) {             /* other programs' share
         *frac = o < 0 ? 0 : o > 1 ? 1 : o; }
     g_rbg_ad_sys = sys; g_rbg_ad_proc = pr; g_rbg_ad_t = t; return ok;
 }
+static void rbg_adapt_ncpu(void) {                      /* the CPUs the share is counted on */
+    g_rbg_ad_ncpu = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (g_rbg_ad_ncpu < 1) g_rbg_ad_ncpu = 1;
+}
+/* (round 18) SSBU_RB_PIN_ADAPT_PRE (default on with SSBU_RB_PIN_ADAPT; =0 as round 17): the same 250 ms samples already at the safe points
+ * before the match's base (the entrance, rbg_entrance), so a match that starts on a busy PC starts without the placement: at the base, the
+ * last sample (if under 1 s old) counts as the first of the match (two at or over HI in a row, or one at or over twice HI: dropped at
+ * once). Round 17: the first ~0.5 s of a match under a load stayed placed (frames over 33 ms). */
+static int g_rbg_ad_pre = -1, g_rbg_ad_pre_hot; static double g_rbg_ad_pre_t, g_rbg_ad_pre_f; static long long g_rbg_ad_pre_n;
+static void rbg_adapt_pre(void) {
+    if (g_rbg_in_match || g_rbg_ad_active || !rbg_adapt_on()) return;
+    if (g_rbg_ad_pre < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT_PRE"); g_rbg_ad_pre = !(e && e[0] == '0'); }
+    double t = now_ms(), f = 0;
+    if (!g_rbg_ad_pre || (g_rbg_ad_t > 0 && t - g_rbg_ad_t < 250.0)) return;
+    if (!g_rbg_ad_ncpu) rbg_adapt_ncpu();
+    if (g_rbg_ad_t > 0 && t - g_rbg_ad_t > 2000.0) { g_rbg_ad_t = 0; g_rbg_ad_pre_hot = 0; }      /* (no safe point for a while, e.g. loading: a new baseline) */
+    if (!rbg_adapt_sample(&f)) return;
+    g_rbg_ad_pre_hot = f >= g_rbg_ad_hi ? g_rbg_ad_pre_hot + 1 : 0; g_rbg_ad_pre_f = f; g_rbg_ad_pre_t = t; g_rbg_ad_pre_n++;
+}
 static void rbg_adapt_begin(void) {                     /* the match's placement was just made (rbg_pin(1)) */
     g_rbg_ad_active = 0;
     if (!rbg_adapt_on() || !g_rbg_pinned) return;
-    g_rbg_ad_ncpu = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); if (g_rbg_ad_ncpu < 1) g_rbg_ad_ncpu = 1;
-    g_rbg_ad_active = 1; g_rbg_ad_drop = 0; g_rbg_ad_hot = 0; g_rbg_ad_t = 0; g_rbg_ad_calm_k = 1; g_rbg_ad_t_back = 0; g_rbg_ad_calm_t = 0; g_rbg_ad_drop_ms = 0; g_rbg_ad_max = 0; g_rbg_ad_sum = 0;
+    rbg_adapt_ncpu();
+    int pre = g_rbg_ad_pre > 0 && g_rbg_ad_pre_n > 0 && g_rbg_ad_t > 0 && now_ms() - g_rbg_ad_pre_t <= 1000.0, hot = pre ? g_rbg_ad_pre_hot : 0;
+    g_rbg_ad_active = 1; g_rbg_ad_drop = 0; g_rbg_ad_hot = hot; g_rbg_ad_calm_k = 1; g_rbg_ad_t_back = 0; g_rbg_ad_calm_t = 0; g_rbg_ad_drop_ms = 0; g_rbg_ad_max = 0; g_rbg_ad_sum = 0;
     g_rbg_ad_n = g_rbg_ad_ndrop = g_rbg_ad_nback = 0;
-    double f; rbg_adapt_sample(&f);
+    if (!pre) { double f; g_rbg_ad_t = 0; rbg_adapt_sample(&f); }      /* (with a fresh pre-match sample its time is the baseline) */
     LOG("r1: RB NET: SSBU_RB_PIN_ADAPT=%d: placement dropped when other programs use >= %.0f%% of the %d CPUs (2 samples of 250 ms; one >= %.0f%%), back after %.1f s under %.0f%% (doubled after a quick drop)\n",
         g_rbg_adapt, g_rbg_ad_hi * 100, g_rbg_ad_ncpu, g_rbg_ad_hi * 200, g_rbg_ad_calm_s, g_rbg_ad_lo * 100);
+    if (g_rbg_ad_pre > 0) LOG("r1: RB NET: SSBU_RB_PIN_ADAPT_PRE: %lld samples before the match, the last %s: other programs %.0f%%, %d hot in a row\n",
+        g_rbg_ad_pre_n, pre ? "used" : "too old (not used)", g_rbg_ad_pre_f * 100, g_rbg_ad_pre_hot);
+    g_rbg_ad_pre_n = 0; g_rbg_ad_pre_hot = 0;
+    if (pre && (hot >= 2 || g_rbg_ad_pre_f >= 2 * g_rbg_ad_hi)) {
+        g_rbg_ad_n = 1; g_rbg_ad_sum = g_rbg_ad_max = g_rbg_ad_pre_f;
+        rbg_pin(0); g_rbg_ad_drop = 1; g_rbg_ad_t_drop = now_ms(); g_rbg_ad_calm_t = 0; g_rbg_ad_ndrop++;
+        LOG("r1: RB NET: SSBU_RB_PIN_ADAPT: other programs use %.0f%% of the CPUs before the match: it starts without thread placement (back after %.0f s calm)\n", g_rbg_ad_pre_f * 100, g_rbg_ad_calm_s);
+    }
 }
 static void rbg_adapt_step(void) {                      /* at every safe point of the match (rbg_step_body) */
     double t = now_ms(), f = 0;
@@ -1569,6 +1597,7 @@ static void rbg_pregap(void) {
 }
 static void rbg_entrance(Ctx *c) {
     rbg_pregap();
+    rbg_adapt_pre();                                    /* (round 18, SSBU_RB_PIN_ADAPT_PRE) */
     int rbn_gh_on(void); void rbn_gh_announce(void); int rbn_gh_hold(int ring); int rbn_gh_poll(void); long long rbn_gh_peer_silent_ms(void); int rbn_gh_peer_passed(void); int rbn_gh_peer_at(void);
     uint64_t rbn_match_seed(void); uint32_t rbn_match_id(void); int rbn_fight_pending(void); int r1_ring_prebase(Ctx *c); void go_trace_mark(int kind);
     if (g_rbg_holdbase && !g_rbg_in_match && !rbn_started() && (!rbn_fight_pending() || rbn_match_cancelled())) rbg_holdbase_drop("the fight did not start");      /* (M121.3) */
