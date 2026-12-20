@@ -1433,6 +1433,7 @@ void report_and_exit(int code) {
     print_devinfo_summary(stdout);
     display_report(stdout);
     audio_report(stdout);
+    { void zstd_native_report(FILE *out); zstd_native_report(stdout); }      /* (round 21) SSBU_ZSTD_NATIVE */
     hid_report(stdout);
     os_thread_report(stdout);
     module_coverage_report(stdout);

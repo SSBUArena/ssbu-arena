@@ -38,7 +38,7 @@ PLAT_FLAGS += ['-mcx16'] if TARGET_LINUX else []
 CFLAGS = ['-c', '-O1', '-w', '-fno-strict-aliasing', '-I', HERE, '-I', GEN] + PLAT_FLAGS
 HOST_SOURCES = ['hostrt.c', 'boot.c', 'nnsdk.c', 'libcxx.c', 'os_threads.c', 'nvn_stub.c', 'nvn_gl.c', 'nvn_vk.c', 'mx_translate.c', 'tex_decode.c', 'nnfs.c', 'clib.c', 'nntime.c', 'nnhid.c', 'nnpad_sdl.c', 'nnpad_gca.c', 'display.c', 'nnpl.c', 'nnfontll.c', 'nnmovie.c', 'nnmisc.c', 'nnaudio.c', 'nnro.c', 'nnmovie_mf.c', 'nniostream.c', 'nncxxrt.c', 'nncxxlib.c', 'nnlibc2.c',
                 'sdklift_rt.c', 'nnsdk2.c', 'nnmii.c', 'nnapplet.c', 'nnalbum.c', 'nnnet.c', 'nnfsdir.c', 'nnunwind.c', 'nvn_sdk.c', 'nvn_c4.c', 'nvn_c5.c', 'hitch.c', 'gfx_options.c', 'debug_mode.c', 'r1_state.c',
-                'loose_host.c', 'osk.c', 'nnldn.c', 'net_relay.c', 'coverage.c', 'competitive.c', 'rb_net.c', 'game_code.c', 'nnonline.c', 'online_elo.c', 'online_mastery.c', 'room_mastery.c', 'ranked_rule.c', 'online_penalty.c']    # the new fighters' file layer (loose_files.c): off unless SSBU_CHARACTERS / SSBU_LOOSE_FILES is set
+                'loose_host.c', 'osk.c', 'nnldn.c', 'net_relay.c', 'coverage.c', 'competitive.c', 'rb_net.c', 'game_code.c', 'nnonline.c', 'online_elo.c', 'online_mastery.c', 'room_mastery.c', 'ranked_rule.c', 'online_penalty.c', 'zstd_native.c']    # the new fighters' file layer (loose_files.c): off unless SSBU_CHARACTERS / SSBU_LOOSE_FILES is set
 # nnldn.c / net_relay.c: online play over the game's Local Wireless (plan/phases/N3_local_wireless_online.md), off unless SSBU_ONLINE
 # (taken only when present: a tree without the online files, e.g. a public one before they are published, still links)
 HOST_SOURCES[:] = [n for n in HOST_SOURCES if n not in ('nnldn.c', 'net_relay.c', 'rb_net.c', 'game_code.c') or os.path.exists(os.path.join(HERE, n))]   # rb_net.c: online rollback (R3), off unless SSBU_RB_NET
@@ -564,6 +564,8 @@ def compile_host(job):
     flags = CXX_FLAGS if src.endswith('.cpp') else HOST_FLAGS
     if os.path.basename(src) == 'game_code.c':
         flags = flags + GAME_CODE_FLAGS
+    if os.path.basename(src) == 'zstd_native.c':     # (round 21) the vendored zstd 1.3.5 decoder (runtime/zstd135): library code, built -O2
+        flags = flags + ['-O2']
     r = subprocess.run([CLANG, '-c'] + flags + [src, '-o', obj], capture_output=True, text=True)
     return src, r.returncode, (r.stdout + r.stderr)[-3000:]
 

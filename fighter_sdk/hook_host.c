@@ -641,6 +641,7 @@ static void hook_start(Ctx *c) {                       /* once, before the game 
     ro_init_tables();
     g_hk_selftest = getenv("SSBU_HOOK_SELFTEST") != NULL;
     if (g_hk_selftest) hook_selftest_main(c);
+    { void zstd_native_install(void); zstd_native_install(); }      /* (round 21) SSBU_ZSTD_NATIVE: runtime/zstd_native.c */
     hook_count_start();
     hook_health_start();
     fighter_debug_start();
