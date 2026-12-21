@@ -119,7 +119,7 @@ TOOLS = {   # checked 2026-10-19: SDL3 and glslang equal GitHub's own asset dige
 # without one, built here (MSVC Build Tools). TEST_0294.md says how.
 RUNTIME_RELEASE = (None, None)
 # (test 0.2.94) a test build never updates itself: update.py would put the published release's sources over this folder
-TEST_BUILD = '0.2.94-test1'
+TEST_BUILD = '0.2.94-test2'
 
 SETUP_STEPS = ['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'rollback', 'check']
 # expected seconds with 12 jobs (compile and nro scale with 12 / jobs), measured 2026-10-24 on a Ryzen 5 3600 (6 cores,
