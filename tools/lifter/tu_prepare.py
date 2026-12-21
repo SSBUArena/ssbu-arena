@@ -1,6 +1,6 @@
 """The translation units one generated C file is compiled as (build_opt.py; speedtest of 2026-10-23, scenario D).
 
-    prepare(src, out_dir, split_lines, cold=None, own_decls=True) -> [(part source, kind)]
+    prepare(src, out_dir, split_lines, cold=None, own_decls=True, stats=None, neon=True) -> [(part source, kind)]
         kind 'opt': compiled the normal way (build_opt.compile_file_inline / compile_file: -O1, the fallback ladder)
         kind 'big': compiled once at -O0 (build_opt.compile_big)
     Without any function to move and with own_decls False, [(src, 'opt')]: the generated file itself, as before.
@@ -117,8 +117,11 @@ def _write_if_changed(path, text):
         f.write(text)
 
 
-def prepare(src, out_dir, split_lines, cold=None, own_decls=True, stats=None):
-    """stats (a dict, optional): 'long' / 'cold' = [functions, statements] moved to the -O0 part for each reason."""
+def prepare(src, out_dir, split_lines, cold=None, own_decls=True, stats=None, neon=True):
+    """stats (a dict, optional): 'long' / 'cold' = [functions, statements] moved to the -O0 part for each reason.
+    neon: the NEON generator's rules (neongen.rewrite) when they are on. (test 0.2.94-test2) The script modules pass False: their
+    units are compiled without -DRECOMP_NEON_VEC (no neon_vec.h: `nv_u4` undefined) and their DLLs cannot import the game's
+    estimate tables (rt_rsqrte_tab / rt_recpe_tab), so they keep the code of 0.2.92."""
     with open(src, **SRC_ENC) as f:
         lines = f.read().split('\n')
     base = os.path.join(out_dir, os.path.basename(src)[:-2])
@@ -155,7 +158,7 @@ def prepare(src, out_dir, split_lines, cold=None, own_decls=True, stats=None):
             if line.startswith('}'):
                 n = len(cur) - 2
                 why = 'long' if split_lines and n > split_lines else 'cold' if cold is not None and cold(name) else None
-                if not why and (neongen.ON_CONST or neongen.ON_BITS):
+                if not why and neon and (neongen.ON_CONST or neongen.ON_BITS):
                     cur = neongen.rewrite(name, cur)
                 if not why and spromo.ON:
                     cur = spromo.rewrite(name, cur)

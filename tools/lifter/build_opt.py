@@ -866,15 +866,16 @@ def compile_big(src, obj, base_flags, extra=None):
             mem_release(want)
 
 
-def compile_split(src, obj, base_flags, opt_compile, cold_fn, own_decls, key=None, agg=None, defer=False):
+def compile_split(src, obj, base_flags, opt_compile, cold_fn, own_decls, key=None, agg=None, defer=False, neon=True):
     """src compiled as its parts (tu_prepare.prepare): the optimised one by opt_compile(part, obj) -> (code, out, secs,
     note), the -O0 one into <obj dir>_big\\<name>_b.obj (build.py / build_nro.py link it beside obj and delete it whenever
     the file is compiled again or is gone). If the -O0 unit does not compile, the file is compiled whole the old way.
-    defer: the -O0 part is only written (the game's cold phase compiles it in a unit with other files', cold_phase)."""
+    defer: the -O0 part is only written (the game's cold phase compiles it in a unit with other files', cold_phase).
+    neon: tu_prepare's NEON generator rules (False for the script modules, see nro_split_signature)."""
     objdir, name = os.path.dirname(obj), os.path.basename(obj)[:-4]
     bobj = os.path.join(objdir + '_big', name + '_b.obj')
     stats = {}
-    parts = tu_prepare.prepare(src, objdir + '_tu', SPLIT_LINES, cold_fn, own_decls, stats)
+    parts = tu_prepare.prepare(src, objdir + '_tu', SPLIT_LINES, cold_fn, own_decls, stats, neon=neon)
     big = next((p for p, k in parts if k == 'big'), None)
     code, out, secs, note = opt_compile(parts[0][0], obj)
     if code != 0 or not big:
@@ -1510,9 +1511,19 @@ def nro_coverage(module):
         return res
 
 
+# (test 0.2.94-test2) The NEON generator's rules (neongen.py, _NG) are for the game's units only: the script modules are compiled
+# without GAME_DEFS (no -DRECOMP_NEON_VEC: neon_vec.h's nv_u4 undefined) and their DLLs import nothing from the game's (no
+# rt_rsqrte_tab / rt_recpe_tab for RECOMP_NEON_EST), so a clean build with the rules on failed in the modules (0.2.93 candidate,
+# 0.2.94-test1; builds over objects from before the rules had nothing to compile and passed). compile_unity / run_clang_nro call
+# tu_prepare with neon=False: the modules compile as in 0.2.92. NRO_NEON_OFF goes into the modules' split stamp whenever the rules
+# are on for the game (Windows x86-64 default), so the objects of a build that applied them, or compiled them some other way, are
+# all compiled again once; with the rules off (Linux / macOS, RECOMP_NEON_* = 0) the stamp is the one of before.
+NRO_NEON_OFF = 'nro-neongen-off' if _NG else None
+
+
 def nro_split_signature(module):
     cov = nro_coverage(module)
-    return repr((tu_prepare.VERSION, SPLIT_LINES, cov[1] if cov else None))
+    return repr((tu_prepare.VERSION, SPLIT_LINES, cov[1] if cov else None) + ((NRO_NEON_OFF,) if NRO_NEON_OFF else ()))
 
 
 # RECOMP_NRO_UNITY (default 8): generated files of a module per compile unit (build_nro.unity): the -O1 parts of 8 files
@@ -1532,7 +1543,7 @@ def compile_unity(srcs, obj, base_flags, opt_compile, cold_fn, agg):
     stats = {}
     hot, big = [], []
     for s in srcs:
-        parts = tu_prepare.prepare(s, tu, SPLIT_LINES, cold_fn, False, stats)
+        parts = tu_prepare.prepare(s, tu, SPLIT_LINES, cold_fn, False, stats, neon=False)    # (test2) no NEON rules: nro_split_signature
         hot.append(parts[0][0])
         big += [p for p, k in parts if k == 'big']
     os.makedirs(tu, exist_ok=True)
@@ -1603,7 +1614,8 @@ def run_clang_nro(job):
         if len(srcs) > 1:
             code, out, secs, note = unit_retry(tag, lambda: compile_unity(srcs, obj, base, opt_compile, cold_fn, _nro_split_stats))
         else:
-            code, out, secs, note = unit_retry(tag, lambda: compile_split(src, obj, base, opt_compile, cold_fn, False, agg=_nro_split_stats))
+            code, out, secs, note = unit_retry(tag, lambda: compile_split(src, obj, base, opt_compile, cold_fn, False, agg=_nro_split_stats,
+                                                                          neon=False))
         if code == 0 and TU_DROP:              # (os-light-fast) the unit's parts: made again whenever it is compiled again
             tu, name = os.path.dirname(obj) + '_tu', os.path.basename(obj)[:-4]
             tu_drop([os.path.join(tu, x) for s in srcs for x in (os.path.basename(s), os.path.basename(s)[:-2] + '_b.c')] +
