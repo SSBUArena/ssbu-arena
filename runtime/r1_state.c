@@ -2645,7 +2645,8 @@ static int ra_fight_on(void) {
     return impl && rd8(impl + 0xd2);
 }
 /* a suspended thread is safe to keep held only if it is BLOCKED in a system call (its RIP right after a `syscall`
- * instruction): one that is suspended while it runs our import code may hold the os object table lock or an object's
+ * or `int 2e` instruction; Windows `ntdll` uses `int 2e` when KUSER_SHARED_DATA.SystemCall is set under VBS / Core
+ * Isolation): one that is suspended while it runs our import code may hold the os object table lock or an object's
  * critical section (seen: nus3::audio update held inside obj() -> the game's thread blocked on that lock for good) */
 static uint64_t g_tb_rsp, g_tb_rip;                     /* (hs16) the context th_blocked read last */
 static int th_blocked(HANDLE h) {
@@ -2662,7 +2663,7 @@ static int th_blocked(HANDLE h) {
         if (!VirtualQuery(r - 2, &m, sizeof m) || m.State != MEM_COMMIT || !(m.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE | PAGE_EXECUTE_READWRITE))) return 0;
         if (!(m.Protect & PAGE_EXECUTE_READWRITE)) { int k = nc < 8 ? nc++ : (int)(a >> 12) & 7; lo[k] = (uintptr_t)m.BaseAddress; hi[k] = lo[k] + m.RegionSize; }
     }
-    return r[-2] == 0x0f && r[-1] == 0x05;
+    return (r[-2] == 0x0f && r[-1] == 0x05) || (r[-2] == 0xcd && r[-1] == 0x2e);
 }
 static int ra_audio(const char *n) { return strstr(n, "nus3::audio") || strstr(n, "sindou") || strstr(n, "AudioDevice"); }
 static int ra_free(const char *n) { return strstr(n, "nopus") != NULL; }      /* never in a waiting import; its pages (decoder state, output) are not simulation */
