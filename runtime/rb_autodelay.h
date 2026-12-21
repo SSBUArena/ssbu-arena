@@ -137,4 +137,29 @@ static void rbad_v5_cost_update(double *cost, int *age, double p99_ms, long long
     }
     if (*cost >= 0 && ++*age >= RBAD_V5_COST_KEEP) { *cost = -1; *age = 0; }
 }
+/* (rb-peer, SSBU_RB_AUTO_DELAY_PEER=1; default 0 = off: the rules above exactly) THE LAST MATCH AGAINST THE SAME OPPONENT.
+ * v5 adds frames for THIS PC's rollback cost only. A match where the OTHER game was the slow one, or where the two clocks drifted
+ * apart, does not raise it, and a cheap previous match takes v5's frames away again. A player's two matches against one opponent
+ * (0.2.90, 12/17): match 1 at delay 7 (v5 +2 from an older match), 76 ms: 329 rollbacks, 5.1 frames re-run per rollback, 0
+ * stalls, its rollback ticks' p99 30 ms, so v5 added nothing to match 2: delay 5 at 73 ms, the other game at about 52 fps,
+ * 993 rollbacks re-running 13.6 frames each and 1,798 stalls (23 s) in 4,200 frames.
+ * A match is ROUGH when its rollbacks re-ran RBAD_PEER_DEPTH_X10 / 10 frames or more on average (from RBAD_PEER_MIN_RB
+ * rollbacks), or when it stalled on RBAD_PEER_STALL_PERMILLE / 1000 of its frames or more. The next match against the same
+ * opponent then wishes at least the delay the rough one played (at most mx). Only the very next match: the v5 study found the
+ * previous match alone predicts best. Both games still play the larger wish, so one game remembering is enough. */
+#define RBAD_PEER_DEPTH_X10 40                          /* 4.0 frames re-run per rollback */
+#define RBAD_PEER_MIN_RB 20
+#define RBAD_PEER_STALL_PERMILLE 10                     /* 1 % of the frames */
+static int rbad_peer_rough(long long frames, long long rollbacks, long long again, long long stalls) {
+    if (frames <= 0) return 0;
+    if (rollbacks >= RBAD_PEER_MIN_RB && again * 10 >= rollbacks * RBAD_PEER_DEPTH_X10) return 1;
+    return stalls * 1000 >= frames * RBAD_PEER_STALL_PERMILLE;
+}
+/* the wish after the opponent memory: d (the rule's wish), raised to last_delay when the last match against this opponent was
+ * rough; at most mx */
+static int rbad_peer_frames(int d, int last_delay, int last_rough, int mx) {
+    if (mx < 1) mx = 1;
+    if (last_rough && last_delay > d) d = last_delay;
+    return d > mx ? mx : d;
+}
 #endif
