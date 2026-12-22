@@ -20,8 +20,10 @@ namespace Arena
         Process bench;
         DateTime benchT0;
         DispatcherTimer benchTimer;
-        bool benchStopped;
-        Bench.Result benchLast;
+        bool benchStopped, benchBusy;
+        int benchRunId;
+        Bench.Result benchLast, benchPrev;
+        double benchPrevTotalS;
         List<BenchOverride> benchPlan;
         int benchAttempt;
         List<string> benchAttempts;
@@ -60,7 +62,7 @@ namespace Arena
         /// <summary>the section was opened: the last results (build\benchmark\last.json) or what is missing</summary>
         void BenchShow()
         {
-            if (bench != null) return;
+            if (benchBusy || bench != null) return;
             string why = Bench.NotPossible();
             BenchRun.IsEnabled = why == null;
             if (benchLast == null) benchLast = Bench.Last();
@@ -71,7 +73,7 @@ namespace Arena
 
         void BenchRun_Click(object sender, RoutedEventArgs e)
         {
-            if (bench != null) return;
+            if (benchBusy || bench != null) return;
             if (!SaveQuiet()) return;
             string why = Bench.NotPossible();
             if (why != null) { Show("Benchmark", why, null, ("OK", null, true)); return; }
@@ -102,6 +104,9 @@ namespace Arena
             }
             PadLiveStop();
             benchStopped = false;
+            benchBusy = true;
+            benchRunId++;
+            benchPrev = null;
             benchPlan = BenchFallback.RetryEnabled
                 ? BenchFallback.Plan(Bench.CurrentResolutionScale(), Core.StageBg, stagesAvailable: true)
                 : new List<BenchOverride> { new BenchOverride() };
@@ -117,19 +122,27 @@ namespace Arena
             var ov = benchPlan[benchAttempt];
             if (ov.BlackStageBg && !Core.StagesReady())
             {
+                int runId = benchRunId;
                 BenchState.Foreground = Res("Muted");
                 BenchState.Text = "Preparing black stage backgrounds for fallback retry (" + (benchAttempt + 1) + "/" + benchPlan.Count + ")...";
                 Status("Preparing stage backgrounds", "busy");
                 Task.Run(() => Core.MakeStages()).ContinueWith(t =>
                 {
-                    if (benchStopped) { BenchAbortUi(); return; }
+                    if (benchStopped || runId != benchRunId) return;
                     bool ok = !t.IsFaulted && t.Result;
                     if (!ok)
                     {
-                        Updater.Log("benchmark: black stage backgrounds could not be prepared; continuing fallback with resolution scale only");
+                        Updater.Log("benchmark: black stage backgrounds could not be prepared; checking scale-only fallback");
                         var fallback = BenchFallback.Plan(Bench.CurrentResolutionScale(), Core.StageBg, stagesAvailable: false);
-                        if (benchAttempt < fallback.Count) { benchPlan = fallback; ov = benchPlan[benchAttempt]; }
-                        else { ov.BlackStageBg = false; }
+                        if (benchAttempt >= fallback.Count)
+                        {
+                            Updater.Log("benchmark: no lighter scale-only fallback available; finishing with previous attempt result");
+                            if (benchPrev != null) BenchFinish(benchPrev, benchPrevTotalS);
+                            else BenchAbortUi();
+                            return;
+                        }
+                        benchPlan = fallback;
+                        ov = benchPlan[benchAttempt];
                     }
                     BenchLaunchAttempt(ov, ok && ov.BlackStageBg);
                 }, TaskScheduler.FromCurrentSynchronizationContext());
@@ -162,6 +175,7 @@ namespace Arena
         {
             benchTimer?.Stop();
             bench = null;
+            benchBusy = false;
             BenchStop.Visibility = Visibility.Collapsed; BenchBar.Visibility = Visibility.Collapsed;
             BenchRun.IsEnabled = Bench.NotPossible() == null;
             BenchState.Foreground = Res("Warn");
@@ -193,7 +207,7 @@ namespace Arena
             else if (!fought && el > Bench.NoFightLimit) { Updater.Log("benchmark: no fight after " + Bench.NoFightLimit.TotalSeconds + " s (the menus?), stopped"); BenchKill(); }
         }
 
-        void BenchStop_Click(object sender, RoutedEventArgs e) { benchStopped = true; if (bench == null) BenchAbortUi(); else BenchKill(); }
+        void BenchStop_Click(object sender, RoutedEventArgs e) { benchStopped = true; benchRunId++; if (bench == null) BenchAbortUi(); else BenchKill(); }
 
         void BenchKill()
         {
@@ -222,6 +236,7 @@ namespace Arena
             try { Core.LoadGfx(); } catch { }
             if (r == null || benchStopped)
             {
+                benchBusy = false;
                 BenchStop.Visibility = Visibility.Collapsed; BenchBar.Visibility = Visibility.Collapsed;
                 BenchRun.IsEnabled = Bench.NotPossible() == null;
                 SetState();
@@ -234,18 +249,27 @@ namespace Arena
             benchAttempts = r.Attempts ?? benchAttempts;
             if (r.Eligible != true && benchPlan != null && benchAttempt + 1 < benchPlan.Count)
             {
+                benchPrev = r;
+                benchPrevTotalS = total;
                 Bench.ArchiveAttemptLog(benchAttempt + 1);
                 benchAttempt++;
                 Updater.Log("benchmark: attempt " + benchAttempt + " fell short (" + r.EligibilityReason + "); retrying with " + benchPlan[benchAttempt].Label);
                 BenchStartAttempt();
                 return;
             }
+            BenchFinish(r, total);
+        }
+
+        void BenchFinish(Bench.Result r, double total)
+        {
+            benchBusy = false;
             BenchStop.Visibility = Visibility.Collapsed; BenchBar.Visibility = Visibility.Collapsed;
             BenchRun.IsEnabled = Bench.NotPossible() == null;
             SetState();
             benchLast = r;
+            int shownAttempts = r.Attempts != null && r.Attempts.Count > 0 ? r.Attempts.Count : 1;
             BenchState.Foreground = Res("Muted");
-            BenchState.Text = "Done in " + (int)(total / 60) + ":" + ((int)total % 60).ToString("00") + (benchAttempt > 0 ? " (after " + (benchAttempt + 1) + " attempts)." : ".");
+            BenchState.Text = "Done in " + (int)(total / 60) + ":" + ((int)total % 60).ToString("00") + (shownAttempts > 1 ? " (after " + shownAttempts + " attempts)." : ".");
             Status(r.Eligible == true ? "Benchmark passed" : "Benchmark done", r.Eligible == true ? "good" : "warn");
             BenchFill(r, true);
             FromTray();
