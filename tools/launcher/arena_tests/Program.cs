@@ -61,6 +61,7 @@ namespace Arena.Tests
                 TicketTests();         // (fix/ticket-fields-0282) TicketTests.cs
                 BaseSaveTests();       // (make-save) BaseSaveTests.cs
                 CodecTests();          // (fix/launcher-no-store) CodecTests.cs
+                BenchFallbackTests();  // (bench-fallback-retry) BenchFallbackTests.cs
                 Capture();
                 Placement();
                 Parity();

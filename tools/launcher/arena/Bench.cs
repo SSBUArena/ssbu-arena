@@ -53,6 +53,25 @@ namespace Arena
         }
         static string ListFile => Path.Combine(Dir, "match.txt");
         static string DlcFile => Path.Combine(Dir, "dlc_none.txt");
+        static string EmptyCharsDir => Path.Combine(Dir, "empty_chars");
+
+        /// <summary>reads the player's current resolution_scale from graphics.ini (clamped like runtime/nvn_vk_draw.c)</summary>
+        public static double CurrentResolutionScale()
+        {
+            var G = Core.ReadIni(Path.Combine(Core.Cfg, "graphics.ini"));
+            return BenchFallback.ParseScale(G.TryGetValue("resolution_scale", out var v) ? v : null);
+        }
+
+        /// <summary>keeps the log of a failed attempt before starting a fallback retry</summary>
+        public static void ArchiveAttemptLog(int attemptNumber)
+        {
+            try
+            {
+                if (File.Exists(LogFile))
+                    File.Copy(LogFile, Path.Combine(Dir, "benchmark_attempt" + attemptNumber + ".log"), true);
+            }
+            catch { }
+        }
 
         /// <summary>the game's input sequence from the start to the match (runtime/nnhid.c SSBU_SEQ; the original menus: the
         /// Arena menu is not used), after rb8ms/bench_seq.txt of the standard bench up to its first match; with the made save (Complete,
@@ -83,8 +102,9 @@ namespace Arena
             return null;
         }
 
-        /// <summary>starts the game in benchmark mode; its output goes to build\benchmark\benchmark.log (a hidden cmd.exe, as Launch)</summary>
-        public static Process Start()
+        /// <summary>starts the game in benchmark mode; its output goes to build\benchmark\benchmark.log (a hidden cmd.exe, as Launch).
+        /// Optional temporary override (SSBU_VK_SCALE / SSBU_STAGE_BG=off) is passed via environment variables only: graphics.ini and launcher.ini are never modified.</summary>
+        public static Process Start(BenchOverride ov = null)
         {
             Directory.CreateDirectory(Dir);
             Directory.CreateDirectory(Path.Combine(Core.Build, "cache"));
@@ -102,10 +122,26 @@ namespace Arena
             var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")) { WorkingDirectory = Core.Work, UseShellExecute = false, CreateNoWindow = true };
             var env = psi.EnvironmentVariables;
             Core.GameEnv(env);
+            env.Remove("SSBU_VK_SCALE");
+            env.Remove("SSBU_CHARACTERS");
+            if (ov?.ResolutionScale != null)
+                env["SSBU_VK_SCALE"] = ov.ResolutionScale.Value.ToString("0.##", CultureInfo.InvariantCulture);
+            if (ov?.BlackStageBg == true && Core.MakeStages())
+                env["SSBU_STAGE_BG"] = "off";
             env["SSBU_SHOW"] = "1";
             env["SSBU_ONLINE"] = "off";
             env["SSBU_USERDATA"] = UserData;
-            env["SSBU_LOOSE_FILES"] = "0"; env["SSBU_COMPETITIVE"] = "0";      // the same game data on every PC
+            // runtime/loose_host.c returns early when SSBU_LOOSE_FILES=0 even if SSBU_STAGE_BG is set;
+            // when a stage background override is active, keep characters/mods empty via SSBU_CHARACTERS so only stage backgrounds load
+            bool hasStageBg = env.ContainsKey("SSBU_STAGE_BG") && !string.IsNullOrEmpty(env["SSBU_STAGE_BG"]);
+            if (hasStageBg)
+            {
+                Directory.CreateDirectory(EmptyCharsDir);
+                env.Remove("SSBU_LOOSE_FILES");
+                env["SSBU_CHARACTERS"] = EmptyCharsDir;
+            }
+            else env["SSBU_LOOSE_FILES"] = "0";
+            env["SSBU_COMPETITIVE"] = "0";      // the same game data on every PC
             env["SSBU_REPLAY_MODES"] = ""; env["SSBU_REPLAY_STATE"] = "0";      // nothing recorded
             env["SSBU_SEQ"] = Seq;
             env["SSBU_DLC_LIST"] = DlcFile;      // (runtime/nnmisc.c) no add-on content in the benchmark
@@ -119,7 +155,7 @@ namespace Arena
             env["SSBU_RB_NET"] = "loop,3"; env["SSBU_RB_NET_BOT"] = "7"; env["SSBU_RB_NET_BOT_RICH"] = "1";
             env["SSBU_R1_GAMEDLL"] = "ssbu_game_r1.dll"; env["SSBU_NRO_BIN"] = "nro_bin_eh_o2r1";
             psi.Arguments = "/d /c \"\"" + ExePath + "\" \"" + Core.MainElf + "\" 0 > \"" + LogFile + "\" 2>&1\"";
-            Updater.Log("benchmark: started (" + Path.GetFileName(ExePath) + ", " + StageName + ")");
+            Updater.Log("benchmark: started (" + Path.GetFileName(ExePath) + ", " + StageName + (ov != null && ov.IsFallback ? ", override: " + ov.Label : "") + ")");
             var p = Process.Start(psi);
             p.EnableRaisingEvents = true;
             return p;
@@ -164,15 +200,21 @@ namespace Arena
         {
             public Dictionary<string, object> Game;          // the game's JSON (runtime/perf_bench.c)
             public Dictionary<string, object> Pc;            // this PC (models only)
-            public Dictionary<string, object> Settings;      // what changes the speed
+            public Dictionary<string, object> Settings;      // what changes the speed (actual settings used for this attempt)
             public string Version, Commit, When;
             public double TotalS;
+            public bool? Eligible;                           // BenchFallback.Evaluate verdict
+            public string EligibilityReason;                 // why it fell short, if !Eligible
+            public bool FallbackUsed;                        // true when a temporary lower-cost override was active
+            public double? AppliedScale;                     // temporary resolution_scale override tested (null if unchanged)
+            public bool AppliedBlackBg;                      // temporary black stage background override tested
+            public List<string> Attempts;                    // summary of every attempt in this benchmark session
         }
 
         static readonly JavaScriptSerializer Js = new JavaScriptSerializer();
 
         /// <summary>after the game ended: the result (also kept in last.json), or null and why</summary>
-        public static Result Collect(double totalS, out string error)
+        public static Result Collect(double totalS, out string error, BenchOverride ov = null, bool stageBgApplied = false, List<string> priorAttempts = null)
         {
             error = null;
             if (!File.Exists(ResultFile))
@@ -183,18 +225,34 @@ namespace Arena
             try
             {
                 var g = Js.Deserialize<Dictionary<string, object>>(File.ReadAllText(ResultFile));
+                var v = BenchFallback.Evaluate(g != null && g.TryGetValue("match", out var mv) ? mv as Dictionary<string, object> : null,
+                                               g != null && g.TryGetValue("rollback", out var rv) ? rv as Dictionary<string, object> : null);
+                var attempts = priorAttempts != null ? new List<string>(priorAttempts) : new List<string>();
                 var r = new Result
                 {
-                    Game = g, Pc = PcInfo(), Settings = SettingsInfo(g), TotalS = Math.Round(totalS, 1),
+                    Game = g, Pc = PcInfo(), Settings = SettingsInfo(g, ov, stageBgApplied), TotalS = Math.Round(totalS, 1),
                     Version = Updater.Current.ToString(3), Commit = Updater.Installed ? Updater.InstalledCommit() : null,
                     When = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                    Eligible = v.Eligible, EligibilityReason = v.Reason,
+                    FallbackUsed = ov != null && (ov.ResolutionScale.HasValue || stageBgApplied),
+                    AppliedScale = ov?.ResolutionScale, AppliedBlackBg = stageBgApplied,
+                    Attempts = attempts,
                 };
+                attempts.Add(AttemptLine(attempts.Count + 1, ov, stageBgApplied, r));
                 if (r.Commit != null && r.Commit.Length > 10) r.Commit = r.Commit.Substring(0, 10);
                 File.WriteAllText(LastFile, Js.Serialize(r), new UTF8Encoding(false));
-                Updater.Log("benchmark: done in " + r.TotalS + " s: " + Summary(r).Replace("\n", " | "));
+                Updater.Log("benchmark: done in " + r.TotalS + " s (" + (v.Eligible ? "eligible" : "fell short: " + v.Reason) + "): " + Summary(r).Replace("\n", " | "));
                 return r;
             }
             catch (Exception e) { error = "The results could not be read: " + e.Message; return null; }
+        }
+
+        public static string AttemptLine(int n, BenchOverride ov, bool stageBgApplied, Result r)
+        {
+            var eff = ov == null ? null : new BenchOverride { ResolutionScale = ov.ResolutionScale, BlackStageBg = stageBgApplied };
+            var m = Sec(r, "match");
+            string verdict = r.Eligible == true ? "passed" : "fell short" + (!string.IsNullOrEmpty(r.EligibilityReason) ? " (" + r.EligibilityReason + ")" : "");
+            return "Attempt " + n + " (" + BenchFallback.DescribeOverride(eff) + "): " + F(Num(m, "fps_avg"), "0.0") + " fps avg, " + F(Num(m, "late_pct"), "0.0") + "% late — " + verdict;
         }
 
         public static Result Last()
@@ -257,16 +315,18 @@ namespace Arena
             return pc;
         }
 
-        static Dictionary<string, object> SettingsInfo(Dictionary<string, object> g)
+        static Dictionary<string, object> SettingsInfo(Dictionary<string, object> g, BenchOverride ov, bool stageBgApplied)
         {
             var G = Core.ReadIni(Path.Combine(Core.Cfg, "graphics.ini"));
             string V(string k, string def) => G.TryGetValue(k, out var v) && v != "" ? v : def;
+            string scale = ov?.ResolutionScale != null ? ov.ResolutionScale.Value.ToString("0.##", CultureInfo.InvariantCulture) : V("resolution_scale", "1.0");
+            string bg = stageBgApplied ? "black" : new[] { "original", "black", "custom" }[Math.Max(0, Math.Min(2, Core.StageBg))];
             var s = new Dictionary<string, object>
             {
                 { "renderer", V("renderer", "vulkan") }, { "window", V("window", "windowed") }, { "width", V("width", "1920") }, { "height", V("height", "1080") },
-                { "resolution_scale", V("resolution_scale", "1.0") }, { "vsync", V("vsync", "auto") }, { "profile", V("profile", "custom") },
+                { "resolution_scale", scale }, { "vsync", V("vsync", "auto") }, { "profile", V("profile", "custom") },
                 { "anisotropic_filtering", V("anisotropic_filtering", "game") }, { "shader_load", V("shader_load", "start") }, { "shader_wait", V("shader_wait", "auto") },
-                { "stage_bg", new[] { "original", "black", "custom" }[Math.Max(0, Math.Min(2, Core.StageBg))] },
+                { "stage_bg", bg },
                 { "frame_limit", "60" },      // (the game's own: always 60 frames per second)
             };
             double hz = Num(g, "display_hz");
@@ -301,6 +361,11 @@ namespace Arena
                           F(Num(o, "rollbacks"), "0") + " rollbacks, rollback tick " + F(Num(o, "rb_ms_avg"), "0.00") + " ms avg / " + F(Num(o, "rb_ms_med"), "0.00") + " median / " + F(Num(o, "rb_ms_p99"), "0.00") + " p99, over one frame " + F(Num(o, "rb_over_pct"), "0.00") + " %; normal frame CPU " + F(Num(o, "cpu_ms_avg"), "0.00") + " ms");
             sb.AppendLine("Shader compile hitches in the fight: " + F(Num(g, "shader_holds_fight"), "0") + " (" + F(Num(g, "shader_hold_ms_fight"), "0") + " ms in all)");
             sb.AppendLine("Loading: game start " + F(Num(g, "boot_s"), "0.0") + " s, match load " + F(Num(g, "match_load_s"), "0.0") + " s, start to fight " + F(Num(g, "to_fight_s"), "0.0") + " s");
+            if (r.Attempts != null && r.Attempts.Count > 1)
+            {
+                sb.AppendLine("Fallback retries:");
+                foreach (var a in r.Attempts) sb.AppendLine("  " + a);
+            }
             return sb.ToString();
         }
 
