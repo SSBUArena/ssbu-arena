@@ -70,6 +70,7 @@ namespace Arena.Tests
                 GameUpdateTests();      // GameUpdateTests.cs
                 PcClockTests();        // (0.2.93) PcClockTests.cs
                 PythonRootsTests();    // PythonRootsTests.cs
+                BenchFallbackTests();  // (bench-fallback-retry) BenchFallbackTests.cs
                 Capture();
                 Placement();
                 Parity();
