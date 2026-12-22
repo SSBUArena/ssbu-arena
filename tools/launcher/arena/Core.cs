@@ -449,6 +449,26 @@ namespace Arena
             SetIniValues(PadIni, "keyboard", d);
         }
 
+        /// <summary>persists temporary fallback settings that passed the benchmark (only when the player chooses Apply)</summary>
+        public static void ApplyBenchSettings(double? resolutionScale, bool blackStageBg)
+        {
+            if (CfgProblem != null) { if (Repo == null) return; throw new IOException(CfgProblem); }
+            var changed = new List<string>();
+            if (resolutionScale.HasValue)
+            {
+                string val = resolutionScale.Value.ToString("0.##", CultureInfo.InvariantCulture);
+                SetIniValues(GfxIni, null, new Dictionary<string, string> { { "resolution_scale", val } });
+                changed.Add("resolution_scale = " + val);
+            }
+            if (blackStageBg && StageBg != 1)
+            {
+                StageBg = 1;
+                Save();
+                changed.Add("stage_bg = off");
+            }
+            if (changed.Count > 0) Updater.Log("benchmark: applied settings (" + string.Join(", ", changed) + ")");
+        }
+
         /// <summary>(0.2.8) build\characters\competitive (6 stages, no items, no Final Smash meter) made from the dump's
         /// data.arc by tools/competitive/make_competitive.py (half a second): no install made it, so the Arena menu and
         /// the competitive rules stayed off (they need it). Here once, when it is missing and the sources are there.</summary>
