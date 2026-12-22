@@ -149,9 +149,11 @@ static HMODULE vk_glslang_load(char *msg, size_t n) {
 #define VK_GPL_DEFAULT 2                           /* session 11: on by default where the driver has the extension (validation run s11v3 and the first-run table of V1_vulkan.md "Session 11"); -DVK_GPL_DEFAULT=0 or SSBU_VK_GPL=0 for the old path */
 #endif
 /* (0.2.40, from OpenSmash 9108b8e) AMD GPUs (vendor 0x1002): what drew correctly on an RX 6600 XT that showed fighters and
- * stages invisible or black with the defaults: whole pipelines, vertex buffers in system memory, compute buffers neither kept
- * on the GPU nor in device memory (copy-back 62 -> 0.3 ms a frame there). Each switch set by hand wins; SSBU_VK_AMD_SAFE=0:
- * the same defaults as on other GPUs. */
+ * stages invisible or black with the defaults: whole pipelines, vertex buffers in system memory, compute buffers in system
+ * memory (SSBU_VK_CBMEM=0; copy-back 62 -> 0.3 ms a frame there). Compute buffers stay kept across batches (SSBU_VK_CBKEEP=1)
+ * on AMD so fighters with large compute buffers (e.g. Mr. Game & Watch, ~15-19 MB) are not refilled and copied back every
+ * frame; only a device-lost fallback (device_lost_safe.txt) still disables CBKEEP. Each switch set by hand wins;
+ * SSBU_VK_AMD_SAFE=0: the same defaults as on other GPUs. */
 /* (amd-shader-prep, TEST ONLY) SSBU_VK_AMD_SAFE=2: the AMD defaults on ANY GPU (whole pipelines, the AMD-only vertex decode and
  * depth copy too: vk_as_amd), so that the AMD flow (preparation without libraries, seed list, skip in fights) can be run on
  * the NVIDIA PC we have. Never set by the launcher. */
@@ -160,8 +162,9 @@ static int vk_as_amd(void) { return V.props.vendorID == 0x1002 || vk_amd_forced(
 static int vk_amd_safe(void) {
     static int a = -1;
     if (a < 0) { const char *e = getenv("SSBU_VK_AMD_SAFE"); int lost = vk_lost_safe_on(); a = (vk_as_amd() || lost) && !(e && e[0] == '0');      /* (amd-fixes) lost: nvn_vk.c, the safer settings after an early device lost */
-                 if (a) printf("nvn_vk: %s: whole pipelines, vertex buffers in system memory, compute buffers not kept (SSBU_VK_AMD_SAFE=0: the usual defaults)\n",
-                               V.props.vendorID == 0x1002 ? "AMD GPU" : lost ? "SAFER SETTINGS after a device lost at the start (device_lost_safe.txt)" : "AMD GPU (TEST: SSBU_VK_AMD_SAFE=2 on another GPU)"); }
+                 if (a) printf("nvn_vk: %s: whole pipelines, vertex buffers in system memory, compute buffers %s (SSBU_VK_AMD_SAFE=0: the usual defaults)\n",
+                               V.props.vendorID == 0x1002 ? "AMD GPU" : lost ? "SAFER SETTINGS after a device lost at the start (device_lost_safe.txt)" : "AMD GPU (TEST: SSBU_VK_AMD_SAFE=2 on another GPU)",
+                               lost ? "not kept" : "in system memory"); }
     return a;
 }
 static int vk_gpl_mode(void) {
@@ -2120,7 +2123,7 @@ static LONG CALLBACK cg_veh(EXCEPTION_POINTERS *x) {
 static int cb_keep_mode(void) {
     if (g_cb_keep < 0) {
         const char *e = getenv("SSBU_VK_CBKEEP");
-        g_cb_keep = e ? atoi(e) : vk_amd_safe() ? 0 : VK_CBKEEP_DEFAULT;      /* (AMD: 0) */
+        g_cb_keep = e ? atoi(e) : (vk_amd_safe() && vk_lost_safe_on()) ? 0 : VK_CBKEEP_DEFAULT;      /* (device_lost_safe: 0; AMD keeps CBs in system memory via CBMEM=0) */
         if (getenv("SSBU_COMPUTE_CMP") && atoi(getenv("SSBU_COMPUTE_CMP"))) g_cb_keep = 0;      /* that comparison reads compute's output from guest memory after every batch */
 #ifdef _WIN32
         if (g_cb_keep == 2) { AddVectoredExceptionHandler(1, cg_veh); printf("nvn_vk: SSBU_VK_CBKEEP=2: accesses to kept compute ranges are trapped and logged (test)\n"); }
@@ -4946,7 +4949,7 @@ static void vkd_init(void) {
          * effect, in one line: a player's game.log says what ran, and each can be flipped alone (a Windows user environment
          * variable reaches the game through the launcher) to find which one an AMD picture bug follows. */
         const char *e; int ex, dec;
-        e = getenv("SSBU_VK_CBKEEP"); int cbkeep = e ? atoi(e) : vk_amd_safe() ? 0 : VK_CBKEEP_DEFAULT;
+        e = getenv("SSBU_VK_CBKEEP"); int cbkeep = e ? atoi(e) : (vk_amd_safe() && vk_lost_safe_on()) ? 0 : VK_CBKEEP_DEFAULT;
         e = getenv("SSBU_VK_CBMEM"); int cbmem = e ? atoi(e) : vk_amd_safe() ? 0 : cbkeep ? 1 : 0;
         e = getenv("SSBU_VK_BUFMEM"); int bufmem = e ? atoi(e) : vk_amd_safe() ? 0 : 1;
         int d24 = tex_vkfmt(0x35, &ex, &dec) == VK_FORMAT_D24_UNORM_S8_UINT;
