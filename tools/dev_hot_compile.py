@@ -5,7 +5,7 @@ the objects are thrown away, nothing is linked.
 The hot list: a line a module, "<module> <file sha256> <hex offsets>". main_map.txt: "<offset in the list's version> <offset here>"
 (hex) for main, when the list is of another game version. The run folder holds work\\ (runtime headers + tools\\lifter\\*.py);
 prep writes src\\ into it (the hot functions' C only) and run writes obj\\, emptied as it goes. The inst folder is only read."""
-import json, os, re, shutil, subprocess, sys, time
+import json, os, re, shutil, sys, threading, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 BASE = {'main': 0x7100000000, 'sdk': 0x7500000000}
@@ -136,6 +136,7 @@ def compile_job(job):
         _b = setup(run, inst)[0]
     b = _b
     import build
+    t1 = time.time()
     here = os.path.join(run, 'work')
     obj = os.path.join(run, 'obj', name + '.obj')
     unit = srcs[0]
@@ -156,7 +157,7 @@ def compile_job(job):
     for p in [obj] + ([unit] if len(srcs) > 1 else []):
         if os.path.exists(p):
             os.remove(p)
-    return kind, name, code, (out or '')[-600:] if code or note else '', secs, note, size, time.time()
+    return kind, name, code, (out or '')[-600:] if code or note else '', secs, note, size, time.time(), t1
 
 
 def run_all(run, inst, o):
@@ -180,6 +181,8 @@ def run_all(run, inst, o):
     res, bad, t0 = [], [], None
     ex = ProcessPoolExecutor(n)
     list(ex.map(warm, [(run, inst)] * n))                # (the workers' start and imports: not counted)
+    samples, stop = [(time.time(),) + cpu_times()], threading.Event()
+    threading.Thread(target=sampler, args=(samples, stop), daemon=True).start()
     t0 = time.time()
     fut = [ex.submit(compile_job, (run, inst) + j) for j in jobs]
     try:
@@ -192,6 +195,7 @@ def run_all(run, inst, o):
         for f in fut:
             f.cancel()
     wall = time.time() - t0
+    stop.set()
     ex.shutdown(wait=True, cancel_futures=True)
     print('%d units, %d jobs at once: wall %.1f s, %.0f job-s, %.1f MB of objects, %d failed or fell back' % (len(res), n, wall, sum(r[4] for r in res), sum(r[6] for r in res) / 1e6, len(bad)))
     for k in ('main', 'module', 'sdk'):
@@ -200,10 +204,28 @@ def run_all(run, inst, o):
             x = max(s, key=lambda r: r[4])
             print('  %-7s %4d units %6.0f job-s, last done at %.1f s, longest %s %.1f s' % (k, len(s), sum(r[4] for r in s), max(r[7] for r in s) - t0, x[1], x[4]))
     print('  longest five:', ', '.join('%s %.1f' % (r[1], r[4]) for r in sorted(res, key=lambda r: -r[4])[:5]))
+    print('  processor use, a value for each 5 s (whole computer):', ' '.join('%.0f%%' % (100 - 100.0 * (b[1] - a[1]) / max(1, b[2] - a[2])) for a, b in zip(samples[::5], samples[5::5])))
+    print('  units at work, at each 5 s:', ' '.join(str(sum(r[8] - t0 <= t < r[7] - t0 for r in res)) for t in range(0, int(wall) + 1, 5)))
+    ends = sorted(r[7] - t0 for r in res)
+    if len(ends) > n:
+        print('  the queue was empty at %.1f s: tail %.1f s' % (max(r[8] for r in res) - t0, wall - (max(r[8] for r in res) - t0)))
     for r in bad[:8]:
         print('  BAD', r[1], r[2], r[5], r[3])
     with open(os.path.join(run, 'result.json'), 'w') as f:
-        json.dump(dict(wall=wall, jobs=n, group=group, units=[(r[0], r[1], r[2], round(r[4], 2), r[6]) for r in res]), f)
+        json.dump(dict(wall=wall, jobs=n, group=group, samples=samples, units=[(r[0], r[1], r[2], round(r[4], 2), r[6], round(r[8] - t0, 2), round(r[7] - t0, 2)) for r in res]), f)
+
+
+def cpu_times():
+    """(idle, all) of the whole computer, in 100 ns (Windows)."""
+    import ctypes
+    v = [ctypes.c_uint64() for _ in range(3)]
+    ctypes.windll.kernel32.GetSystemTimes(*[ctypes.byref(x) for x in v])
+    return v[0].value, v[1].value + v[2].value           # (the kernel time holds the idle time)
+
+
+def sampler(out, stop):
+    while not stop.wait(1.0):
+        out.append((time.time(),) + cpu_times())
 
 
 def warm(a):
