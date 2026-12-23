@@ -659,6 +659,8 @@ def cmd_link(host_only=False):
     os.makedirs(objdir, exist_ok=True)
     t0 = time.time()
     newest_dep = max([os.path.getmtime(os.path.join(HERE, h)) for h in os.listdir(HERE) if h.endswith(('.h', '.inc'))] + [os.path.getmtime(os.path.join(HERE, 'build.py'))])
+    if TARGET_POSIX:                                     # every host source includes plat/windows.h
+        newest_dep = max([newest_dep] + [os.path.getmtime(os.path.join(HERE, 'plat', h)) for h in os.listdir(os.path.join(HERE, 'plat')) if h.endswith('.h')])
     # nvn_vk.c includes the other nvn_vk*.c files as one translation unit: an edit of one of them must rebuild nvn_vk.obj
     newest_vk = max(os.path.getmtime(os.path.join(HERE, n)) for n in os.listdir(HERE) if n.startswith('nvn_vk') and n.endswith('.c'))
     objs, jobs = [], []
