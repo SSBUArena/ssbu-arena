@@ -12,6 +12,10 @@ data.arcl format (little-endian):
     sources: u64 size | u64 last-write time (Windows FILETIME) | u32 path bytes | path (UTF-8, absolute)
     ranges, sorted by offset, covering [0, size) with no gap:
         u64 offset in data.arc | u64 length | u64 offset in the source | u32 source (0xFFFFFFFF: zeros) | u32 0
+    (macOS) "SSBUARCK" instead of "SSBUARCL": the same, and after the ranges one more record like a source's (u64 size |
+    u64 last-write time | u32 path bytes | path): OpenSmash's romfs.crypt, which says what bytes of the sources are the
+    game's own encrypted ones, read in place and decrypted as they are read (read_crypt). Its key stays in that file: it
+    is never copied here and never printed.
 A source whose size or write time is no longer the recorded one makes the map stale: it is refused (never read), and the
 installer is run again (the other product changed or removed its files).
 
@@ -23,6 +27,7 @@ import os
 import struct
 
 ARCL_MAGIC = b'SSBUARCL'
+ARCK_MAGIC = b'SSBUARCK'         # (with an OpenSmash romfs.crypt: some of the sources' bytes are encrypted)
 ZEROS = 0xFFFFFFFF
 
 
@@ -36,8 +41,62 @@ def file_stamp(path):
     return st.st_size, st.st_mtime_ns // 100 + 116444736000000000
 
 
-def write_arcl(path, size, sources, ranges):
-    """sources: [path]; ranges: [(offset, length, source offset, source index or ZEROS)] in order, covering [0, size)."""
+def _same(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def read_crypt(path):
+    """{source file: [(from, to, nca, key, counter)]} of an OpenSmash romfs.crypt (its tools/nca.py writes it): file bytes
+    [from, to) are AES-128-CTR under key; the counter block of byte `off` is counter (8 bytes), then (off - nca) / 16."""
+    out = {}
+    with open(path, encoding='utf-8') as f:
+        for line in f.read().splitlines():
+            p = line.split('\t')
+            if len(p) == 6:
+                out.setdefault(_same(p[0]), []).append((int(p[1]), int(p[2]), int(p[3]), bytes.fromhex(p[4]), bytes.fromhex(p[5])))
+    return out
+
+
+class CryptSource:
+    """A source file read with its encrypted regions decrypted: seek, read, close."""
+
+    def __init__(self, path, regions):
+        try:
+            from Crypto.Cipher import AES
+        except ImportError:
+            from Cryptodome.Cipher import AES
+        self.aes, self.f, self.regions, self.pos = AES, open(path, 'rb'), sorted(regions), 0
+
+    def seek(self, off):
+        self.pos = off
+        return off
+
+    def read(self, n):
+        self.f.seek(self.pos)
+        d, at = self.f.read(n), self.pos
+        self.pos += len(d)
+        for start, end, nca, key, ctr in self.regions:
+            lo, hi = max(at, start), min(at + len(d), end)
+            if lo < hi:
+                pad = (lo - nca) & 15
+                c = self.aes.new(key, self.aes.MODE_CTR, nonce=ctr, initial_value=(lo - nca) >> 4)
+                plain = c.decrypt(bytes(pad) + d[lo - at:hi - at])[pad:]
+                d = plain if len(plain) == len(d) else d[:lo - at] + plain + d[hi - at:]
+        return d
+
+    def close(self):
+        self.f.close()
+
+
+def open_source(path, crypt):
+    """a source opened for reading, decrypting what `crypt` (read_crypt) lists of it"""
+    regions = (crypt or {}).get(_same(path))
+    return CryptSource(path, regions) if regions else open(path, 'rb')
+
+
+def write_arcl(path, size, sources, ranges, crypt=None):
+    """sources: [path]; ranges: [(offset, length, source offset, source index or ZEROS)] in order, covering [0, size).
+    crypt: the romfs.crypt of sources with encrypted bytes."""
     pos = 0
     for off, ln, _, _ in ranges:
         if off != pos or ln <= 0:
@@ -45,14 +104,19 @@ def write_arcl(path, size, sources, ranges):
         pos += ln
     if pos != size:
         raise ValueError('data.arcl ranges cover %d of %d bytes' % (pos, size))
-    out = bytearray(ARCL_MAGIC + struct.pack('<QII', size, len(sources), len(ranges)))
-    for p in sources:
+    out = bytearray((ARCK_MAGIC if crypt else ARCL_MAGIC) + struct.pack('<QII', size, len(sources), len(ranges)))
+
+    def named(p):
         p = os.path.abspath(p)
         sz, mt = file_stamp(p)
         b = p.encode('utf-8')
-        out += struct.pack('<QQI', sz, mt, len(b)) + b
+        return struct.pack('<QQI', sz, mt, len(b)) + b
+    for p in sources:
+        out += named(p)
     for off, ln, at, src in ranges:
         out += struct.pack('<QQQII', off, ln, at, src, 0)
+    if crypt:
+        out += named(crypt)
     tmp = path + '.tmp'
     with open(tmp, 'wb') as f:
         f.write(out)
@@ -61,9 +125,14 @@ def write_arcl(path, size, sources, ranges):
 
 def read_arcl(path):
     """-> (size, [(path, size, mtime)], [(offset, length, source offset, source)])"""
+    return read_arcl_crypt(path)[:3]
+
+
+def read_arcl_crypt(path):
+    """read_arcl's, and the romfs.crypt's (path, size, mtime), or None"""
     with open(path, 'rb') as f:
         d = f.read()
-    if d[:8] != ARCL_MAGIC:
+    if d[:8] not in (ARCL_MAGIC, ARCK_MAGIC):
         raise OSError('%s: not a linked archive' % path)
     size, ns, nr = struct.unpack_from('<QII', d, 8)
     p, srcs = 24, []
@@ -73,17 +142,22 @@ def read_arcl(path):
         srcs.append((d[p:p + n].decode('utf-8'), sz, mt))
         p += n
     ranges = [struct.unpack_from('<QQQII', d, p + 32 * i)[:4] for i in range(nr)]
-    return size, srcs, ranges
+    crypt = None
+    if d[:8] == ARCK_MAGIC:
+        p += 32 * nr
+        sz, mt, n = struct.unpack_from('<QQI', d, p)
+        crypt = (d[p + 20:p + 20 + n].decode('utf-8'), sz, mt)
+    return size, srcs, ranges, crypt
 
 
 def arcl_problems(path):
     """[] when every source of the linked archive is there with its recorded size and write time; else what is wrong."""
     try:
-        size, srcs, ranges = read_arcl(path)
+        size, srcs, ranges, crypt = read_arcl_crypt(path)
     except (OSError, struct.error, UnicodeDecodeError) as e:
         return ['%s cannot be read (%s)' % (path, e)]
     bad = []
-    for p, sz, mt in srcs:
+    for p, sz, mt in srcs + ([crypt] if crypt else []):
         try:
             if file_stamp(p) != (sz, mt):
                 bad.append('%s changed since the link was made (size or date)' % p)
@@ -103,9 +177,10 @@ class ArclFile(io.RawIOBase):
         if bad:
             raise StaleLink('the shared game data cannot be used: ' + '; '.join(bad) + '. Run the installer again (Repair).')
         self.name = path
-        self.size, srcs, self.ranges = read_arcl(path)
+        self.size, srcs, self.ranges, crypt = read_arcl_crypt(path)
         self.starts = [r[0] for r in self.ranges]
-        self.files = [open(p, 'rb') for p, _, _ in srcs]
+        regions = read_crypt(crypt[0]) if crypt else {}
+        self.files = [open_source(p, regions) for p, _, _ in srcs]
         self.pos = 0
 
     def readable(self):

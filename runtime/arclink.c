@@ -11,8 +11,14 @@
  * the other product cannot rewrite or delete them under it, and it can still read them itself. A source whose size or
  * last-write time is not the recorded one makes the map STALE: nothing of it is read (the other product changed its data:
  * the installer makes the link again, or a dump of Arena's own). Nothing is ever written to a source.
+ * (macOS) "SSBUARCK": the same, and after the ranges one more record like a source's: OpenSmash's romfs.crypt. Its installer
+ * there keeps no decrypted copy of the base game: the bytes that file lists are the game's own encrypted ones
+ * (AES-128-CTR), decrypted here as they are read. The key stays in that file; it is never copied or printed.
  * When data.arc is there it wins; data.arcp (the light archive) comes before data.arcl. */
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
+#ifdef __APPLE__
+#include "arccrypt_mac.h"
+#endif
 typedef struct { uint64_t off, len, at; uint32_t src, pad; } ArclRange;
 #define ARCL_ZEROS 0xFFFFFFFFu
 #define ARCL_MAX_SRC 8
@@ -29,9 +35,28 @@ static SRWLOCK g_arcl_lock = SRWLOCK_INIT;
 static HANDLE g_arcl_handles[16];       /* the game's open handles of data.arc that are the linked archive */
 
 static HANDLE arcl_open_utf8(const char *path, DWORD share) {
+#ifdef __APPLE__
+    return CreateFileA(path, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+#else
     wchar_t w[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, (int)(sizeof w / sizeof w[0]))) return INVALID_HANDLE_VALUE;
     return CreateFileW(w, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+#endif
+}
+/* the size and last-write time (FILETIME) of an open source, as arc_file.py file_stamp records them */
+static int arcl_file_stamp(HANDLE s, uint64_t *size, uint64_t *mtime) {
+#ifdef __APPLE__
+    struct stat st;
+    if (fstat(plat_handle_fd(s), &st)) return 0;
+    *size = (uint64_t)st.st_size;
+    *mtime = (uint64_t)st.st_mtimespec.tv_sec * 10000000ULL + (uint64_t)st.st_mtimespec.tv_nsec / 100 + 116444736000000000ULL;
+#else
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (!GetFileInformationByHandle(s, &fi)) return 0;
+    *size = ((uint64_t)fi.nFileSizeHigh << 32) | fi.nFileSizeLow;
+    *mtime = ((uint64_t)fi.ftLastWriteTime.dwHighDateTime << 32) | fi.ftLastWriteTime.dwLowDateTime;
+#endif
+    return 1;
 }
 
 /* (fix/shared-install) shared_from.json's "checks" beside the RomFS folder (<dir>\..\shared_from.json): -1 = no file, 1 = no such
@@ -73,7 +98,12 @@ int arcl_load(const char *dir) {
     CloseHandle(h);
     snprintf(g_arcl.dir, sizeof g_arcl.dir, "%s", dir);
     g_arcl.why[0] = 0;
-    if (!ok || memcmp(d, "SSBUARCL", 8)) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s cannot be read or is not a linked archive", p); goto refuse; }
+    int crypt = 0;
+#ifdef __APPLE__
+    crypt = ok && !memcmp(d, "SSBUARCK", 8);
+    char names[ARCL_MAX_SRC][MAX_PATH * 2];
+#endif
+    if (!ok || (!crypt && memcmp(d, "SSBUARCL", 8))) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s cannot be read or is not a linked archive", p); goto refuse; }
     uint64_t pos = 24, end = (uint64_t)fs.QuadPart;
     uint32_t nsrc, nr;
     memcpy(&g_arcl.size, d + 8, 8); memcpy(&nsrc, d + 16, 4); memcpy(&nr, d + 20, 4);
@@ -86,7 +116,7 @@ int arcl_load(const char *dir) {
         if (len >= sizeof path || pos + len > end) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s is cut short", p); goto refuse; }
         memcpy(path, d + pos, len); path[len] = 0; pos += len;
         HANDLE s = arcl_open_utf8(path, FILE_SHARE_READ);
-        BY_HANDLE_FILE_INFORMATION fi;
+        uint64_t have_size, have_mtime;
         if (s == INVALID_HANDLE_VALUE) {
             DWORD e = GetLastError();
             snprintf(g_arcl.why, sizeof g_arcl.why, "%s cannot be opened (%s)", path, e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? "not there any more"
@@ -94,13 +124,32 @@ int arcl_load(const char *dir) {
             goto refuse;
         }
         g_arcl.src[g_arcl.nsrc++] = s;
-        if (!GetFileInformationByHandle(s, &fi) || (((uint64_t)fi.nFileSizeHigh << 32) | fi.nFileSizeLow) != sz ||
-            (((uint64_t)fi.ftLastWriteTime.dwHighDateTime << 32) | fi.ftLastWriteTime.dwLowDateTime) != mt) {
+        if (!arcl_file_stamp(s, &have_size, &have_mtime) || have_size != sz || have_mtime != mt) {
             snprintf(g_arcl.why, sizeof g_arcl.why, "%s changed since the link was made (its size or date is not the recorded one)", path);
             goto refuse;
         }
         srcsize[i] = sz;
+#ifdef __APPLE__
+        snprintf(names[i], sizeof names[i], "%s", path);
+#endif
     }
+#ifdef __APPLE__
+    if (crypt) {                                       /* the last record: romfs.crypt, and what it lists of the sources */
+        uint64_t at = pos + (uint64_t)nr * sizeof(ArclRange), sz, mt, have_size, have_mtime; uint32_t len; char path[MAX_PATH * 2];
+        if (at + 20 > end) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s is cut short", p); goto refuse; }
+        memcpy(&sz, d + at, 8); memcpy(&mt, d + at + 8, 8); memcpy(&len, d + at + 16, 4);
+        if (len >= sizeof path || at + 20 + len != end) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s is cut short", p); goto refuse; }
+        memcpy(path, d + at + 20, len); path[len] = 0;
+        end = at;
+        HANDLE s = arcl_open_utf8(path, FILE_SHARE_READ);
+        int same = s != INVALID_HANDLE_VALUE && arcl_file_stamp(s, &have_size, &have_mtime) && have_size == sz && have_mtime == mt;
+        if (s != INVALID_HANDLE_VALUE) CloseHandle(s);
+        if (!same) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s changed since the link was made, or is not there any more", path); goto refuse; }
+        int regions = arc_crypt_load(path, names, nsrc);
+        if (regions <= 0) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s cannot be read", path); goto refuse; }
+        printf("arclink: %d encrypted region%s of the game's own file read in place, decrypted as read\n", regions, regions == 1 ? "" : "s");
+    }
+#endif
     if (pos + (uint64_t)nr * sizeof(ArclRange) != end) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s: wrong size for %u ranges", p, nr); goto refuse; }
     g_arcl.r = malloc((size_t)nr * sizeof(ArclRange));
     if (!g_arcl.r) { snprintf(g_arcl.why, sizeof g_arcl.why, "out of memory"); goto refuse; }
@@ -176,14 +225,21 @@ static uint64_t arcl_pread_x(uint64_t off, void *buf, uint64_t size, int guest) 
             ov.Offset = (DWORD)sp; ov.OffsetHigh = (DWORD)(sp >> 32);
             DWORD chunk = n - got_all > 0x40000000 ? 0x40000000 : (DWORD)(n - got_all), g = 0;
             if (!ReadFile(g_arcl.src[r->src], (char *)buf + done + got_all, chunk, &g, &ov) || !g) {
+#ifdef _WIN32
                 if (guest && GetLastError() == ERROR_NOACCESS) {
                     void r1_wrote(uint64_t, uint64_t); void r1_read_retry_note(void);
                     r1_wrote((uint64_t)(uintptr_t)((char *)buf + done + got_all), chunk); r1_read_retry_note();
                     memset(&ov, 0, sizeof ov); ov.Offset = (DWORD)sp; ov.OffsetHigh = (DWORD)(sp >> 32);
                     if (ReadFile(g_arcl.src[r->src], (char *)buf + done + got_all, chunk, &g, &ov) && g) { got_all += g; continue; }
                 }
+#else
+                (void)guest;                            /* (plat_posix.c ReadFile opens watched pages itself) */
+#endif
                 return done + got_all;
             }
+#ifdef __APPLE__
+            arc_crypt_apply(r->src, sp, (uint8_t *)buf + done + got_all, g);
+#endif
             got_all += g;
         }
         done += n;

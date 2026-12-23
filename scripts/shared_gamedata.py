@@ -15,7 +15,7 @@ What Arena makes in its own folder (<build>\\dump_shared, about 90 MB):
 
 Checks before anything is used (any failure: nothing is made, the normal install goes on):
     - the folder is an OpenSmash install (tools\\install_windowsmash.ps1, dump\\modules) and its game data is the vanilla
-      cfg (romfs_vanilla.cfg, never a mods map) in the layered form, not encrypted in place (no romfs.crypt)
+      cfg (romfs_vanilla.cfg, never a mods map) in the layered form, not encrypted in place (no romfs.crypt; macOS reads those too)
     - the layer map lies inside that OpenSmash folder; (0.2.85) the files it names (the base / update NCAs) may lie outside it
       too (OpenSmash's layered cfg can name the NCAs in an emulator's NAND, e.g. ...\\user\\nand\\user\\Contents\\registered\\
       <id>.nca): each one must be a regular file on a local drive, no link / junction / reparse point anywhere on its path, no
@@ -287,7 +287,12 @@ class RomImage:
             cfg = os.path.join(mod, 'romfs.cfg')
         self.cfg = cfg
         self.plain = None
-        if os.path.isfile(os.path.join(mod, 'romfs.crypt')):
+        # (macOS) OpenSmash's installer there keeps no decrypted copy: the base's bytes are the game's own encrypted ones, read in
+        # place. The link names its romfs.crypt, and the tools and the runtime decrypt as they read (arc_file.py, arclink.c)
+        self.crypt = os.path.join(mod, 'romfs.crypt')
+        if not os.path.isfile(self.crypt):
+            self.crypt = None
+        elif sys.platform != 'darwin':
             raise NotUsable('its game data is read in place from the encrypted game file (romfs.crypt): only a decrypted '
                             'copy can be shared')
         try:
@@ -346,7 +351,8 @@ class RomImage:
             if i and at <= self.layers[i - 1][0]:
                 raise NotUsable('%s: layers out of order at %d' % (self.map, i))
         self.at = [l[0] for l in self.layers]
-        self.files = [open(p, 'rb') for p in self.paths]
+        regions = arc_file.read_crypt(self.crypt) if self.crypt else {}
+        self.files = [arc_file.open_source(p, regions) for p in self.paths]
         h = struct.unpack('<10Q', self.read(0, 0x50))
         if h[0] != 0x50:
             raise NotUsable('no RomFS image behind %s' % self.cfg)
@@ -629,7 +635,7 @@ def make(root, out, full=False, say=print):
         ranges = []
         for off, n, src, soff in img.extents(info['arc_offset'], info['arc_size']):
             ranges.append((off - info['arc_offset'], n, soff, arc_file.ZEROS if src == LAYER_ZERO else src))
-        arc_file.write_arcl(os.path.join(part, 'romfs', 'data.arcl'), info['arc_size'], img.paths, ranges)
+        arc_file.write_arcl(os.path.join(part, 'romfs', 'data.arcl'), info['arc_size'], img.paths, ranges, img.crypt)
         for p, o, s in info['nrr']:
             with open(os.path.join(part, 'romfs', '.nrr', os.path.basename(p)), 'wb') as f:
                 f.write(img.read(o, s))
