@@ -11,7 +11,8 @@ registers, memory, calls and the rollback's page marks (occsweep.c says what is 
 
 A run stops at a bad access or never takes a branch, however many states it is given; so in each further round a branch that
 only went one way is turned round in the guest code (cbz for cbnz, eq for ne) for both sides, and from round --turning on runs
-also start at blocks in the middle (occ_opt.c, In.enter). An entry changes the code of its own block's head, so what a run did
+also start at blocks in the middle (occ_opt.c, In.enter). Half of the compares that never saw equal values compare a register with itself in a round. Before each run occsweep.c
+repairs its inputs (`plan`): a pointer that cannot be, a value that keeps a branch on one side. An entry changes the code of its own block's head, so what a run did
 in the block it started in does not count as covered. (After OpenSmash's tools/dev/occsweep.py.)"""
 import bisect
 import ctypes
@@ -53,6 +54,28 @@ def shape(text):
         nums.append(v & (1 << 64) - 1)
         return KIND['U' if m.group(2) == '' and v > 0x7FFFFFFF else m.group(2)].format(len(nums) - 1)
     return NUMBER.sub(out, text), nums
+
+
+def same_word(w):
+    """Each instruction that compares, as one that compares a register with itself (`ands`: with zero): Z set, flags of the same
+    kind. 0: no compare, or one with the stack pointer."""
+    w = np.asarray(w, '<u4').astype('i8')
+    rn, sf, out = w >> 5 & 31, w & 0x80000000, np.zeros(len(w), 'i8')
+    def put(mask, value, new, free=True):
+        k = ((w & mask) == value) & (out == 0) & free
+        out[k] = new[k]
+    itself = sf | 0x6B000000 | rn << 16 | rn << 5 | w & 31
+    put(0x3F000000, 0x31000000, itself, rn != 31)              # adds, subs with a number
+    put(0x3F200000, 0x2B000000, itself)                        # ... with a register
+    put(0x3FE00000, 0x2B200000, itself, rn != 31)              # ... extended
+    zero = sf | 0x6A1F0000 | rn << 5 | w & 31
+    put(0x7F800000, 0x72000000, zero)
+    put(0x7F000000, 0x6A000000, zero)
+    put(0x3FE00410, 0x3A400000, sf | 0x7A400000 | rn << 16 | w & 0xF3EF)
+    put(0xFF20FC07, 0x1E202000, w & ~0x1F0008 | rn << 16)
+    put(0xFF200C00, 0x1E200400, w & ~0x1F0000 | rn << 16)
+    out[out == w] = 0
+    return out.astype('<u4')
 
 
 def clang(args):
@@ -181,10 +204,14 @@ class Sweep:
         self.quiet = False
         self.name, self.base, self.jobs, self.funcs, self.work, self.main = d['name'], d['base'], jobs, funcs, os.path.join(work, d['name']), d['name'] == 'main'
         os.makedirs(self.work, exist_ok=True)
-        self.flags = ['-O2', '-w', '-ffp-contract=off', '-fno-strict-aliasing', '-DR1_MARK', '-DOCCSWEEP', *(['-DR1_GAMEDLL'] if self.main else []), '-I', finer(self.work), '-I', RUNTIME]
+        self.flags = ['-O2', *occ.cflags(self.main), '-I', finer(self.work), '-I', RUNTIME]
+        self.built = [occ.HELPER_OPT, *occ.cflags(self.main), *(['-DRECOMP_ICACHE'] if self.main else []), '-nostdlibinc', '-isystem', os.path.join(RUNTIME, 'nocrt'), '-DGAME_NOCRT',
+                      '-I', finer(self.work), '-I', RUNTIME]   # (the reference's statements and the helpers: as the build compiles a cold unit)
         self.words = np.frombuffer(d['img'][:d['text']], '<u4').copy()
         self.d, self.lifter = d, lifter
-        self.module = occ.Module(d['img'], self.base, funcs, d['entries'], d['pads'], lifter, self.main, re.sub(r'\W', '_', self.name))
+        mine = np.concatenate([self.words[a // 4:(a + z) // 4] for a, z, _k in funcs]) if funcs else self.words[:0]
+        more = [x for x in np.unique(same_word(np.unique(mine))).tolist() if x & 0xFF200C00 == 0x1E200400]   # (fccmp: made by its own C)
+        self.module = occ.Module(d['img'], self.base, funcs, d['entries'], d['pads'], lifter, self.main, re.sub(r'\W', '_', self.name), more=more)
         self.module.source = source
         self.module.open = True
         self.at = np.concatenate([[0], np.cumsum([z // 4 for _a, z, _k in funcs])])          # a slot for each instruction of each function
@@ -240,6 +267,7 @@ class Sweep:
         lead[self.at[:-1]] = True
         self.block, self.leader = np.cumsum(lead) - 1, np.nonzero(lead)[0]
         self.arcs = [np.concatenate(x) for x in zip(*arcs)]
+        self.compare = self.inside & (same_word(self.words[self.word]) != 0)
         self.cond = self.inside & (((w & 0x7E000000) == 0x34000000) | bit | (((w & 0xFF000010) == 0x54000000) & ((w & 15) < 14)))
         self.first = first
 
@@ -250,9 +278,12 @@ class Sweep:
         for mask, value in ((0x7C000000, 0x14000000), (0x7E000000, 0x34000000), (0x7E000000, 0x36000000), (0xFF000010, 0x54000000), (0xFFFFFC1F, 0xD63F0000),
                             (0xFFFFFC1F, 0xD65F0000), (0xFFFFFC1F, 0xD61F0000), (0x1F000000, 0x10000000), (0x3B000000, 0x18000000)):
             used &= (w & mask) != value
-        distinct, back = np.unique(w[used], return_inverse=True)
+        same = np.where(used, same_word(w), 0).astype('<u4')
+        distinct = np.unique(np.concatenate([w[used], same[same != 0]]))
+        word_eq = np.zeros(len(w), '<u4')
+        word_eq[same != 0] = np.searchsorted(distinct, same[same != 0])
         word_of, unknown, rows, args, templates = np.zeros(len(w), '<u4'), [], [], [], {}
-        word_of[used] = back
+        word_of[used] = np.searchsorted(distinct, w[used])
         for x in distinct.tolist():
             text = occ.statement(self.lifter, x)
             if text is None or text.startswith('guest_trap("brk"'):
@@ -268,7 +299,7 @@ class Sweep:
         self.unknown = used & np.isin(w, np.array(unknown, '<u4'))
         self.objects = self.compile_templates(templates)
         dump = {'fns': struct.pack('<%dI' % (3 * len(self.funcs)), *(x for f in self.funcs for x in f)), 'pads': self.module.pads, 'tabs': self.module.tabs, 'targets': self.module.targets,
-                'word_of': word_of.tobytes(), 'words': np.array(rows, '<u4').tobytes(), 'args': np.array(args, '<u8').tobytes(), 'entry': bytes(self.module.entry)}
+                'word_of': word_of.tobytes(), 'word_eq': word_eq.tobytes(), 'words': np.array(rows, '<u4').tobytes(), 'args': np.array(args, '<u8').tobytes(), 'entry': bytes(self.module.entry)}
         for n, data in dump.items():
             open(os.path.join(self.work, n + '.bin'), 'wb').write(data)
         set_of = set(self.d['entries'])
@@ -287,12 +318,12 @@ class Sweep:
         table, helpers = os.path.join(self.work, 'table.c'), os.path.join(self.work, 'helpers.c')
         open(table, 'w').write(''.join(t))
         open(helpers, 'w').write(self.module.helpers_c())
-        jobs = [(table, ['-O1']), (helpers, [occ.HELPER_OPT]), (os.path.join(HERE, 'occsweep.c'), ['-D_CRT_SECURE_NO_WARNINGS']), (os.path.join(HERE, 'occ_marks.S'), []),
+        jobs = [(table, ['-O1']), (helpers, None), (os.path.join(HERE, 'occsweep.c'), ['-D_CRT_SECURE_NO_WARNINGS']), (os.path.join(HERE, 'occ_marks.S'), []),
                 (os.path.join(self.work, 'finer', 'marks_fine.S'), [])]
 
         def one(j):
             out = os.path.join(self.work, os.path.basename(j[0]).split('.')[0] + '.o')
-            r, text = clang(['-c', *self.flags, *j[1], j[0], '-o', out])
+            r, text = clang(['-c', *(self.built if j[1] is None else self.flags + j[1]), j[0], '-o', out])
             if r:
                 sys.exit('%s:\n%s' % (j[0], text[-3000:]))
             return out
@@ -310,7 +341,7 @@ class Sweep:
         def one(n):
             path = os.path.join(self.work, 't%03d' % (n // 400))
             open(path + '.c', 'w').write('#include "runtime.h"\n' + ''.join('void T_%d(Ctx *c, const uint64_t *p) { %s }\n' % r for r in rows[n:n + 400]))
-            r, text = clang(['-c', *self.flags, '-O0', '-ferror-limit=20', path + '.c', '-o', path + '.o'])
+            r, text = clang(['-c', *self.built, '-ferror-limit=20', path + '.c', '-o', path + '.o'])
             if r:
                 sys.exit('statements that take no variable:\n' + text[-4000:])
             return path + '.o'
@@ -328,11 +359,13 @@ class Sweep:
         self.image = os.path.join(self.work, 'image.bin')
         raw.tofile(self.image)
 
-    def turn(self, turned, on):
-        """The guest code with these branches the other way round (on: a nop for each instruction the lifter does not know)."""
+    def turn(self, turned, on, same=None):
+        """The guest code with these branches the other way round, these compares of a register with itself (on: a nop for each instruction the lifter does not know)."""
         code, b = self.words.copy(), (self.words & 0xFF000010) == 0x54000000
         code[turned & b] ^= 1
         code[turned & ~b] ^= 1 << 24
+        if same is not None and same.any():
+            code[same] = same_word(code[same])
         if on:
             code[self.unknown] = 0xD503201F
         return code
@@ -394,18 +427,20 @@ class Sweep:
         return got, lines, counts
 
     def run(self, rounds, turning, states, seed):
-        n, nw, func, inside, cond = len(self.word), len(self.words), self.func, self.inside, self.cond
+        n, nw, func, inside, cond, compare = len(self.word), len(self.words), self.func, self.inside, self.cond, self.compare
         got, met, history = np.zeros(n, 'u1'), np.zeros(n, 'u1'), np.zeros(nw, 'u8')
         counts, kept, t0 = np.zeros(7, 'i8'), [], time.time()
         for r in range(rounds):
             rng = np.random.default_rng((seed, r))
             strong = got & 15 if r >= turning + 2 else got | got >> 4
-            full = (strong & 1 > 0) & (~cond | (strong & 6 == 6))
+            full = (strong & 1 > 0) & (~cond | (strong & 6 == 6)) & (~compare | (strong & 8 > 0))
             unfull = inside & ~full
             todo = self.ok & (np.bincount(func[unfull], minlength=len(self.funcs)) > 0)
             if not todo.any():
                 break
-            turned, enter, on = np.zeros(nw, bool), [], r % 4 == 3
+            turned, enter, on, same = np.zeros(nw, bool), [], r % 4 == 3, np.zeros(nw, bool)
+            if r:                                          # (half of the compares that never saw equal values: of one with itself this time)
+                same[self.word[compare & (strong & 8 == 0) & (rng.random(n) < 0.5)]] = True
             if r >= turning:
                 pick = cond & (strong & 1 > 0) & (strong & 6 != 6) & (rng.random(n) < 0.5) | cond & (strong & 1 == 0) & (rng.random(n) < 0.3)
                 turned[self.word[pick]] = True
@@ -428,7 +463,7 @@ class Sweep:
                 turned[self.word[one[rng.random(len(one)) < (0.0, 0.15, 0.04, 0.4)[r % 4]]]] ^= True
             history |= turned.astype('u8') << np.uint64(r)
             fine = int(r % 4 != 2)                             # (three rounds of four with a mark for every byte; the first both ways)
-            exe, path = self.build(self.turn(turned, on), todo, enter, fine)
+            exe, path = self.build(self.turn(turned, on, same), todo, enter, fine)
             if not exe:
                 kept.append({'module': self.name, 'line': 'DIFF 0 0 0 round %d: other functions left out' % r})
                 break
@@ -436,7 +471,7 @@ class Sweep:
             lines = [(x, fine) for x in lines]
             counts += c
             if not r:
-                exe, path = self.build(self.turn(turned, on), todo, enter)
+                exe, path = self.build(self.turn(turned, on, same), todo, enter)
                 _f, more, c = self.go(exe, path, todo, states, seed)
                 lines += [(x, 0) for x in more]
                 counts += c
@@ -450,13 +485,21 @@ class Sweep:
                 k = int(x.split()[1])
                 a, z, _k = self.funcs[k]
                 kept.append({'module': self.name, 'line': x, 'round': r, 'state': int(x.split()[2]), 'seed': seed, 'on': on, 'fine': f, 'function': k, 'funcs': None,
-                             'turned': (np.nonzero(turned[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'enter': [int(e) * 4 for e in enter if a <= e * 4 < a + z]})
+                             'turned': (np.nonzero(turned[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'same': (np.nonzero(same[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'enter': [int(e) * 4 for e in enter if a <= e * 4 < a + z]})
             ends = got & 15
             self.quiet or print('  round %d: %d functions, %d turned, %d entries; run %.2f %%, run to the end of the function %.2f %%; %d differences, %.0f s' % (
                 r, todo.sum(), turned.sum(), len(enter), 100 * ((got | got >> 4) & 1 > 0)[inside].mean(), 100 * ((ends & 1 > 0) & (~cond | (ends & 6 == 6)))[inside].mean(),
                 sum(k['line'][:4] != 'SELF' for k in kept), time.time() - t0), flush=True)
         ends = got & 15
         clear = (ends & 1 > 0) & (~cond | (ends & 6 == 6)) | ~inside
+        self.got = got
+        seen = (got | got >> 4) & 1 > 0
+        w = self.words[self.word].astype('i8')
+        kinds = [((w & 0xFF200C00) == 0x1E200800) | ((w & 0xFF000000) == 0x1F000000), ((w & 0x9F20C400) == 0x0E20C400) | ((w & 0x8F803400) == 0x0F801000)]   # (occsweep.c, floats)
+        every = got | got >> 4
+        self.quiet or print('  float arithmetic: ' + '; '.join('%s %d, %d run, %d with x86\'s own NaN in an operand, %d with a signalling one' % (
+            name, (k & inside).sum(), (k & inside & (every & 1 > 0)).sum(), (k & inside & (every & 2 > 0)).sum(), (k & inside & (every & 4 > 0)).sum()) for name, k in zip(('scalar', 'vector'), kinds)), flush=True)
+        self.quiet or print('  compares: %d, %d run, %d with equal values' % (compare.sum(), (compare & seen).sum(), (compare & ((got | got >> 4) & 8 > 0)).sum()), flush=True)
         self.clear = self.ok & (np.bincount(func[~clear], minlength=len(self.funcs)) == 0)
         return got, counts, kept
 
@@ -496,7 +539,9 @@ def main():
             turned, todo = np.zeros(len(s.words), bool), np.zeros(len(s.funcs), bool)
             turned[np.array(k['turned'], 'i8') // 4] = True
             todo[k['function']] = True
-            exe, path = s.build(s.turn(turned, k['on']), todo, [e // 4 for e in k['enter']], k.get('fine', 0))
+            same = np.zeros(len(s.words), bool)
+            same[np.array(k.get('same', []), 'i8') // 4] = True
+            exe, path = s.build(s.turn(turned, k['on'], same), todo, [e // 4 for e in k['enter']], k.get('fine', 0))
             print(k)
             env = dict(os.environ, OCCSWEEP_DUMP='1', OCCSWEEP_STATE=str(k['state']), **({'OCCSWEEP_FINE': '1'} if k.get('fine') else {}))
             subprocess.run([exe, s.image, '%x' % s.base, s.work, str(k['function']), str(k['function'] + 1), str(max(int(arg('--states', '16')), 16)), str(k['seed']), path, os.path.join(s.work, 'cov.replay')], env=env)
@@ -506,6 +551,8 @@ def main():
         s.prepare()
         got, counts, kept = s.run(int(arg('--rounds', '8')), int(arg('--turning', '4')), int(arg('--states', '16')), int(arg('--seed', '1')))
         json.dump(kept, open(kept_at, 'w'))
+        if arg('--seen'):                                      # (what was run, an instruction a byte: occsweep.c, RAN ...; and which function's)
+            np.savez_compressed(arg('--seen'), got=got, inside=s.inside, at=s.at, start=np.array([f[0] for f in s.funcs]), word=s.words[s.word])
         differ = [k for k in kept if k['line'][:4] != 'SELF']
         for k in differ[:int(arg('--show', '8'))]:
             print('   ' + k['line'][:420])

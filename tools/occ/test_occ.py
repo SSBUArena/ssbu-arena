@@ -38,6 +38,8 @@ FAULTS = [
     ('the first landing pad left out', [('        u32 k = pad_from(in, f.start);\n        test_rr', '        u32 k = pad_from(in, f.start) + 1;\n        test_rr')], (M, S), 'R'),
     ('x86\'s NaN left as it is', [('static void fnan(J *j, int d, int sz) {\n', 'static void fnan(J *j, int d, int sz) {\n    if (j) return;\n')], (M,), 'R'),
     ('greater taken for greater or equal', [('static const u8 sub[7] = {E_, AE_, S_, O_, A_, GE_, G_};', 'static const u8 sub[7] = {E_, AE_, S_, O_, A_, GE_, GE_};')], (M, S), 'R'),
+    ('the registers taken for 16-byte aligned', [('? op - 0x18 : op);', '? op : op);')], (M, S), 'SR'),
+    ('a vector\'s NaN operand 0xffc00000 comes out as 0x7fc00000', [('        if (nans) {\n', '        if (nans && !j) {\n')], (M,), 'R'),
     ('an indirect call\'s address in the wrong place', [('    call_sym(j, symbol(j, "occ_target")); loses(j, RAX);\n', '    lea(j, RDX, M(RDX, 4), 1); call_sym(j, symbol(j, "occ_target")); loses(j, RAX);\n')], (M,), 'R'),
 ]
 CHECK = '#define WRONG(why) do { if'
@@ -50,7 +52,8 @@ def choose(d, n):
     store = ((w & 0x3B000000) == 0x39000000) & (w >> 22 & 3 == 0) | ((w & 0x3A400000) == 0x28000000) | ((w & 0x3B200C00) == 0x38000000) & (w >> 22 & 3 == 0)
     pair = (w & 0x3A400000) == 0x28000000
     kinds = [store & (rn == 29), store & (rn == 31), store & (rn < 29), pair & (rn < 29), (w & 0x3FFFFC00) == 0x089FFC00, ((w & 0x3B200C00) == 0x38200800) & (w >> 22 & 3 == 0) & (w >> 13 & 7 != 3),
-             (w & 0xFFFFFC1F) == 0xD63F0000, (w & 0xFF20FC00) == 0x1E202800, (w & 0xFF20FC00) == 0x1E200800, (w & 0xFF00001E) == 0x5400000C, store & (w >> 26 & 1 > 0) & (rn < 29)]
+             (w & 0xFFFFFC1F) == 0xD63F0000, (w & 0xFF20FC00) == 0x1E202800, (w & 0xFF20FC00) == 0x1E200800, (w & 0xFF00001E) == 0x5400000C, store & (w >> 26 & 1 > 0) & (rn < 29),
+             (w & 0x9F60FC00 == 0x0E20D400) | (w & 0xBFE0FC00 == 0x2E20DC00) | (w & 0xBFC0F400 == 0x0F809000)]
     sums = [np.concatenate([[0], np.cumsum(k)]) for k in kinds] + [None]
     of = {f for f, _lp in d['pads']}
     has = [[bool(s[(a + z) // 4] - s[a // 4]) if s is not None else a in of for a, z, _k in d['funcs']] for s in sums]

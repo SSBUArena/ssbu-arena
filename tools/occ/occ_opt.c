@@ -105,7 +105,7 @@ enum { FL_SLOT, FL_SUB, FL_ADD };
 
 typedef struct { u32 first, end; u32 npred; u8 reach, fixed, loop, whole; i32 loop_end; u64 in, use, def; St *st; i32 at; } Blk;
 typedef struct { u32 at, target; } Fix;                       /* a rel32 at `at` to block `target` (or stub: | 1u << 31) */
-typedef struct { St *s; u32 target; i32 at; } Stub;
+typedef struct { St *s; u32 target; i32 at; u32 back; i8 x; } Stub;   /* back, x: again() */
 typedef struct { u32 at, sym; u16 type; } Rel;
 typedef struct { u32 begin, end, unwind; } PData;
 typedef struct { u32 at, first, n; } TabOut;
@@ -293,7 +293,8 @@ static void rm_m(J *j, int pfx, int w, u32 op, int reg, Mem m, int byte) {
     int rex = (w ? 8 : 0) | (reg >> 3 & 1) << 2 | (m.x >= 0 ? (m.x >> 3 & 1) << 1 : 0) | (m.b >> 3 & 1);
     if (pfx) b1(j, pfx);
     if (rex || (byte && reg >= 4)) b1(j, 0x40 | rex);
-    opbytes(j, op);
+    /* (movaps with memory is written as movups: Ctx promises 8 bytes, and the runtime calls guest code with copies of one on its stack) */
+    opbytes(j, !pfx && (op == 0x0F28 || op == 0x0F29) ? op - 0x18 : op);
     int sib = m.x >= 0 || (m.b & 7) == 4;
     int mod = m.d == 0 && (m.b & 7) != 5 ? 0 : m.d >= -128 && m.d <= 127 ? 1 : 2;
     b1(j, mod << 6 | (reg & 7) << 3 | (sib ? 4 : m.b & 7));
@@ -827,6 +828,19 @@ static St *newst(J *j);
 static int vkeep(J *j, int v) { int x = vuse(j, v, -1); j->vlock |= 1u << x; return x; }
 static int vtemp(J *j) { int x = valloc(j, -1, -1); j->vlock |= 1u << x; return x; }
 static void vfree(J *j, int x) { j->vlock &= ~(1u << x); }
+/* Main's vector arithmetic on floats is neon_vec.h's (RECOMP_NEON_VEC): a NaN operand comes out by Arm's order and as it is, where
+   x86 takes the first one and fnan would clear the sign of its own. So a NaN result (rare) is made again by the word's own C. */
+static int own_nans(const In *in, const Ins *n) { return in->ic && n->op == I_VARITH && n->sz == 2; }
+/* When cc, the instruction again by its ow_<tag>_<word>, which leaves rd right in the context, then on from here with it in x.
+   Before vdef: the state is what the instruction started with. (After OpenSmash's compiler.) */
+static void again(J *j, int cc, int x) {
+    GROW(j->stub, j->nstub, j->cstub, 1);
+    Stub *b = &j->stub[j->nstub]; memset(b, 0, sizeof *b);
+    b->s = newst(j); *b->s = j->s; b->target = ~2u; b->at = (i32)j->i; b->x = (i8)x;
+    b1(j, 0x0F); b1(j, 0x80 | cc); GROW(j->fix, j->nfix, j->cfix, 1);
+    j->fix[j->nfix].at = j->n; j->fix[j->nfix++].target = 1u << 31 | j->nstub++; b4(j, 0);
+    b->back = j->n;
+}
 static void movaps(J *j, int d, int s) { if (d != s) rm_r(j, 0, 0, 0x0F28, d, s, 0); }
 /* d = the low single (sz 2) or double of s, zeros above; no flags */
 static void low(J *j, int d, int s, int sz) {
@@ -1598,11 +1612,17 @@ static int insn(J *j, Ins *n, u32 pc) {
         vfree(j, a); vfree(j, b); fnan(j, d, n->sz); vdef(j, rd, d); break;
     }
     case I_VARITH: {
-        int half = !n->mode, u = n->sz == 3 ? 0x66 : 0, a = vkeep(j, n->rn), b = vkeep(j, n->rm), d;
+        int half = !n->mode, u = n->sz == 3 ? 0x66 : 0, nans = own_nans(j->in, n);
+        if (nans) clob(j);
+        int a = vkeep(j, n->rn), b = vkeep(j, n->rm), d;
         if (n->sa != 255) { int t = vtemp(j); rm_r(j, 0x66, 0, 0x0F70, t, b, 0); b1(j, n->sa * 0x55); vfree(j, b); b = t; }   /* pshufd */
         d = vtemp(j); movaps(j, d, a); rm_r(j, u, 0, 0x0F00 | n->sk, d, b, 0);
         if (half) rm_r(j, 0xF3, 0, 0x0F7E, d, d, 0);           /* (the upper half: zero, whatever its lanes were) */
-        vfree(j, a); vfree(j, b); fnan(j, d, n->sz);
+        vfree(j, a); vfree(j, b);
+        if (nans) {
+            int t = vtemp(j), g = alloc(j, 0); movaps(j, t, d); rm_r(j, 0, 0, 0x0FC2, t, d, 0); b1(j, 3);   /* cmpunordps */
+            rm_r(j, 0, 0, 0x0F50, g, t, 0); test_rr(j, g, g, 0); vfree(j, t); again(j, NE_, d);
+        } else fnan(j, d, n->sz);
         vdef(j, rd, d); break;
     }
     case I_FCMP: {
@@ -1770,6 +1790,7 @@ static int analyse(J *j) {
         if (q->op == I_BL || q->op == I_BLR) calls = 1;
         if (q->op == I_HELP) helps = 1;
         if (q->op == I_TRAP) need_frame = 1;
+        if (own_nans(in, q)) { const Word *x = word_info(in, w); if (!x || x->kind) return 0; need_frame = 1; }
         if (q->op == I_SHV) shifts = 1;
         int ends = is_branch(q->op) || q->op == I_BR || q->op == I_RET || q->op == I_TRAP;
         if (ends && i + 1 < n) j->blk_of[i + 1] = 1;
@@ -2063,6 +2084,21 @@ static int function(J *j, Fn f) {
         if (st.target != ~1u) j->s.fl = FL_SLOT;               /* (a tail call writes them out from where they are) */
         if (st.target == ~0u) { j->lock = 1u << st.at; flush(j, ~0u); vflush(j); trap_code(j, 0, st.at, 2); }
         else if (st.target == ~1u) { j->i = (u32)st.at; do_tail(j, j->ins[st.at].imm, -1); }
+        else if (st.target == ~2u) {                           /* again(): the registers a call may change to the context and back */
+            char name[64]; j->i = (u32)st.at; vflush(j);
+            for (int h = 0; h < 16; h++) if (SCRATCH >> h & 1) for (u32 m = j->hm[h]; m; m &= m - 1) { int g = __builtin_ctz(m); if (j->s.dirty >> g & 1) store(j, G(j, g), h, 3); }
+            if (j->s.vc != ~0u || !j->framed) WRONG(W_HELP);   /* (it reads its operands in the context) */
+            mov_ri(j, RDX, in->base + j->start + 4 * (u32)st.at); mov_rr(j, RCX, j->creg, 1);
+            snprintf(name, sizeof name, "ow_%s_%08x", in->tag, j->ins[st.at].w); call_sym(j, symbol(j, name));
+            for (int h = 0; h < 16; h++) if (SCRATCH >> h & 1 && j->hm[h]) {
+                int g = __builtin_ctz(j->hm[h]);
+                if (!(j->la[st.at] >> g & 1)) j->s.tc |= 1u << g;   /* (for the check: nobody needs it any more) */
+                load(j, h, G(j, g), 3, 0, 0);
+            }
+            for (int x = 0; x < 6; x++) if (st.s->xv[x] >= 0 && x != st.x) rm_m(j, 0, 0, 0x0F28, x, M(j->creg, VOFF(st.s->xv[x])), 0);
+            rm_m(j, 0, 0, 0x0F28, st.x, M(j->creg, VOFF(j->ins[st.at].rd)), 0);
+            b1(j, 0xE9); b4(j, st.back - j->n - 4);
+        }
         else { conform(j, st.target); arrive(j, st.target); jump(j, -1, st.target); }
     }
     FOR(j, FOR_FUNCTION, 0);
@@ -2141,7 +2177,7 @@ __declspec(dllexport) u64 occ_scan(const In *in, u32 *out, u64 cap) {
     u32 size = 1 << 16, n = 0, *h = calloc(size, 4); u8 zero = 0;
     for (u64 k = 0; k < in->nfn; k++) for (u32 pc = in->fn[k].start; pc + 4 <= in->fn[k].start + in->fn[k].size; pc += 4) {
         u32 w; Ins q; memcpy(&w, in->img + pc, 4); decode(in, pc, w, &q);
-        if (q.op != I_HELP) continue;
+        if (q.op != I_HELP && !own_nans(in, &q)) continue;
         if (!w) { zero = 1; continue; }
         u32 x = w * 2654435761u;
         while (h[x >> 7 & (size - 1)] && h[x >> 7 & (size - 1)] != w) x += 128;

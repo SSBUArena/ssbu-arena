@@ -22,6 +22,8 @@ extern Guest *const sweep_code[];              /* occ's functions, in the order 
 /* what runtime.h's stores and the mark routines work with (the game's shim defines them there) */
 uint8_t *r1_m1, *r1_m2;
 uint64_t r1_lo1, r1_n1, r1_n2;
+__declspec(dllexport) int rt_cpu_fma, rt_cpu_ssse3;             /* as game_shim.c sets them: the build's own vector code is the reference */
+__declspec(dllexport) uint8_t rt_rsqrte_tab[384], rt_recpe_tab[256];
 int r1_mcmp, r1_fmazero = 1, r1_sh = 12;       /* r1_sh: what one mark stands for: a page, or (fine rounds: OCCSWEEP_FINE) one byte */
 
 #define HEAP_MASK 0x7FFF0ull
@@ -37,7 +39,7 @@ typedef struct { u32 start, size, two; } Fn;
 typedef struct { u32 fn, lp; } Pad;
 typedef struct { u32 pc, first, n, pad_; } Tab;
 typedef struct { u32 stmt, args; } Word;
-static const Fn *fns; static const Pad *pads; static const Tab *tabs; static const u32 *targets; static const u32 *word_of, *code, *enter; static const Word *words;
+static const Fn *fns; static const Pad *pads; static const Tab *tabs; static const u32 *targets; static const u32 *word_of, *word_eq, *code, *enter; static const Word *words;
 static const u64 *args; static const u8 *entry, *todo; static u64 npads, ntabs, nenter, base, image_size;
 static u8 *pristine_image;
 static u64 calls, trace, budget, lastflags; static int rich, dump;
@@ -56,6 +58,129 @@ static u64 pattern(u64 a) {                                    /* the 8-byte slo
     }
 }
 
+/* ------------------------------------------------------------------ inputs that get further
+   A run of the reference alone (`planning`) keeps, for each register, the place its value came from: a word of memory, a register
+   at the start, one a callee gave back; through moves and additions. Where the run stops at an address that cannot be, or a compare
+   never saw equal values, or a branch went one way only, that place is given another value (a `patch`) and the run is made again.
+   The two that are compared then both start with the same patches: they are inputs like the others. */
+enum { F_NONE, F_MEM, F_X, F_V, F_CALLX, F_CALLV };
+typedef struct { u8 kind, size, sh; u64 a, add; } From;        /* value = (what is there << sh) + add; a: address, register, or call << 8 | register */
+static From fx[32], fv[32]; static int planning;
+static struct { u8 kind, size; u64 a, v; } patches[40]; static int npatches;
+static struct { From f; u64 want; int n; } wish;
+static u8 got[1 << 20];
+static u64 usable(u64 v) { return (v >= HEAPS && v < HEAPS + 0x3000000) || (v >= base && v < base + image_size); }
+static void put(void *at, u64 v, int size) { memcpy(at, &v, size > 8 ? 8 : size); }
+static void patch_call(Ctx *c) {
+    for (int i = 0; i < npatches; i++) if (patches[i].kind >= F_CALLX && patches[i].a >> 8 == calls) {
+        if (patches[i].kind == F_CALLX) c->x[patches[i].a & 31] = patches[i].v; else put(&c->v[patches[i].a & 31], patches[i].v, patches[i].size);
+    }
+}
+static int give(From f, u64 want) {                            /* this place, so that the value becomes `want` */
+    if (!f.kind || npatches == 40) return 0;
+    u64 v = (want - f.add) >> f.sh;
+    if ((v << f.sh) + f.add != want) return 0;
+    if (f.size == 4 && v != (u32)v && v != (u64)(i64)(i32)v) return 0;
+    if (f.size < 4 && v >> (8 * f.size) && ~v >> (8 * f.size)) return 0;
+    int i = 0; while (i < npatches && (patches[i].kind != f.kind || patches[i].a != f.a)) i++;
+    if (i < npatches && patches[i].v == v) return 0;
+    if (i == npatches) npatches++;
+    patches[i].kind = f.kind; patches[i].size = f.size; patches[i].a = f.a; patches[i].v = v; return 1;
+}
+static i64 sxt(u64 v, int bits) { return (i64)(v << (64 - bits)) >> (64 - bits); }
+static u64 indexed(u32 w, const Ctx *c) { u64 m = (w >> 16 & 31) == 31 ? 0 : c->x[w >> 16 & 31]; int o = w >> 13 & 7; return o == 2 ? (u32)m : o == 6 ? (u64)(i64)(i32)m : m; }
+/* The address a load or store goes to, and how many bytes a register gets there; 0: another instruction. */
+static int access_of(u32 w, const Ctx *c, u64 *a, int *isload) {
+    int v = w >> 26 & 1, opc = w >> 22 & 3, sc = v && opc & 2 ? 4 : w >> 30; u64 b = c->x[w >> 5 & 31];
+    if ((w & 0x3A000000) == 0x28000000) {
+        int z = v ? 4 << (w >> 30) : w >> 31 ? 8 : 4;
+        *a = b + ((w >> 23 & 3) == 1 ? 0 : (u64)(sxt(w >> 15 & 127, 7) * z)); *isload = w >> 22 & 1; return z;
+    }
+    if ((w & 0x3A000000) != 0x38000000) return 0;
+    *isload = v ? opc & 1 : opc != 0;
+    if (w >> 24 & 1) *a = b + ((u64)(w >> 10 & 0xFFF) << sc);
+    else if (!(w >> 21 & 1)) *a = b + ((w >> 10 & 3) == 1 ? 0 : (u64)sxt(w >> 12 & 0x1FF, 9));
+    else if ((w >> 10 & 3) == 2) *a = b + (indexed(w, c) << (w >> 12 & 1 ? sc : 0));
+    else return 0;
+    return 1 << sc;
+}
+static int compares(u32 w) {                                   /* an instruction that sets the flags from a difference, a sum or an `and` */
+    return (w & 0x3F000000) == 0x31000000 || (w & 0x3F000000) == 0x2B000000 || (w & 0x7F800000) == 0x72000000 || (w & 0x7F000000) == 0x6A000000
+        || (w & 0x3FE00410) == 0x3A400000 || (w & 0xFF20FC07) == 0x1E202000 || (w & 0xFF200C00) == 0x1E200400;
+}
+/* Arithmetic on floats: how many registers it reads (rn, rm), 0: another instruction. What x86 and Arm do with a NaN operand is not the
+   same: of each such instruction a run with x86's own NaN (0xFFC00000, 0xFFF8...) among its operands is wanted, and one with a signalling one. */
+static int floats(u32 w) {
+    if ((w & 0xFF200C00) == 0x1E200800 || (w & 0xFF000000) == 0x1F000000) return 2;                              /* scalar, two and three operands */
+    if ((w & 0xFF3E7C00) == 0x1E204000 || (w & 0xFF3E7C00) == 0x1E224000) return 1;                              /* fmov, fabs, fneg, fsqrt, fcvt */
+    if ((w & 0x9F20C400) == 0x0E20C400 || (w & 0xDF20C400) == 0x5E20C400) return 2;                              /* vectors of a kind */
+    if ((w & 0x8F803400) == 0x0F801000) return 2;                                                                /* by element */
+    if ((w & 0x8F3E0C00) == 0x0E200800 && (w >> 15 & 3) != 0) return 1;                                          /* one operand */
+    return 0;
+}
+static int nan_in(const V128 *v, int dbl, int quiet) {
+    for (int i = 0; i < (dbl ? 2 : 4); i++) {
+        if (dbl ? quiet ? v->d[i] == 0xFFF8000000000000ull : (v->d[i] & 0x7FF8000000000000ull) == 0x7FF0000000000000ull && v->d[i] << 12
+                : quiet ? v->w[i] == 0xFFC00000u : (v->w[i] & 0x7FC00000u) == 0x7F800000u && v->w[i] << 9) return 1;
+    }
+    return 0;
+}
+static int nans(u32 w, const Ctx *c) {                         /* TOOK: x86's own among the operands, PASSED: a signalling one */
+    int n = floats(w), dbl = w >> 22 & 1, r = 0; if (!n) return 0;
+    const V128 *a = &c->v[w >> 5 & 31], *b = &c->v[w >> 16 & 31];
+    if (nan_in(a, dbl, 1) || (n > 1 && nan_in(b, dbl, 1))) r |= 2;
+    if (nan_in(a, dbl, 0) || (n > 1 && nan_in(b, dbl, 0))) r |= 4;
+    return r;
+}
+static void wanted(From f, u64 v) { if (f.kind && mix(++wish.n * 77 + calls + v) % (u64)wish.n == 0) wish.f = f, wish.want = v; }   /* (one of all the wishes of a run) */
+static void note(u32 w, const Ctx *b, const Ctx *c) {          /* after w: where the registers it wrote come from */
+    int rd = w & 31, rn = w >> 5 & 31, rm = w >> 16 & 31, z, isload = 0; u64 a; From n = {0}, n2 = {0}; int isv = 0, two = -1;
+    if ((z = access_of(w, b, &a, &isload)) != 0) {
+        if (rn != 31 && c->x[rn] != b->x[rn]) fx[rn].add += c->x[rn] - b->x[rn];
+        if (!isload) return;
+        isv = w >> 26 & 1; n.kind = n2.kind = F_MEM; n.size = n2.size = (u8)z; n.a = a; n2.a = a + (u64)z;
+        if ((w & 0x3A000000) == 0x28000000) two = w >> 10 & 31;
+        if (isv) { fv[rd] = n; if (two >= 0) fv[two] = n2; } else { fx[rd] = n; if (two >= 0) fx[two] = n2; }
+        fx[31].kind = 0; return;
+    }
+    if ((w & 0x7FE0FFE0) == 0x2A0003E0) n = fx[rm];
+    else if ((w & 0x1F000000) == 0x11000000 || (w & 0x5F200000) == 0x4B000000) { if (rn != 31) n = fx[rn], n.add += c->x[rd] - b->x[rn]; }
+    else if ((w & 0x5F000000) == 0x0B000000) {
+        int ext = w >> 21 & 1, sh = ext ? w >> 10 & 7 : w >> 10 & 63; u64 vn = rn == 31 ? 0 : b->x[rn];
+        if (rm != 31 && fx[rm].kind && (usable(vn) || rn == 31 || !fx[rn].kind) && (ext || !(w >> 22 & 3)) && !fx[rm].add) n = fx[rm], n.sh = (u8)(n.sh + sh), n.add = vn;
+        else if (rn != 31) n = fx[rn], n.add += c->x[rd] - vn;
+    }
+    else if ((w & 0xFFBFFC00) == 0x1E204000) { fv[rd] = fv[rn]; return; }
+    else if ((w & 0xFFFFFC00) == 0x1E270000 || (w & 0xFFFFFC00) == 0x9E670000) { fv[rd] = rn == 31 ? n : fx[rn]; return; }
+    else if ((w & 0xFFFFFC00) == 0x1E260000 || (w & 0xFFFFFC00) == 0x9E660000) n = fv[rn];
+    else if ((w >> 25 & 7) == 7) { fv[rd].kind = 0; for (int i = 0; i < 31; i++) if (c->x[i] != b->x[i]) fx[i].kind = 0; return; }
+    else { for (int i = 0; i < 31; i++) if (c->x[i] != b->x[i]) fx[i].kind = 0; }
+    if (rd != 31) fx[rd] = n;
+}
+static void wishes(u32 w, const Ctx *c, u32 i) {               /* before w: what would show the way, or the equal values, not seen yet */
+    int rn = w >> 5 & 31, rm = w >> 16 & 31, rt = w & 31, seen = got[i] | got[i] >> 4;
+    if ((w >> 25 & 63) == 0x1A && rt != 31) { if ((seen & 6) != 6) { u64 v = w >> 31 ? c->x[rt] : (u32)c->x[rt]; wanted(fx[rt], v ? 0 : 1); } return; }
+    if ((w >> 25 & 63) == 0x1B && rt != 31) { if ((seen & 6) != 6) wanted(fx[rt], c->x[rt] ^ 1ull << (w >> 31 << 5 | (w >> 19 & 31))); return; }
+    if (floats(w) && (seen & 6) != 6) {
+        static const u64 v[2][2] = {{0xFFC00000FFC00000ull, 0xFFF8000000000000ull}, {0x7FA000017FA00001ull, 0x7FF4000000000001ull}};
+        From f = fv[floats(w) > 1 && mix(calls * 77 + i + wish.n) & 1 ? rm : rn]; u64 x = v[seen >> 1 & 1][w >> 22 & 1];
+        if (f.kind) wanted(f, f.size == 4 ? (u32)x : x);
+        return;
+    }
+    if (!compares(w) || seen & 8) return;
+    u64 cut = w >> 31 ? ~0ull : 0xFFFFFFFFull;
+    if ((w & 0x3F000000) == 0x31000000) { u64 m = (u64)(w >> 10 & 0xFFF) << (w >> 22 & 1 ? 12 : 0); if (rn != 31) wanted(fx[rn], (w >> 30 & 1 ? m : 0 - m) & cut); }
+    else if ((w & 0x3FE00410) == 0x3A400000) { u64 m = w >> 11 & 1 ? (u64)rm : rm == 31 ? 0 : c->x[rm]; if (rn != 31) wanted(fx[rn], (w >> 30 & 1 ? m : 0 - m) & cut); }
+    else if ((w & 0x7F800000) == 0x72000000 || (w & 0x7F000000) == 0x6A000000) { if (rn != 31) wanted(fx[rn], 0); }
+    else if ((w & 0x3F000000) == 0x2B000000) {
+        int s = w >> 10 & 63; u64 vn = rn == 31 ? 0 : c->x[rn], vm = rm == 31 ? 0 : c->x[rm];
+        if (w >> 21 & 1) { int o = w >> 13 & 7; vm = (o == 2 ? (u32)vm : o == 6 ? (u64)(i64)(i32)vm : vm) << (w >> 10 & 7); s = 0; } else if (w >> 22 & 3) return; else vm <<= s & 63;
+        if (rn != 31 && fx[rn].kind) wanted(fx[rn], (w >> 30 & 1 ? vm : 0 - vm) & cut); else if (rm != 31 && !s) wanted(fx[rm], (w >> 30 & 1 ? vn : 0 - vn) & cut);
+    } else if ((w & 0xFF20FC07) == 0x1E202000 || (w & 0xFF200C00) == 0x1E200400) {
+        int zero = (w & 0xFF20FC07) == 0x1E202000 && w >> 3 & 1; u64 m = zero ? 0 : c->v[rm].d[0], q = c->v[rn].d[0]; if (!(w >> 22 & 1)) m = (u32)m, q = (u32)q;
+        if (fv[rn].kind) wanted(fv[rn], m); else if (!zero) wanted(fv[rm], q);
+    }
+}
 /* ------------------------------------------------------------------ what the code calls */
 void guest_trap(const char *what, u64 addr) { (void)what; trace = mix(trace ^ addr ^ 0x99); if (dump) printf("guest_trap %s %llx\n", what, (unsigned long long)addr); RaiseException(TRAP, 0, 0, NULL); abort(); }
 void guest_unimpl(u64 pc, u32 w, const char *what) { (void)what; trace = mix(trace ^ pc ^ (u64)w << 32); if (dump) printf("guest_unimpl %llx %08x\n", (unsigned long long)pc, w); RaiseException(TRAP, 0, 0, NULL); abort(); }
@@ -83,6 +208,12 @@ void occt_stub(Ctx *c, u64 addr) {
     for (int i = 0; i < 8; i++) { c->v[i].d[0] = pattern(h + 800 + 8 * (u64)i); c->v[i].d[1] = pattern(h + 1600 + 8 * (u64)i); }
     if (ruin && !(h >> 9 & 7)) c->v[8 + (h >> 12 & 23)].d[0] = pattern(h + 3000);
     c->N = h >> 20 & 1; c->Z = h >> 21 & 1; c->C = h >> 22 & 1; c->V = h >> 23 & 1;
+    if (npatches) patch_call(c);
+    if (planning) for (int i = 0; i < 31; i++) {
+        From f = {F_CALLX, 8, 0, calls << 8 | (u64)i, 0};
+        if (i < 18 || ruin) fx[i] = f;
+        if (i < 8) f.kind = F_CALLV, fv[i] = f;
+    }
 }
 void call_indirect(Ctx *c, u64 addr) { occt_stub(c, addr ^ 0x5555); }
 void rt_ic_miss(Ctx *c, u64 addr, u64 *slot) { if (*slot) abort(); occt_stub(c, addr ^ 0x5555); }
@@ -90,7 +221,7 @@ void rt_ic_miss(Ctx *c, u64 addr, u64 *slot) { if (*slot) abort(); occt_stub(c, 
 /* ------------------------------------------------------------------ the reference */
 static u32 here;                                               /* the instruction the reference is at */
 static u32 from; static int tailed, padded;                            /* where this run starts; it ended in another function */
-enum { RAN = 1, TOOK = 2, PASSED = 4 };
+enum { RAN = 1, TOOK = 2, PASSED = 4, EQUAL = 8 };        /* EQUAL: a compare that left Z set */
 static Fn cur; static u8 now[1 << 20]; static u64 steps;
 /* An address that is none of its jump table's: with the compare before it turned round, a start after it, a table's address
    that a callee left in ruins (occt_stub, unless this run's keep x19..x28 as real ones do), or after an abort() that the stub came
@@ -102,7 +233,6 @@ static int beside_table(u32 pc, u64 v) {
     for (u32 k = 0; k < tabs[lo].n; k++) if (base + targets[tabs[lo].first + k] == v) return 0;
     return 1;
 }
-static i64 sxt(u64 v, int bits) { return (i64)(v << (64 - bits)) >> (64 - bits); }
 #define R(n) ((n) == 31 ? 0 : c->x[n])
 static void interpret(Ctx *c, u64 rp) {
     u32 pc = from, end = cur.start + cur.size; steps = 0; tailed = 0;
@@ -120,6 +250,7 @@ static void interpret(Ctx *c, u64 rp) {
         u32 w = code[pc >> 2]; u8 *mark = &now[(pc - cur.start) >> 2]; *mark |= RAN;
         if (w == 0xD503201F) { pc += 4; continue; }
         int rn = w >> 5 & 31, rt = w & 31, take = -1; i64 to = 0;
+        if (planning) wishes(w, c, (pc - cur.start) >> 2);
         if ((w >> 26 & 31) == 5) {
             to = (i64)pc + (sxt(w & 0x3FFFFFF, 26) << 2);
             if (w >> 31) { c->x[30] = base + pc + 4; occt_stub(c, base + (u64)to); pc += 4; continue; }
@@ -143,19 +274,22 @@ static void interpret(Ctx *c, u64 rp) {
         }
         if ((w & 0x1F000000) == 0x10000000) {                  /* adr, adrp */
             i64 imm = sxt((u64)(w >> 5 & 0x7FFFF) << 2 | (w >> 29 & 3), 21);
-            if (rt != 31) c->x[rt] = w >> 31 ? ((base + pc) & ~0xFFFull) + (u64)(imm * 4096) : base + pc + (u64)imm;
+            if (rt != 31) c->x[rt] = w >> 31 ? ((base + pc) & ~0xFFFull) + (u64)(imm * 4096) : base + pc + (u64)imm, fx[rt].kind = 0;
             pc += 4; continue;
         }
         if ((w & 0x3B000000) == 0x18000000 && !(w >> 26 & 1 && w >> 30 == 3)) {   /* a literal */
             u64 a = base + pc + (u64)(sxt(w >> 5 & 0x7FFFF, 19) << 2); int size = w >> 30;
             if (w >> 26 & 1) c->v[rt] = rdv(a, 4 << size);
-            else if (size != 3 && rt != 31) c->x[rt] = size == 0 ? rd32(a) : size == 1 ? rd64(a) : (u64)(i64)(i32)rd32(a);
+            else if (size != 3 && rt != 31) fx[rt].kind = 0, c->x[rt] = size == 0 ? rd32(a) : size == 1 ? rd64(a) : (u64)(i64)(i32)rd32(a);
             pc += 4; continue;
         }
-        const Word *q = &words[word_of[pc >> 2]];
+        *mark |= (u8)nans(w, c);
+        const Word *q = &words[(w == *(const u32 *)(pristine_image + pc) ? word_of : word_eq)[pc >> 2]];   /* (another word than the game's: its compare of equals) */
         if (q->stmt == ~0u) guest_unimpl(base + pc, w, "");
         if (q->stmt == ~1u) guest_trap("brk", base + pc);
-        sweep_fn[q->stmt](c, args + q->args);
+        if (planning) { Ctx was = *c; sweep_fn[q->stmt](c, args + q->args); note(w, &was, c); }
+        else sweep_fn[q->stmt](c, args + q->args);
+        if (c->Z && compares(w)) *mark |= EQUAL;
         pc += 4;
     }
 }
@@ -293,7 +427,9 @@ static DWORD WINAPI watch(void *arg) {
     }
 }
 static u64 call(Guest *fn, Ctx *c, u64 rp) {
-    __try { for (int i = 0; i < nleft; i++) *(volatile u64 *)left_[i].a = left_[i].v; fn(c, rp); }
+    __try { for (int i = 0; i < nleft; i++) *(volatile u64 *)left_[i].a = left_[i].v;
+        for (int i = 0; i < npatches; i++) if (patches[i].kind == F_MEM) put((void *)patches[i].a, patches[i].v, patches[i].size);
+        fn(c, rp); }
     __except (EXCEPTION_EXECUTE_HANDLER) { u64 x = GetExceptionCode(); if (x == EXCEPTION_STACK_OVERFLOW) _resetstkoflw(); return x; }
     return 0;
 }
@@ -334,9 +470,16 @@ static void one(Guest *fn, u64 seed, u32 way, u64 rp, struct End *e) {   /* (way
     }
     start_state(&e->c, seed);
     e->c.import_from = way; if (nleft || taking) r1_mcmp = 1;
+    for (int i = 0; i < npatches; i++) if (patches[i].kind == F_X) e->c.x[patches[i].a] = patches[i].v; else if (patches[i].kind == F_V) put(&e->c.v[patches[i].a], patches[i].v, patches[i].size);
+    if (planning) for (int i = 0; i < 32; i++) { From f = {(u8)(i < 31 ? F_X : F_NONE), 8, 0, (u64)i, 0}; fx[i] = f; f.kind = F_V; fv[i] = f; }
     calls = trace = 0; aborted = 0; budget = 120; fault_at = 0;
-    e->fault = run(fn, &e->c, rp);
+    if (dump) printf("-- %s\n", planning ? "planned" : fn == interpret ? "reference" : "compiled");
+    /* Half of the runs have their registers at an address that ends in 8: all Ctx's type promises, and what a copy of one on the
+       runtime's stack may get. */
+    static _Alignas(16) u8 room[sizeof(Ctx) + 16]; Ctx *c = (Ctx *)(room + (mix(seed ^ 31) & 8)); *c = e->c;
+    e->fault = run(fn, c, rp); e->c = *c;
     e->at = e->fault == EXCEPTION_ACCESS_VIOLATION ? fault_at : 0;
+    if (dump) printf("-- ends %llx@%llx, %llu calls, at %llx (the reference's last)\n", (unsigned long long)e->fault, (unsigned long long)e->at, (unsigned long long)calls, (unsigned long long)(base + here));
     e->calls = calls; e->trace = trace; e->flags = tailed && !e->fault ? lastflags : 0;
     e->marked = 0; e->marks = fine1 ? fine_marks(&e->marked) : marks_of(map1, 0, z1, HEAPS, &e->marked) + marks_of(map2, s2, z2, 0x7100000000ull, &e->marked);
     settle(&e->written, &e->writes);
@@ -352,6 +495,26 @@ static int no_load(u32 pc) {
     if ((w & 0x3A000000) == 0x28000000 && !(w >> 26 & 1)) return w >> 22 & 1 && (rt || rt2);   /* ldp */
     if ((w & 0x3A000000) == 0x38000000 && !(w >> 26 & 1)) return w >> 22 & 3 && rt;            /* ldr */
     return 0;
+}
+/* The run's inputs: made again until it ends without a bad address, then once more for a value it has not seen. */
+static u64 planned;
+static void plan(u64 seed, u32 way, u64 rp, int tries, int hopes) {
+    static struct End e; planning = 1; npatches = 0;
+    while (tries-- > 0) {
+        wish.n = 0; wish.f.kind = 0; one(interpret, seed, way, rp, &e); planned++;
+        u32 w = code[here >> 2]; int rn = w >> 5 & 31, rm = w >> 16 & 31, l;
+        if (e.fault == EXCEPTION_ACCESS_VIOLATION) {
+            u64 a, want = HEAP + (mix(seed + here + (u64)npatches) & HEAP_MASK & ~15ull);
+            if (rn == 31 && !((w & 0x3B200C00) == 0x38200800)) break;
+            int z = access_of(w, &e.c, &a, &l), byindex = z && (w & 0x3B200C00) == 0x38200800;
+            if (byindex && (rn == 31 || usable(e.c.x[rn])) && rm != 31) { From f = fx[rm]; if (!give(f, 0) && !give(f, f.add)) break; }
+            else if (!give(fx[rn], want)) break;
+            continue;
+        }
+        if (e.fault == TOO_LONG || e.fault == HANG) { if (hopes <= 0 || !give(wish.f, wish.want)) break; hopes--; continue; }
+        if (hopes-- <= 0 || !give(wish.f, wish.want)) break;
+    }
+    planning = 0;
 }
 /* 0 agrees to the end, 1 agrees to a bad access both make, 2 no verdict, 3 differs */
 static int verdict(const struct End *r, const struct End *o, u32 pc) {
@@ -386,7 +549,7 @@ int main(int argc, char **argv) {
     image_size = (u64)size.QuadPart; pristine_image = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
     DWORD old; VirtualProtect((void *)base, image_size, PAGE_READONLY, &old);
     fns = load(dir, "fns.bin", NULL); pads = load(dir, "pads.bin", &npads); npads /= sizeof(Pad); tabs = load(dir, "tabs.bin", &ntabs); ntabs /= sizeof(Tab); targets = load(dir, "targets.bin", NULL);
-    word_of = load(dir, "word_of.bin", NULL); words = load(dir, "words.bin", NULL); args = load(dir, "args.bin", NULL);
+    word_of = load(dir, "word_of.bin", NULL); word_eq = load(dir, "word_eq.bin", NULL); words = load(dir, "words.bin", NULL); args = load(dir, "args.bin", NULL);
     entry = load(dir, "entry.bin", NULL); code = load(NULL, argv[8], NULL);
     { static char t[600]; snprintf(t, sizeof t, "%s.todo", argv[8]); todo = load(NULL, t, NULL); }
     { static char t[600]; snprintf(t, sizeof t, "%s.enter", argv[8]); enter = load(NULL, t, &nenter); nenter /= 4; }
@@ -405,11 +568,14 @@ int main(int argc, char **argv) {
         for (rich = 0; rich < 2; rich++) if (!VirtualAlloc(fine1 + (HEAP - HEAPS), HEAP_SIZE, MEM_COMMIT, PAGE_READWRITE)) return 2;
         r1_m1 = fine1; r1_m2 = fine2;
     }
+    for (u32 a = 128; a < 512; a++) rt_rsqrte_tab[a - 128] = (u8)recip_sqrt_estimate(a);
+    for (u32 a = 256; a < 512; a++) rt_recpe_tab[a - 256] = (u8)recip_estimate(a);
+    rt_cpu_fma = IsProcessorFeaturePresent(39) != 0; rt_cpu_ssse3 = IsProcessorFeaturePresent(36) != 0;   /* (AVX: every PC of ours with it has FMA3) */
     AddVectoredExceptionHandler(1, on_page);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &runner, 0, FALSE, DUPLICATE_SAME_ACCESS);
     CloseHandle(CreateThread(NULL, 0, watch, NULL, 0, NULL));
     FILE *cov = fopen(argv[9], "wb"); if (!cov) return 2;
-    static u8 got[1 << 20]; u64 kinds[4] = {0}, runs = 0, own = 0, nmarks = 0;
+    u64 kinds[4] = {0}, runs = 0, own = 0, nmarks = 0;
     for (u32 k = first; k < last; k++) {
         cur = fns[k]; u32 n = cur.size / 4; memset(got, 0, n < sizeof got ? n : sizeof got);
         if (!todo[k] || !sweep_code[k] || n > sizeof got) { for (u32 i = 0; i < n; i++) fputc(0, cov); continue; }
@@ -427,7 +593,8 @@ int main(int argc, char **argv) {
             u32 q = ways && s > 1 ? (s - 2) % ways + 1 : 0, way = q <= ne ? q : 0; from = way ? enter[e0 + way - 1] : cur.start;
             u64 rp = q > ne ? base + pads[p0 + q - ne - 1].lp : s == 1 && padded ? base + cur.start + 2 : 0;   /* (and one that is no landing pad) */
             static struct End r, o, x; u64 seed = mix(seed0 * 1000003 + ((u64)cur.start << 20) + s);
-            nleft = 0;
+            nleft = npatches = 0;
+            if (s % 4 != 1) { if (padded && s == 1) ; else plan(seed, way, rp, s < 8 ? 24 : 40, s % 4 == 0 ? 0 : 1 + (int)(s % 3)); }   /* (a quarter of the runs with nothing repaired) */
             if (s % 3 == 2) {
                 taking = 1; one(interpret, seed, way, rp, &r); taking = 0;
                 if (r.fault == TOO_LONG) { runs++; kinds[2]++; goto next; }
@@ -458,7 +625,7 @@ int main(int argc, char **argv) {
         next:
             if (s >= 3 && s % 4 == 3 && states <= 16) {        /* (every instruction, both ways: no more to see here) */
                 u32 i = 0;
-                for (; i < n; i++) { u32 w = code[(cur.start >> 2) + i]; int two = (w >> 25 & 63) == 0x1A || (w >> 25 & 63) == 0x1B || (w >> 24 == 0x54 && (w & 15) < 14); if (!(got[i] & RAN) || (two && (got[i] & 6) != 6)) break; }
+                for (; i < n; i++) { u32 w = code[(cur.start >> 2) + i]; int two = floats(w) || (w >> 25 & 63) == 0x1A || (w >> 25 & 63) == 0x1B || (w >> 24 == 0x54 && (w & 15) < 14); if (!(got[i] & RAN) || (two && (got[i] & 6) != 6) || (compares(w) && !(got[i] & EQUAL))) break; }
                 if (i == n) break;
             }
         }
@@ -466,6 +633,6 @@ int main(int argc, char **argv) {
         fwrite(got, 1, n, cov);
     }
     fclose(cov);
-    printf("RUNS %llu end %llu access %llu none %llu differ %llu own %llu marks %llu\n", LL(runs), LL(kinds[0]), LL(kinds[1]), LL(kinds[2]), LL(kinds[3]), LL(own), LL(nmarks));
+    printf("PLANNED %llu\n", LL(planned)); printf("RUNS %llu end %llu access %llu none %llu differ %llu own %llu marks %llu\n", LL(runs), LL(kinds[0]), LL(kinds[1]), LL(kinds[2]), LL(kinds[3]), LL(own), LL(nmarks));
     return 0;
 }

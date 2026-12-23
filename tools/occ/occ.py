@@ -24,6 +24,14 @@ PLAIN, TWO, CATCH = 0, 1, 2            # f_ alone; with landing pads, u_(c, rp);
 FLAGS = 15
 HELPER_OPT = '-O0'                     # helpers_c() is compiled so, in the build as in the sweep: with a NaN in both operands the first one's comes
                                        # out, as in the cold code Arena compiled so far; -O2 swaps operands (the sweep found it: 26 functions gave another NaN)
+
+
+def cflags(main):
+    """What a cold unit of today's Windows build is compiled with (build_opt.py: EXTRA, GAME_DEFS, compile_big), as far as results
+    go; test_occ_build.py compares them with build_opt.py's own."""
+    return ['-w', '-ffp-contract=off', '-fno-strict-aliasing', '-DR1_MARK'] + (['-DR1_GAMEDLL', '-DRECOMP_NEON_VEC', '-DRECOMP_NEON_EST'] if main else [])
+
+
 u8, u32, u64 = ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint64
 REASONS = {1: 'flags', 2: 'host register', 3: 'context slot', 4: 'vector slot', 5: 'xmm', 6: 'call', 7: 'way out', 8: 'jump', 9: 'helper',
            10: 'a store that is not a marked one', 11: 'a page mark', 12: 'no way for it'}
@@ -106,9 +114,10 @@ HELPER_HEAD = '#include "runtime.h"\n'
 
 
 class Module:
-    def __init__(self, img, base, funcs, entries, pads, lifter, main, tag, tables=None):
+    def __init__(self, img, base, funcs, entries, pads, lifter, main, tag, tables=None, more=()):
         """img: the image as loaded (bytes from `base` on); funcs: [(start, size, kind)] that may be compiled here; entries: every
-        address with an f_; pads: [(function, landing pad)]; offsets all. lifter: recomp or recomp_nro, set up for the module."""
+        address with an f_; pads: [(function, landing pad)]; offsets all. lifter: recomp or recomp_nro, set up for the module.
+        more: words that a later compile() may find in changed code (the sweep's)."""
         self.base, self.lifter, self.tag, self.main, self.funcs = base, lifter, tag, main, funcs
         self.img = ctypes.create_string_buffer(bytes(img), len(img))
         entry = bytearray(len(img) // 4 + 1)
@@ -136,7 +145,7 @@ class Module:
         n = dll().occ_scan(ctypes.byref(self._in(funcs)), out, cap)
         if n > cap:
             raise RuntimeError('too many distinct words')
-        for w in sorted(set(out[:n]) | {0}):
+        for w in sorted({0, *out[:n], *more}):
             text = statement(lifter, w)
             kind, use, defs, fuse, fdef = describe(text)
             rows.append(struct.pack('<8I', w, kind, use, defs, fuse, fdef, 0, 0))

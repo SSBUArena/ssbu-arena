@@ -8,6 +8,7 @@ code begins) it requires:
     width, occ_l for an ordered one; the address put in r11 right before, the second of a pair's its width further on;
   - main's store through SP: as many plain writes of that width, and no call;
   - anything else: neither. A plain write goes to the context (its register, 0 to 847, no index) or to the frame (rsp).
+  - no SSE instruction with memory that wants 16-byte alignment (Ctx promises 8): UNALIGNED are those that do not;
   - a word given to its own C (ow_<tag>_<word>): the call is of that same word; Arena's C marks there."""
 import os
 import re
@@ -18,6 +19,7 @@ import sys
 OBJDUMP = os.path.join(os.path.dirname(os.environ.get('RECOMP_CLANG', r'C:\llvm-9.0.0\bin\clang.exe')), 'llvm-objdump.exe')
 READS = re.compile(r'(cmp|test|bt[lwq]?$|ucomis|comis|push|call|jmp|mul|imul|div|idiv|prefetch|nop|ptest|lea)')
 MEM = re.compile(r'(-?(?:0x)?[0-9a-f]*)\(([^)]*)\)$')
+UNALIGNED = re.compile(r'(movup[sd]|movdqu|movs[sd]|mov[qd]|movlp[sd]|movhp[sd]|(add|sub|mul|div|sqrt|min|max|cmp\w*|ucomi|comi)s[sd]|cvt\w+|insertps|pinsr[bwdq])$')
 WIDTH = {'movb': 1, 'movw': 2, 'movl': 4, 'movq': 8, 'movss': 4, 'movsd': 8, 'movups': 16, 'movupd': 16, 'movdqu': 16, 'movaps': 16}
 
 
@@ -164,6 +166,8 @@ def check(path, lines, code, script):
                 elif sym.startswith('ow_'):
                     own = int(sym.rsplit('_', 1)[1], 16)
             elif args:
+                if any(a.startswith('%xmm') for a in args) and any(MEM.search(a) for a in args) and not UNALIGNED.match(op):
+                    bad.append((name, hex(place), 'memory that must be aligned: %s %s' % (op, args), [], []))
                 m = MEM.search(args[-1])
                 if m and op == 'leaq':
                     m = None
