@@ -820,14 +820,17 @@ static int ww_find(uintptr_t a) {
     }
     return -1;
 }
-/* Gives a watched host page its write right back and marks its pieces written (the marks after the mprotect: see
- * ww_reset). 0 = not a watched page that has the write right. */
+/* Gives a watched host page its write right back and marks its pieces written. Marked twice: before, so that no store
+ * reaches a page without a mark; after, for a ww_take that cleared the first mark in between. 0 = not a watched page that
+ * has the write right. */
 static int ww_unarm(uintptr_t a) {
     int i = ww_find(a);
     if (i < 0) return 0;
     uintptr_t H = g_hpage, idx = (a - g_ww[i].lo) / H;
     int r = __atomic_load_n(&g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
-    if (!(r & PROT_WRITE) || mprotect((void *)(a & ~(H - 1)), H, r)) return 0;
+    if (!(r & PROT_WRITE)) return 0;
+    __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
+    if (mprotect((void *)(a & ~(H - 1)), H, r)) return 0;
     __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
     return 1;
 }
@@ -887,26 +890,41 @@ static void ww_drop(uintptr_t lo) {        /* the arrays stay until the slot is 
     int i = ww_find(lo);
     if (i >= 0) __atomic_store_n(&g_ww[i].hi, 0, __ATOMIC_RELEASE);
 }
-/* Clears the marks of the 4 KB pieces of [lo, hi) (g_vm_lock held); with rearm the written host pages lose the write right
- * again. Order: protect, clear, protect again. A write whose fault raced the first mprotect sets its marks after its own
- * mprotect, so it is either after the clear (still marked) or caught by the second mprotect: a page is never left
- * writable with clear marks. */
-static void ww_reset(int i, uintptr_t lo, uintptr_t hi, int rearm) {
-    uintptr_t H = g_hpage;
+/* Takes the marks of the 4 KB pieces of [lo, hi) (g_vm_lock held), names the pieces that had one (addrs, at most max;
+ * NULL = only clear) and, with rearm, takes the write right from those host pages again: one mprotect per run of written
+ * pages (it costs about the same for one page as for many). Order: the marks, then the protection. A store after a
+ * page's mark was taken and before its protection is in what the caller reads after this returns; a fault that is on its
+ * way marks the page again after giving the right (ww_unarm), so no page stays writable without a mark. Returns how
+ * many it named. */
+static ULONG_PTR ww_take(int i, uintptr_t lo, uintptr_t hi, PVOID *addrs, ULONG_PTR max, int rearm) {
+    uintptr_t H = g_hpage, run = 0, end = 0;
+    int rr = 0;
+    ULONG_PTR got = 0;
     for (uintptr_t h = lo & ~(H - 1); h < hi; h += H) {
-        uintptr_t idx = (h - g_ww[i].lo) / H, a = h < lo ? lo : h, e = h + H > hi ? hi : h + H;
-        if (!__atomic_load_n(&g_ww[i].dirty[idx], __ATOMIC_ACQUIRE)) continue;     /* not written: already armed */
-        uint8_t mask = 0;
-        for (uintptr_t p = a; p < e; p += PAGE) mask |= (uint8_t)(1u << ((p - h) / PAGE));
+        uintptr_t idx = (h - g_ww[i].lo) / H;
+        unsigned mask = 0, now = __atomic_load_n(&g_ww[i].dirty[idx], __ATOMIC_ACQUIRE);
+        if (!now) continue;                                /* not written: armed already */
+        for (uintptr_t p = h < lo ? lo : h; p < h + H && p < hi; p += PAGE) mask |= 1u << ((p - h) / PAGE);
+        if (!(now & mask)) continue;
+        if (addrs) {                                       /* no room for all of them: the rest stays marked */
+            if (got == max) break;
+            ULONG_PTR room = max - got;
+            for (unsigned k = 0; k < 8; k++) if ((now & mask) >> k & 1) { if (room) room--; else mask &= ~(1u << k); }
+            mask &= now;
+        }
+        unsigned was = __atomic_fetch_and(&g_ww[i].dirty[idx], (uint8_t)~mask, __ATOMIC_SEQ_CST) & mask;
+        if (addrs) for (unsigned k = 0; k < 8; k++) if (was >> k & 1) addrs[got++] = (PVOID)(h + k * PAGE);
         int r = __atomic_load_n(&g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
-        if (rearm && (r & PROT_WRITE)) mprotect((void *)h, H, r & ~PROT_WRITE);
-        __atomic_fetch_and(&g_ww[i].dirty[idx], (uint8_t)~mask, __ATOMIC_SEQ_CST);
-        if (rearm && (r & PROT_WRITE)) mprotect((void *)h, H, r & ~PROT_WRITE);
+        if (!rearm || !(r & PROT_WRITE)) continue;
+        if (end != h || rr != r) { if (end) mprotect((void *)run, end - run, rr & ~PROT_WRITE); run = h; rr = r; }
+        end = h + H;
     }
+    if (end) mprotect((void *)run, end - run, rr & ~PROT_WRITE);
+    return got;
 }
 static void ww_protect(uintptr_t lo, size_t n) {          /* decommitted pieces: not written; vm_sync arms the pages */
     int i = ww_find(lo);
-    if (i >= 0) ww_reset(i, lo, lo + n, 0);
+    if (i >= 0) ww_take(i, lo, lo + n, NULL, 0, 0);
 }
 UINT GetWriteWatch(DWORD flags, PVOID base, SIZE_T size, PVOID *addrs, ULONG_PTR *count, ULONG *gran) {
     uintptr_t lo = (uintptr_t)base & ~(uintptr_t)(PAGE - 1), hi = ((uintptr_t)base + size + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
@@ -915,9 +933,9 @@ UINT GetWriteWatch(DWORD flags, PVOID base, SIZE_T size, PVOID *addrs, ULONG_PTR
     if (i < 0 || hi > g_ww[i].hi || !size) { pthread_mutex_unlock(&g_vm_lock); t_lasterr = ERROR_INVALID_PARAMETER; return 1; }
     ULONG_PTR max = *count, got = 0;
     uintptr_t H = g_hpage, p = lo;
-    for (; p < hi && got < max; p += PAGE)
+    if (flags & WRITE_WATCH_FLAG_RESET) got = ww_take(i, lo, hi, addrs, max, 1);
+    else for (; p < hi && got < max; p += PAGE)
         if (__atomic_load_n(&g_ww[i].dirty[(p - g_ww[i].lo) / H], __ATOMIC_ACQUIRE) & (1u << ((p & (H - 1)) / PAGE))) addrs[got++] = (PVOID)p;
-    if (flags & WRITE_WATCH_FLAG_RESET) ww_reset(i, lo, p, 1);           /* the pieces looked at */
     pthread_mutex_unlock(&g_vm_lock);
     if (gran) *gran = PAGE;
     *count = got;
@@ -927,7 +945,7 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     uintptr_t lo = (uintptr_t)base & ~(uintptr_t)(PAGE - 1), hi = ((uintptr_t)base + size + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
     pthread_mutex_lock(&g_vm_lock);
     int i = ww_find(lo);
-    if (i >= 0) ww_reset(i, lo, hi < g_ww[i].hi ? hi : g_ww[i].hi, 1);
+    if (i >= 0) ww_take(i, lo, hi < g_ww[i].hi ? hi : g_ww[i].hi, NULL, 0, 1);
     pthread_mutex_unlock(&g_vm_lock);
     return i < 0;
 }
