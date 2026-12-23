@@ -64,6 +64,7 @@ static long futex(volatile uint32_t *a, int op, uint32_t v, const struct timespe
     if (op == FUTEX_WAKE_PRIVATE)
         return v == 1 ? os_sync_wake_by_address_any((void *)a, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE) : os_sync_wake_by_address_all((void *)a, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
     if (!ts) return os_sync_wait_on_address((void *)a, v, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    if (!ts->tv_sec && !ts->tv_nsec) { errno = ETIMEDOUT; return -1; }           /* (it refuses a time of 0: a wait that only looks would never end) */
     return os_sync_wait_on_address_with_timeout((void *)a, v, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME,
                                                 (uint64_t)ts->tv_sec * 1000000000ULL + (uint64_t)ts->tv_nsec);
 }
