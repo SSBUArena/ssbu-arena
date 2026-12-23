@@ -65,7 +65,7 @@ static void vk_f16_decide(unsigned vendor) {
     }
     g_mx_vk_version = g_vk_f16x ? (g_vk_nanx ? MX_VK_VERSION_EXACT_NAN : MX_VK_VERSION_EXACT) : (g_vk_nanx ? MX_VK_VERSION_PACK_NAN : MX_VK_VERSION_PACK);
 #ifdef __APPLE__
-    g_mx_vk_version += 0x200;                      /* the macOS text: constant reads at a computed place are checked against the buffer's length */
+    g_mx_vk_version += 0x400;                      /* the macOS text: buffer reads and writes at a computed place are checked against the buffer's length */
 #endif
     printf("nvn_vk: float -> half conversions in the shaders: %s (SSBU_VK_F16EXACT=%d%s; shader version %u)\n", g_vk_f16x ? "exact, as the Switch's GPU (mx_f2h)" : "the driver's packHalf2x16, as in 0.2.62",
            m, e && e[0] ? "" : " default", (unsigned)g_mx_vk_version);

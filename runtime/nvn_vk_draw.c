@@ -392,7 +392,7 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
 typedef struct { VkCommandBuffer cmd; VkFence fence; VkDescriptorPool pool[16]; int npool, ipool, pending; uint64_t serial; LONG64 ts_frame; } Slot;
 typedef struct VTex VTex;
 #ifdef __APPLE__
-#define MXC2_WORDS 244                             /* the driver's constants of a stage; the last 20: the lengths of its constant buffers (c2_lengths) */
+#define MXC2_WORDS 260                             /* the driver's constants of a stage; the last 36: the lengths of its constant (20) and storage buffers (16; c2_lengths) */
 #else
 #define MXC2_WORDS 224
 #endif
@@ -2875,11 +2875,12 @@ static int buf_ref(uint64_t addr, uint64_t size, uint64_t align, BufRef *b) {
     return 0;
 }
 #ifdef __APPLE__      /* (ring_put_ext) a range compute wrote on the GPU (b->buf is not the ring) is bound as it is */
-/* c2[224 + n]: the words of constant buffer n, for the reads at a computed place (mx_translate.c, LDC) */
+/* c2[224 + n]: the words of constant buffer n, c2[244 + k]: of storage buffer k, for the places the shader computes (mx_translate.c, LDC, mx_ldg, mx_stg) */
 static void c2_lengths(int s, const Stage *st) {
     uint32_t *len = (uint32_t *)&R.c2[s][112];
     len[0] = len[2] = 0; len[1] = st->ctl[3] / 4;
     for (int n = 3; n < 18; n++) len[n] = R.ubo[s][n - 3].addr ? (uint32_t)(R.ubo[s][n - 3].size / 4) : 0;
+    for (int k = 0; k < 16; k++) len[20 + k] = R.ssbo[s][k].addr ? (uint32_t)(R.ssbo[s][k].size / 4) : 0;
 }
 #define CEXT(v, n, b, r) do { if ((v)->cext[n] > (b)->size && (b)->buf == R.ring) { (b)->off = ring_put_ext((r).addr, (r).size, (v)->cext[n]); (b)->size = (v)->cext[n]; } } while (0)
 #else

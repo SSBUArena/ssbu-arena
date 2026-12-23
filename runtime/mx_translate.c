@@ -1221,6 +1221,9 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         int rel = (int)(MXB(i, 20, 24) << 8) >> 8, ld = op == MXOP_LDG;
         if (MXB(i, 8, 8) == 255) { fail(e, ld ? "LDG (absolute)" : "STG (absolute)", "global memory access at an absolute address"); break; }
         e->uses_gmem = 1;
+#ifdef __APPLE__
+        if (e->in->target == 1) e->cbufs |= 1u << 2;     /* (the buffers' lengths) */
+#endif
         emit(e, "uint ad = %s + 0x%08xu;", A8, (uint32_t)rel);      /* .E: the high word of the address is not needed (tagged 32-bit addresses) */
         if (sz < 4) {
             static const char *const fm[4] = {"bitfieldExtract(w, int((ad & 3u) * 8u), 8)", "uint(bitfieldExtract(int(w), int((ad & 3u) * 8u), 8))",
@@ -1679,12 +1682,24 @@ int mx_translate(const MxIn *in, MxOut *out) {
         if (e->uses_gstore && in->track_writes) emit(&h, "layout(std430, %sbinding = %u) buffer WM { uint mx_wm; };\n", set0, in->wmask_binding);
         if (e->uses_gmem) {
             emit(&h, "uint mx_ldg(uint ad) { uint o = (ad & 0x07ffffffu) >> 2; switch (ad >> 27) {\n");
+#ifdef __APPLE__                                /* (as LDC: Metal checks nothing; the lengths are c2_lengths' in nvn_vk_draw.c) */
+            if (vk) {
+                for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) emit(&h, " case %uu: return o < c2[%uu] ? s%u[o] : 0u;\n", k + 1, 244 + k, k);
+                for (unsigned k = 0; k < 15; k++) if (e->gubos >> k & 1) emit(&h, " case %uu: return o < c2[%uu] ? c%u[o] : 0u;\n", 17 + k, 227 + k, 3 + k);
+            } else
+#endif
+            {
             for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) emit(&h, " case %uu: return s%u[o];\n", k + 1, k);
             for (unsigned k = 0; k < 15; k++) if (e->gubos >> k & 1) emit(&h, " case %uu: return c%u[o];\n", 17 + k, 3 + k);
+            }
             emit(&h, " } return 0u; }\n");
         }
         if (e->uses_gstore) {
             emit(&h, "void mx_stg(uint ad, uint v) { uint o = (ad & 0x07ffffffu) >> 2; switch (ad >> 27) {\n");
+#ifdef __APPLE__
+            if (vk) { for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) emit(&h, " case %uu: if (o >= c2[%uu]) break; s%u[o] = v;%s break;\n", k + 1, 244 + k, k, in->track_writes ? S(e, " atomicOr(mx_wm, %uu);", 1u << k) : ""); }
+            else
+#endif
             for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) emit(&h, " case %uu: s%u[o] = v;%s break;\n", k + 1, k, in->track_writes ? S(e, " atomicOr(mx_wm, %uu);", 1u << k) : "");
             emit(&h, " } }\n");
         }
