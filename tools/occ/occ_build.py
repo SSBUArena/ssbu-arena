@@ -30,7 +30,8 @@ GEN = os.path.join(WORK, os.environ.get('RECOMP_GEN', 'gen_eh_o2'))
 GEN_NRO = os.path.join(WORK, 'gen_nro' + os.environ.get('RECOMP_NRO_GEN_SUFFIX', os.environ.get('RECOMP_NRO_SUFFIX', '_eh')))
 MARK = 'occ.json'
 HELPERS = 1500                                             # helpers in a file: main has some 7,000
-TOOLS = ('occ.py', 'occ_tables.py', 'occ_opt.c', 'occ_marks.S', 'occ_lift.py', 'occ_build.py')
+TOOLS = ('occ.py', 'occ_tables.py', 'occ_opt.c', 'occ_marks.S', 'occ_lift.py') + tuple(os.path.join('crt', n) for n in (
+    'fltused.c', 'ntdll.def', 'setjmp.h', 'stdio.h', 'stdlib.h', 'string.h', 'ucrtbase.def')) + ('occ_build.py',)
 LIFTERS = ('recomp.py', 'recomp_eh.py', 'genflags.py', os.path.join('ro_study', 'recomp_nro.py'), os.path.join('ro_study', 'nro_eh.py'), os.path.join('ro_study', 'nro_entries.json'))
 MAY = {'main': {'R1_MARK', 'R1_GAMEDLL', 'RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', 'GAME_NOCRT'}, 'nro': {'R1_MARK', 'GAME_NOCRT'}}
 on = lambda: os.environ.get('RECOMP_OCC', '') not in ('', '0')

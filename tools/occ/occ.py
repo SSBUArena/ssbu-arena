@@ -48,27 +48,47 @@ class In(ctypes.Structure):
 _dll = {}
 
 
+def source_text(source=None):
+    """occ_opt.c and the headers and library lists it is built with (crt), as they count for its name"""
+    crt = os.path.join(HERE, 'crt')
+    text = b''
+    for p in [source or SOURCE] + [os.path.join(crt, n) for n in sorted(os.listdir(crt))]:
+        with open(p, 'rb') as f:
+            text += f.read().replace(b'\r\n', b'\n')
+    return text
+
+
+def make_dll(source, out, folder):
+    """occ_opt.c as a DLL with LLVM alone (no MSVC, no Windows SDK): Windows' own C library through import libraries made here"""
+    crt, bins = os.path.join(HERE, 'crt'), os.path.dirname(CLANG)
+    lld = os.path.join(bins, 'lld-link.exe') if bins else 'lld-link'
+    at = lambda n: os.path.join(folder, n)
+    steps = [[lld, '-machine:x64', '-def:' + os.path.join(crt, n + '.def'), '-out:' + at(n + '.lib')] for n in ('ucrtbase', 'ntdll')]
+    steps += [[CLANG, '-c', '-O2', '-nostdlibinc', '-isystem', crt, src, '-o', at(o)] for src, o in ((source, 'occ.obj'), (os.path.join(crt, 'fltused.c'), 'flt.obj'))]
+    steps += [[lld, '-dll', '-noentry', '-nodefaultlib', '-machine:x64', '-out:' + out, at('occ.obj'), at('flt.obj'), at('ucrtbase.lib'), at('ntdll.lib')]]
+    for cmd in steps:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors='replace')
+        if r.returncode:
+            raise RuntimeError('occ_opt.c did not compile:\n' + r.stdout + r.stderr)
+
+
 def dll(folder=None, source=None):
     """occ_opt.c as a DLL, built in `folder` unless this source's is there."""
     source = source or SOURCE
     if source in _dll:
         return _dll[source]
     folder = folder or os.environ.get('RECOMP_OCC_DIR') or os.path.join(tempfile.gettempdir(), 'arena_occ')
-    path = os.path.join(folder, 'occ_opt_%s.dll' % hashlib.sha256(open(source, 'rb').read().replace(b'\r\n', b'\n')).hexdigest()[:16])
+    path = os.path.join(folder, 'occ_opt_%s.dll' % hashlib.sha256(source_text(source)).hexdigest()[:16])
     if not os.path.exists(path):
         os.makedirs(folder, exist_ok=True)
-        tmp = '%s.%d.dll' % (path, os.getpid())
-        r = subprocess.run([CLANG, '-O2', '-shared', '-D_CRT_SECURE_NO_WARNINGS', source, '-o', tmp], capture_output=True, text=True, errors='replace')
-        if r.returncode:
-            raise RuntimeError('occ_opt.c did not compile:\n' + r.stdout + r.stderr)
-        try:
-            os.replace(tmp, path)
-        except OSError:                                    # (another process put it there first)
-            if not os.path.exists(path):
-                raise
-        for e in ('.lib', '.exp'):
-            if os.path.exists(tmp[:-4] + e):
-                os.remove(tmp[:-4] + e)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            made = os.path.join(tmp, 'occ_opt.dll')
+            make_dll(source, made, tmp)
+            try:
+                os.replace(made, path)
+            except OSError:                                    # (another process put it there first)
+                if not os.path.exists(path):
+                    raise
     d = ctypes.CDLL(path)
     d.occ_scan.restype = d.occ_compile.restype = u64
     d.occ_scan.argtypes = [ctypes.POINTER(In), ctypes.c_void_p, u64]

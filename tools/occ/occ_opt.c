@@ -135,7 +135,7 @@ typedef struct {
     St s; u32 hm[16]; u32 lock; u32 i; u64 lb, lnow; u32 cur;
     /* the check of the stores: how many this instruction has made; the address in r11 as what it was last made from (the guest
        registers in the base and the index, the scale, the displacement), a constant or a vector register's low half in r10 */
-    u32 outs; struct { u32 base, x; u8 ok, has_x, s; i32 d; } a11; struct { u8 k; i8 x; u64 v; } v10;
+    u32 outs, reads; struct { u32 base, x; u8 ok, has_x, s; i32 d; } a11; struct { u8 k; i8 x; u64 v; } v10;
     jmp_buf out;
     St **arena; u32 narena, carena, arena_used;
 } J;
@@ -148,7 +148,7 @@ typedef struct {
    agree; else the function goes to the C path. So a register or a slot read before it is written, on any way through the
    function, is found when it is compiled, not when a run happens to go there. */
 #define WRONG(why) do { if (!j->bad) j->bad = (why), j->in->stats[5] = (why), j->in->stats[6] = j->in->base + j->start + 4ull * j->i; } while (0)
-enum { W_FLAGS = 1, W_HOST, W_SLOT, W_VSLOT, W_XMM, W_CALL, W_OUT, W_JUMP, W_HELP, W_STORE, W_MARK, W_DIE };
+enum { W_FLAGS = 1, W_HOST, W_SLOT, W_VSLOT, W_XMM, W_CALL, W_OUT, W_JUMP, W_HELP, W_STORE, W_MARK, W_DIE, W_READ };
 static void loses(J *j, int h) { h &= 15; j->s.th[h] = 0; if (h == R11) j->a11.ok = 0; else if (h == R10) j->v10.k = 0, j->v10.x = -1; }
 static void wrote_x(J *j, int x) { if (x < 6) j->s.tx[x] = -1; }
 static int gpr_op(u32 op) { return op <= 0xFF || op >> 4 == 0x0F4 || (op >= 0x0FAF && op <= 0x0FBF) || op >> 4 == 0x0F9 || op == 0x0F50; }
@@ -181,12 +181,34 @@ static int st_bytes(u32 w) {
     int group = w >> 27 & 7, vec = w >> 26 & 1, sz = w >> 30;
     return group == 5 ? vec ? 4 << sz : sz == 2 ? 8 : 4 : vec && w >> 23 & 1 ? 16 : 1 << sz;
 }
+/* The bytes a guest load reads for each of its registers, from the word itself (a literal's size stands elsewhere). */
+static int ld_bytes(u32 w) {
+    if ((w & 0x3B000000) == 0x18000000) return w >> 26 & 1 ? 4 << (w >> 30) : w >> 30 == 1 ? 8 : 4;
+    return st_bytes(w);
+}
+static int is_load(int op) { return op == I_LD || op == I_LDP || op == I_VLD || op == I_VLDP; }
 static int is_store(int op) { return op == I_ST || op == I_STP || op == I_VST || op == I_VSTP || op == I_STLR; }
 /* Whether the instruction's stores mark: all but main's through SP (recomp.py WR, WV); an ordered one always. The check asks
    the word itself (unmarked), not what the compiler goes by (marks). */
 static int marks(const J *j, const Ins *n) { return j->in->spmark || n->rn != 31 || n->op == I_STLR; }
 static int ordered(u32 w) { return (w >> 24 & 63) == 8; }     /* (stlr, stlrb, stlrh: 08 in bits 24-29) */
 static int unmarked(const J *j, u32 w) { return !j->in->spmark && (w >> 5 & 31) == 31 && !ordered(w); }
+/* Whether an address is the instruction's (at, x, s, d as below), more bytes further on. */
+static int at_ok(J *j, const Ins *n, u32 at, int has_x, u32 x, int s, i32 d, int more) {
+    if (!(at >> n->rn & 1)) return 0;
+    if (n->reg_off) {
+        u64 k; int kn = n->rm == ZR ? (k = 0, 1) : j->s.konst >> n->rm & 1 ? (k = j->s.k[n->rm], 1) : 0;
+        if (kn && !has_x) { k = (n->sk == 2 ? (u32)k : n->sk == 6 ? (u64)(i64)(i32)k : k) << n->sa; return (i64)k == d; }
+        return has_x && !d && !(x && n->rm != ZR && (!(x >> n->rm & 1) || s != n->sa));
+    }
+    return !has_x && d == (n->mode == 1 || n->op == I_STLR ? 0 : n->imm) + more;
+}
+/* The check: a load makes all of its reads, also those for xzr (today's C makes them: a bad address ends there). */
+static void in_ok(J *j, u32 at, int has_x, u32 x, int s, i32 d, int bytes) {
+    const Ins *n = &j->ins[j->i]; int q = (int)j->reads++;
+    if (!is_load(n->op)) return;                              /* (a jump table's) */
+    if (bytes != ld_bytes(n->w) || (n->mode != 9 && !at_ok(j, n, at, has_x, x, s, d, q * bytes))) WRONG(W_READ);
+}
 /* The check: the next store of the instruction is of its register number outs, to its address, as wide as it is. at, x, s, d:
    the address (guest registers in the base and the index, 0: not known, only for a register offset's index); reg: the host
    register with the value, xmm: it is one of those, imm: it is a constant (looked at only in r10). */
@@ -194,14 +216,7 @@ static void out_ok(J *j, u32 at, int has_x, u32 x, int s, i32 d, int bytes, int 
     const Ins *n = &j->ins[j->i]; int q = (int)j->outs++;
     if (!is_store(n->op) || q > (n->op == I_STP || n->op == I_VSTP)) { WRONG(W_MARK); return; }
     int g = q ? n->ra : n->rd, vec = n->op == I_VST || n->op == I_VSTP;
-    i64 want = n->mode == 1 || n->op == I_STLR || n->reg_off ? 0 : n->imm;
-    if (bytes != st_bytes(n->w)) WRONG(W_MARK);
-    if (!(at >> n->rn & 1)) WRONG(W_MARK);
-    if (n->reg_off) {
-        u64 k; int kn = n->rm == ZR ? (k = 0, 1) : j->s.konst >> n->rm & 1 ? (k = j->s.k[n->rm], 1) : 0;
-        if (kn && !has_x) { k = (n->sk == 2 ? (u32)k : n->sk == 6 ? (u64)(i64)(i32)k : k) << n->sa; if ((i64)k != d) WRONG(W_MARK); }
-        else if (!has_x || d || (x && n->rm != ZR && (!(x >> n->rm & 1) || s != n->sa))) WRONG(W_MARK);
-    } else if (has_x || d != want + q * bytes) WRONG(W_MARK);
+    if (bytes != st_bytes(n->w) || !at_ok(j, n, at, has_x, x, s, d, q * bytes)) WRONG(W_MARK);
     if (xmm) { if (!vec || reg > 5 || j->s.tx[reg] != g) WRONG(W_MARK); }
     else if (imm) { if (vec) WRONG(W_MARK); }
     else if (vec) { if (reg != R10 || j->v10.x != g) WRONG(W_MARK); }
@@ -209,6 +224,7 @@ static void out_ok(J *j, u32 at, int has_x, u32 x, int s, i32 d, int bytes, int 
     else if (!(j->s.th[reg] >> g & 1) && !(reg == R10 && j->v10.k && j->s.konst >> g & 1 && j->s.k[g] == j->v10.v)) WRONG(W_MARK);
 }
 static void did_m(J *j, int pfx, int w, u32 op, int reg, int base, int x, int s, i32 d) {
+    u32 at = j->s.th[base], ix = x >= 0 ? j->s.th[x] : 0;     /* (before a load into its own base's register) */
     if (op == 0x8D && reg == R11) {
         u32 b = j->s.th[base], i = x >= 0 ? j->s.th[x] : 0;
         loses(j, R11); j->a11.ok = w != 0; j->a11.base = b; j->a11.has_x = x >= 0; j->a11.x = i; j->a11.s = (u8)s; j->a11.d = d;
@@ -224,8 +240,9 @@ static void did_m(J *j, int pfx, int w, u32 op, int reg, int base, int x, int s,
         int imm = op == 0xC6 || op == 0xC7, xmm = op == 0x0F11 || op == 0x0FD6;
         int bytes = op == 0x88 || op == 0xC6 ? 1 : op == 0x89 || op == 0xC7 ? pfx == 0x66 ? 2 : w ? 8 : 4 : op == 0x0FD6 ? 8 : op == 0x0F11 ? pfx ? 4 : 16 : 0;
         if (!bytes || base == RSP || !unmarked(j, j->ins[j->i].w)) WRONG(W_STORE);
-        else out_ok(j, j->s.th[base], x >= 0, x >= 0 ? j->s.th[x] : 0, s, d, bytes, reg, xmm, imm);
-    }
+        else out_ok(j, at, x >= 0, ix, s, d, bytes, reg, xmm, imm);
+    } else if (op != 0x8D && base != RSP)
+        in_ok(j, at, x >= 0, ix, s, d, op == 0x8B ? w ? 8 : 4 : op == 0x63 ? 4 : op == 0x0FB7 || op == 0x0FBF ? 2 : op == 0x0FB6 || op == 0x0FBE ? 1 : op == 0x0F7E ? 8 : op == 0x0F10 ? pfx ? 4 : 16 : 0);
 }
 static void did_r(J *j, int pfx, int w, u32 op, int reg, int rm) {
     St *s = &j->s;
@@ -1536,7 +1553,7 @@ static int insn(J *j, Ins *n, u32 pc) {
     }
     case I_LD: {
         Mem m = addr(j, n);
-        if (rd == ZR) { writeback(j, n); break; }              /* (nothing is read, as the C path's /O2 drops it) */
+        if (rd == ZR) { load(j, alloc(j, 0), m, n->sz, n->sgn, n->to64); writeback(j, n); break; }   /* (read all the same, as the C at -O0 does: a bad address ends there) */
         if (n->mode) {
             int d = fresh(j, rd); load(j, d, m, n->sz, n->sgn, n->to64); writeback(j, n);
             if (rd == n->rn) break;                            /* (the access, then the base: the base's value stays) */
@@ -1550,9 +1567,9 @@ static int insn(J *j, Ins *n, u32 pc) {
     case I_LDP: {
         int b = use(j, n->rn); Mem m = M(b, n->mode == 1 ? 0 : n->imm), m2 = m; m2.d += 1 << n->sz;
         int d1 = rd == ZR ? -1 : fresh(j, rd), d2;
-        if (d1 >= 0) load(j, d1, m, n->sz, n->sgn, 1);
+        load(j, d1 >= 0 ? d1 : alloc(j, 0), m, n->sz, n->sgn, 1);
         d2 = n->ra == ZR ? -1 : fresh(j, n->ra);
-        if (d2 >= 0) load(j, d2, m2, n->sz, n->sgn, 1);
+        load(j, d2 >= 0 ? d2 : alloc(j, 0), m2, n->sz, n->sgn, 1);
         writeback(j, n);
         if (d1 >= 0) def(j, rd, d1, !n->sgn && n->sz < 3);
         if (d2 >= 0) def(j, n->ra, d2, !n->sgn && n->sz < 3);
@@ -1909,7 +1926,7 @@ static int function(J *j, Fn f) {
     if (!in->open && f.two == CATCH) {                        /* f_: nro_catch_call(c, u_); */
         rip_sym(j, 0x8D, RDX, fsym(j, "u_", in->base + f.start), 0); jmp_sym(j, symbol(j, "nro_catch_call"));
         while (j->n & 15) b1(j, 0xCC);
-    } else if (!in->open && f.two) { b1(j, 0x31); b1(j, 0xD2); }   /* f_: u_(c, 0), which follows (xor edx, edx) */
+    } else if (f.two && f.two != CATCH) { b1(j, 0x31); b1(j, 0xD2); }   /* f_: u_(c, 0), which follows (xor edx, edx); the sweep has the bytes too, for the same layout */
     u32 begin = j->n;
     if (j->creg == RBX) b1(j, 0x53);
     for (int k = 0; k < 7; k++) if (j->cs >> order[k] & 1) { if (order[k] >> 3) b1(j, 0x41); b1(j, 0x50 | (order[k] & 7)); }
@@ -1968,7 +1985,7 @@ static int function(J *j, Fn f) {
             Ins *n = &j->ins[i]; u32 pc = j->start + 4 * i;
             FOR(j, FOR_CODE, i); line(j, pc);
             reserve(j, 4096);
-            j->i = i; j->lock = j->vlock = 0; j->outs = 0; j->lnow = j->la[i]; j->lb = (j->la[i] & ~n->def) | n->use;
+            j->i = i; j->lock = j->vlock = 0; j->outs = j->reads = 0; j->lnow = j->la[i]; j->lb = (j->la[i] & ~n->def) | n->use;
             in->stats[0]++;
             if (n->op != I_BL && n->op != I_BLR && n->op != I_BR && n->op != I_RET && (n->op == I_BCOND || !is_branch(n->op))) flags_ok(j, n->op == I_BCOND ? cond_use(n->cond) : n->use);
             if (is_branch(n->op) || n->op == I_BR) {
@@ -2063,6 +2080,7 @@ static int function(J *j, Fn f) {
             }
             falls = insn(j, n, pc);
             if (j->outs != (is_store(n->op) ? n->op == I_STP || n->op == I_VSTP ? 2u : 1u : 0u)) WRONG(W_MARK);
+            if (is_load(n->op) && j->reads != (n->op == I_LDP || n->op == I_VLDP ? 2u : 1u)) WRONG(W_READ);
             if (!falls) break;
             if (n->op == I_BL || n->op == I_BLR) j->s.fs = 15; /* (the context's, whatever they are) */
             else if (n->def & FLAGS) j->s.fs = n->op == I_HELP ? (u8)(j->s.fs | (n->def >> 32 & 15)) : j->s.fl == FL_SLOT && j->fcmp < 0 ? (u8)(j->la[i] >> 32 & 15) : 0;

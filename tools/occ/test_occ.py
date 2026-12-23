@@ -41,6 +41,8 @@ FAULTS = [
     ('the registers taken for 16-byte aligned', [('? op - 0x18 : op);', '? op : op);')], (M, S), 'SR'),
     ('a vector\'s NaN operand 0xffc00000 comes out as 0x7fc00000', [('        if (nans) {\n', '        if (nans && !j) {\n')], (M,), 'R'),
     ('an indirect call\'s address in the wrong place', [('    call_sym(j, symbol(j, "occ_target")); loses(j, RAX);\n', '    lea(j, RDX, M(RDX, 4), 1); call_sym(j, symbol(j, "occ_target")); loses(j, RAX);\n')], (M,), 'R'),
+    ('a read into xzr left out', [('if (rd == ZR) { load(j, alloc(j, 0), m, n->sz, n->sgn, n->to64); writeback', 'if (rd == ZR) { writeback')], (M,), 'C'),
+    ('some reads 8 bytes further on', [('        load(j, d, m, n->sz, n->sgn, n->to64); def(', '        if (n->imm == 16) m.d += 8;\n        load(j, d, m, n->sz, n->sgn, n->to64); def(')], (M, S), 'CR'),
 ]
 CHECK = '#define WRONG(why) do { if'
 
@@ -53,7 +55,7 @@ def choose(d, n):
     pair = (w & 0x3A400000) == 0x28000000
     kinds = [store & (rn == 29), store & (rn == 31), store & (rn < 29), pair & (rn < 29), (w & 0x3FFFFC00) == 0x089FFC00, ((w & 0x3B200C00) == 0x38200800) & (w >> 22 & 3 == 0) & (w >> 13 & 7 != 3),
              (w & 0xFFFFFC1F) == 0xD63F0000, (w & 0xFF20FC00) == 0x1E202800, (w & 0xFF20FC00) == 0x1E200800, (w & 0xFF00001E) == 0x5400000C, store & (w >> 26 & 1 > 0) & (rn < 29),
-             (w & 0x9F60FC00 == 0x0E20D400) | (w & 0xBFE0FC00 == 0x2E20DC00) | (w & 0xBFC0F400 == 0x0F809000)]
+             ((w & 0x3BC0001F) == 0x3940001F) & (w >> 30 != 3) | ((w & 0xFFC0001F) == 0xF940001F), (w & 0x9F60FC00 == 0x0E20D400) | (w & 0xBFE0FC00 == 0x2E20DC00) | (w & 0xBFC0F400 == 0x0F809000)]
     sums = [np.concatenate([[0], np.cumsum(k)]) for k in kinds] + [None]
     of = {f for f, _lp in d['pads']}
     has = [[bool(s[(a + z) // 4] - s[a // 4]) if s is not None else a in of for a, z, _k in d['funcs']] for s in sums]

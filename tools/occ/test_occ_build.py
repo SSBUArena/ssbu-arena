@@ -1,6 +1,7 @@
 """The build with RECOMP_OCC=1 (occ_build.py), checked on a few modules in a work folder of its own.
 
-    test_occ_build.py --work DIR [--jobs 4] [--parts same,switches,sdk,hash,refuse] [--sample 3000]
+    test_occ_build.py --work DIR [--jobs 4] [--parts same,switches,sdk,hash,refuse] [--sample 3000] [--modules all|name,..]
+                      [--differ FILE: the functions that differ are written there]
 
 DIR: laid out by the stage step with the switch on (runtime, tools/lifter, tools/nro, tools/occ as occ/, ro_study/nro and
 nro_map.json, sdklift_gen.c), the environment that of setup.py's build_env. Its own nro_map.json is cut down to three modules in
@@ -71,10 +72,12 @@ def coff(path):
     return out
 
 
-def same_code(swept, made, at):
+def same_code(swept, made, at, shift=0):
     """Two functions of coff(): equal, but for calls and jumps to functions of the same object, which only the build's object holds
-    as distances: each must lead to the very function the sweep's object names (at: {function: its place in the build's object})."""
-    code, places, v = bytearray(made[0]), dict((p[0], p) for p in made[1]), made[2]
+    as distances: each must lead to the very function the sweep's object names (at: {function: its place in the build's object}).
+    shift: the call sites' words ($cache) are numbered from the start of the object: how much further on the build's are."""
+    move = lambda p: p[:3] + (struct.pack('<i', struct.unpack('<i', p[3])[0] - shift),) if p[2] == '$cache' else p
+    code, places, v = bytearray(made[0]), dict((p[0], move(p)) for p in made[1]), made[2]
     for p in swept[1]:
         if p[0] not in places and p[1] == 4 and p[2][:2] in ('f_', 'u_') and p[3] == bytes(4):
             if v + p[0] + 4 + struct.unpack_from('<i', code, p[0])[0] != at.get(p[2]):
@@ -117,7 +120,7 @@ def same():
     os.environ['RECOMP_OCC_DIR'] = occ_build.OUT
     entries = {e['name']: e for e in json.load(open('ro_study/nro_map.json'))}
     rng = random.Random(1)
-    for name in ('main', SMALL, THIRD):
+    for name in (['main'] + sorted(entries) if arg('--modules') == 'all' else (arg('--modules') or 'main,%s,%s' % (SMALL, THIRD)).split(',')):
         L, env = occ_lift.lifter_of(name, entries.get(name), 'ro_study')
         if name == 'main':
             import recomp_eh
@@ -135,7 +138,15 @@ def same():
         swept = coff(path)
         os.remove(path)
         at = {k: x[2] for k, x in made.items()}
-        differ = [f for f in done if not same_code(swept['g_%x' % (m.base + f[0])], made[('u_%x' if f[2] else 'f_%x') % (m.base + f[0])], at)]
+        # the two bytes before a function with landing pads (xor edx, edx: its f_, which has no name in the sweep's object) are its own
+        marks = {swept['g_%x' % (m.base + f[0])][2] for f in done if f[2] == occ.TWO}
+        for k, x in list(swept.items()):
+            if x[2] + len(x[0]) in marks:
+                if x[0][-2:] == b'\x31\xd2':
+                    swept[k] = (x[0][:-2],) + x[1:]
+        where = lambda x: [struct.unpack('<i', p[3])[0] for p in x[1] if p[2] == '$cache']
+        shift = next((b[0] - a[0] for a, b in ((where(swept['g_%x' % (m.base + f[0])]), where(made[('u_%x' if f[2] else 'f_%x') % (m.base + f[0])])) for f in done) if a and b), 0)
+        differ = [f for f in done if not same_code(swept['g_%x' % (m.base + f[0])], made[('u_%x' if f[2] else 'f_%x') % (m.base + f[0])], at, shift)]
         heads = [f for f in done if f[2]]                  # (f_ of a function with landing pads, which the sweep enters by its u_)
         wrong = 0
         for a, _z, kind in heads:
@@ -149,9 +160,12 @@ def same():
         check(not wrong, '%s: %d entries of functions with landing pads, %d through nro_catch_call' % (name, len(heads), sum(f[2] == occ.CATCH for f in heads)))
         some = done[len(done) // 2]                       # (and the comparison sees one wrong byte)
         x = swept['g_%x' % (m.base + some[0])]
-        check(not same_code((bytes([x[0][0] ^ 1]) + x[0][1:],) + x[1:], made[('u_%x' if some[2] else 'f_%x') % (m.base + some[0])], at), 'a changed byte would be seen')
+        check(not same_code((bytes([x[0][0] ^ 1]) + x[0][1:],) + x[1:], made[('u_%x' if some[2] else 'f_%x') % (m.base + some[0])], at, shift), 'a changed byte would be seen')
         check(not differ and not left and len(done) == n, '%s: %d of the %d functions of code.obj are the swept code (%d with landing pads)%s' % (
             name, n, made_n, sum(bool(f[2]) for f in done), ', %d DIFFER, first %x' % (len(differ), m.base + differ[0][0]) if differ else ''))
+        if differ and arg('--differ'):
+            with open(arg('--differ'), 'a') as f:
+                f.write(name + ' ' + ' '.join('%x' % (m.base + x[0]) for x in differ) + '\n')
 
 
 def switches():
