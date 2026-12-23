@@ -81,6 +81,19 @@ def stubs_c(m, call):
     return HEAD + '\n'.join(text) + '\n'
 
 
+# Room for the hook table's code (fighter_sdk/hook_arm64.h) within a jump's reach of every function: a b spans 128 MB, so main's
+# is in the middle of its code; a module's is behind it and takes no place in the file.
+POOL = '.globl _occ_hook_pool\n%s\n.subsections_via_symbols\n'
+POOL_MAIN = POOL % '.text\n.p2align 14\n_occ_hook_pool: .space 0x80000'
+POOL_NRO = POOL % '.zerofill __HOOKS,__pool,_occ_hook_pool,0x80000,14'
+
+
+def pool_object(text, path):
+    with open(path + '.s', 'w') as f:
+        f.write(text)
+    run([CLANG, '-c', '-mmacosx-version-min=14.4', path + '.s', '-o', path])
+
+
 M = None
 
 
@@ -109,6 +122,7 @@ def main_code(jobs):
         for some, stats in pool.imap_unordered(one, list(enumerate(parts(m.every, 4 * jobs))), 1):
             left.update(some)
             total = [x + stats[k] for x, k in zip(total, occ_arena.STATS)]
+    pool_object(POOL_MAIN, os.path.join(OBJ, 'occ_%02d_pool.obj' % (2 * jobs)))       # (linked in the order of the names)
     t2 = time.time()
     funcs = sorted(m.base + a for a in [a for a, _z in m.every] + list(m.stubs))
     recomp_eh._eh = ([m.base + a for a in m.pads], {m.base + a for a in m.catchers}, [])
@@ -153,7 +167,8 @@ def module(e):
         f.write(HEAD + text + '#include "table.c"\n#include "imports.c"\n')
     run([CLANG, *FLAGS, '-I', obj, unit, '-o', os.path.join(obj, 'rest.obj')])
     run([CLANG, *FLAGS, '-I', obj, '-DNRO_MODULE=' + name, shim, '-o', os.path.join(obj, '_shim.obj')])
-    objs += [os.path.join(obj, 'rest.obj'), os.path.join(obj, '_shim.obj')]
+    pool_object(POOL_NRO, os.path.join(obj, 'pool.obj'))
+    objs += [os.path.join(obj, n) for n in ('rest.obj', '_shim.obj', 'pool.obj')]
     run([CLANG, '-dynamiclib', *objs, '-o', out, *PLAT, '-Wl,-install_name,@rpath/' + os.path.basename(out), '-Wl,-undefined,dynamic_lookup'])
     size = os.path.getsize(out)
     shutil.rmtree(obj)

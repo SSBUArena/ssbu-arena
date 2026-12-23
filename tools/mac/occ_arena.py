@@ -79,7 +79,7 @@ class Module:
         self.pads, self.catchers, self.asked, self.track, self.vecnan = sorted(pads), sorted(catchers), {}, 0, 0
         size = len(self.img)
         entry = bytearray(size // 4 + 1)
-        starts = [a for a, _z in every]
+        self.starts = starts = [a for a, _z in every]
         careful = set()
         for a, z in ranges:
             i = max(0, bisect.bisect_right(starts, a) - 1)
@@ -254,6 +254,25 @@ def nro_module(R, nro, base, folder, test=False):
     return module(R, env, every, off(pads), [a for a in off(catchers) if 0 <= a < R.TEXT_SIZE], ranges, folder, test)
 
 
+# Functions of main whose hooks (fighter_sdk/hook_host.c) read registers a plain call does not leave in the context (x19-x28),
+# and the places after a call whose hook changes one there. 13.0.4 offsets.
+HOOK_READS = [0x37ad390, 0x1a1c070, 0x1ea04d0]           # online_mastery.c ms_num_hook, mp_set_hook; newmodule_host.c nm_h_fmt
+HOOK_WRITES = [0x3747b10]                                # rb_rollback.c rbg_gc_hook
+
+
+def here(a, build):
+    """A 13.0.4 code offset in this build, as runtime/hostrt.c's GA() has it."""
+    if build == '13.0.4':
+        return a
+    with open(os.path.join(os.getcwd(), 'hostrt.c')) as f:
+        text = f.read()
+    table = re.search(r'g_code_%s\[\]\[2\] = \{(.*?)\n\};' % build.replace('.', '_'), text, re.S)
+    for x, y in re.findall(r'\{(0x[0-9a-f]+), (0x[0-9a-f]+)\}', table.group(1)):
+        if int(x, 16) == a:
+            return int(y, 16)
+    raise RuntimeError('%x is not in g_code_%s (runtime/hostrt.c)' % (a, build))
+
+
 def main_module(folder, test=False):
     """main, by the lifter in the current folder (RECOMP_BIN set)."""
     import recomp as R
@@ -263,4 +282,15 @@ def main_module(folder, test=False):
     every, starts = functions(R, off(info['starts']), folder)
     env = R.Env()
     env.imports, env.full, env.starts = set(), True, [R.BASE + a for a in starts]
-    return module(R, env, every, off(info['pads']), off(info['catchers']), [(a - R.BASE, z) for a, z in info['ranges']], folder, test)
+    m = module(R, env, every, off(info['pads']), off(info['catchers']), [(a - R.BASE, z) for a, z in info['ranges']], folder, test)
+    build = os.path.basename(os.path.normpath(os.environ.get('RECOMP_BIN', '')))
+    places = [here(a, build) for a in HOOK_READS + HOOK_WRITES]
+    known = set(starts)
+    for a in places[:len(HOOK_READS)]:
+        if a not in known:
+            raise RuntimeError('%x is no function here (HOOK_READS)' % a)
+        m.entry[a >> 2] |= E_IMPORT
+    for a in places[len(HOOK_READS):]:
+        i = bisect.bisect_right(m.starts, a) - 1
+        m.entry[m.starts[i] >> 2] |= E_EXACT_CALLER
+    return m
