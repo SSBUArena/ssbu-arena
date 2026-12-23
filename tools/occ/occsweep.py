@@ -278,10 +278,11 @@ class Sweep:
         for mask, value in ((0x7C000000, 0x14000000), (0x7E000000, 0x34000000), (0x7E000000, 0x36000000), (0xFF000010, 0x54000000), (0xFFFFFC1F, 0xD63F0000),
                             (0xFFFFFC1F, 0xD65F0000), (0xFFFFFC1F, 0xD61F0000), (0x1F000000, 0x10000000), (0x3B000000, 0x18000000)):
             used &= (w & mask) != value
-        same = np.where(used, same_word(w), 0).astype('<u4')
-        distinct = np.unique(np.concatenate([w[used], same[same != 0]]))
+        at = np.nonzero(used)[0]                               # (only these words: there are 15 million, and eleven parts side by side)
+        same = same_word(w[at])
+        distinct = np.unique(np.concatenate([w[at], same[same != 0]]))
         word_eq = np.zeros(len(w), '<u4')
-        word_eq[same != 0] = np.searchsorted(distinct, same[same != 0])
+        word_eq[at[same != 0]] = np.searchsorted(distinct, same[same != 0])
         word_of, unknown, rows, args, templates = np.zeros(len(w), '<u4'), [], [], [], {}
         word_of[used] = np.searchsorted(distinct, w[used])
         for x in distinct.tolist():
@@ -358,6 +359,7 @@ class Sweep:
         raw[at] = np.where(h % 16 < 13, 0x7E02000000 + (h >> 8 & 0x3FFF8), np.where(h % 16 < 15, h >> 8 & 7, 0))
         self.image = os.path.join(self.work, 'image.bin')
         raw.tofile(self.image)
+        self.d['image'] = None                                 # (not needed any more, and large)
 
     def turn(self, turned, on, same=None):
         """The guest code with these branches the other way round, these compares of a register with itself (on: a nop for each instruction the lifter does not know)."""
@@ -428,7 +430,7 @@ class Sweep:
 
     def run(self, rounds, turning, states, seed):
         n, nw, func, inside, cond, compare = len(self.word), len(self.words), self.func, self.inside, self.cond, self.compare
-        got, met, history = np.zeros(n, 'u1'), np.zeros(n, 'u1'), np.zeros(nw, 'u8')
+        got, met, history = np.zeros(n, 'u1'), np.zeros(n, 'u1'), np.zeros(n, 'u8')
         counts, kept, t0 = np.zeros(7, 'i8'), [], time.time()
         for r in range(rounds):
             rng = np.random.default_rng((seed, r))
@@ -458,10 +460,10 @@ class Sweep:
                 pick = one[np.concatenate([[True], func[one][1:] != func[one][:-1]])] if len(one) else one   # (one a function)
                 when = np.zeros(len(self.funcs), 'u1')
                 when[func[pick]] = met[pick]
-                turned[self.word[cond & (history[self.word] >> when[func].astype('u8') & 1 > 0)]] = True
+                turned[self.word[cond & (history >> when[func].astype('u8') & 1 > 0)]] = True
                 turned[self.word[pick]] ^= True
                 turned[self.word[one[rng.random(len(one)) < (0.0, 0.15, 0.04, 0.4)[r % 4]]]] ^= True
-            history |= turned.astype('u8') << np.uint64(r)
+            history |= turned[self.word].astype('u8') << np.uint64(r)
             fine = int(r % 4 != 2)                             # (three rounds of four with a mark for every byte; the first both ways)
             exe, path = self.build(self.turn(turned, on, same), todo, enter, fine)
             if not exe:
