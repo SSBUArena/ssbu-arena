@@ -46,6 +46,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/getsect.h>
+#include <sys/mount.h>
 #include <sys/sysctl.h>
 #include <libkern/OSCacheControl.h>
 #include <os/os_sync_wait_on_address.h>
@@ -1553,16 +1554,21 @@ void GetSystemInfo(SYSTEM_INFO *si) {
     si->dwAllocationGranularity = 0x10000;
 }
 BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) {
-#ifdef __APPLE__                                  /* macOS: hw.memsize, and Mach's free + inactive pages; swap grows as needed */
-    uint64_t total = 0;
+#ifdef __APPLE__
+    /* Free memory: what is neither wired, nor some program's own data, nor compressed data (file pages can be dropped at any
+     * time). The "page file" adds the swap macOS makes by itself: at most half the memory, and 10 GB of the disk stay free. */
+    uint64_t total = 0, swap = 0;
     size_t len = sizeof total;
     vm_statistics64_data_t vs;
     mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
+    struct statfs fs;
     if (sysctlbyname("hw.memsize", &total, &len, NULL, 0) || host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vs, &cnt) != KERN_SUCCESS) return FALSE;
+    uint64_t used = ((uint64_t)vs.wire_count + vs.internal_page_count + vs.compressor_page_count) * vm_page_size;
+    if (!statfs("/private/var/vm", &fs)) { swap = (uint64_t)fs.f_bavail * fs.f_bsize; swap = swap > (10ull << 30) ? swap - (10ull << 30) : 0; if (swap > total / 2) swap = total / 2; }
     m->ullTotalPhys = total;
-    m->ullAvailPhys = ((ULONGLONG)vs.free_count + vs.inactive_count) * vm_page_size;
-    m->ullTotalPageFile = m->ullTotalPhys;
-    m->ullAvailPageFile = m->ullAvailPhys;
+    m->ullAvailPhys = used < total ? total - used : 0;
+    m->ullTotalPageFile = total + swap;
+    m->ullAvailPageFile = m->ullAvailPhys + swap;
 #else
     struct sysinfo s;
     if (sysinfo(&s)) return FALSE;

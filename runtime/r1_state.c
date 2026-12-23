@@ -2209,6 +2209,7 @@ static void cp_part_hash(size_t a, size_t b, int k, int do_sfence) {
 /* (perf-neon 10/12) SSBU_RB_CPSTEAL (default 1, =0: static 3-way split): dynamic 32-page work-stealing across helpers on loads (mw==0). */
 static int g_cp_steal_on = -1;
 static volatile LONG g_cp_next_job;
+static void cp_range(size_t a, size_t b, int k);
 static void cp_part(int k) {
     if (g_cp_steal_on < 0) { const char *e = getenv("SSBU_RB_CPSTEAL"); g_cp_steal_on = !(e && e[0] == '0'); }
     if (g_cp_steal_on && g_cp_mw == 0.0 && g_ncp > 0 && g_ncj >= 128 && !g_cp_cmp && g_cp_hmode != 1 && !g_cp_lmask && g_cp_cond == 0) {
@@ -2228,6 +2229,9 @@ static void cp_part(int k) {
     size_t a, b;
     if (g_cp_mw == 1.0) { a = g_ncj * (size_t)k / (size_t)(g_ncp + 1); b = g_ncj * (size_t)(k + 1) / (size_t)(g_ncp + 1); }
     else { double W = g_cp_mw + g_ncp; a = k == 0 ? 0 : (size_t)((double)g_ncj * (g_cp_mw + k - 1) / W); b = k >= g_ncp ? g_ncj : (size_t)((double)g_ncj * (g_cp_mw + k) / W); }
+    cp_range(a, b, k);
+}
+static void cp_range(size_t a, size_t b, int k) {          /* the queued pages [a, b) */
     if (g_cp_hmode && !g_cp_cmp) { cp_part_hash(a, b, k, 1); return; }
     if (g_cp_cmp) { for (size_t i = a; i < b; i++) g_cp_cmp[i] = memcmp(g_cj[i].d, g_cj[i].s, PG) != 0; }
     else if (g_cp_cond == 2) { long long w = 0, l = 0; for (size_t i = a; i < b; i++) { long long n = cp_page_lines(g_cj[i].d, g_cj[i].s); l += n; w += n != 0; } g_cp_wrote[k < 9 ? k : 8] += w; g_cp_lines[k < 9 ? k : 8] += l; }
@@ -2255,9 +2259,36 @@ static void cp_kick_helpers(int n) {
 }
 static void (*volatile g_cp_task)(int k);             /* (rb-8ms) set: the helpers run g_cp_task(k) instead of their share of the copy (cp_par) */
 static void cp_work(int k) { void (*f)(int) = g_cp_task; if (f) f(k); else cp_part(k); }
+#ifdef __APPLE__
+/* macOS: the work in units that main and the helpers take one at a time; main waits for the units, not for the helpers. No thread
+ * can be tied to a core here, so a helper that wakes late (its fast core taken by another thread) must not hold main up: its share
+ * is done by whoever is there. g_cpb_w: batch << 40 | units << 20 | the next unit. */
+#define CPB_CHUNK 32
+static _Alignas(128) volatile uint64_t g_cpb_w; static _Alignas(128) volatile LONG g_cpb_left; static uint64_t g_cpb_batch;
+static void cpb_help(int k) {
+    for (;;) {
+        uint64_t v = __atomic_load_n(&g_cpb_w, __ATOMIC_ACQUIRE); uint32_t n = v >> 20 & 0xfffff, u = v & 0xfffff;
+        if (u >= n) return;
+        if (!__atomic_compare_exchange_n(&g_cpb_w, &v, v + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
+        void (*f)(int) = g_cp_task;                      /* (the batch cannot end before this unit does) */
+        if (f) f((int)u); else { size_t a = (size_t)u * CPB_CHUNK, b = a + CPB_CHUNK; cp_range(a, b < g_ncj ? b : g_ncj, k); }
+        InterlockedDecrement(&g_cpb_left);
+    }
+}
+static void cpb_run(size_t units, int helpers) {
+    g_cpb_left = (LONG)units;
+    __atomic_store_n(&g_cpb_w, ++g_cpb_batch << 40 | (uint64_t)units << 20, __ATOMIC_SEQ_CST);
+    cp_kick_helpers(helpers);
+    cpb_help(0);
+    for (int spins = 0; g_cpb_left > 0; spins++) { YieldProcessor(); if ((spins & 1023) == 1023) SwitchToThread(); }
+}
+#endif
 static DWORD WINAPI cp_thread(void *p) {
     int k = (int)(intptr_t)p;
     LONG my_gen = 0;
+#ifdef __APPLE__
+    if (k < 3) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);      /* main waits for these inside a tick: the fast cores, as main itself (boot.c) */
+#endif
     for (;;) {
         if (g_cp_hot_on > 0) {
             LONG g = g_cp_s[k].gen;
@@ -2279,6 +2310,9 @@ static DWORD WINAPI cp_thread(void *p) {
                 if (g == my_gen) continue;
             }
             my_gen = g;
+#ifdef __APPLE__
+            cpb_help(k + 1); continue;
+#endif
             if (g_cp_chain) { cp_work(k + 1); InterlockedDecrement(&g_cp_left); }
             else { cp_work(k + 1); SetEvent(g_cp_done[k]); }
             continue;
@@ -2293,6 +2327,9 @@ static void cp_init(void) {
     if (g_ncp >= 0) return;
     cpu_simd_probe();
     if (g_cp_hot_on < 0) { const char *eh = getenv("SSBU_RB_HOTCP"); g_cp_hot_on = !(eh && eh[0] == '0'); }
+#ifdef __APPLE__
+    g_cp_hot_on = 1;                                     /* (cpb_help: the helpers wait only this way) */
+#endif
     const char *e = getenv("SSBU_RUNAHEAD_COPY_THREADS"); g_ncp = e ? atoi(e) : rgs_wanted() ? 3 : 2;      /* (R2 round 3: the ring, 6; Arena loop bench b4c3: 3 as fast, p99 rollback tick 49 -> 37 ms, less CPU) */ if (g_ncp > 8) g_ncp = 8; if (g_ncp < 0) g_ncp = 0;
     SYSTEM_INFO si; GetSystemInfo(&si); if (g_ncp > (int)si.dwNumberOfProcessors - 2) g_ncp = (int)si.dwNumberOfProcessors > 2 ? (int)si.dwNumberOfProcessors - 2 : 0;
     { const char *b = getenv("SSBU_R1_BIG_THREADS"); g_ncp_big = b ? atoi(b) : (int)si.dwNumberOfProcessors - 2;
@@ -2303,6 +2340,9 @@ static void cp_init(void) {
 TT_DEFV(cp_run, (void), (), 11)
 static void cp_run_tt(void) {                            /* every queued page, then the queue is empty */
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
+#ifdef __APPLE__
+    if (g_ncp > 0 && g_ncj >= 64 && g_ncj <= (size_t)CPB_CHUNK * 0xfffff) { g_cp_task = NULL; cpb_run((g_ncj + CPB_CHUNK - 1) / CPB_CHUNK, g_ncp); g_ncj = 0; return; }
+#endif
     g_cp_next_job = 0;
     if (g_ncp > 0 && g_ncj >= 64 && g_cp_chain_on && g_ncp <= 3) {      /* (rollback 8 ms) one kernel wake here, the helpers wake each other; main waits by spinning (they end within ~100 us of it) */
         g_cp_chain = 1; g_cp_left = g_ncp;
@@ -2326,6 +2366,9 @@ static void cp_run_tt(void) {                            /* every queued page, t
  * nothing may be queued (cp_add) and cp_par refuses (its callers then do their work on main). 1 = started. */
 static volatile int g_cp_async;
 static int cp_start_async(void) {
+#ifdef __APPLE__
+    return 0;                                            /* (only for a second L3) */
+#endif
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
     if (g_ncp <= 0 || g_ncp > 3 || !g_cp_chain_on || g_cp_mw != 0.0 || g_ncj < 64 || g_cp_async) return 0;
     g_cp_next_job = 0;
@@ -2341,6 +2384,9 @@ static void cp_wait_async(void) {
 static int cp_par(void (*fn)(int k)) {
     if (g_ncp <= 0 || g_cp_async) return 0;
     g_cp_task = fn;
+#ifdef __APPLE__
+    cpb_run((size_t)g_ncp + 1, g_ncp); g_cp_task = NULL; return 1;
+#endif
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
     if (g_cp_chain_on && g_ncp <= 3) {
         g_cp_chain = 1; g_cp_left = g_ncp;
