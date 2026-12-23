@@ -278,6 +278,10 @@ static void swapchain_destroy(void) {
  * 2 = the default, every GPU but NVIDIA (and SSBU_VK_AMD_SAFE=2); 1 = all; 0 = off (FATAL as before). */
 static ULONGLONG g_surf_retry_at;
 static LONG64 g_surf_fails;
+#ifdef __APPLE__
+#include "plat/mac_main.h"
+static void mac_surface(void *hwnd) { SDL_Vulkan_CreateSurface((SDL_Window *)hwnd, V.instance, NULL, &V.surface); }
+#endif
 static int vk_surface_soft(VkResult r) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("SSBU_VK_SURFACE_SOFT"), *a = getenv("SSBU_VK_AMD_SAFE"); int m = e && e[0] ? atoi(e) : 2; on = m == 1 || (m == 2 && (V.props.vendorID != 0x10de || (a && atoi(a) == 2))); }
@@ -540,7 +544,13 @@ int nvn_vk_init(void *hwnd) {
     r = vkCreateWin32SurfaceKHR(V.instance, &si, NULL, &V.surface);
     if (r != VK_SUCCESS) vk_fatal("vkCreateWin32SurfaceKHR", r);
 #else
-    if (!SDL_Vulkan_CreateSurface((SDL_Window *)hwnd, V.instance, NULL, &V.surface)) { printf("nvn_vk: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
+#ifdef __APPLE__                                        /* it adds a view to the window: the first thread's work */
+    mac_on_main(mac_surface, hwnd);
+    if (!V.surface) {
+#else
+    if (!SDL_Vulkan_CreateSurface((SDL_Window *)hwnd, V.instance, NULL, &V.surface)) {
+#endif
+        printf("nvn_vk: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
 #endif
 
     /* device: discrete > integrated > virtual > other; needs one queue family with graphics + compute that can present to the window */

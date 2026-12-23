@@ -1769,7 +1769,15 @@ SHORT GetAsyncKeyState(int vk) {
 }
 HWND plat_game_window;                               /* display.c: the SDL_Window */
 HWND GetForegroundWindow(void) { return plat_game_window && SDL_GetKeyboardFocus() == (SDL_Window *)plat_game_window ? plat_game_window : NULL; }
+#ifdef __APPLE__                                     /* a message box is the first thread's work too (plat/mac_main.h) */
+static int message_box(HWND w, LPCSTR text, LPCSTR title, UINT type);
+typedef struct { HWND w; LPCSTR text, title; UINT type; int id; } BoxAsk;
+static void box_ask(void *p) { BoxAsk *b = p; b->id = message_box(b->w, b->text, b->title, b->type); }
+int MessageBoxA(HWND w, LPCSTR text, LPCSTR title, UINT type) { BoxAsk b = {w, text, title, type, 0}; if (!SDL_RunOnMainThread(box_ask, &b, true)) box_ask(&b); return b.id; }
+static int message_box(HWND w, LPCSTR text, LPCSTR title, UINT type) {
+#else
 int MessageBoxA(HWND w, LPCSTR text, LPCSTR title, UINT type) {
+#endif
     (void)w;
     fprintf(stderr, "[%s] %s\n", title ? title : "", text ? text : "");
     if ((type & 0xf) == MB_YESNO) {

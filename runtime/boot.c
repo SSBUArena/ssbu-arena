@@ -579,6 +579,28 @@ static void stdout_setup(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
 }
 
+#ifdef __APPLE__                                        /* the first thread is the window's (plat/mac_main.h) */
+#include "plat/mac_main.h"
+unsigned int (*mac_window_loop)(void *);
+dispatch_semaphore_t mac_window_ask;
+static int host_main(int argc, char **argv);
+static struct { int argc; char **argv; } g_mac_args;
+static void *host_main_thread(void *arg) { (void)arg; exit(host_main(g_mac_args.argc, g_mac_args.argv)); }
+int main(int argc, char **argv) {
+    pthread_attr_t a;
+    pthread_t t;
+    g_mac_args.argc = argc; g_mac_args.argv = argv;
+    mac_window_ask = dispatch_semaphore_create(0);
+    SDL_Init(0);                                        /* SDL notes which thread is the first one */
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, (size_t)64 << 20);
+    pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0);
+    if (pthread_create(&t, &a, host_main_thread, NULL)) return host_main(argc, argv);
+    dispatch_semaphore_wait(mac_window_ask, DISPATCH_TIME_FOREVER);
+    return (int)mac_window_loop(NULL);
+}
+#define main host_main
+#endif
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--write-dump")) { int diag_dump_helper(int, char **); return diag_dump_helper(argc, argv); }   /* hostrt.c: minidump of the crashed game, written from outside */
     g_elf = argc > 1 ? argv[1] : "..\\binaries\\13.0.4\\main.elf";
