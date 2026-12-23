@@ -53,7 +53,27 @@ FAULTS = {1: 'a callee-saved register is not written back before a call', 2: 'an
           37: 'a store-exclusive narrower than its load compares the whole of what was loaded', 38: 'the flags not put back after a call',
           40: 'the flags not handed on', 41: 'the flags not taken',
           42: "a scalar's NaN keeps its sign", 43: "a vector's NaN keeps its sign", 44: 'infinity x zero in frecps and frsqrts is a number',
-          45: "faddp's own NaN is Arm's", 46: 'a register loaded is still held to be without a NaN', 47: "a register the host may read at an import is not in the context"}
+          45: "faddp's own NaN is Arm's", 46: 'a register loaded is still held to be without a NaN', 47: "a register the host may read at an import is not in the context",
+          48: "a double's NaN is looked for in its low half"}
+# what a planted mistake needs to show: the instructions of which the sample must have some functions
+FORMS = [(0xFFFFFFE0, 0xD53BD040), (0xFFFFFFE0, 0xD53BD060), (0xFFFFFFFF, 0xD63F03C0), (0xFFE0001F, 0xD4000001), (0xFF000000, 0x08000000), (0xFF000000, 0x48000000), (0x3F000000, 0x08000000),
+         (0xBFA0FC00, 0x0E20FC00), (0xBFA0FC00, 0x0EA0FC00), (0xBFA0FC00, 0x2E20D400), (0xFFBFFC00, 0x7E30D800), (0xFFC00000, 0xB9800000), (0xFF20FC00, 0x1E202800), (0xFFE0FC00, 0x1E603800),
+         (0xFFE0FC00, 0x1E600800), (0xFF000000, 0x1F000000)]
+
+
+def with_forms(m, each=25):
+    """The smallest functions with each of FORMS."""
+    out = set()
+    small = sorted((z, a) for a, z in m.every if 16 <= z < 3000)
+    for mask, value in FORMS:
+        n = 0
+        for z, a in small:
+            if any(w & mask == value for w in struct.unpack_from('<%dI' % (z // 4), m.img, a)):
+                out.add((a, z))
+                n += 1
+                if n == each:
+                    break
+    return sorted(out)
 
 
 def option(name, default):
@@ -181,6 +201,8 @@ class Bench:
                 for q, end in zip(ways[a], ways[a][1:] + [size // 4]):
                     entry, x, v, fl, lp = at[a, q]
                     ptr, small = wants(ws[q:end])
+                    if q and ws[end - 1] & 0xFFFFFC1F == 0xD61F0000 and ws[q - 1] & 0xFF000010 == 0x54000000:
+                        ptr = small = 0xFFFFFFFF     # (between a jump table's range check and its jump: no way in, a made-up place in the table is one the game cannot have)
                     table.append('{%du, %d, %du, %du, %du, %du, %du, %sull}' % (firsts[a] + q, entry - (entry >> 31 << 32), x, v, fl, ptr, small, B + lp if lp else 0))
                 n += len(ways[a])
         rowc = os.path.join(work, 'rows%s.c' % tag)
@@ -331,19 +353,21 @@ def main():
         return timing(BENCH, split(funcs, option('--size', 60000))[0])
     if what == 'faults':
         some, work = split(funcs, option('--size', 60000))[0], os.path.join(out, 'faults')
-        some += [f for f in m.every if f[0] in m.flin and f not in some] + m.odd[:200]
+        some += [f for f in m.every if f[0] in m.flin and f not in some] + m.odd[:200] + with_forms(m)
         some = sorted(set(some))
+        words = {w for a, z in m.every for w in struct.unpack_from('<%dI' % (z // 4), m.img, a)}
+        none = [n for n, (mask, value) in {22: (0xFFFFFFC0, 0xD53BD040), 28: (0xFFFFFFFF, 0xD63F03C0), 30: (0xFFE0001F, 0xD4000001)}.items() if not any(w & mask == value for w in words)]
         if run(BENCH.build(some, work), 2, 2)[0]['wrong']:
             raise SystemExit('runs differ without a planted mistake')
         found = {}
-        for n in [int(x) for x in sys.argv[2:] if x.isdigit()] or sorted(FAULTS):
+        for n in [int(x) for x in sys.argv[2:] if x.isdigit()] or sorted(set(FAULTS) - set(none)):
             b = BENCH.build(some, work, n, reuse=True)
             total = run(b, 2, 2)[0]
             found[n] = total['wrong']
             print('  %2d %s: %s' % (n, FAULTS[n], 'found, %d runs in %d functions' % (total['wrong'], total['functions']) if total['wrong'] else 'NOT FOUND'), flush=True)
             for x in (b['exe'], os.path.join(work, 'ours%d.o' % n)):
                 os.remove(x)
-        print('%d of %d planted mistakes found' % (sum(map(bool, found.values())), len(found)))
+        print('%d of %d planted mistakes found; not to be seen in this code, which has no such instruction: %s' % (sum(map(bool, found.values())), len(found), none))
         return not all(found.values())
     parts = list(enumerate(split(funcs, option('--size', 60000))))
     if '--part' in sys.argv:

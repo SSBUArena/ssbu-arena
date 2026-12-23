@@ -245,7 +245,7 @@ int main(int n, char **v) {
     for (u32 i = 0; i < nrows; i++) {
         const Row *w = row = &rows[i]; if ((int)(i % (u32)parts) != part || (only && w->addr != only)) continue;
         int any = 0;
-        for (u32 y = 0; y <= w->nway; y++) for (int s = first; s < first + (y ? each : whole); s++) {
+        for (u32 y = 0; y <= w->nway; y++) if (!y || ways[w->way + y - 1].ptr != ~0u) for (int s = first; s < first + (y ? each : whole); s++) {
             if (one >= 0 && s != one) continue;
             if (more) {
                 u32 q = y ? ways[w->way + y - 1].k : w->first, e = y < w->nway ? ways[w->way + y].k : w->first + w->n; while (q < e && agreed[q] & 1) q++;
