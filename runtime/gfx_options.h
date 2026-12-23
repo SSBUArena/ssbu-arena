@@ -2,7 +2,11 @@
 #ifndef GFX_OPTIONS_H
 #define GFX_OPTIONS_H
 typedef struct {
+#ifdef __APPLE__
+    char path[1024];          /* (MAX_PATH there: plat/windows.h) */
+#else
     char path[260];
+#endif
     int renderer;            /* 0 Vulkan (default), 1 OpenGL                               env SSBU_RENDERER=vk|gl wins */
     int window_mode;         /* 0 windowed, 1 borderless (desktop size), 2 fullscreen (borderless, topmost, covering the monitor) */
     int width, height;       /* client size of the windowed mode */
