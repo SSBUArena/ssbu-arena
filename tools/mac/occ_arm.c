@@ -715,7 +715,8 @@ static void nancheck(J *j, int kind, int sz, int q, int d, int n, int m, int t, 
         e(j, 0x1E260000 | (u32)u << 5 | T0);
     }
     GROW(j->cold, j->ncold, j->ccold, 1); Cold *c = &j->cold[j->ncold++];
-    if (j->far) { e(j, 0x35000040 | T0); c->at = j->nc; e(j, 0x14000000); } else { c->at = j->nc; e(j, 0x34000000 | T0); }
+    u32 whole = kind == N_SIGN && sz ? 1u << 31 : 0;                                   /* (a double: all 64 bits must be that NaN's; its low half alone is 0 in many numbers) */
+    if (j->far) { e(j, 0x35000040 | whole | T0); c->at = j->nc; e(j, 0x14000000); } else { c->at = j->nc; e(j, 0x34000000 | whole | T0); }
     c->back = j->nc; c->kind = (u8)kind; c->sz = (u8)sz; c->q = (u8)q; c->d = (u8)d; c->n = (u8)n; c->m = (u8)m; c->t = (u8)t; c->u = (u8)u;
 }
 static void colds(J *j) {

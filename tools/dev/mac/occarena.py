@@ -9,6 +9,7 @@ The reference is the lifter's C as it is written, statement by statement, clang 
 from each of its blocks (the context holds the state there), and only runs that came to the function's end count: the
 instructions those ran through are the ones compared; a second program compares up to a stop. What is never reached is listed.
 
+  --only LIST  these functions only: addresses with commas, or one range a-b
   --sample N   every N-th function (default 1); --careful: only those with landing pads or an exception table
   --time       our code's time against the lifter's C at the build's own level"""
 import json
@@ -242,7 +243,7 @@ def one(job):
     if os.path.exists(path):
         with open(path) as f:
             return json.load(f)
-    if time.time() > END or shutil.disk_usage(BENCH.out).free < 12e9:
+    if time.time() > END or shutil.disk_usage(BENCH.out).free < 10.5e9:
         return None
     work, t0, more = os.path.join(BENCH.out, 'work-%d' % n), time.time(), option('--more', 24)
     b = BENCH.build(funcs, work)
@@ -322,6 +323,10 @@ def main():
     if '--careful' not in sys.argv and what == 'main':   # (what is this runtime's own first: landing pads, flags between functions, exclusives)
         funcs.sort(key=lambda f: f[0] not in m.careful and f[0] not in m.flin)
     funcs = funcs[::option('--sample', 1)]
+    if '--only' in sys.argv:   # (guest addresses, or one range a-b)
+        only = option('--only', '').split(',')
+        ab = [int(x, 16) for x in only[0].split('-')]
+        funcs = [f for f in funcs if (ab[0] <= m.base + f[0] < ab[1] if len(ab) == 2 else '%x' % (m.base + f[0]) in only)]
     if '--time' in sys.argv:
         return timing(BENCH, split(funcs, option('--size', 60000))[0])
     if what == 'faults':
