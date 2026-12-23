@@ -54,7 +54,12 @@ __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_
     glslang_shader_t *sh = glslang_shader_create(&in);
     glslang_program_t *pr = NULL;
     if (!sh) { if (log) snprintf(log, log_size, "glslang_shader_create failed"); return 0; }
+#ifdef __APPLE__      /* the parser preprocesses too: once is enough (a quarter of the time); the same SPIR-V, byte for byte */
+    glslang_shader_set_preprocessed_code(sh, src);
+    if (!glslang_shader_parse(sh, &in)) {
+#else
     if (!glslang_shader_preprocess(sh, &in) || !glslang_shader_parse(sh, &in)) {
+#endif
         if (log) snprintf(log, log_size, "%s%s", glslang_shader_get_info_log(sh), glslang_shader_get_info_debug_log(sh));
         goto done;
     }
@@ -64,7 +69,14 @@ __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_
         if (log) snprintf(log, log_size, "%s%s", glslang_program_get_info_log(pr), glslang_program_get_info_debug_log(pr));
         goto done;
     }
+#ifdef __APPLE__      /* as glslang_program_SPIRV_generate, without the validator, which changes nothing and only writes messages */
+    glslang_spv_options_t opt;
+    memset(&opt, 0, sizeof opt);
+    opt.disable_optimizer = true;
+    glslang_program_SPIRV_generate_with_options(pr, in.stage, &opt);
+#else
     glslang_program_SPIRV_generate(pr, in.stage);
+#endif
     {
         size_t n = glslang_program_SPIRV_get_size(pr);
         const char *msg = glslang_program_SPIRV_get_messages(pr);

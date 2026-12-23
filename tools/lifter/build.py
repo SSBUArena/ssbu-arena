@@ -241,7 +241,7 @@ if TARGET_POSIX:
     HOST_SOURCES = [n for n in HOST_SOURCES if n != 'net_relay.c'] + ['plat_posix.c', 'plat_mf.c', 'net_off.c']
     LIBS = pkg('--libs') + ['-lGL', '-lm', '-ldl', '-lpthread']      # libGL: the OpenGL front end is linked (not used)
     if TARGET_MACOS:                                     # OpenGL is a system framework; dl / pthread are in libSystem
-        LIBS = pkg('--libs') + ['-framework', 'OpenGL', '-lm']
+        LIBS = pkg('--libs') + ['-framework', 'OpenGL', '-lm', '-lcompression']
     # U2 (plan/phases/U2_menu_linux.md): the settings menu on Linux / macOS too: menu.cpp's own SDL branch, plat/windows.h
     # (C++-safe), the same Vulkan pass; the C++ library for ImGui's static locals
     CXX_FLAGS = CXX_FLAGS + PLAT_FLAGS + ['-I', os.path.join(HERE, 'plat')] + pkg('--cflags')

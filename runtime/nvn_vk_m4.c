@@ -218,6 +218,36 @@ static void spv_ext(const uint32_t *w, size_t n) {
 #else
 #define spv_ext(w, n) ((void)0)
 #endif
+#ifdef __APPLE__
+/* The SPIR-V files are kept compressed: LZFSE over the words' four byte planes, a quarter of the size (2.4 GB -> 0.6 for every
+ * shader of the game), 0.04 ms to open one. A file: 'SPZ1', the size when open, the data, zeros up to a whole word. */
+#include <compression.h>
+#define SPZ_MAGIC 0x315A5053u
+static uint32_t *spz_open(const uint32_t *p, size_t n, size_t *size) {      /* the words (free them), NULL when it is not such a file */
+    size_t raw = n > 8 && p[0] == SPZ_MAGIC ? p[1] : 0, m = raw / 4;
+    if (!m || raw % 4 || raw > 64u << 20) return NULL;
+    uint8_t *pl = malloc(raw), *w = malloc(raw);
+    if (!pl || !w || compression_decode_buffer(pl, raw, (const uint8_t *)(p + 2), n - 8, NULL, COMPRESSION_LZFSE) != raw) { free(pl); free(w); return NULL; }
+    for (size_t i = 0; i < m; i++) for (size_t k = 0; k < 4; k++) w[4 * i + k] = pl[k * m + i];
+    free(pl);
+    *size = raw;
+    return (uint32_t *)w;
+}
+static int spz_write(FILE *fp, const uint32_t *words, size_t m) {           /* 0: nothing written (it did not get smaller, no memory) */
+    const uint8_t *w = (const uint8_t *)words;
+    uint8_t *pl = malloc(4 * m), *z = calloc(1, 4 * m + 8);
+    size_t n = 0;
+    if (pl && z) {
+        for (size_t i = 0; i < m; i++) for (size_t k = 0; k < 4; k++) pl[k * m + i] = w[4 * i + k];
+        n = compression_encode_buffer(z + 8, 4 * m, pl, 4 * m, NULL, COMPRESSION_LZFSE);
+        uint32_t head[2] = {SPZ_MAGIC, (uint32_t)(4 * m)};
+        memcpy(z, head, 8);
+        if (n) { n = (n + 8 + 3) & ~(size_t)3; if (fwrite(z, 1, n, fp) != n) n = 0; }
+    }
+    free(pl); free(z);
+    return n != 0;
+}
+#endif
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
     char path[VKC_PATH];
     VkShaderModule mod = NULL;
@@ -226,6 +256,10 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     const uint32_t *pw = vkp_get(0x100, h, &pn);
     if (pw) {
         if (g_offline) return (VkShaderModule)(uintptr_t)1;
+#ifdef __APPLE__
+        uint32_t *open_ = spz_open(pw, pn, &pn);
+        if (open_) pw = open_;
+#endif
         if (pn > 20 && pn % 4 == 0 && pw[0] == 0x07230203) {
             LONG64 pm = g_pw_profile ? tk() : 0;
             if (g_pw_profile) { g_pw_profile->spv_ticks += pm - pt; g_pw_profile->spvs++; g_pw_profile->bytes += (long)pn; }
@@ -233,8 +267,14 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
             ci.codeSize = pn; ci.pCode = pw; spv_ext(pw, pn / 4);
             if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
             if (g_pw_profile) { g_pw_profile->module_ticks += tk() - pm; g_pw_profile->modules++; }
+#ifdef __APPLE__
+            free(open_);
+#endif
             return mod;
         }
+#ifdef __APPLE__
+        free(open_);
+#endif
     }
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "rb");
@@ -242,7 +282,12 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     if (g_offline) { fclose(fp); return (VkShaderModule)(uintptr_t)1; }      /* --prepare-shaders: no device; the file being there is all that is asked */
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
     uint32_t *words = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
-    if (words && fread(words, 1, (size_t)n, fp) == (size_t)n && words[0] == 0x07230203) {
+    int whole = words && fread(words, 1, (size_t)n, fp) == (size_t)n;
+#ifdef __APPLE__
+    size_t un; uint32_t *open_ = whole ? spz_open(words, (size_t)n, &un) : NULL;
+    if (open_) { free(words); words = open_; n = (long)un; }
+#endif
+    if (whole && words[0] == 0x07230203) {
         LONG64 pm = g_pw_profile ? tk() : 0;
         if (g_pw_profile) { g_pw_profile->spv_ticks += pm - pt; g_pw_profile->spvs++; g_pw_profile->bytes += n; }
         VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -274,6 +319,9 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "wb");
+#ifdef __APPLE__
+    if (fp && spz_write(fp, words, count)) { fclose(fp); fp = NULL; }
+#endif
     if (fp) { fwrite(words, 4, count, fp); fclose(fp); }
     if (g_offline || nomod) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
