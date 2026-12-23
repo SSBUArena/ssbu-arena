@@ -206,7 +206,21 @@ static int host_priority(int prio) {
 
 /* ---------------------------------------------------------------- threads */
 static __declspec(thread) uint64_t t_thread;          /* guest ThreadType* of the running thread */
-static __declspec(thread) uint64_t t_tls[64];
+/* (2026-12-23, rollback crash in the game's allocator) each guest thread's nn::os TLS slots. A slot can hold a pointer into game memory:
+ * the allocator keeps each thread's block cache in one, made at the thread's first allocation. A rollback to a state from before that
+ * took the cache away and left the pointer (nu::GraphicsDevice::Update: c0000005 in f_7103929760 at its next free). So the ring saves and
+ * restores the slots (r1_state.c tls_save / tls_load), and they are not thread-local themselves: another thread reaches them by the
+ * thread's place in g_threads (os_guest_tls), also after that thread ended. A thread without a place has its own, not restored. */
+static uint64_t g_tls_tab[256][64];
+static __declspec(thread) uint64_t *t_tlsp;           /* this thread's slots */
+static volatile LONG g_tls_top;                       /* slots ever handed out: the highest + 1 */
+static __attribute__((noinline)) uint64_t *tls_mine(void) {      /* (not inlined: as fiber_cur, below) */
+    __asm__ volatile("" ::: "memory");
+    if (!t_tlsp && !(t_tlsp = calloc(64, sizeof *t_tlsp))) guest_trap("nn::os TLS: no memory for a thread's slots", 0);
+    return t_tlsp;
+}
+uint64_t *os_guest_tls(int i) { return i < 0 ? tls_mine() : i < 256 ? g_tls_tab[i] : NULL; }      /* of guest thread i (guest_thread_info), -1: of the calling thread */
+int os_tls_top(void) { return (int)g_tls_top; }
 static uint64_t g_tls_dtor[64];                       /* guest destructor of each slot, 0 = none */
 static volatile LONG g_tls_used[64];
 static void tls_run_destructors(Ctx *c);
@@ -346,7 +360,7 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     Ctx *c = new_ctx(o->stack + o->stack_size);
     wr64(c->tpidr + 0x1f8, o->key);                   /* Horizon thread-local region: the ThreadType pointer lives at +0x1f8 */
     LONG slot = InterlockedIncrement(&g_threads_n) - 1;
-    if (slot < 256) { g_threads[slot].tid = GetCurrentThreadId(); _ReadWriteBarrier(); g_threads[slot].o = o; g_threads[slot].c = c; }
+    if (slot < 256) { t_tlsp = g_tls_tab[slot]; g_threads[slot].tid = GetCurrentThreadId(); _ReadWriteBarrier(); g_threads[slot].o = o; g_threads[slot].c = c; }
     thread_slots_stale(o, slot);
     c->x[0] = o->arg;
     trace_printf("--- thread %llx started (entry %llx, name %s)\n", (unsigned long long)o->key, (unsigned long long)o->fn,
@@ -608,19 +622,19 @@ static volatile LONG g_tls_next;
 static void os_AllocateTlsSlot(Ctx *c) {
     (void)g_tls_next;
     for (int i = 0; i < 64; i++)
-        if (InterlockedCompareExchange(&g_tls_used[i], 1, 0) == 0) { g_tls_dtor[i] = A1; wr32(A0, (uint32_t)i); RET(0); return; }
+        if (InterlockedCompareExchange(&g_tls_used[i], 1, 0) == 0) { g_tls_dtor[i] = A1; for (LONG t; (t = g_tls_top) <= i;) InterlockedCompareExchange(&g_tls_top, i + 1, t); wr32(A0, (uint32_t)i); RET(0); return; }
     guest_trap("nn::os::AllocateTlsSlot: all 64 slots are in use (the console has 32)", c->x[30] - 4);
 }
 static void os_FreeTlsSlot(Ctx *c) { uint32_t i = (uint32_t)A0 & 63; g_tls_dtor[i] = 0; InterlockedExchange(&g_tls_used[i], 0); }
 static void tls_run_destructors(Ctx *c) {
     for (int i = 0; i < 64; i++) {
-        uint64_t v = t_tls[i], fn = g_tls_dtor[i];
-        t_tls[i] = 0;
+        uint64_t *t = tls_mine(), v = t[i], fn = g_tls_dtor[i];
+        t[i] = 0;
         if (v && fn && g_tls_used[i]) { c->x[0] = v; call_guest(c, fn); }
     }
 }
-static void os_GetTlsValue(Ctx *c) { RET(t_tls[A0 & 63]); }
-static void os_SetTlsValue(Ctx *c) { t_tls[A0 & 63] = A1; }
+static void os_GetTlsValue(Ctx *c) { RET(tls_mine()[A0 & 63]); }
+static void os_SetTlsValue(Ctx *c) { tls_mine()[A0 & 63] = A1; }
 
 /* ---------------------------------------------------------------- mutexes */
 static void mtx_init(Ctx *c) { (void)obj(A0); }
@@ -1197,7 +1211,7 @@ static DWORD WINAPI pthread_main(LPVOID arg) {
     Ctx *c = new_ctx(o->stack + o->stack_size);
     wr64(c->tpidr + 0x1f8, o->key);                   /* the ThreadType pointer, as for nn::os threads */
     LONG slot = InterlockedIncrement(&g_threads_n) - 1;
-    if (slot < 256) { g_threads[slot].tid = GetCurrentThreadId(); _ReadWriteBarrier(); g_threads[slot].o = o; g_threads[slot].c = c; }
+    if (slot < 256) { t_tlsp = g_tls_tab[slot]; g_threads[slot].tid = GetCurrentThreadId(); _ReadWriteBarrier(); g_threads[slot].o = o; g_threads[slot].c = c; }
     thread_slots_stale(o, slot);
     c->x[0] = o->arg;
     trace_printf("--- pthread %llx started (entry %llx)\n", (unsigned long long)o->key, (unsigned long long)o->fn);
