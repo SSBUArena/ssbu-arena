@@ -281,7 +281,7 @@ def one(job):
          'unreached': missed, 'seconds': [round(t1 - t0, 1), round(time.time() - t1, 1)]}
     with open(path, 'w') as f:
         json.dump(r, f)
-    if not got[0]['wrong']:
+    if not got[0]['wrong'] and '--keep' not in sys.argv:
         shutil.rmtree(work)
     return r
 

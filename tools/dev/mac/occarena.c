@@ -229,7 +229,9 @@ static void live(const Row *w, Res *a, Res *b) {
 }
 int main(int n, char **v) {
     int whole = atoi(v[1]), each = atoi(v[2]), part = atoi(v[3]), parts = atoi(v[4]); u64 only = n > 6 ? strtoull(v[6], 0, 16) : 0; int one = n > 7 ? atoi(v[7]) : -1, show = getenv("SHOW") ? atoi(getenv("SHOW")) : n > 6 ? 40 : 3;
-    FILE *f = fopen(IMG_PATH, "rb"); fseek(f, 0, SEEK_END); image_len = (u64)ftell(f); rewind(f); image = malloc(image_len); if (fread(image, 1, image_len, f) != image_len) return 9; fclose(f);
+    FILE *f = fopen(IMG_PATH, "rb"); fseek(f, 0, SEEK_END); image_len = (u64)ftell(f);
+    /* (read only: a made-up address may lie in it, and what the first run wrote there the second would find) */
+    image = mmap(0, image_len, PROT_READ, MAP_PRIVATE, fileno(f), 0); if (image == MAP_FAILED) return 9; fclose(f);
     ran_ = calloc(ninsns, 1); agreed = calloc(ninsns, 1); ran_list = malloc(4ull * ninsns);
     static char stack[1 << 17]; stack_t ss = {.ss_sp = stack, .ss_size = sizeof stack}; sigaltstack(&ss, 0);
     struct sigaction sa = {0}; sa.sa_sigaction = on_fault; sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
