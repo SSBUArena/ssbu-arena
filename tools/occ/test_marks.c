@@ -1,0 +1,107 @@
+/* The mark routines (occ_marks.S) beside runtime.h's own stores. For every size, at every offset of a page's start and end,
+ * inside and outside both windows and over their ends, with the value there already, one byte of it different and r1_mcmp 0
+ * and 1: the same bytes of memory, the same map bytes, and every register but r10, r11 (xmm5 for 16 bytes) as it was. And on a
+ * read-only page (the ring's, until their first write): the store faults, changed or not, and the mark is there by then.
+ * tools/occ/test_marks.py builds it with the game DLL's flags and the script modules', and with planted faults. */
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include "runtime.h"
+uint8_t *r1_m1, *r1_m2;
+uint64_t r1_lo1, r1_n1, r1_n2;
+int r1_mcmp;
+void rt_ic_miss(Ctx *c, uint64_t addr, uint64_t *slot) { (void)c; (void)addr; (void)slot; }
+void guest_trap(const char *what, uint64_t addr) { (void)what; (void)addr; }
+void stx_diag(Ctx *c, uint64_t a, uint64_t e, uint64_t s, uint64_t v, int b) { (void)c; (void)a; (void)e; (void)s; (void)v; (void)b; }
+int r1_fmazero;
+
+extern void occ_w8(void), occ_w16(void), occ_w32(void), occ_w64(void), occ_l8(void), occ_l16(void), occ_l32(void), occ_l64(void),
+    occ_w128_0(void), occ_w128_1(void), occ_w128_2(void), occ_w128_3(void), occ_w128_4(void);
+typedef struct { uint64_t r[16]; uint8_t x[16][16]; } Regs;   /* r[4] (rsp) unused */
+void occ_test_call(Regs *in, Regs *out, void (*fn)(void));    /* test_marks.py's stub: loads, calls, stores */
+
+enum { PAGES = 6, MAPS = 64 };
+static uint8_t *area[2], maps[2][MAPS], page[2][PAGES * 4096];
+static long long done, bad;
+
+static void ref(int kind, uint64_t a, const uint8_t *v) {
+    uint64_t q; memcpy(&q, v, 8);
+    switch (kind) {
+    case 0: wr8(a, (uint8_t)q); break; case 1: wr16(a, (uint16_t)q); break; case 2: wr32(a, (uint32_t)q); break; case 3: wr64(a, q); break;
+    case 4: stl8(a, (uint8_t)q); break; case 5: stl16(a, (uint16_t)q); break; case 6: stl32(a, (uint32_t)q); break; case 7: stl64(a, q); break;
+    default: { V128 t; memcpy(&t, v, 16); wrv(a, &t, 16); }
+    }
+}
+static void ours(int kind, uint64_t a, const uint8_t *v) {
+    static void (*const fn[13])(void) = {occ_w8, occ_w16, occ_w32, occ_w64, occ_l8, occ_l16, occ_l32, occ_l64, occ_w128_0, occ_w128_1, occ_w128_2, occ_w128_3, occ_w128_4};
+    Regs in, out;
+    for (int k = 0; k < 16; k++) in.r[k] = 0x1111111111111111ull * (uint64_t)k + (uint64_t)done;
+    for (int k = 0; k < 16; k++) for (int b = 0; b < 16; b++) in.x[k][b] = (uint8_t)(17 * k + 3 * b + (int)done);
+    in.r[11] = a; if (kind < 8) memcpy(&in.r[10], v, 8); else memcpy(in.x[kind - 8], v, 16);
+    occ_test_call(&in, &out, fn[kind]);
+    for (int k = 0; k < 16; k++) if (k != 4 && k != 10 && k != 11 && in.r[k] != out.r[k]) { bad++; if (bad < 20) printf("kind %d: register %d changed\n", kind, k); }
+    for (int k = 0; k < 16; k++) if (!(kind >= 8 && k == 5) && memcmp(in.x[k], out.x[k], 16)) { bad++; if (bad < 20) printf("kind %d: xmm%d changed\n", kind, k); }
+}
+static int size_of(int kind) { return kind < 8 ? 1 << (kind & 3) : 16; }
+
+static void one(int kind, int w, uint32_t off, const uint8_t *v) {
+    uint64_t a = (uint64_t)(uintptr_t)area[w] + off; uint32_t from = off > 64 ? off - 64 : 0, len = 192;
+    uint8_t before[192], r[192], m[2][MAPS];
+    memcpy(before, area[w] + from, len); memset(maps, 0, sizeof maps);
+    ref(kind, a, v); memcpy(r, area[w] + from, len); memcpy(m, maps, sizeof m);
+    memcpy(area[w] + from, before, len); memset(maps, 0, sizeof maps);
+    ours(kind, a, v);
+    done++;
+    if (memcmp(r, area[w] + from, len) || memcmp(m, maps, sizeof m)) {
+        if (++bad < 20) printf("kind %d (%d bytes), window %d, offset %x, r1_mcmp %d: %s\n", kind, size_of(kind), w + 1, off, r1_mcmp, memcmp(m, maps, sizeof m) ? "other pages marked" : "other bytes in memory");
+    }
+    memcpy(area[w] + from, before, len);
+}
+
+/* the order: on a read-only page the store faults; what the maps have by then */
+static uint8_t seen[2][MAPS]; static volatile int faults;
+static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    uint64_t at = e->ExceptionRecord->ExceptionInformation[1]; DWORD old;
+    if (e->ExceptionRecord->ExceptionInformation[0] != 1 || faults > 4) return EXCEPTION_CONTINUE_SEARCH;
+    if (!faults++) memcpy(seen, maps, sizeof seen);
+    return VirtualProtect((void *)(uintptr_t)(at & ~0xFFFull), 4096, PAGE_READWRITE, &old) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+static void order(int kind, int w, uint32_t off, int change) {
+    uint8_t v[16], keep[16], first[2][MAPS]; DWORD old; int f1;
+    for (int k = 0; k < 2; k++) {
+        memcpy(keep, area[w] + off, 16); memcpy(v, keep, 16); v[0] ^= (uint8_t)change;
+        memset(maps, 0, sizeof maps); memset(seen, 0, sizeof seen); faults = 0;
+        VirtualProtect(area[w] + (off & ~0xFFFu), 4096, PAGE_READONLY, &old);
+        if (!k) { ref(kind, (uint64_t)(uintptr_t)area[w] + off, v); memcpy(first, seen, sizeof first); f1 = faults; }
+        else ours(kind, (uint64_t)(uintptr_t)area[w] + off, v);
+        VirtualProtect(area[w] + (off & ~0xFFFu), 4096, PAGE_READWRITE, &old); memcpy(area[w] + off, keep, 16);
+    }
+    done++;
+    if (f1 != faults || memcmp(first, seen, sizeof seen)) { if (++bad < 20) printf("kind %d, window %d, offset %x: the marks at the store's fault are others (%d, %d faults)\n", kind, w + 1, off, f1, faults); }
+}
+
+int main(void) {
+    area[0] = VirtualAlloc(0, PAGES * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    area[1] = VirtualAlloc((void *)0x7100000000ull, PAGES * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!area[0] || !area[1]) { printf("no memory at 0x7100000000\n"); return 2; }
+    for (int w = 0; w < 2; w++) for (int k = 0; k < PAGES * 4096; k++) area[w][k] = (uint8_t)(k * 7 + k / 251);
+    /* window 1: the area's pages 1 to 3 (what is before and after is outside); window 2: its first 3 pages and a bit */
+    r1_m1 = maps[0] + 8; r1_m2 = maps[1] + 8; r1_lo1 = (uint64_t)(uintptr_t)area[0] + 4096;
+    AddVectoredExceptionHandler(1, on_fault);
+    for (int win = 0; win < 3; win++) {
+        r1_n1 = win == 0 ? 0 : win == 1 ? 3 * 4096 : 3 * 4096 + 0x208; r1_n2 = win == 0 ? 0 : win == 1 ? 3 * 4096 : 2 * 4096 + 0x208;
+        for (r1_mcmp = 0; r1_mcmp < 2; r1_mcmp++) for (int w = 0; w < 2; w++) for (int kind = 0; kind < 13; kind++) {
+            int n = size_of(kind); uint8_t v[16];
+            for (uint32_t p = 0; p < PAGES - 1; p++) for (uint32_t o = 0; o < 4096; o++) {
+                if (o == 40 && (win != 2 || p == 1)) o = 4096 - 40;   /* (win 2: windows that end in a page: every offset) */
+                uint32_t off = p * 4096 + o; memcpy(v, area[w] + off, 16); one(kind, w, off, v);
+                for (int b = 0; b < n; b++) { memcpy(v, area[w] + off, 16); v[b] ^= (uint8_t)(1 << (o & 7)); if (win == 2 && b != (int)(o % (uint32_t)n)) continue; one(kind, w, off, v); }
+                memset(v, 0xA5, 16); one(kind, w, off, v);
+            }
+            if (win == 1) for (int ch = 0; ch < 2; ch++) { order(kind, w, 4096 + 8, ch); if (n > 1) order(kind, w, 2 * 4096 - 1, ch), order(kind, w, 2 * 4096 - (uint32_t)n + 1, ch); }
+        }
+    }
+    printf("%lld stores, %lld different\n", done, bad);
+    return bad != 0;
+}
