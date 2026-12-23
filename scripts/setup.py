@@ -1060,7 +1060,15 @@ def step_tables(cx):
     say('  imports_all.txt, sdkdata.c, sdktest_data.h, quad_tests.h, eh_tests.h, strict-mode lists (empty)')
 
 
+def occ_on(cx):
+    """macOS on Apple silicon: the game's code by our own compiler (tools/mac/gen_arena.py), not by the lift and clang; RECOMP_OCC=0: as before"""
+    return cx.mac and os.uname().machine == 'arm64' and os.environ.get('RECOMP_OCC', '1') not in ('', '0')
+
+
 def step_lift(cx):
+    if occ_on(cx):
+        say('  the compile step does it: our own compiler reads the game\'s code itself')
+        return
     out = cx.run('lift', [sys.executable, 'recomp_eh.py', 'gen_eh_o2', str(cx.lift_jobs)])
     n = len([f for f in os.listdir(os.path.join(cx.work, 'gen_eh_o2')) if f.endswith('.c')])
     say('  main lifted into gen_eh_o2: %d C files (%.0f MB)' % (n, disk_mb(os.path.join(cx.work, 'gen_eh_o2'))))
@@ -1230,6 +1238,14 @@ def drop_incomplete_units(cx):
 
 
 def step_compile(cx):
+    if occ_on(cx):
+        gen, env = os.path.join(REPO, 'tools', 'mac', 'gen_arena.py'), build_env(cx)
+        cx.run('compile', [sys.executable, gen, 'main', str(cx.jobs)], env=env)
+        mods = [m for m in (cx.a.modules or 'all').split(',') if m]
+        cx.run('compile', [sys.executable, gen, 'nro', str(cx.jobs)] + ([] if mods == ['all'] else mods), env=env)
+        cx.run('compile', [sys.executable, 'build.py', 'gamedll'], env=cx.env(**{k: v for k, v in env.items() if k != 'RECOMP_NRO_SUFFIX'}))
+        say('  %s %.0f MB, script modules %.0f MB' % (game_lib(cx), os.path.getsize(os.path.join(cx.work, game_lib(cx))) / 1048576.0, disk_mb(os.path.join(cx.work, nro_dir(cx)))))
+        return
     drop_incomplete_units(cx)
     if cx.posix:
         say('  up to %d compilers at once, sharing the RAM (logs/compile.log shows the progress)' % cx.jobs)
@@ -1248,6 +1264,9 @@ def step_compile(cx):
 
 
 def step_nro(cx):
+    if occ_on(cx):
+        say('  the compile step made them')
+        return
     drop_incomplete_units(cx)
     mods = [m for m in (cx.a.modules or 'all').split(',') if m]
     argv = [sys.executable, 'build_opt.py', 'nro', str(cx.jobs)] + ([] if mods == ['all'] else mods)

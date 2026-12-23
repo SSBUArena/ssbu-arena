@@ -802,6 +802,8 @@ class Fn:
                         return 'v_facross(%s, %s, %d, %d);' % (V(rd), V(rn), a, opc == 0x0c)
             if scalar and u and bits(w, 20, 17) == 8 and bits(w, 16, 12) == 0x0d and bits(w, 11, 10) == 2:
                 f, ft = ('df', 'double') if sz else ('f', 'float')   # faddp scalar
+                if os.environ.get('RECOMP_TARGET') == 'macos':       # (a NaN made here is x86's, as on Windows: neon.h faddp32)
+                    return '{ %s t = faddp%d(c->v[%d].%s[0], c->v[%d].%s[1]); vzero(%s); c->v[%d].%s[0] = t; }' % (ft, 64 if sz else 32, rn, f, rn, f, V(rd), rd, f)
                 return '{ %s t = c->v[%d].%s[0] + c->v[%d].%s[1]; vzero(%s); c->v[%d].%s[0] = t; }' % (ft, rn, f, rn, f, V(rd), rd, f)
             raise Unimpl('simd-e')
         if bits(w, 27, 24) == 0xe:
