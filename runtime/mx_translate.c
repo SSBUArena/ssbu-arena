@@ -1070,6 +1070,10 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         int off = (int)(int16_t)MXB(i, 20, 16);
         if (mode != 0) { fail(e, "LDC.IS", "LDC mode %u", mode); break; }
         e->cbufs |= 1u << cb;
+#ifdef __APPLE__                                /* Metal checks no buffer read; past the end is 0 (fixed places: nvn_vk_draw.c, ring_put_ext). The length: c2_lengths there (.length() lost the device with MoltenVK 1.4.2) */
+        if (e->in->target) emit(e, "uint ad = %s + 0x%08xu, wl = c2[%uu], w = (ad >> 2) < wl ? c%u[ad >> 2] : 0u;", A8, (uint32_t)off, 224 + cb, cb), e->cbufs |= 1u << 2;
+        else
+#endif
         emit(e, "uint ad = %s + 0x%08xu, w = c%u[ad >> 2];", A8, (uint32_t)off, cb);
         switch (sz) {
         case 0: emit(e, " %s = bitfieldExtract(w, int((ad & 3u) * 8u), 8);", DST); break;
@@ -1077,7 +1081,13 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         case 2: emit(e, " %s = bitfieldExtract(w, int((ad & 2u) * 8u), 16);", DST); break;
         case 3: emit(e, " %s = uint(bitfieldExtract(int(w), int((ad & 2u) * 8u), 16));", DST); break;
         case 4: emit(e, " %s = w;", DST); break;
-        case 5: emit(e, " %s = w; %s = c%u[(ad >> 2) + 1u];", DST, D(e, rd == 255 ? 255 : rd + 1), cb); break;
+#ifdef __APPLE__
+        case 5: if (e->in->target) { emit(e, " %s = w; %s = (ad >> 2) + 1u < wl ? c%u[(ad >> 2) + 1u] : 0u;", DST, D(e, rd == 255 ? 255 : rd + 1), cb); break; }
+            /* fallthrough */
+#else
+        case 5:
+#endif
+            emit(e, " %s = w; %s = c%u[(ad >> 2) + 1u];", DST, D(e, rd == 255 ? 255 : rd + 1), cb); break;
         default: fail(e, "LDC", "LDC size %u", sz); break;
         }
         break;

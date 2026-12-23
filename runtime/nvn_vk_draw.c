@@ -391,6 +391,11 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
 #define NSLOT 8
 typedef struct { VkCommandBuffer cmd; VkFence fence; VkDescriptorPool pool[16]; int npool, ipool, pending; uint64_t serial; LONG64 ts_frame; } Slot;
 typedef struct VTex VTex;
+#ifdef __APPLE__
+#define MXC2_WORDS 244                             /* the driver's constants of a stage; the last 20: the lengths of its constant buffers (c2_lengths) */
+#else
+#define MXC2_WORDS 224
+#endif
 static struct {
     Slot slot[NSLOT]; int cur, recording; uint64_t serial, done;      /* serial: number of the last submission; done: every submission up to here has finished */
     VkCommandBuffer cmd;
@@ -405,7 +410,7 @@ static struct {
     TexPool *tpool; SamplerPool *spool;
     Prog *prog[6];
     Range ubo[6][16], ssbo[6][32], vbuf[32];
-    uint64_t nvn_tex[6][32], c2[6][112];
+    uint64_t nvn_tex[6][32], c2[6][MXC2_WORDS / 2];
     uint32_t tex_int[6], tex_sint[6];
     uint32_t vattr[32]; int nattr;
     struct { uint32_t stride, divisor; } vstream[32];
@@ -584,6 +589,23 @@ static uint64_t ring_put(uint64_t addr, uint64_t size) {
     R.acache[h].addr = addr; R.acache[h].size = size; R.acache[h].off = off; R.acache[h].gen = R.gen;
     return off;
 }
+
+#ifdef __APPLE__
+/* A constant past the end of its buffer reads 0 on the console, and on the PC drivers with robustBufferAccess. Metal checks
+ * nothing and MoltenVK has no robustBufferAccess2: the shader would read what follows in the ring (seen: the final pass
+ * reads c4[16] of a 64-byte buffer; not 0 = a quarter of the picture stretched over the screen). So a range shorter than
+ * what the shader's text reads of it (VStage.cext, from its SPIR-V) is copied with zeros after it. */
+static uint64_t g_pad_n;
+static uint64_t ring_put_ext(uint64_t addr, uint64_t size, uint64_t ext) {
+    static struct { uint32_t gen; uint64_t addr, size, ext, off; } pc[1024];      /* render thread only */
+    unsigned h = (unsigned)(((addr >> 4) ^ (size * 0x9E3779B1u) ^ ext) * 2654435761u) >> 22;
+    if (pc[h].gen == R.gen + 1 && pc[h].addr == addr && pc[h].size == size && pc[h].ext >= ext) return pc[h].off;
+    uint64_t off = ring_raw(NULL, ext); nvn_snap_copy((uint8_t *)R.ring_mem.map + off, addr, size);
+    memset((uint8_t *)R.ring_mem.map + off + size, 0, (size_t)(ext - size));
+    pc[h].gen = R.gen + 1; pc[h].addr = addr; pc[h].size = size; pc[h].ext = ext; pc[h].off = off; g_pad_n++;
+    return off;
+}
+#endif
 
 /* ---------------------------------------------------------------- formats */
 static VkFormat comp_fmt(int comps, int i) {
@@ -1208,7 +1230,14 @@ static VkSampler sampler_get(const SamplerParams *p) {
         else if (al) ci.borderColor = p->border_kind ? VK_BORDER_COLOR_INT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
         else {
             int uses = (p->ws & 7) == 5 || (p->wt & 7) == 5 || (p->wr & 7) == 5;
+#ifdef __APPLE__                                        /* Metal has three border colours: white with alpha 1 is this one for every texture without an alpha of its own (depth, R, RG) */
+            if (uses && !D.has_cbc) {
+                ci.borderColor = p->border_kind ? VK_BORDER_COLOR_INT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+                printf("nvn_vk: a sampler with the border colour (%g, %g, %g, %g), compare %d: white with alpha 1 on this GPU\n", p->border[0], p->border[1], p->border[2], p->border[3], p->cmode == 1);
+            }
+#else
             if (uses && !D.has_cbc) nvn_vk_missing("a sampler border colour (1, 1, 1, 0) on a GPU without VK_EXT_custom_border_color");
+#endif
             if (D.has_cbc) {
                 ci.borderColor = p->border_kind ? VK_BORDER_COLOR_INT_CUSTOM_EXT : VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
                 if (p->border_kind) { cb.customBorderColor.int32[0] = cb.customBorderColor.int32[1] = cb.customBorderColor.int32[2] = 1; }
@@ -2845,6 +2874,18 @@ static int buf_ref(uint64_t addr, uint64_t size, uint64_t align, BufRef *b) {
     b->off = ring_put(addr, size); b->buf = R.ring;      /* in this order: a ring wrap submits */
     return 0;
 }
+#ifdef __APPLE__      /* (ring_put_ext) a range compute wrote on the GPU (b->buf is not the ring) is bound as it is */
+/* c2[224 + n]: the words of constant buffer n, for the reads at a computed place (mx_translate.c, LDC) */
+static void c2_lengths(int s, const Stage *st) {
+    uint32_t *len = (uint32_t *)&R.c2[s][112];
+    len[0] = len[2] = 0; len[1] = st->ctl[3] / 4;
+    for (int n = 3; n < 18; n++) len[n] = R.ubo[s][n - 3].addr ? (uint32_t)(R.ubo[s][n - 3].size / 4) : 0;
+}
+#define CEXT(v, n, b, r) do { if ((v)->cext[n] > (b)->size && (b)->buf == R.ring) { (b)->off = ring_put_ext((r).addr, (r).size, (v)->cext[n]); (b)->size = (v)->cext[n]; } } while (0)
+#else
+#define CEXT(v, n, b, r) ((void)0)
+#define c2_lengths(s, st) ((void)0)
+#endif
 static void compute_pipe_make(VStage *v);
 static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uint32_t gy, uint32_t gz);
 static int16_t g_last_wcb[16];                     /* the CBs the last dispatch wrote, by storage binding (-1 none) */
@@ -2940,9 +2981,9 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
             if (!(v->cbufs >> n & 1)) continue;
             BufRef *b = &bufs[nbuf++];
             b->zero = 0; b->buf = R.ring;
-            if (n == 2) { b->off = ring_raw(R.c2[5], sizeof R.c2[5]); b->size = sizeof R.c2[5]; }
+            if (n == 2) { c2_lengths(5, st); b->off = ring_raw(R.c2[5], sizeof R.c2[5]); b->size = sizeof R.c2[5]; }
             else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code + st->ctl[4]), b->size); }
-            else if (n >= 3 && R.ubo[5][n - 3].addr && R.ubo[5][n - 3].size) buf_ref(R.ubo[5][n - 3].addr, R.ubo[5][n - 3].size, al, b);
+            else if (n >= 3 && R.ubo[5][n - 3].addr && R.ubo[5][n - 3].size) { buf_ref(R.ubo[5][n - 3].addr, R.ubo[5][n - 3].size, al, b); CEXT(v, n, b, R.ubo[5][n - 3]); }
             else b->zero = 1;                      /* c0 outside the storage descriptors, or nothing bound: zeros (OpenGL: nothing bound) */
         }
         for (unsigned k = 0; k < 16; k++) {
@@ -3086,9 +3127,9 @@ static int draw_prepare(unsigned prim) {
             if (!(v->cbufs >> n & 1)) continue;
             BufRef *b = &bufs[nbuf++];
             b->zero = 0; b->buf = R.ring;
-            if (n == 2) { b->off = ring_raw(R.c2[s], sizeof R.c2[s]); b->size = sizeof R.c2[s]; }
+            if (n == 2) { c2_lengths(s, st); b->off = ring_raw(R.c2[s], sizeof R.c2[s]); b->size = sizeof R.c2[s]; }
             else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code - 0x30 + st->ctl[4]), b->size); }
-            else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, sal, b);
+            else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) { buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, sal, b); CEXT(v, n, b, R.ubo[s][n - 3]); }
             else b->zero = 1;
         }
         for (unsigned k = 0; k < 16; k++) {

@@ -24,6 +24,9 @@ typedef struct VStage {
     VkShaderModule mod; struct VStage *next, *next_h;
     VkPipeline lib, lib2; volatile LONG lib_state, lib2_state;      /* session 9 (SSBU_VK_GPL=2): the stage's pipeline library; lib2: a vertex stage with the empty fragment shader state */
     uint64_t hp;                                   /* (amd-shader-prep) the code's hash before the version / resolution-scale parts (ssrc_hpre): what the seed list names; 0 = not known (a stage from a record without its code) */
+#ifdef __APPLE__
+    uint32_t cext[18];                             /* bytes of constant buffer n its text reads at fixed places (spv_ext) */
+#endif
 } VStage;
 /* MX_VK_VERSION, part of every hash: change it when mx_translate's Vulkan text or these records change. (amd-fixes) 7 = the
  * text with exact float -> half conversions (MxIn.f16exact); 6 = the text of 0.2.62 (packHalf2x16), kept for
@@ -61,6 +64,9 @@ static void vk_f16_decide(unsigned vendor) {
                g_vk_nanx ? "ON" : "off", nm, n && n[0] ? "" : " default");
     }
     g_mx_vk_version = g_vk_f16x ? (g_vk_nanx ? MX_VK_VERSION_EXACT_NAN : MX_VK_VERSION_EXACT) : (g_vk_nanx ? MX_VK_VERSION_PACK_NAN : MX_VK_VERSION_PACK);
+#ifdef __APPLE__
+    g_mx_vk_version += 0x200;                      /* the macOS text: constant reads at a computed place are checked against the buffer's length */
+#endif
     printf("nvn_vk: float -> half conversions in the shaders: %s (SSBU_VK_F16EXACT=%d%s; shader version %u)\n", g_vk_f16x ? "exact, as the Switch's GPU (mx_f2h)" : "the driver's packHalf2x16, as in 0.2.62",
            m, e && e[0] ? "" : " default", (unsigned)g_mx_vk_version);
 }
@@ -185,6 +191,33 @@ static uint64_t hb_fin(uint64_t h, int stage) {
 }
 static uint64_t ssrc_hb(const SSrc *o) { return hb_fin(ssrc_hpre(o), o->stage); }
 #include "nvn_vk_pack.inc"                         /* (0.2.21) the small files joined into one */
+#ifdef __APPLE__
+/* How far a shader reads each constant buffer (binding 40 * stage + n, n below 18) at fixed places: the largest
+ * constant index of an OpAccessChain into the block, in bytes. Left in t_cext for the VStage this thread is making. */
+static __thread uint32_t t_cext[18];
+static void spv_ext(const uint32_t *w, size_t n) {
+    memset(t_cext, 0, sizeof t_cext);
+    uint32_t bound = n > 5 ? w[3] : 0;
+    if (!bound || bound > 1u << 20) return;
+    uint32_t *val = calloc(bound, 4); uint8_t *kind = calloc(bound, 1);      /* kind 1..18: the variable of binding kind - 1; 32: a constant; bits 6 / 7: storage buffer block, set not 0 */
+    uint32_t *bind = calloc(bound, 4);
+    if (val && kind && bind) for (size_t i = 5; i < n; ) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) break;
+        if (op == 71 && len == 4 && w[i + 1] < bound) { if (w[i + 2] == 33) bind[w[i + 1]] = w[i + 3] + 1; else if (w[i + 2] == 34 && w[i + 3]) kind[w[i + 1]] = 128; }      /* OpDecorate Binding / DescriptorSet */
+        else if (op == 43 && len == 4 && w[i + 2] < bound) { kind[w[i + 2]] = 32; val[w[i + 2]] = w[i + 3]; }      /* OpConstant, one word */
+        else if (op == 59 && len >= 4 && w[i + 2] < bound) { uint32_t id = w[i + 2]; if ((w[i + 3] == 12 || w[i + 3] == 2) && bind[id] && (bind[id] - 1) % 40 < 18 && kind[id] != 128) kind[id] = (uint8_t)((bind[id] - 1) % 40 + 1); }      /* OpVariable StorageBuffer / Uniform */
+        else if ((op == 65 || op == 66) && len == 6 && w[i + 3] < bound && w[i + 5] < bound) {      /* Op(InBounds)AccessChain base, member, index */
+            uint8_t k = kind[w[i + 3]];
+            if (k && k <= 18 && kind[w[i + 5]] == 32 && val[w[i + 5]] < 0x4000) { uint32_t e = (val[w[i + 5]] + 1) * 4; if (e > t_cext[k - 1]) t_cext[k - 1] = e; }
+        }
+        i += len;
+    }
+    free(val); free(kind); free(bind);
+}
+#else
+#define spv_ext(w, n) ((void)0)
+#endif
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
     char path[VKC_PATH];
     VkShaderModule mod = NULL;
@@ -197,7 +230,7 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
             LONG64 pm = g_pw_profile ? tk() : 0;
             if (g_pw_profile) { g_pw_profile->spv_ticks += pm - pt; g_pw_profile->spvs++; g_pw_profile->bytes += (long)pn; }
             VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            ci.codeSize = pn; ci.pCode = pw;
+            ci.codeSize = pn; ci.pCode = pw; spv_ext(pw, pn / 4);
             if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
             if (g_pw_profile) { g_pw_profile->module_ticks += tk() - pm; g_pw_profile->modules++; }
             return mod;
@@ -213,7 +246,7 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
         LONG64 pm = g_pw_profile ? tk() : 0;
         if (g_pw_profile) { g_pw_profile->spv_ticks += pm - pt; g_pw_profile->spvs++; g_pw_profile->bytes += n; }
         VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        ci.codeSize = (size_t)n; ci.pCode = words;
+        ci.codeSize = (size_t)n; ci.pCode = words; spv_ext(words, (size_t)n / 4);
         if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
         if (g_pw_profile) { g_pw_profile->module_ticks += tk() - pm; g_pw_profile->modules++; }
     } else if (g_pw_profile) { g_pw_profile->spv_ticks += tk() - pt; g_pw_profile->spvs++; }
@@ -244,7 +277,7 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     if (fp) { fwrite(words, 4, count, fp); fclose(fp); }
     if (g_offline || nomod) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    ci.codeSize = count * 4; ci.pCode = words;
+    ci.codeSize = count * 4; ci.pCode = words; spv_ext(words, count);
     VKC(vkCreateShaderModule(V.device, &ci, NULL, &mod));
     g_spirv_free(words);
     InterlockedIncrement64(&R.modules);
@@ -272,6 +305,9 @@ static void vstage_from_rec(VStage *v, const StageRec *r, uint64_t vh, VkShaderM
     v->cbufs = r->cbufs; v->ssbos = r->ssbos; v->ssbo_w = r->ssbo_w; v->images = r->images; v->dep = r->dep; v->tex_units = r->tex_units; v->in_attr = r->in_attr; v->out_attr = r->out_attr;
     v->uses_alpha = r->uses_alpha; v->nsmp = r->nsmp; memcpy(v->smp, r->smp, sizeof v->smp);
     v->mod = mod; v->ok = 1;
+#ifdef __APPLE__
+    memcpy(v->cext, t_cext, sizeof v->cext);
+#endif
 }
 static int key_fits(int s, const uint32_t *want, const uint32_t *have, uint32_t dep, uint32_t tex) {
     uint32_t da = s == 0 ? dep | dep << 16 : 0;      /* 2026-10-20: bit 16 + n of key[0] = attribute n decoded from A2B10G10R10 SNORM (records made before carry no such bits) */
@@ -346,6 +382,9 @@ static void vstage_build(VStage *v, const SSrc *src) {
             uint64_t spv_hash = 0;
             if (in.screen_scale) { InterlockedIncrement64(&g_rs_stages); if (strstr(out.glsl, "mx_fcs)")) InterlockedIncrement64(&g_rs_fcs); if (strstr(out.glsl, "mx_tf(")) InterlockedIncrement64(&g_rs_tf); }
             v->mod = module_from_glsl(s, out.glsl, what, &spv_hash, nomod);
+#ifdef __APPLE__
+            memcpy(v->cext, t_cext, sizeof v->cext);
+#endif
             v->cbufs = out.cbufs; v->ssbos = out.ssbos; v->ssbo_w = out.ssbo_written; v->images = out.images; v->in_attr = out.in_attr; v->out_attr = out.out_attr;
             v->dep = s == 0 ? out.int_dep : 0; v->tex_units = out.tex_units; v->uses_alpha = out.uses_alpha; v->nsmp = out.nsmp;
             for (int i = 0; i < out.nsmp && i < 64; i++) {
