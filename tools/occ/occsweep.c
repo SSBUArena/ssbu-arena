@@ -206,12 +206,21 @@ static LONG CALLBACK on_page(EXCEPTION_POINTERS *e) {
    first then makes no mark, an ordered one does). The first run's writes are kept, and made again before each of the others. */
 static struct { u64 a, v; } left_[4096]; static int nleft, taking;
 static void leaves(u64 a, u64 v) { if (taking && nleft < 4096) left_[nleft].a = a, left_[nleft++].v = v; }
+/* The pages of a block that were written since `forget` (Windows keeps count, MEM_WRITE_WATCH): reading the whole heap after every
+   run took most of the sweep's time. */
+static ULONG_PTR touched(void *at, u64 bytes, void **page) {
+    ULONG_PTR n = HEAP_SIZE / PAGE + 1; ULONG grain;
+    if (GetWriteWatch(0, at, bytes, page, &n, &grain) || grain != PAGE) { fprintf(stderr, "no write watch\n"); exit(2); }
+    return n;
+}
+static void forget(void *at, u64 bytes) { if (ResetWriteWatch(at, bytes)) { fprintf(stderr, "no write watch\n"); exit(2); } }
 static void settle(u64 *written, u64 *writes) {                /* what the run wrote, and all put back */
-    u64 n = 0, h = 0;
-    for (u64 p = 0; p < HEAP_SIZE; p += PAGE) if (memcmp((void *)(HEAP + p), shadow + p, PAGE)) for (u64 i = p; i < p + PAGE; i += 8) {
+    u64 n = 0, h = 0; static void *page[HEAP_SIZE / PAGE + 1]; ULONG_PTR np = touched((void *)HEAP, HEAP_SIZE, page);
+    for (ULONG_PTR j = 0; j < np; j++) { u64 p = (u64)page[j] - HEAP; if (memcmp((void *)(HEAP + p), shadow + p, PAGE)) for (u64 i = p; i < p + PAGE; i += 8) {
         u64 *a = (u64 *)(HEAP + i), was_ = *(u64 *)(shadow + i);
         if (*a != was_) { n++; h += mix(mix(HEAP + i) ^ *a); leaves(HEAP + i, *a); *a = was_; }
-    }
+    } }
+    forget((void *)HEAP, HEAP_SIZE);
     for (int k = 0; k < nextra; k++) for (u64 a = extra[k]; a < extra[k] + PAGE; a += 8) { u64 v = *(u64 *)a; if (v != pattern(a)) { n++; h += mix(mix(a) ^ v); leaves(a, v); } }
     for (int k = 0; k < nregions; k++) VirtualFree((void *)regions[k], 0, MEM_RELEASE);
     for (int k = 0; k < npages; k++) {
@@ -239,8 +248,10 @@ static u64 marks_of(u8 *m, u64 at, u64 z, u64 salt, u64 *n) {
 static u64 fine_of(u64 a, u64 bytes, u64 *n) {
     u64 h = 0; u8 *m = a - r1_lo1 < r1_n1 ? fine1 + (a - r1_lo1) : a - 0x7100000000ull < r1_n2 ? fine2 + (a - 0x7100000000ull) : NULL;
     if (!m || a - r1_lo1 < r1_n1 && a - r1_lo1 + bytes > r1_n1) return 0;
-    MEMORY_BASIC_INFORMATION q;
-    for (u64 at = 0; at < bytes; at += PAGE) {
+    MEMORY_BASIC_INFORMATION q; static void *page[HEAP_SIZE / PAGE + 1];
+    ULONG_PTR np = bytes == PAGE ? 1 : touched(m, bytes, page);
+    for (ULONG_PTR j = 0; j < np; j++) {
+        u64 at = bytes == PAGE ? 0 : (u64)((u8 *)page[j] - m);
         if (bytes == PAGE && (!VirtualQuery(m + at, &q, sizeof q) || q.State != MEM_COMMIT)) continue;   /* (no mark was ever made there) */
         for (u64 i = at; i < at + PAGE; i += 64) {
             const u64 *v = (const u64 *)(m + i);
@@ -248,6 +259,7 @@ static u64 fine_of(u64 a, u64 bytes, u64 *n) {
             for (u64 k = i; k < i + 64; k++) if (m[k]) { h += mix(a + k) * m[k]; ++*n; if (dump) printf("marked byte %llx\n", (unsigned long long)(a + k)); m[k] = 0; }
         }
     }
+    if (bytes != PAGE) forget(m, bytes);
     return h;
 }
 static u64 fine_marks(u64 *n) {
@@ -374,7 +386,7 @@ int main(int argc, char **argv) {
     { static char t[600]; snprintf(t, sizeof t, "%s.todo", argv[8]); todo = load(NULL, t, NULL); }
     { static char t[600]; snprintf(t, sizeof t, "%s.enter", argv[8]); enter = load(NULL, t, &nenter); nenter /= 4; }
     for (rich = 0; rich < 2; rich++) {
-        if (VirtualAlloc((void *)HEAP, HEAP_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != (void *)HEAP) { fprintf(stderr, "no heap at %llx\n", LL(HEAP)); return 2; }
+        if (VirtualAlloc((void *)HEAP, HEAP_SIZE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) != (void *)HEAP) { fprintf(stderr, "no heap at %llx\n", LL(HEAP)); return 2; }
         shadow = malloc(HEAP_SIZE);
         for (u64 i = 0; i < HEAP_SIZE; i += 8) *(u64 *)(HEAP + i) = *(u64 *)(shadow + i) = pattern(HEAP + i);
     }
@@ -383,7 +395,7 @@ int main(int argc, char **argv) {
     s2 = (base - 0x7100000000ull) >> 12 & ~63ull; map1 = calloc(z1, 1); map2 = calloc(z2, 1); r1_m1 = map1 + 64; r1_m2 = map2 + 64;
     r1_lo1 = HEAPS; r1_n1 = 0x3000000; r1_n2 = ((base + image_size) & ~0xFFFull) - 0x7100000000ull;
     if (getenv("OCCSWEEP_FINE")) {
-        r1_sh = 0; fine1 = VirtualAlloc(NULL, r1_n1 + PAGE, MEM_RESERVE, PAGE_READWRITE); fine2 = VirtualAlloc(NULL, r1_n2 + PAGE, MEM_RESERVE, PAGE_READWRITE);
+        r1_sh = 0; fine1 = VirtualAlloc(NULL, r1_n1 + PAGE, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE); fine2 = VirtualAlloc(NULL, r1_n2 + PAGE, MEM_RESERVE, PAGE_READWRITE);
         if (!fine1 || !fine2) { fprintf(stderr, "no room for the fine maps\n"); return 2; }
         for (rich = 0; rich < 2; rich++) if (!VirtualAlloc(fine1 + (HEAP - HEAPS), HEAP_SIZE, MEM_COMMIT, PAGE_READWRITE)) return 2;
         r1_m1 = fine1; r1_m2 = fine2;
