@@ -48,7 +48,16 @@ def hot_list():
     if not os.path.isfile(hot_file()):
         return {}
     rows = (l.split() for l in open(hot_file()) if l.strip() and l[0] != '#')
-    return {r[0]: (r[1], [int(x, 16) for x in r[2:]]) for r in rows}
+    return {r[0]: (r[1], [int(x, 16) for x in r[2:]]) for r in rows if r[1] != 'left'}
+
+
+def left_list():
+    """{module: [offsets]}: functions our compiler leaves, each to be compiled just as without the switch (-O1 or -O0): the sweep did not get through
+    all of their arithmetic, and they ran in fights."""
+    if not os.path.isfile(hot_file()):
+        return {}
+    rows = (l.split() for l in open(hot_file()) if l.strip() and l[0] != '#')
+    return {r[0]: [int(x, 16) for x in r[2:]] for r in rows if r[1] == 'left'}
 
 
 def _digest(paths):
@@ -302,10 +311,10 @@ def lift(jobs):
     common = _digest([os.path.join(HERE, n) for n in TOOLS] + [os.path.join(WORK, n) for n in LIFTERS] +
                      [os.path.join(WORK, n) for n in game_code.closure(WORK, game_code.DLL_HEADERS)]) + repr((f_main, f_nro, count))
     main_file = glob.glob(os.path.join(os.environ['RECOMP_BIN'], 'main.elf'))[0]
-    refuse = {}
+    refuse = left_list()
     for part in os.environ.get('RECOMP_OCC_REFUSE', '').split(';'):
         if ':' in part:
-            refuse[part.split(':')[0]] = [int(x, 16) for x in part.split(':')[1].split(',')]
+            refuse[part.split(':')[0]] = refuse.get(part.split(':')[0], []) + [int(x, 16) for x in part.split(':')[1].split(',')]
     gen_of = lambda n: GEN if n == 'main' else os.path.join(GEN_NRO, n)
     keys, rows, todo = {}, {}, []
     for n, e in entries.items():

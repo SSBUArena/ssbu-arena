@@ -4,6 +4,7 @@ registers, memory, calls and the rollback's page marks (occsweep.c says what is 
 
     occsweep.py --images DIR --gen DIR --work DIR [--modules main,lua2cpp_mario,...|all] [--sample N | --only addr,...|@file]
                 [--rounds 8] [--turning 4] [--states 16] [--seed 1] [--jobs 1] [--source occ_opt.c] [--expect]
+    ... --moved      half of the rounds also lead branches that were run to blocks no run got to; --before FILE: go on from an earlier --seen
     occsweep.py ... --modules M --replay N        the N-th difference of the last run again, with what both sides did
 
 --images: the folder that holds binaries/<version>/main.elf and work/ro_study (the lift's inputs); --gen: the lift's output
@@ -199,6 +200,8 @@ def load(images, gen, name):
 
 # ---------------------------------------------------------------- the check
 class Sweep:
+    moving, before = False, None                           # (--moved, --before)
+
     def __init__(self, d, lifter, funcs, work, jobs, source=None):
         """funcs: those of d['funcs'] to do here; source: another occ_opt.c."""
         self.quiet = False
@@ -269,7 +272,7 @@ class Sweep:
         self.arcs = [np.concatenate(x) for x in zip(*arcs)]
         self.compare = self.inside & (same_word(self.words[self.word]) != 0)
         self.cond = self.inside & (((w & 0x7E000000) == 0x34000000) | bit | (((w & 0xFF000010) == 0x54000000) & ((w & 15) < 14)))
-        self.first = first
+        self.first, self.jumps = first, np.nonzero(good & self.inside)[0]
 
     def prepare(self):
         """The files occsweep.c reads, and the objects every round links."""
@@ -361,8 +364,9 @@ class Sweep:
         raw.tofile(self.image)
         self.d['image'] = None                                 # (not needed any more, and large)
 
-    def turn(self, turned, on, same=None):
-        """The guest code with these branches the other way round, these compares of a register with itself (on: a nop for each instruction the lifter does not know)."""
+    def turn(self, turned, on, same=None, moved=()):
+        """The guest code with these branches the other way round, these compares of a register with itself (on: a nop for each instruction the lifter does not know;
+        moved: these branches lead somewhere else in their function, always)."""
         code, b = self.words.copy(), (self.words & 0xFF000010) == 0x54000000
         code[turned & b] ^= 1
         code[turned & ~b] ^= 1 << 24
@@ -370,7 +374,24 @@ class Sweep:
             code[same] = same_word(code[same])
         if on:
             code[self.unknown] = 0xD503201F
+        for at, to in moved:
+            code[at] = 0x14000000 | (to - at) & 0x3FFFFFF
         return code
+
+    def move(self, rng, seen):
+        """Branches that were run, each led to a block no run got to (a case of a switch, what stands behind a call that does not return): [(word, word)]. The
+        block is entered as in the game, by a jump, so it counts, which the block a run starts in does not."""
+        lost = self.leader[(self.inside & ~seen)[self.leader]]
+        ways = self.jumps[seen[self.jumps]]
+        lost, ways = lost[rng.permutation(len(lost))], ways[rng.permutation(len(ways))]
+        by, out = {}, []
+        for i in ways.tolist():
+            by.setdefault(int(self.func[i]), []).append(i)
+        for i in lost.tolist():
+            q = by.get(int(self.func[i]))
+            if q and len(q) > 0:
+                out.append((int(self.word[q.pop()]), int(self.word[i])))
+        return [m for m in out if rng.random() < 0.5]
 
     def build(self, code, todo, enter, fine=0):
         path, exe = os.path.join(self.work, 'code.bin'), os.path.join(self.work, 'sweep.exe')
@@ -432,6 +453,12 @@ class Sweep:
         n, nw, func, inside, cond, compare = len(self.word), len(self.words), self.func, self.inside, self.cond, self.compare
         got, met, history = np.zeros(n, 'u1'), np.zeros(n, 'u1'), np.zeros(n, 'u8')
         counts, kept, t0 = np.zeros(7, 'i8'), [], time.time()
+        if self.before:                                    # (what an earlier sweep of the same code went over: --before, a --seen file)
+            z = np.load(self.before)
+            old = {int(a): z['got'][int(x):int(y)] for a, x, y in zip(z['start'], z['at'], z['at'][1:])}
+            for k, f in enumerate(self.funcs):
+                if f[0] in old:
+                    got[self.at[k]:self.at[k + 1]] = old[f[0]]
         for r in range(rounds):
             rng = np.random.default_rng((seed, r))
             strong = got & 15 if r >= turning + 2 else got | got >> 4
@@ -463,9 +490,10 @@ class Sweep:
                 turned[self.word[cond & (history >> when[func].astype('u8') & 1 > 0)]] = True
                 turned[self.word[pick]] ^= True
                 turned[self.word[one[rng.random(len(one)) < (0.0, 0.15, 0.04, 0.4)[r % 4]]]] ^= True
+            moved = self.move(rng, (got | got >> 4) & 1 > 0) if self.moving and r % 4 in (1, 2) else []
             history |= turned[self.word].astype('u8') << np.uint64(r)
             fine = int(r % 4 != 2)                             # (three rounds of four with a mark for every byte; the first both ways)
-            exe, path = self.build(self.turn(turned, on, same), todo, enter, fine)
+            exe, path = self.build(self.turn(turned, on, same, moved), todo, enter, fine)
             if not exe:
                 kept.append({'module': self.name, 'line': 'DIFF 0 0 0 round %d: other functions left out' % r})
                 break
@@ -473,7 +501,7 @@ class Sweep:
             lines = [(x, fine) for x in lines]
             counts += c
             if not r:
-                exe, path = self.build(self.turn(turned, on, same), todo, enter)
+                exe, path = self.build(self.turn(turned, on, same, moved), todo, enter)
                 _f, more, c = self.go(exe, path, todo, states, seed)
                 lines += [(x, 0) for x in more]
                 counts += c
@@ -487,7 +515,8 @@ class Sweep:
                 k = int(x.split()[1])
                 a, z, _k = self.funcs[k]
                 kept.append({'module': self.name, 'line': x, 'round': r, 'state': int(x.split()[2]), 'seed': seed, 'on': on, 'fine': f, 'function': k, 'funcs': None,
-                             'turned': (np.nonzero(turned[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'same': (np.nonzero(same[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'enter': [int(e) * 4 for e in enter if a <= e * 4 < a + z]})
+                             'turned': (np.nonzero(turned[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'same': (np.nonzero(same[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'enter': [int(e) * 4 for e in enter if a <= e * 4 < a + z],
+                             'moved': [m for m in moved if a <= m[0] * 4 < a + z]})
             ends = got & 15
             self.quiet or print('  round %d: %d functions, %d turned, %d entries; run %.2f %%, run to the end of the function %.2f %%; %d differences, %.0f s' % (
                 r, todo.sum(), turned.sum(), len(enter), 100 * ((got | got >> 4) & 1 > 0)[inside].mean(), 100 * ((ends & 1 > 0) & (~cond | (ends & 6 == 6)))[inside].mean(),
@@ -543,7 +572,7 @@ def main():
             todo[k['function']] = True
             same = np.zeros(len(s.words), bool)
             same[np.array(k.get('same', []), 'i8') // 4] = True
-            exe, path = s.build(s.turn(turned, k['on'], same), todo, [e // 4 for e in k['enter']], k.get('fine', 0))
+            exe, path = s.build(s.turn(turned, k['on'], same, k.get('moved', ())), todo, [e // 4 for e in k['enter']], k.get('fine', 0))
             print(k)
             env = dict(os.environ, OCCSWEEP_DUMP='1', OCCSWEEP_STATE=str(k['state']), **({'OCCSWEEP_FINE': '1'} if k.get('fine') else {}))
             subprocess.run([exe, s.image, '%x' % s.base, s.work, str(k['function']), str(k['function'] + 1), str(max(int(arg('--states', '16')), 16)), str(k['seed']), path, os.path.join(s.work, 'cov.replay')], env=env)
@@ -551,6 +580,7 @@ def main():
         if not s.done:
             continue
         s.prepare()
+        s.moving, s.before = '--moved' in sys.argv, arg('--before')
         got, counts, kept = s.run(int(arg('--rounds', '8')), int(arg('--turning', '4')), int(arg('--states', '16')), int(arg('--seed', '1')))
         json.dump(kept, open(kept_at, 'w'))
         if arg('--seen'):                                      # (what was run, an instruction a byte: occsweep.c, RAN ...; and which function's)
