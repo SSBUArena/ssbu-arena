@@ -60,6 +60,7 @@ void guest_trap(const char *what, u64 addr) { (void)what; trace = mix(trace ^ ad
 void guest_unimpl(u64 pc, u32 w, const char *what) { (void)what; trace = mix(trace ^ pc ^ (u64)w << 32); if (dump) printf("guest_unimpl %llx %08x\n", (unsigned long long)pc, w); RaiseException(TRAP, 0, 0, NULL); abort(); }
 void stx_diag(Ctx *c, u64 a, u64 e, u64 s, u64 v, int b) { (void)c; trace = mix(trace ^ a ^ e * 3 ^ s * 5 ^ v * 7 ^ (u64)(i64)b << 50); }
 /* Every callee sees every register and may change any: the unwinder reads them all, a script's outlined helpers too. */
+static int ruin;                                               /* a callee changes registers it should keep: half of the states */
 void occt_stub(Ctx *c, u64 addr) {
     if (dump) {
         printf("call %llu to %llx sp %llx nzcv %u%u%u%u\n", (unsigned long long)calls, (unsigned long long)addr, (unsigned long long)c->x[31], c->N, c->Z, c->C, c->V);
@@ -75,9 +76,9 @@ void occt_stub(Ctx *c, u64 addr) {
     calls++; trace = mix(trace ^ h);
     if (calls > budget) RaiseException(TOO_MANY, 0, 0, NULL);
     for (int i = 0; i < 18; i++) c->x[i] = pattern(h + 8 * (u64)i);
-    for (int i = 0; i < 10; i++) if (!(mix(h + (u64)i) & 3)) c->x[19 + i] = pattern(h + 2400 + 8 * (u64)i);
+    for (int i = 0; i < 10; i++) if (ruin && !(mix(h + (u64)i) & 3)) c->x[19 + i] = pattern(h + 2400 + 8 * (u64)i);
     for (int i = 0; i < 8; i++) { c->v[i].d[0] = pattern(h + 800 + 8 * (u64)i); c->v[i].d[1] = pattern(h + 1600 + 8 * (u64)i); }
-    if (!(h >> 9 & 7)) c->v[8 + (h >> 12 & 23)].d[0] = pattern(h + 3000);
+    if (ruin && !(h >> 9 & 7)) c->v[8 + (h >> 12 & 23)].d[0] = pattern(h + 3000);
     c->N = h >> 20 & 1; c->Z = h >> 21 & 1; c->C = h >> 22 & 1; c->V = h >> 23 & 1;
 }
 void call_indirect(Ctx *c, u64 addr) { occt_stub(c, addr ^ 0x5555); }
@@ -88,12 +89,13 @@ static u32 here;                                               /* the instructio
 static u32 from; static int tailed, padded;                            /* where this run starts; it ended in another function */
 enum { RAN = 1, TOOK = 2, PASSED = 4 };
 static Fn cur; static u8 now[1 << 20]; static u64 steps;
-/* An address that is none of its jump table's: with the compare before it turned round, or a start after it, the code traps
-   (guest_trap) where the C calls it. In the game's own code, from the start, the two must be alike. */
+/* An address that is none of its jump table's: with the compare before it turned round, a start after it, or a table's address
+   that a callee left in ruins (occt_stub, unless this run's keep x19..x28 as real ones do), the code traps (guest_trap) where the
+   C calls it. In the game's own code, from the start, the two must be alike. */
 static int beside_table(u32 pc, u64 v) {
     u64 lo = 0, hi = ntabs;
     while (lo < hi) { u64 m = (lo + hi) / 2; if (tabs[m].pc < pc) lo = m + 1; else hi = m; }
-    if (lo == ntabs || tabs[lo].pc != pc || (from == cur.start && !memcmp(code + cur.start / 4, (const void *)(base + cur.start), cur.size))) return 0;
+    if (lo == ntabs || tabs[lo].pc != pc || (from == cur.start && (!calls || !ruin) && !memcmp(code + cur.start / 4, (const void *)(base + cur.start), cur.size))) return 0;
     for (u32 k = 0; k < tabs[lo].n; k++) if (base + targets[tabs[lo].first + k] == v) return 0;
     return 1;
 }
@@ -319,7 +321,7 @@ static void start_state(Ctx *c, u64 seed) {
     }
     u64 f = mix(seed ^ 11); c->N = f & 1; c->Z = f >> 1 & 1; c->C = f >> 2 & 1; c->V = f >> 3 & 1;
     c->tpidr = HEAP + 0x1000; c->ex_addr = c->x[f >> 8 & 15]; c->ex_val = f >> 20 & 1 ? pattern(c->ex_addr & ~7ull) : f;
-    r1_mcmp = (int)(f >> 5 & 1);
+    r1_mcmp = (int)(f >> 5 & 1); ruin = (int)(f >> 6 & 1);
 }
 static void one(Guest *fn, u64 seed, u32 way, u64 rp, struct End *e) {   /* (way: 0 from the start, or from the way-th of the function's `enter`; rp: a landing pad) */
     int r = (int)(mix(seed ^ 9) & 1);

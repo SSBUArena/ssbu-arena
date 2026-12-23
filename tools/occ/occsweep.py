@@ -273,6 +273,9 @@ class Sweep:
         set_of = set(self.d['entries'])
         names = {b'f_%x' % (self.base + a) for a in set_of}
         ends = {self.base + a + z for a, z, _k in self.funcs if a + z in set_of}   # (where one goes on when the last instruction is made a nop)
+        w = self.words[self.word].astype('i8')
+        far = (w & 0x7C000000) == 0x14000000
+        ends |= {self.base + int(a) for a in np.unique(self.word[far] * 4 + ((w[far] & 0x3FFFFFF ^ 0x2000000) - 0x2000000) * 4).tolist() if a in set_of}
         called = sorted({int(x[2:], 16) for x in set(re.findall(rb'(?<![0-9A-Za-z_])f_[0-9a-f]{8,12}(?![0-9a-z])', open(self.obj, 'rb').read())) & names} | ends)
         done = {f[0] for f in self.done}
         t = ['#include "runtime.h"\ntypedef void Guest(Ctx *c, uint64_t rp);\ntypedef void Stmt(Ctx *c, const uint64_t *p);\nvoid occt_stub(Ctx *c, uint64_t addr);\n']
@@ -283,7 +286,7 @@ class Sweep:
         table, helpers = os.path.join(self.work, 'table.c'), os.path.join(self.work, 'helpers.c')
         open(table, 'w').write(''.join(t))
         open(helpers, 'w').write(self.module.helpers_c())
-        jobs = [(table, ['-O1']), (helpers, []), (os.path.join(HERE, 'occsweep.c'), ['-D_CRT_SECURE_NO_WARNINGS']), (os.path.join(HERE, 'occ_marks.S'), []),
+        jobs = [(table, ['-O1']), (helpers, [occ.HELPER_OPT]), (os.path.join(HERE, 'occsweep.c'), ['-D_CRT_SECURE_NO_WARNINGS']), (os.path.join(HERE, 'occ_marks.S'), []),
                 (os.path.join(self.work, 'finer', 'marks_fine.S'), [])]
 
         def one(j):
