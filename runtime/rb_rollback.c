@@ -575,6 +575,9 @@ static void rbg_skipf_init(void) {
  * re-run passes, rollback tick -0.7 ms, normal tick -0.35 ms (alternated). Off with fewer than 4 cores, or SSBU_RB_PIN=0; given back at the end of the match.
  * SSBU_RB_PIN=main,copy,workers,dispatch,other: hex masks (test). */
 static int g_rbg_pinned; static unsigned long long g_rbg_pm[5]; static unsigned long long g_rbg_main_core;
+#ifdef __APPLE__                                           /* macOS places threads by their QoS class, not by core */
+static int rbg_pin_topology(unsigned long long m[5]) { (void)m; return 0; }
+#else
 static int rbg_pin_topology(unsigned long long m[5]) {
     DWORD len = 0; GetLogicalProcessorInformationEx(RelationAll, NULL, &len);
     uint8_t *buf = malloc(len); if (!buf || !GetLogicalProcessorInformationEx(RelationAll, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) { free(buf); return 0; }
@@ -604,6 +607,7 @@ static int rbg_pin_topology(unsigned long long m[5]) {
         if (cm && g_rg_copy_ccx) { g_rg_cm_same = cm; m[1] = cm; } }
     return 1;
 }
+#endif
 static void rbg_pin_apply(unsigned long long mm, unsigned long long mc, unsigned long long mw, unsigned long long md, unsigned long long mo) {
     if (mm) SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)mm);
     for (int k = 0; mc && k < g_ncp; k++) if (g_cp_h[k]) SetThreadAffinityMask(g_cp_h[k], (DWORD_PTR)mc);
@@ -1210,6 +1214,9 @@ static void rbt_body(void) {
 static void rbg_step(Ctx *c) {
     { void log_flush_tick(void); if (g_rbg_in_match == 1 || g_rbg_in_match == 3) log_flush_tick(); }
     if (!g_rbg_in_match) { int rbn_fight_pending(void); void rbn_gh_announce(void); if (rbn_fight_pending() && !rbn_match_cancelled()) rbn_gh_announce(); }      /* (M124.3) the hold messages keep going after a hold without a stop, also in fight passes before GO! (rb_net.c: nothing once the match started) */
+#ifdef __APPLE__
+    g_rbt = 0;                                             /* (that test is written for the Windows thread block) */
+#endif
     if (g_rbt < 0) {
         const char *e = getenv("SSBU_RB_NET_TEST_STK"); g_rbt = e && atoi(e) > 0;
         for (uint64_t a = 0x7180000000ull; g_rbt && !g_rbt_stk && a < 0x7300000000ull; a += 0x10000000ull)
@@ -1219,6 +1226,7 @@ static void rbg_step(Ctx *c) {
             LOG("r1: RB NET TEST_STK: H2 runs on a host stack at %p..%p (inside window 2)\n", (void *)g_rbt_stk, (void *)(g_rbt_stk + (1u << 20))); }
     }
     if (!g_rbt) { rbg_step_body(c); return; }
+#ifndef __APPLE__
     g_rbt_c = c;
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb(); void *ob = tib->StackBase, *ol = tib->StackLimit;
     uint8_t *top = g_rbt_stk + (1u << 20) - 256;
@@ -1231,6 +1239,7 @@ static void rbg_step(Ctx *c) {
                      : : "r"(top), "r"(rbt_body)
                      : "rbx", "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "cc", "memory");
     tib->StackBase = ob; tib->StackLimit = ol;
+#endif
 }
 /* nnhid.c (through r1_pad / r1_pad_id): the pad of port id (0 / 1) in the pass now running */
 static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {

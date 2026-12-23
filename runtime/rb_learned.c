@@ -95,6 +95,9 @@ static void ls_note_writer(EXCEPTION_POINTERS *e) {      /* who faulted: 0 game 
     if (i < 64) g_ls_w[i].n++;
     ReleaseSRWLockExclusive(&g_ls_wlock);
 }
+#ifdef __APPLE__
+#include "plat/rb_learned_mac.h"
+#else
 static int ls_open(size_t id, EXCEPTION_POINTERS *e) {   /* the page writable for good, in the learned set; 0 = not ours */
     for (;;) {
         uint8_t s = g_ls_st[id];
@@ -134,6 +137,7 @@ static void ls_protect_all(void) {                       /* threads held: every 
     g_ls_prot_ms += now_ms() - t0; g_ls_bases++; g_ls_active = 1; g_ls_off_done = 0;
     LOG("r1: LS: %lld pages (%.1f MB) made read-only in %.1f ms; learned set emptied\n", g_ls_prot_pages - before, (g_ls_prot_pages - before) * (double)PG / 1048576.0, now_ms() - t0);
 }
+#endif
 static void ls_after_setup(void) {                       /* mark_setup done, threads still held: the base is in the shadow */
     if (!ls_on() || pm1 != &r1_m1) return;               /* (a marked game DLL is loaded: the marks are used) */
     g_ls_n1 = (size_t)(g_wn1 >> 12); g_ls_np = g_ls_n1 + (size_t)(WN2 >> 12);
@@ -147,7 +151,12 @@ static void ls_after_setup(void) {                       /* mark_setup done, thr
         g_ls_mod_exe = GetModuleHandleA(NULL);
         {   const char *names[] = {getenv("SSBU_R1_GAMEDLL"), "ssbu_game.dll", "ssbu_game_p15n3.dll", "ssbu_game_eh_o1.dll", "ssbu_game_1305x.dll"};
             for (int i = 0; i < 5 && !g_ls_mod_game; i++) if (names[i] && names[i][0]) g_ls_mod_game = GetModuleHandleA(names[i]); }
+#ifdef __APPLE__
+        g_ls_decay = 0;                                  /* (not written for held pages) */
+        if (!ls_plat_init()) { LOG("r1: LS: the windows cannot be held read-only: off\n"); g_ls_st = NULL; g_ls_on = 0; return; }
+#else
         AddVectoredExceptionHandler(1, ls_veh);
+#endif
     }
     ls_protect_all();
 }
@@ -216,6 +225,7 @@ static void ls_rebase(void) {                            /* r1_ring_rebase, thre
     if (!g_ls_st) return;
     ls_protect_all();
 }
+#ifndef __APPLE__                                       /* (macOS: plat/rb_learned_mac.h) */
 static void ls_fight_off(void) {                         /* the fight is over: every page still read-only writable again */
     if (!g_ls_st || g_ls_off_done) return;
     g_ls_active = 0; g_ls_off_done = 1;
@@ -245,6 +255,7 @@ static void ls_range(uint64_t a, uint64_t n, int what) { /* 0 r1_wrote: open; 1 
         (void)run;
     }
 }
+#endif
 /* ---- the presentation pool (SSBU_LS_ROUTE)
  * Its BLOCKS are never saved; its BOOKKEEPING (which block is live, the bump pointer, the size classes) is: one 2 MB region
  * that r1 copies whole as an "extra" (collect() -> ls_pool_meta), so a load puts it back with the rest of the state, as the
