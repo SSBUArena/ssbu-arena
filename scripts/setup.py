@@ -95,6 +95,11 @@ def occ_on(cx):
     return not getattr(cx, 'posix', False) and os.environ.get('RECOMP_OCC', '') not in ('', '0')     # (make_release.py stages with a bare context)
 
 
+def occ_jobs(cx):
+    """With our compiler clang's units are small and wait more for Python than for a core: a quarter more of them at once (12 threads: 15). --jobs stays as given."""
+    return cx.jobs if cx.a.jobs or not occ_on(cx) else cx.jobs + cx.jobs // 4
+
+
 def occ_lift(cx):
     """our compiler's part of the build: main and the script modules, with the C clang still gets (what is up to date stays)"""
     out = cx.run('lift', [sys.executable, os.path.join('occ', 'occ_build.py'), 'lift', str(cx.lift_jobs)], env=build_env(cx))
@@ -1284,7 +1289,7 @@ def step_compile(cx):
     # again what failed here). RECOMP_WITH_NRO=0 in the environment: the two steps one after the other, as before
     mods = [m for m in (cx.a.modules or 'all').split(',') if m]
     with_nro = os.environ.get('RECOMP_WITH_NRO', '1') not in ('', '0')
-    cx.run('compile', [sys.executable, 'build_opt.py', 'main', str(cx.jobs)],
+    cx.run('compile', [sys.executable, 'build_opt.py', 'main', str(occ_jobs(cx))],
            env=dict(build_env(cx), RECOMP_WITH_NRO='1' if with_nro else '0', RECOMP_NRO_MODULES=','.join(mods)))
     dll = os.path.join(cx.work, game_lib(cx))
     say('  %s %.0f MB; objects %.0f MB' % (game_lib(cx), os.path.getsize(dll) / 1048576.0, disk_mb(os.path.join(cx.work, 'obj_eh_o1' if cx.posix else 'obj_r1'))))
