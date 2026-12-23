@@ -60,6 +60,26 @@ def clang(args):
     return r.returncode, r.stdout + r.stderr
 
 
+def finer(work):
+    """runtime.h with the size of a mark in a variable (r1_sh), and the mark routines with a byte for a mark: for every second round
+    of the sweep. With the game's 4096 a store hides that another one to the same page has left its mark out."""
+    folder = os.path.join(work, 'finer')
+    os.makedirs(folder, exist_ok=True)
+    for src, name, changes in (
+            (os.path.join(RUNTIME, 'runtime.h'), 'runtime.h', (
+                ('extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;', 'extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;\nextern int r1_sh;', 2),
+                ('r1_m1[o >> 12]', 'r1_m1[o >> r1_sh]', 2), ('r1_m2[o >> 12]', 'r1_m2[o >> r1_sh]', 2),
+                ('(((a) & 0xfff) + (n) > 0x1000)', '(((a) & ((1ull << r1_sh) - 1)) + (n) > (1ull << r1_sh))', 1))),
+            (os.path.join(HERE, 'occ_marks.S'), 'marks_fine.S', (('    shrq    $12, %rax\n', '', 2), ('    ja      21f\n', '    jmp     21f\n', 1)))):
+        text = open(src, encoding='utf-8').read()
+        for a, b, n in changes:
+            if text.count(a) != n:
+                sys.exit('%s: "%s" is there %d times, not %d' % (src, a, text.count(a), n))
+            text = text.replace(a, b)
+        open(os.path.join(folder, name), 'w', encoding='utf-8').write(text)
+    return folder
+
+
 # ---------------------------------------------------------------- a module as the build lifts it
 def generated(folder, name):
     """(functions, {landing pad's function}) of the lift's table.c."""
@@ -160,7 +180,7 @@ class Sweep:
         self.quiet = False
         self.name, self.base, self.jobs, self.funcs, self.work, self.main = d['name'], d['base'], jobs, funcs, os.path.join(work, d['name']), d['name'] == 'main'
         os.makedirs(self.work, exist_ok=True)
-        self.flags = ['-O2', '-w', '-ffp-contract=off', '-fno-strict-aliasing', '-DR1_MARK', '-DOCCSWEEP', *(['-DR1_GAMEDLL'] if self.main else []), '-I', RUNTIME]
+        self.flags = ['-O2', '-w', '-ffp-contract=off', '-fno-strict-aliasing', '-DR1_MARK', '-DOCCSWEEP', *(['-DR1_GAMEDLL'] if self.main else []), '-I', finer(self.work), '-I', RUNTIME]
         self.words = np.frombuffer(d['img'][:d['text']], '<u4').copy()
         self.d, self.lifter = d, lifter
         self.module = occ.Module(d['img'], self.base, funcs, d['entries'], d['pads'], lifter, self.main, re.sub(r'\W', '_', self.name))
@@ -263,7 +283,8 @@ class Sweep:
         table, helpers = os.path.join(self.work, 'table.c'), os.path.join(self.work, 'helpers.c')
         open(table, 'w').write(''.join(t))
         open(helpers, 'w').write(self.module.helpers_c())
-        jobs = [(table, ['-O1']), (helpers, []), (os.path.join(HERE, 'occsweep.c'), ['-D_CRT_SECURE_NO_WARNINGS']), (os.path.join(HERE, 'occ_marks.S'), [])]
+        jobs = [(table, ['-O1']), (helpers, []), (os.path.join(HERE, 'occsweep.c'), ['-D_CRT_SECURE_NO_WARNINGS']), (os.path.join(HERE, 'occ_marks.S'), []),
+                (os.path.join(self.work, 'finer', 'marks_fine.S'), [])]
 
         def one(j):
             out = os.path.join(self.work, os.path.basename(j[0]).split('.')[0] + '.o')
@@ -273,6 +294,8 @@ class Sweep:
             return out
         with ThreadPoolExecutor(self.jobs) as pool:
             self.objects += pool.map(one, jobs)
+        fine = self.objects.pop()
+        self.marks = [self.objects.pop(), fine]               # the routines as the game has them, and with a mark for every byte
         self.globals()
 
     def compile_templates(self, templates):
@@ -310,7 +333,7 @@ class Sweep:
             code[self.unknown] = 0xD503201F
         return code
 
-    def build(self, code, todo, enter):
+    def build(self, code, todo, enter, fine=0):
         path, exe = os.path.join(self.work, 'code.bin'), os.path.join(self.work, 'sweep.exe')
         code.tofile(path)
         todo.astype('u1').tofile(path + '.todo')
@@ -321,16 +344,18 @@ class Sweep:
         if now != self.done:
             self.quiet or print('  this round leaves out %d functions the first did not (%s)' % (len(set(self.done) - set(now)), stats), flush=True)
             return None, None
-        r, text = clang([*self.objects, self.obj, '-o', exe])
+        r, text = clang([*self.objects, self.marks[fine], self.obj, '-o', exe])
         if r:
             sys.exit(text[-3000:])
         return exe, path
 
-    def go(self, exe, path, todo, states, seed):
+    def go(self, exe, path, todo, states, seed, fine=0):
         """One round's runs: (what they went over, the lines about differences, the counts)."""
         got, lines, counts, n = np.zeros(len(self.word), 'u1'), [], np.zeros(7, 'i8'), len(self.funcs)
         size = np.where(todo, np.diff(self.at) + 40, 0).cumsum()
         cuts = [0, *np.unique(np.searchsorted(size, np.linspace(0, size[-1], self.jobs + 1)[1:-1])).tolist(), n]
+
+        env = {**os.environ, 'OCCSWEEP_FINE': '1'} if fine else None
 
         def part(p):
             a, b = p
@@ -338,7 +363,7 @@ class Sweep:
                 out = os.path.join(self.work, 'cov%d.bin' % p[0])
                 for t in range(30):                        # (now and then something of Windows' own is where the image or the heap must go)
                     with open(out + '.at', 'w') as err:
-                        q = subprocess.run([exe, self.image, '%x' % self.base, self.work, str(a), str(b), str(states), str(seed), path, out], stdout=subprocess.PIPE, stderr=err, text=True, creationflags=IDLE)
+                        q = subprocess.run([exe, self.image, '%x' % self.base, self.work, str(a), str(b), str(states), str(seed), path, out], stdout=subprocess.PIPE, stderr=err, text=True, creationflags=IDLE, env=env)
                     if os.path.exists(out):
                         break
                     time.sleep(0.02 * t)
@@ -398,22 +423,29 @@ class Sweep:
                 turned[self.word[pick]] ^= True
                 turned[self.word[one[rng.random(len(one)) < (0.0, 0.15, 0.04, 0.4)[r % 4]]]] ^= True
             history |= turned.astype('u8') << np.uint64(r)
-            exe, path = self.build(self.turn(turned, on), todo, enter)
+            fine = int(r % 4 != 2)                             # (three rounds of four with a mark for every byte; the first both ways)
+            exe, path = self.build(self.turn(turned, on), todo, enter, fine)
             if not exe:
                 kept.append({'module': self.name, 'line': 'DIFF 0 0 0 round %d: other functions left out' % r})
                 break
-            fresh, lines, c = self.go(exe, path, todo, states, seed)
+            fresh, lines, c = self.go(exe, path, todo, states, seed, fine)
+            lines = [(x, fine) for x in lines]
             counts += c
+            if not r:
+                exe, path = self.build(self.turn(turned, on), todo, enter)
+                _f, more, c = self.go(exe, path, todo, states, seed)
+                lines += [(x, 0) for x in more]
+                counts += c
             met[((fresh | fresh >> 4) & 1 > 0) & ((got | got >> 4) & 1 == 0)] = r
             if len(enter):                                 # (the block a run started in, whatever function's: not as in the game)
                 own = np.zeros(len(self.leader), bool)
                 own[self.block[np.isin(self.word, enter)]] = True
                 fresh[own[self.block]] = 0
             got |= fresh
-            for x in lines:
+            for x, f in lines:
                 k = int(x.split()[1])
                 a, z, _k = self.funcs[k]
-                kept.append({'module': self.name, 'line': x, 'round': r, 'state': int(x.split()[2]), 'seed': seed, 'on': on, 'function': k, 'funcs': None,
+                kept.append({'module': self.name, 'line': x, 'round': r, 'state': int(x.split()[2]), 'seed': seed, 'on': on, 'fine': f, 'function': k, 'funcs': None,
                              'turned': (np.nonzero(turned[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'enter': [int(e) * 4 for e in enter if a <= e * 4 < a + z]})
             ends = got & 15
             self.quiet or print('  round %d: %d functions, %d turned, %d entries; run %.2f %%, run to the end of the function %.2f %%; %d differences, %.0f s' % (
@@ -460,9 +492,9 @@ def main():
             turned, todo = np.zeros(len(s.words), bool), np.zeros(len(s.funcs), bool)
             turned[np.array(k['turned'], 'i8') // 4] = True
             todo[k['function']] = True
-            exe, path = s.build(s.turn(turned, k['on']), todo, [e // 4 for e in k['enter']])
+            exe, path = s.build(s.turn(turned, k['on']), todo, [e // 4 for e in k['enter']], k.get('fine', 0))
             print(k)
-            env = dict(os.environ, OCCSWEEP_DUMP='1', OCCSWEEP_STATE=str(k['state']))
+            env = dict(os.environ, OCCSWEEP_DUMP='1', OCCSWEEP_STATE=str(k['state']), **({'OCCSWEEP_FINE': '1'} if k.get('fine') else {}))
             subprocess.run([exe, s.image, '%x' % s.base, s.work, str(k['function']), str(k['function'] + 1), str(max(int(arg('--states', '16')), 16)), str(k['seed']), path, os.path.join(s.work, 'cov.replay')], env=env)
             return 0
         if not s.done:

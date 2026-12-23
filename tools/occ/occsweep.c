@@ -21,7 +21,7 @@ extern Guest *const sweep_code[];              /* occ's functions, in the order 
 /* what runtime.h's stores and the mark routines work with (the game's shim defines them there) */
 uint8_t *r1_m1, *r1_m2;
 uint64_t r1_lo1, r1_n1, r1_n2;
-int r1_mcmp, r1_fmazero = 1;
+int r1_mcmp, r1_fmazero = 1, r1_sh = 12;       /* r1_sh: what one mark stands for: a page, or (fine rounds: OCCSWEEP_FINE) one byte */
 
 #define HEAP_MASK 0x7FFF0ull
 #define HEAPS 0x7E00000000ull
@@ -178,6 +178,7 @@ static u64 address_made(const CONTEXT *x) {
     if (mod == 1) d = (i8)*p; else if (mod == 2) memcpy(&d, p, 4);
     return a + (u64)(i64)d;
 }
+static u8 *fine1, *fine2;                                      /* fine rounds: a map byte for every byte of the two windows */
 static LONG CALLBACK on_page(EXCEPTION_POINTERS *e) {
     EXCEPTION_RECORD *r = e->ExceptionRecord;
     if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
@@ -185,6 +186,7 @@ static LONG CALLBACK on_page(EXCEPTION_POINTERS *e) {
     if (!a && r->ExceptionInformation[0] != 8) { u64 m = address_made(e->ContextRecord); if ((u64)((i64)(m << 16) >> 16) != m) a = ~0ull; }
     fault_at = a;
     if (r->ExceptionInformation[0] == 8 || a < 0x10000 || a >= 0x7FFFFFFE0000ull) return EXCEPTION_CONTINUE_SEARCH;
+    if (fine1 && (a - (u64)fine1 < r1_n1 || a - (u64)fine2 < r1_n2)) return VirtualAlloc((void *)p, PAGE, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
     if (a >= base && a < base + image_size) {
         DWORD old;
         if (r->ExceptionInformation[0] != 1 || npages == 256 || !VirtualProtect((void *)p, PAGE, PAGE_WRITECOPY, &old)) return EXCEPTION_CONTINUE_SEARCH;
@@ -229,6 +231,29 @@ static u64 marks_of(u8 *m, u64 at, u64 z, u64 salt, u64 *n) {
         if (!(q[0] | q[1] | q[2] | q[3] | q[4] | q[5] | q[6] | q[7])) continue;
         for (u64 k = i; k < i + 64; k++) if (m[k]) { h += mix(salt + k) * m[k]; ++*n; if (dump) printf("marked %llx\n", (unsigned long long)(salt + (k << 12) - 0x40000)); m[k] = 0; }
     }
+    return h;
+}
+
+/* Fine rounds: every byte has its own mark, so each store leaves its own (first and last byte: R1M) and no other store of the run
+   can hide that one is missing. Looked at where memory was there to be written: the heap, the pages that appeared, the image's. */
+static u64 fine_of(u64 a, u64 bytes, u64 *n) {
+    u64 h = 0; u8 *m = a - r1_lo1 < r1_n1 ? fine1 + (a - r1_lo1) : a - 0x7100000000ull < r1_n2 ? fine2 + (a - 0x7100000000ull) : NULL;
+    if (!m || a - r1_lo1 < r1_n1 && a - r1_lo1 + bytes > r1_n1) return 0;
+    MEMORY_BASIC_INFORMATION q;
+    for (u64 at = 0; at < bytes; at += PAGE) {
+        if (bytes == PAGE && (!VirtualQuery(m + at, &q, sizeof q) || q.State != MEM_COMMIT)) continue;   /* (no mark was ever made there) */
+        for (u64 i = at; i < at + PAGE; i += 64) {
+            const u64 *v = (const u64 *)(m + i);
+            if (!(v[0] | v[1] | v[2] | v[3] | v[4] | v[5] | v[6] | v[7])) continue;
+            for (u64 k = i; k < i + 64; k++) if (m[k]) { h += mix(a + k) * m[k]; ++*n; if (dump) printf("marked byte %llx\n", (unsigned long long)(a + k)); m[k] = 0; }
+        }
+    }
+    return h;
+}
+static u64 fine_marks(u64 *n) {
+    u64 h = fine_of(HEAP, HEAP_SIZE, n);
+    for (int k = 0; k < nextra; k++) h += fine_of(extra[k], PAGE, n);
+    for (int k = 0; k < npages; k++) h += fine_of(pages[k], PAGE, n);
     return h;
 }
 
@@ -296,7 +321,7 @@ static void one(Guest *fn, u64 seed, u32 way, u64 rp, struct End *e) {   /* (way
     e->fault = run(fn, &e->c, rp);
     e->at = e->fault == EXCEPTION_ACCESS_VIOLATION ? fault_at : 0;
     e->calls = calls; e->trace = trace; e->flags = tailed && !e->fault ? lastflags : 0;
-    e->marked = 0; e->marks = marks_of(map1, 0, z1, HEAPS, &e->marked) + marks_of(map2, s2, z2, 0x7100000000ull, &e->marked);
+    e->marked = 0; e->marks = fine1 ? fine_marks(&e->marked) : marks_of(map1, 0, z1, HEAPS, &e->marked) + marks_of(map2, s2, z2, 0x7100000000ull, &e->marked);
     settle(&e->written, &e->writes);
 }
 static int same_end(const struct End *a, const struct End *b) {
@@ -357,6 +382,12 @@ int main(int argc, char **argv) {
     z1 = 0x3000 + 128; z2 = ((((base + image_size + 0xFFF) >> 12) - 0x7100000) + 128 + 63) & ~63ull;
     s2 = (base - 0x7100000000ull) >> 12 & ~63ull; map1 = calloc(z1, 1); map2 = calloc(z2, 1); r1_m1 = map1 + 64; r1_m2 = map2 + 64;
     r1_lo1 = HEAPS; r1_n1 = 0x3000000; r1_n2 = ((base + image_size) & ~0xFFFull) - 0x7100000000ull;
+    if (getenv("OCCSWEEP_FINE")) {
+        r1_sh = 0; fine1 = VirtualAlloc(NULL, r1_n1 + PAGE, MEM_RESERVE, PAGE_READWRITE); fine2 = VirtualAlloc(NULL, r1_n2 + PAGE, MEM_RESERVE, PAGE_READWRITE);
+        if (!fine1 || !fine2) { fprintf(stderr, "no room for the fine maps\n"); return 2; }
+        for (rich = 0; rich < 2; rich++) if (!VirtualAlloc(fine1 + (HEAP - HEAPS), HEAP_SIZE, MEM_COMMIT, PAGE_READWRITE)) return 2;
+        r1_m1 = fine1; r1_m2 = fine2;
+    }
     AddVectoredExceptionHandler(1, on_page);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &runner, 0, FALSE, DUPLICATE_SAME_ACCESS);
     CloseHandle(CreateThread(NULL, 0, watch, NULL, 0, NULL));
@@ -414,7 +445,7 @@ int main(int argc, char **argv) {
                 if (i == n) break;
             }
         }
-        { u64 m = 0; marks_of(map2, 0, s2, 0x7100000000ull, &m); if (m) printf("STRAY %u 0 %llx: %llu pages far from the module marked\n", k, LL(base + cur.start), LL(m)); }
+        if (!fine1) { u64 m = 0; marks_of(map2, 0, s2, 0x7100000000ull, &m); if (m) printf("STRAY %u 0 %llx: %llu pages far from the module marked\n", k, LL(base + cur.start), LL(m)); }
         fwrite(got, 1, n, cov);
     }
     fclose(cov);

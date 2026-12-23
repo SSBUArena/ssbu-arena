@@ -7,6 +7,7 @@ Each fault is a change of occ_opt.c. With the check at the encoder as it is, fun
 clang (`compiler`); with that check taken out they are compiled, and then check_stores.py must see it in the code without a run
 (`code`) and occsweep.py in the runs (`runs`: page marks, memory, registers, flags). Each line of FAULTS says who has to find it."""
 import os
+import re
 import struct
 import sys
 import time
@@ -62,6 +63,16 @@ def choose(d, n):
     return [d['funcs'][i] for i in sorted(set(some))]
 
 
+def alone(module, funcs, path):
+    """[each function's object, compiled on its own]: to count the functions whose code a fault changes at all."""
+    out = []
+    for f in funcs:
+        module.compile([f], path)
+        b = open(path, 'rb').read()
+        out.append(b[:4] + b[8:])                              # (without the time)
+    return out
+
+
 def main():
     images, work = os.path.abspath(arg('--images')), os.path.abspath(arg('--work'))
     os.makedirs(work, exist_ok=True)
@@ -85,6 +96,8 @@ def main():
             print('   %s' % (k,))
         bad += len(kept) + len(s.stores[0])
         s.module.enter = b''
+        occsweep.ctypes.memmove(s.module.img, s.words.tobytes(), len(s.words) * 4)
+        right = alone(s.module, good, os.path.join(work, 'fault.obj'))
         for n, (what, changes, where, checked) in enumerate(FAULTS):
             if kind not in where or (pick and n not in pick):
                 continue
@@ -97,19 +110,20 @@ def main():
             open(path, 'w').write(t)
             open(loose, 'w').write(t.replace(CHECK, '#define WRONG(why) do { if ((why) != W_DIE) break; if'))
             occsweep.ctypes.memmove(s.module.img, s.words.tobytes(), len(s.words) * 4)
-            s.module.source = path
+            s.module.source, s.module.enter = path, b''
             done, left, stats = s.module.compile(good, os.path.join(work, 'fault.obj'))
             s.module.source, s.done = loose, good
+            changed = [f for f, a, b in zip(good, right, alone(s.module, good, os.path.join(work, 'fault.obj'))) if a != b]
             wrong = s.check_stores(good)[0]
             _g, counts, kept = s.run(rounds, rounds - 1, 8, 1)
             count = {'C': len(left), 'S': len({x[0] for x in wrong}), 'R': len({k['line'].split()[3] for k in kept})}
             ok = all(count[x] for x in checked)
-            bad += not ok
-            print('%s %2d %-72s compiler %3d%s  code %3d%s  runs %3d%s   %s' % ('found    ' if ok else 'NOT FOUND', n, what, *(x for c in 'CSR' for x in (count[c], '*' if c in checked else ' ')), stats.get('why', '')), flush=True)
+            bad += bool(changed) and not ok
+            print('%s %2d %-72s changes %3d: compiler %3d%s  code %3d%s  runs %3d%s   %s' % ('found    ' if ok else 'NOT FOUND' if changed else 'no effect', n, what, len(changed), *(x for c in 'CSR' for x in (count[c], '*' if c in checked else ' ')), stats.get('why', '') if ok else ' '.join('%x' % (s.base + f[0]) for f in changed[:4])), flush=True)
             for p in (path, loose):
                 occsweep.occ._dll.pop(p, None)
         s.module.source = None
-    print('(functions of the sample that each check finds; * it has to)')
+    print('(functions of the sample whose code the fault changes, and that each check finds; * it has to; no effect: this sample cannot show it)')
     print('ok' if not bad else '%d WRONG' % bad)
     return int(bool(bad))
 
