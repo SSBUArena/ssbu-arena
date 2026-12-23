@@ -79,6 +79,14 @@ def same_word(w):
     return out.astype('<u4')
 
 
+def arithmetic(w):
+    """Which of these instructions work something out (no plain move, no address, no constant): --aim wants these run first."""
+    c = w >> 25 & 15
+    move = ((w & 0x7FE0FFE0) == 0x2A0003E0) | ((w & 0x7FFFFC00) == 0x11000000) | ((w & 0x1F000000) == 0x10000000) | ((w & 0x1F800000) == 0x12800000)
+    fmove = ((w & 0xFF3FFC00) == 0x1E204000) | ((w & 0xFF201FE0) == 0x1E201000) | (((w & 0xBFE0FC00) == 0x0EA01C00) & ((w >> 16 & 31) == (w >> 5 & 31)))
+    return (((c & 14) == 8) | ((c & 7) == 5)) & ~move | ((c & 7) == 7) & ~fmove
+
+
 def clang(args):
     r = subprocess.run([occ.CLANG, *args], capture_output=True, text=True, errors='replace', creationflags=IDLE)
     return r.returncode, r.stdout + r.stderr
@@ -200,7 +208,7 @@ def load(images, gen, name):
 
 # ---------------------------------------------------------------- the check
 class Sweep:
-    moving, before = False, None                           # (--moved, --before)
+    moving, aiming, before = False, False, None            # (--moved, --aim, --before)
 
     def __init__(self, d, lifter, funcs, work, jobs, source=None):
         """funcs: those of d['funcs'] to do here; source: another occ_opt.c."""
@@ -402,6 +410,7 @@ class Sweep:
         ctypes.memmove(self.module.img, code.tobytes(), len(code) * 4)
         now, _left, stats = self.module.compile(self.funcs, self.obj)
         if now != self.done:
+            self.lost = sorted(set(self.done) - set(now))
             self.quiet or print('  this round leaves out %d functions the first did not (%s)' % (len(set(self.done) - set(now)), stats), flush=True)
             return None, None
         r, text = clang([*self.objects, self.marks[fine], self.obj, '-o', exe])
@@ -441,7 +450,7 @@ class Sweep:
                 data = np.fromfile(out, 'u1')
                 s, e = self.at[a], self.at[stop]
                 if len(data) < e - s:
-                    sys.exit('NOT TESTED: a short record, functions %d to %d' % (a, stop))
+                    sys.exit('NOT TESTED: a short record, functions %d to %d, the program ended with %#x' % (a, stop, q.returncode & 0xFFFFFFFF))
                 got[s:e] |= data[:e - s]
                 os.remove(out)
                 a = stop + 1 if q.returncode else b
@@ -449,12 +458,38 @@ class Sweep:
             list(pool.map(part, zip(cuts, cuts[1:])))
         return got, lines, counts
 
+    def aim(self, rng, seen, part):
+        """--aim: for every block no run got through, a short block of the same function that ends in a branch: a run starts there and the branch leads to it.
+        (blocks, moves). The block a run starts in does not count; the one the branch leads to does.
+        part: only so many of them this time, for a function in which every block with a branch is one of them."""
+        w = self.words[self.word]
+        lost, sums = np.unique(self.block[self.inside & ~seen]), np.unique(self.block[self.inside & ~seen & arithmetic(w)])
+        lost = lost[rng.random(len(lost)) < part]
+        sums = np.intersect1d(sums, lost)
+        head = self.leader[self.block[self.jumps]]
+        access = np.concatenate([[0], np.cumsum((w >> 27 & 1 > 0) & (w >> 25 & 1 == 0))])       # (loads and stores: they may end the run)
+        ways = self.jumps[(self.word[head] != self.first[head]) & ~np.isin(self.block[self.jumps], lost)]
+        head = self.leader[self.block[ways]]
+        cost = ways - head + 20 * (access[ways] - access[head]) + rng.random(len(ways)) * 12
+        order = np.lexsort((cost, self.func[ways]))
+        ways, head, of = ways[order], head[order], self.func[ways][order]
+        start, taken = np.searchsorted(of, np.arange(len(self.funcs) + 1)), {}
+        enter, moved = [], []
+        for b in [*rng.permutation(sums).tolist(), *rng.permutation(np.setdiff1d(lost, sums)).tolist()]:      # (those that work something out first)
+            f = int(self.func[self.leader[b]])
+            k = start[f] + taken.get(f, 0)
+            if k < start[f + 1]:
+                taken[f] = taken.get(f, 0) + 1
+                enter.append(int(self.word[head[k]]))
+                moved.append((int(self.word[ways[k]]), int(self.word[self.leader[b]])))
+        return np.array(sorted(set(enter)), '<u4'), moved, np.isin(np.arange(len(self.funcs)), list(taken))
+
     def run(self, rounds, turning, states, seed):
         n, nw, func, inside, cond, compare = len(self.word), len(self.words), self.func, self.inside, self.cond, self.compare
         got, met, history = np.zeros(n, 'u1'), np.zeros(n, 'u1'), np.zeros(n, 'u8')
         counts, kept, t0 = np.zeros(7, 'i8'), [], time.time()
         if self.before:                                    # (what an earlier sweep of the same code went over: --before, a --seen file)
-            z = np.load(self.before)
+            z = dict(np.load(self.before))                     # (each read once: a file of thousands of functions)
             old = {int(a): z['got'][int(x):int(y)] for a, x, y in zip(z['start'], z['at'], z['at'][1:])}
             for k, f in enumerate(self.funcs):
                 if f[0] in old:
@@ -468,9 +503,16 @@ class Sweep:
             if not todo.any():
                 break
             turned, enter, on, same = np.zeros(nw, bool), [], r % 4 == 3, np.zeros(nw, bool)
-            if r:                                          # (half of the compares that never saw equal values: of one with itself this time)
+            if r and not self.aiming:                      # (half of the compares that never saw equal values: of one with itself this time)
                 same[self.word[compare & (strong & 8 == 0) & (rng.random(n) < 0.5)]] = True
-            if r >= turning:
+            if self.aiming:
+                equal = compare & (strong & 8 == 0) if r % 2 == 0 else np.zeros(n, bool)
+                same[self.word[equal]] = True              # (every second round: the compares that never saw equal values, of one with itself)
+                enter, moved, some = self.aim(rng, ((got | got >> 4) & 1 > 0) & ~equal, (1, 1, .6, .6)[r % 4])
+                todo &= some
+                if not todo.any():
+                    continue
+            elif r >= turning:
                 pick = cond & (strong & 1 > 0) & (strong & 6 != 6) & (rng.random(n) < 0.5) | cond & (strong & 1 == 0) & (rng.random(n) < 0.3)
                 turned[self.word[pick]] = True
                 wanted = np.zeros(len(self.leader) + 1, bool)
@@ -490,10 +532,19 @@ class Sweep:
                 turned[self.word[cond & (history >> when[func].astype('u8') & 1 > 0)]] = True
                 turned[self.word[pick]] ^= True
                 turned[self.word[one[rng.random(len(one)) < (0.0, 0.15, 0.04, 0.4)[r % 4]]]] ^= True
-            moved = self.move(rng, (got | got >> 4) & 1 > 0) if self.moving and r % 4 in (1, 2) else []
+            if not self.aiming:
+                moved = self.move(rng, (got | got >> 4) & 1 > 0) if self.moving and r % 4 in (1, 2) else []
             history |= turned[self.word].astype('u8') << np.uint64(r)
             fine = int(r % 4 != 2)                             # (three rounds of four with a mark for every byte; the first both ways)
             exe, path = self.build(self.turn(turned, on, same, moved), todo, enter, fine)
+            if not exe:                                    # (a changed function the compiler refuses: this round without the changes in it)
+                for a, z, _k in self.lost:
+                    turned[a // 4:(a + z) // 4] = same[a // 4:(a + z) // 4] = False
+                    moved = [m for m in moved if not a <= m[0] * 4 < a + z]
+                    todo &= np.array([f[0] != a for f in self.funcs])
+                    enter = np.array([e for e in enter if not a <= e * 4 < a + z], '<u4')
+                    print('  round %d: %s %x is refused with this round\'s changes, so it waits for the next' % (r, self.name, self.base + a), flush=True)
+                exe, path = self.build(self.turn(turned, on, same, moved), todo, enter, fine)
             if not exe:
                 kept.append({'module': self.name, 'line': 'DIFF 0 0 0 round %d: other functions left out' % r})
                 break
@@ -580,7 +631,7 @@ def main():
         if not s.done:
             continue
         s.prepare()
-        s.moving, s.before = '--moved' in sys.argv, arg('--before')
+        s.moving, s.aiming, s.before = '--moved' in sys.argv, '--aim' in sys.argv, arg('--before')
         got, counts, kept = s.run(int(arg('--rounds', '8')), int(arg('--turning', '4')), int(arg('--states', '16')), int(arg('--seed', '1')))
         json.dump(kept, open(kept_at, 'w'))
         if arg('--seen'):                                      # (what was run, an instruction a byte: occsweep.c, RAN ...; and which function's)

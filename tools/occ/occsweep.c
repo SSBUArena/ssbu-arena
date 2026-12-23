@@ -630,7 +630,7 @@ int main(int argc, char **argv) {
             }
         }
         if (!fine1) { u64 m = 0; marks_of(map2, 0, s2, 0x7100000000ull, &m); if (m) printf("STRAY %u 0 %llx: %llu pages far from the module marked\n", k, LL(base + cur.start), LL(m)); }
-        fwrite(got, 1, n, cov);
+        fwrite(got, 1, n, cov); fflush(cov);
     }
     fclose(cov);
     printf("PLANNED %llu\n", LL(planned)); printf("RUNS %llu end %llu access %llu none %llu differ %llu own %llu marks %llu\n", LL(runs), LL(kinds[0]), LL(kinds[1]), LL(kinds[2]), LL(kinds[3]), LL(own), LL(nmarks));
