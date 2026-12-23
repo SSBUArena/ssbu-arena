@@ -1,0 +1,5 @@
+LIBRARY ntdll.dll
+EXPORTS
+    __chkstk
+    _setjmp
+    longjmp

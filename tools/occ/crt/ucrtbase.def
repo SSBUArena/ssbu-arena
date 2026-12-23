@@ -1,0 +1,20 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+    fopen
+    fclose
+    ferror
+    fwrite
+    __stdio_common_vsprintf
+    malloc
+    calloc
+    realloc
+    free
+    memcpy
+    memmove
+    memset
+    memcmp
+    strlen
+    strcmp
+    abort
+    atoi
+    setvbuf

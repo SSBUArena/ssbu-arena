@@ -84,6 +84,45 @@ GEN_REMOVED = 'gen_removed.json'
 GAME_TU = 'obj_r1_tu'
 NRO_OBJ = 'obj_nro_eh_o2r1'
 WOF_OBJ_DIRS = ('obj_r1', 'obj_r1_big', NRO_OBJ)
+# RECOMP_OCC=1 in the environment (a test switch, off by default; Windows): the functions that are rarely run are compiled by our
+# own compiler (tools/occ, staged as work\occ only then; its objects in work\<OCC_OBJ>), clang gets the others. The switch is part of
+# the DLL's game code (tools/lifter/game_code.py): a build with it and one without it do not play together.
+OCC_OBJ = 'obj_occ'
+OCC_SETTINGS = ('RECOMP_OCC_LIST', 'RECOMP_OCC_COUNT', 'RECOMP_OCC_REFUSE')
+
+
+def occ_on(cx):
+    return not getattr(cx, 'posix', False) and os.environ.get('RECOMP_OCC', '') not in ('', '0')     # (make_release.py stages with a bare context)
+
+
+def occ_lift(cx):
+    """our compiler's part of the build: main and the script modules, with the C clang still gets (what is up to date stays)"""
+    out = cx.run('lift', [sys.executable, os.path.join('occ', 'occ_build.py'), 'lift', str(cx.lift_jobs)], env=build_env(cx))
+    cx.occ_done = True
+    for l in out.splitlines():
+        if l.startswith('our compiler:') or 'compiled by clang as without the switch' in l:
+            say('  ' + l)
+
+
+def occ_ready(cx):
+    """before a step that compiles or links: nothing left over from the other way of building"""
+    if occ_on(cx):
+        if not getattr(cx, 'occ_done', False):
+            occ_lift(cx)
+    elif os.path.isdir(os.path.join(cx.work, OCC_OBJ)):
+        raise Fail('the last build was made with RECOMP_OCC=1: run again with --from lift')
+
+
+def occ_clear(cx):
+    """the switch is off, the last build had it on: a module's C is only part of it, so it is lifted again (table.c is the lift's stamp)"""
+    d = os.path.join(cx.work, OCC_OBJ)
+    if not os.path.isdir(d):
+        return
+    for name in os.listdir(d):
+        table = os.path.join(cx.work, 'gen_nro_eh_o2', name, 'table.c')
+        if os.path.isfile(table):
+            os.remove(table)
+    shutil.rmtree(d)
 
 
 def exe_name(cx):
@@ -967,7 +1006,7 @@ def step_stage(cx):
     """The sources are laid out the way the tools expect them (one folder, ro_study\\, tools_audit\\, fighter_sdk\\, tests\\),
     next to binaries\\ and romfs: the tools address the dump by relative paths."""
     n = changed = 0
-    for src, dst, ext in STAGE_PLAN:
+    for src, dst, ext in STAGE_PLAN + ([('tools/occ', 'occ', None)] if occ_on(cx) else []):
         for root, dirs, files in os.walk(os.path.join(REPO, src)):
             dirs[:] = [d for d in dirs if d != '__pycache__']
             for f in files:
@@ -1061,6 +1100,9 @@ def step_tables(cx):
 
 
 def step_lift(cx):
+    if occ_on(cx):
+        return occ_lift(cx)
+    occ_clear(cx)
     out = cx.run('lift', [sys.executable, 'recomp_eh.py', 'gen_eh_o2', str(cx.lift_jobs)])
     n = len([f for f in os.listdir(os.path.join(cx.work, 'gen_eh_o2')) if f.endswith('.c')])
     say('  main lifted into gen_eh_o2: %d C files (%.0f MB)' % (n, disk_mb(os.path.join(cx.work, 'gen_eh_o2'))))
@@ -1110,12 +1152,15 @@ def build_env(cx):
     # (Arena) one build: the game DLL and the script modules with the rollback page marks (R1_MARK), the exe with the
     # marked C++ runtime (RECOMP_R1); the generated sources are the same (gen_eh_o2, gen_nro_eh_o2). (rb-8ms) RECOMP_R1_GAMEDLL: the game's
     # units and its shim with -DR1_GAMEDLL (rt_fmaf exact zero, SSBU_FMAZERO); RECOMP_NF_FNS not set: no vector copies (SSBU_FASTNEON off)
+    occ = {} if not occ_on(cx) else dict({k: os.environ[k] for k in OCC_SETTINGS if k in os.environ}, RECOMP_OCC='1',
+                                         RECOMP_COVERAGE=os.path.join(cx.work, OCC_OBJ, 'coverage_main.txt'),
+                                         RECOMP_NRO_COVERAGE_LIST=os.path.join(cx.work, OCC_OBJ, 'coverage_nro.txt'))
     return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_r1', RECOMP_DLL='ssbu_game_r1.dll', RECOMP_NRO_SUFFIX='_eh_o2r1',
                   RECOMP_NRO_GEN_SUFFIX='_eh_o2', RECOMP_SHIM='game_shim_r1.c', RECOMP_CFLAGS='-DR1_MARK', RECOMP_DATA_CFLAGS='-DR1_MARK -DR1_GAMEDLL',
                   RECOMP_R1='1', RECOMP_R1_GAMEDLL='1', RECOMP_INLINE=inline_flag(cx),
                   RECOMP_TU_DROP='1' if cleanup_policy(cx) == 'A' else '0',       # (os-light-fast) the units go as they are compiled
                   RECOMP_WOF='1' if cleanup_policy(cx) == 'A' else '0',           # (os-light-fast) the modules' C compressed (wof.py)
-                  FFMPEG_ROOT=os.environ.get('FFMPEG_ROOT') or os.path.join(REPO, 'deps', 'ffmpeg'))
+                  FFMPEG_ROOT=os.environ.get('FFMPEG_ROOT') or os.path.join(REPO, 'deps', 'ffmpeg'), **occ)
 
 
 def install_launcher(cx):
@@ -1230,6 +1275,7 @@ def drop_incomplete_units(cx):
 
 
 def step_compile(cx):
+    occ_ready(cx)
     drop_incomplete_units(cx)
     if cx.posix:
         say('  up to %d compilers at once, sharing the RAM (logs/compile.log shows the progress)' % cx.jobs)
@@ -1248,6 +1294,7 @@ def step_compile(cx):
 
 
 def step_nro(cx):
+    occ_ready(cx)
     drop_incomplete_units(cx)
     mods = [m for m in (cx.a.modules or 'all').split(',') if m]
     argv = [sys.executable, 'build_opt.py', 'nro', str(cx.jobs)] + ([] if mods == ['all'] else mods)
@@ -1739,6 +1786,10 @@ def main():
             'script modules); the option is ignored')
     if ldn_changed:                                     # the exe is linked again with or without local wireless online
         force.add('link')
+    if bool(cx.state.get('occ')) != occ_on(cx) and not a.dry_run:          # built the other way (RECOMP_OCC): from the lift on
+        for s in ('stage', 'lift', 'compile', 'nro', 'link', 'check'):
+            done.pop(s, None)
+        cx.state['occ'] = occ_on(cx)
     t_all = time.time()
     for i, s in enumerate(STEPS):
         # (os-light) the lifted C was removed after the last build (cleanup level A): a later step that reads it runs, so the

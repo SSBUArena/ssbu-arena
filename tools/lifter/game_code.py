@@ -116,7 +116,20 @@ def dll_settings(env=None):
     neon = neon_parts(env)
     if neon:
         text += '|neon:' + ','.join(neon)
+    # RECOMP_OCC=1 (off by default): most of the DLL is made by our own compiler (tools/occ): what makes that code, and the list of the
+    # functions that stay with clang, are part of the settings: such a DLL and one without it are never paired.
+    if on('RECOMP_OCC', ''):
+        text += '|occ:' + occ_build().code_text(env=env)
     return hashlib.sha256(text.encode()).hexdigest()[:4]
+
+
+def occ_build():
+    """tools/occ/occ_build.py, staged beside this file as occ/ (scripts/setup.py, only with RECOMP_OCC=1)"""
+    folder = next(d for d in (os.path.join(HERE, 'occ'), os.path.join(HERE, '..', 'occ')) if os.path.isfile(os.path.join(d, 'occ_build.py')))
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import occ_build as module
+    return module
 
 
 def exe_part(folder=HERE, sources=None):

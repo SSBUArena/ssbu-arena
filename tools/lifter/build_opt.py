@@ -744,7 +744,57 @@ SDK_PIPE = os.environ.get('RECOMP_SDK_PIPE', '1') not in ('', '0')
 _compile_game_data_c9 = build.compile_game_data
 
 
+def compile_sdk_parts(objdir, shim):
+    """RECOMP_OCC=1 (off by default): sdklift_gen.c in several files side by side (tools/occ/occ_sdk.py), each as below."""
+    import concurrent.futures
+    game_code.occ_build()
+    import occ_sdk
+    if not (PIPE == 'llvm19' and INLINE):
+        raise SystemExit('RECOMP_OCC needs the LLVM 19 pipeline and the inlined helpers (RECOMP_LLVM19, RECOMP_INLINE=1)')
+    tu, here = objdir + '_tu', build.HERE
+    os.makedirs(tu, exist_ok=True)
+    base = ['-w', '-fno-strict-aliasing', '-DSDKLIFT_GEN', '-I', here, '-I', build.GEN] + build.NOCRT_FLAGS + build.PLAT_FLAGS
+    extra = ['-ffp-contract=off'] + os.environ.get('RECOMP_DATA_CFLAGS', '').split() + GAME_DEFS
+    heads = hashlib.sha256()
+    for n in sorted(n for n in os.listdir(here) if n.endswith('.h')) + ['build.py', 'build_opt.py']:
+        with open(os.path.join(here, n), 'rb') as f:
+            heads.update(n.encode() + f.read())
+    with open(os.path.join(here, 'sdklift_gen.c'), encoding='utf-8') as f:
+        parts = occ_sdk.split(f.read(), 8)
+
+    def one(k):
+        src, obj = os.path.join(tu, 'sdklift_gen_%d.c' % k), os.path.join(objdir, 'sdklift_gen_%d.obj' % k)
+        want = hashlib.sha256((heads.hexdigest() + repr((base, extra, PIPE_SCOPE)) + parts[k]).encode()).hexdigest()
+        try:
+            with open(obj + '.txt') as f:
+                if f.read() == want and os.path.exists(obj):
+                    return obj, None
+        except OSError:
+            pass
+        with open(src, 'w', encoding='utf-8') as f:
+            f.write(parts[k])
+        code, out, _secs, note = compile_pipeline(src, obj, base, True, extra)
+        if code:
+            return obj, 'sdklift_gen_%d.c: %s' % (k, (out or '')[-2000:])
+        if note:                             # (another compiler had to do it: made again by the next build)
+            print('  sdklift_gen_%d.c: %s' % (k, note), flush=True)
+        else:
+            with open(obj + '.txt', 'w') as f:
+                f.write(want)
+        return obj, None
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        waits = [pool.submit(one, k) for k in range(len(parts))]
+        objs = _compile_game_data_c9(objdir, shim)
+        rows = [w.result() for w in waits]
+    for _obj, bad in rows:
+        if bad:
+            print('FAILED ' + bad, flush=True)
+    return None if objs is None or any(bad for _o, bad in rows) else [o for o in objs if not os.path.basename(o).startswith('sdklift_gen_')] + [o for o, _bad in rows]
+
+
 def compile_game_data_sdk(objdir, shim):
+    if os.environ.get('RECOMP_OCC', '') not in ('', '0'):
+        return compile_sdk_parts(objdir, shim)
     src, obj = os.path.join(build.HERE, 'sdklift_gen.c'), os.path.join(objdir, 'sdklift_gen.obj')
     stamp = os.path.join(objdir, '_sdk_pipe.txt')
     on = SDK_PIPE and PIPE == 'llvm19' and INLINE and os.path.exists(src)

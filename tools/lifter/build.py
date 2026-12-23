@@ -461,7 +461,8 @@ def compile_game_data(objdir, shim):
     newest_h = max([os.path.getmtime(os.path.join(HERE, h)) for h in os.listdir(HERE) if h.endswith('.h')] + [os.path.getmtime(os.path.abspath(__file__))])
     flags = ['-c', '-O1', '-w', '-fno-strict-aliasing', '-DSDKLIFT_GEN', '-I', HERE, '-I', GEN] + NOCRT_FLAGS + PLAT_FLAGS + os.environ.get('RECOMP_DATA_CFLAGS', '').split()
     jobs, objs = [], []
-    for src in [shim] + [os.path.join(HERE, n) for n in GAME_DATA_SOURCES]:
+    occ = os.environ.get('RECOMP_OCC', '') not in ('', '0')          # (off by default: then sdklift_gen.c is in several files, build_opt.py)
+    for src in [shim] + [os.path.join(HERE, n) for n in GAME_DATA_SOURCES if not (occ and n == 'sdklift_gen.c')]:
         if not os.path.exists(src):
             print('%s is missing: an earlier step of scripts/setup.py writes it (tables, sdk, modules)' % src)
             return None
@@ -478,7 +479,17 @@ def compile_game_data(objdir, shim):
             if r.returncode:
                 failed += 1
                 print('FAILED %s\n%s' % (os.path.basename(argv[-3]), (r.stdout + r.stderr)[-3000:]))
+    if occ:
+        objs += sorted(os.path.join(objdir, n) for n in os.listdir(objdir) if n.startswith('sdklift_gen_') and n.endswith('.obj'))
     return None if failed else objs
+
+
+def occ_objects(name):
+    """RECOMP_OCC=1 (scripts/setup.py, off by default): the objects our own compiler made of a module (tools/occ/occ_build.py)"""
+    if os.environ.get('RECOMP_OCC', '') in ('', '0'):
+        return []
+    import game_code
+    return game_code.occ_build().objects(name)
 
 
 def build_game_dll():
@@ -498,6 +509,7 @@ def build_game_dll():
     objs = sorted(os.path.join(OBJ, n) for n in os.listdir(OBJ) if n.endswith('.obj')) + data_objs
     if os.path.isdir(OBJ_BIG):               # the -O0 units of the split files (build_opt.py)
         objs += sorted(os.path.join(OBJ_BIG, n) for n in os.listdir(OBJ_BIG) if n.endswith('_b.obj'))
+    objs += occ_objects('main')
     newest = max(os.path.getmtime(o) for o in objs)
     if os.path.exists(dll) and os.path.exists(lib) and os.path.getmtime(dll) >= newest:
         # (online-mm) the dates alone kept a DLL copied in by hand (13/11: a test DLL newer than every object of an update):

@@ -135,6 +135,10 @@ def module_dirs(e):
 
 
 def needs_lift(e, gen, relift):
+    if os.environ.get('RECOMP_OCC', '') not in ('', '0'):       # (made by our own compiler, which wrote the C clang still gets: occ_build.py)
+        import game_code
+        if game_code.occ_build().marker(e['name']):
+            return False
     nro = os.path.join(RO, 'nro', e['file'])
     stamp = os.path.join(gen, 'table.c')
     extra = os.path.join(RO, 'nro_entries.json')            # entry points found at run time (see recomp_nro.py)
@@ -335,6 +339,7 @@ def link_module(e, gen, obj, bindir, sources, compiled, times):
     objs = sorted(os.path.join(obj, n) for n in os.listdir(obj) if n.endswith('.obj'))
     if os.path.isdir(big):
         objs += sorted(os.path.join(big, n) for n in os.listdir(big) if n.endswith('_b.obj'))
+    objs += build.occ_objects(name)
     linked = False
     if not os.path.exists(dll) or os.path.getmtime(dll) < max(os.path.getmtime(o) for o in objs):
         r = build.link_dll(objs, dll, os.path.join(obj, 'link.rsp'), implib=False, fltused=True)
