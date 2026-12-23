@@ -253,8 +253,14 @@ static LONG CALLBACK ln_veh(EXCEPTION_POINTERS *e) {
     InterlockedIncrement64(&g_ln_commit_fail);
     return EXCEPTION_CONTINUE_SEARCH;
 }
+static int ma_nomod(HMODULE h) {                      /* (TEST ONLY, r1_ring.c SSBU_RB_MARK_AUDIT_NOMOD=<text>) 1 = this module gets no mark maps: a planted fault */
+    static const char *no = (const char *)1; if (no == (const char *)1) no = getenv("SSBU_RB_MARK_AUDIT_NOMOD");
+    char mn[MAX_PATH]; if (!no || !*no || !GetModuleFileNameA(h, mn, MAX_PATH) || !strstr(mn, no)) return 0;
+    static int said; if (said++ < 4) LOG("r1: TEST: the mark maps are NOT given to %s\n", mn); return 1;
+}
 static int lmod_maps(HMODULE h) {                     /* 1 = its maps were set now */
     if (!pm1 || !*pm1) return 0;
+    if (ma_nomod(h)) return 0;
     uint8_t **a1 = (uint8_t **)GetProcAddress(h, "r1_m1"), **a2 = (uint8_t **)GetProcAddress(h, "r1_m2");
     uint64_t *l1 = (uint64_t *)GetProcAddress(h, "r1_lo1"), *n1 = (uint64_t *)GetProcAddress(h, "r1_n1"), *n2 = (uint64_t *)GetProcAddress(h, "r1_n2");
     if (!a1 || !a2 || !l1 || !n1 || !n2 || h == g_mark_dll || *a1 == (g_m1h ? g_m1h : *pm1)) return 0;
@@ -1780,6 +1786,7 @@ static int mark_setup(void) {
             uint8_t **a1 = (uint8_t **)GetProcAddress(me.hModule, "r1_m1"), **a2 = (uint8_t **)GetProcAddress(me.hModule, "r1_m2");
             uint64_t *l1 = (uint64_t *)GetProcAddress(me.hModule, "r1_lo1"), *n1 = (uint64_t *)GetProcAddress(me.hModule, "r1_n1"), *n2 = (uint64_t *)GetProcAddress(me.hModule, "r1_n2");
             if (!a1 || !a2 || !l1 || !n1 || !n2) continue;
+            if (ma_nomod(me.hModule)) continue;
             if (me.hModule == g_mark_dll) { *a1 = m1; *a2 = m2; } else { *a1 = g_m1h; *a2 = g_m2h; }      /* (round 10) SSBU_RB_LINES */
             *l1 = (uint64_t)(uintptr_t)g_win1; MemoryBarrier(); *n2 = WN2; *n1 = g_wn1;
             nmod++; if (o < 1400) o += snprintf(names + o, sizeof names - o, " %s", me.szModule);
