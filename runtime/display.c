@@ -324,9 +324,12 @@ static void la_hold(int on);                           /* loading_anim.c: Kirby 
 int display_splash_prep(int pct, int eta_s, int loading) {      /* 1: the loading screen shows it (the caller presents nothing); pct < 0 ends it; loading: the shaders are loaded at start (not the first-run preparation) */
     g_splash_prep_pct = pct; g_splash_prep_eta = eta_s; g_splash_prep_load = loading;
     la_hold(pct >= 0 && g_frames == 0);
+#ifdef _WIN32
     if (pct >= 0 && g_hwnd && g_frames == 0) { InvalidateRect(g_hwnd, NULL, FALSE); return 1; }
+#endif
     return 0;
 }
+#ifdef _WIN32
 static void splash_paint(HWND h) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(h, &ps);
@@ -394,6 +397,7 @@ static void splash_paint(HWND h) {
     }
     EndPaint(h, &ps);
 }
+#endif
 
 /* The window's place (windowed mode, the copies a person plays): config\window.ini beside graphics.ini, x / y of the
  * top-left corner and maximized, written when a move or resize ends and when the window closes, used at the next
@@ -403,6 +407,7 @@ static void place_path(char *out, size_t n) {
     const char *p = gfx_options()->path, *s = strrchr(p, '\\');
     if (s) snprintf(out, n, "%.*s\\window.ini", (int)(s - p), p); else snprintf(out, n, "window.ini");
 }
+#ifdef _WIN32
 static void place_save(HWND h) {
     if (!g_place_save) return;
     WINDOWPLACEMENT wp; memset(&wp, 0, sizeof wp); wp.length = sizeof wp;
@@ -427,6 +432,7 @@ static int place_load(int *x, int *y, int *maxed) {
     fclose(f);
     return got == 3;
 }
+#endif
 
 int oe_exit_request(void);                            /* nnmisc.c */
 /* PR #24 (v1Ta44): the game's picture is 16:9 (its window texture is 1920x1080). The renderers place it with display_fit;
@@ -718,6 +724,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
 static volatile LONG g_la_first = 1;
 static void la_stop(void) {}
 static void la_note(const char *note) { (void)note; }
+static void la_hold(int on) { (void)on; }
 int oe_exit_request(void);                            /* nnmisc.c */
 static char g_title[96];
 static bool SDLCALL close_watch(void *user, SDL_Event *e) {

@@ -130,7 +130,12 @@ static int room_it(void) {               /* the game's text is Italian (SSBU_LAN
     if (gfx_language()[0]) return !_strnicmp(gfx_language(), "it", 2);
     e = getenv("SSBU_TEST_WINDOWS_LANGUAGE");
     if (e && e[0]) return !_strnicmp(e, "it", 2);
+#ifdef _WIN32
     return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_ITALIAN;
+#else
+    wchar_t w[64];
+    return GetUserDefaultLocaleName(w, 64) > 1 && w[0] == L'i' && w[1] == L't';
+#endif
 }
 int nnldn_text_it(void) { return room_it(); }        /* (SSBU_QUIT_NOTICE, rb_net.c) */
 /* the player is told (at most once in 5 s: the game asks again right after a refusal) */

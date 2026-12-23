@@ -40,7 +40,12 @@
  * g_rv_pend: a catch clears them before the next frame line), an object's with its hitboxes. An older viewer would not know flag 4: the
  * version is 4 (the launcher of the same release reads 1..4). */
 #include <time.h>
+#ifdef __aarch64__
+#define _MM_HINT_T0 3
+#define _mm_prefetch(p, hint) __builtin_prefetch((p), 0, (hint))
+#else
 #include <xmmintrin.h>
+#endif
 uint64_t rbn_match_seed(void); int rbn_on(void); int rbn_local_player(void); int rbn_loop(void); int rbn_match_number(void);   /* rb_net.c */
 #pragma pack(push, 1)
 typedef struct { int16_t x, y, x2, y2; uint16_t r; uint8_t id, flags; uint16_t dmg10; int16_t angle; uint16_t kbg, bkb; } RvHit;   /* 20 B; flags 1 = capsule, 2 = bkb holds the fixed knockback, 4 = a grab box (version 4) */

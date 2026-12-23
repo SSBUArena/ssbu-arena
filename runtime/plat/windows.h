@@ -83,6 +83,9 @@ typedef UINT MMRESULT;
 #define ERROR_ACCESS_DENIED 5
 #define ERROR_INVALID_HANDLE 6
 #define ERROR_NOT_ENOUGH_MEMORY 8
+#define ERROR_OUTOFMEMORY 14
+#define ERROR_NO_SYSTEM_RESOURCES 1450
+#define ERROR_COMMITMENT_LIMIT 1455
 #define ERROR_NO_MORE_FILES 18
 #define ERROR_SHARING_VIOLATION 32
 #define ERROR_HANDLE_EOF 38
@@ -134,6 +137,15 @@ void Sleep(DWORD ms);
 #define YieldProcessor() __builtin_ia32_pause()
 #endif
 #define MemoryBarrier() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+/* MSVC's compiler-only barrier: between two stores another thread reads, x86 keeps their order by itself; Arm needs the fence */
+#ifdef __aarch64__
+#define _ReadWriteBarrier() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#else
+#define _ReadWriteBarrier() __atomic_signal_fence(__ATOMIC_SEQ_CST)
+#endif
+#define _strtoi64 strtoll
+#define _strtoui64 strtoull
+#define __popcnt64(v) ((unsigned long long)__builtin_popcountll(v))
 #define TIMERR_NOERROR 0
 #define timeBeginPeriod(ms) ((MMRESULT)TIMERR_NOERROR)
 #define timeEndPeriod(ms) ((MMRESULT)TIMERR_NOERROR)
@@ -213,6 +225,11 @@ BOOL InitOnceExecuteOnce(INIT_ONCE *once, PINIT_ONCE_FN fn, PVOID param, PVOID *
 typedef DWORD (*LPTHREAD_START_ROUTINE)(LPVOID);
 #define CREATE_SUSPENDED 0x4
 #define STACK_SIZE_PARAM_IS_A_RESERVATION 0x10000
+/* one-shot timers of the default queue: the callback runs once on a thread of its own after due ms, unless deleted before */
+#define WT_EXECUTEONLYONCE 8
+typedef void (CALLBACK *WAITORTIMERCALLBACK)(void *, BOOLEAN);
+BOOL CreateTimerQueueTimer(HANDLE *out, HANDLE queue, WAITORTIMERCALLBACK fn, void *arg, DWORD due, DWORD period, ULONG flags);
+BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done);
 HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid);
 DWORD ResumeThread(HANDLE h);
 DWORD SuspendThread(HANDLE h);                           /* not possible here: (DWORD)-1 */
@@ -223,6 +240,8 @@ DWORD GetCurrentProcessId(void);
 DWORD GetThreadId(HANDLE h);
 BOOL GetExitCodeThread(HANDLE h, DWORD *code);
 #define THREAD_PRIORITY_IDLE -15
+#define THREAD_MODE_BACKGROUND_BEGIN 0x00010000
+#define THREAD_MODE_BACKGROUND_END 0x00020000
 #define THREAD_PRIORITY_LOWEST -2
 #define THREAD_PRIORITY_BELOW_NORMAL -1
 #define THREAD_PRIORITY_NORMAL 0
@@ -307,6 +326,7 @@ LPVOID GetFiberData(void);
 #define PAGE_EXECUTE 0x10
 #define PAGE_EXECUTE_READ 0x20
 #define PAGE_EXECUTE_READWRITE 0x40
+#define PAGE_EXECUTE_WRITECOPY 0x80
 #define PAGE_GUARD 0x100
 #define WRITE_WATCH_FLAG_RESET 1
 typedef struct {

@@ -13,6 +13,7 @@
 #include <string.h>
 #include <windows.h>
 #include "runtime.h"
+#ifdef _WIN32                                          /* guard pages and PE headers: Windows only (SSBU_COVERAGE does nothing elsewhere) */
 
 __declspec(dllimport) void game_bind(void *h, void *t);
 
@@ -110,3 +111,4 @@ __attribute__((constructor)) static void cov_start(void) {
     if (h) CloseHandle(h);
     printf("coverage: TEST ONLY: %.0f MB of game code are guard pages; used functions go to %s\n", guarded / 1048576.0, g_cov_path);
 }
+#endif
