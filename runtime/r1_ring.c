@@ -89,7 +89,7 @@ typedef struct {
     long long frame;
     uint32_t *ent; size_t nent, entcom;
     Ctx ctx;
-    Th th[256]; int nth, ninfo;
+    Th th[256]; int nth, ninfo; TlsSave tls;
     Fib *fib; int nfib; uint8_t *fpool; size_t fpool_used, fpool_com;
     int ncbs; uint8_t *cbs; uint8_t *cbd; size_t cbd_used, cbd_com;
     size_t pages, xpages;
@@ -550,6 +550,7 @@ static void rg_meta_capture_tt(RgSlot *s, Ctx *c) {       /* threads still held:
     s->nth = g_nth; s->ninfo = g_ninfo;
     memcpy(s->th, g_th, (size_t)g_nth * sizeof *g_th);
     for (int i = 0; i < s->nth; i++) { s->th[i].held = 0; s->th[i].cok = 0; }
+    tls_save(&s->tls);
     s->nfib = g_nfib; memcpy(s->fib, g_fib, (size_t)g_nfib * sizeof *g_fib);
     s->fpool_used = 0;
     if (g_fpool_used && rg_vcom(s->fpool, &s->fpool_com, g_fpool_used, 1u << 20)) { memcpy(s->fpool, g_fpool, g_fpool_used); s->fpool_used = g_fpool_used; }
@@ -2525,7 +2526,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
     g_nfib = g->nfib; memcpy(g_fib, g->fib, (size_t)g->nfib * sizeof *g_fib);
     if (g->fpool_used) memcpy(g_fpool, g->fpool, g->fpool_used);
     g_fpool_used = g->fpool_used;
-    restore_thread_regs(); double t2a = now_ms();
+    restore_thread_regs(); tls_load(&g->tls); double t2a = now_ms();
     fibers_restore_all(); double t2b = now_ms();
     if (rg_h1load() == 2) rg_workers_go_early();          /* (round 11, TEST) SSBU_RB_H1LOAD=2: the task workers go on here (below) */
     rgc_after(); double t2c = now_ms();
@@ -3328,7 +3329,7 @@ static double rg_mean(const double *v, int n) { double s = 0; for (int i = 0; i 
 static void rgs_report(void) {
     ls_report();                                          /* R4 */
     if (!g_rg_ready) { if (rbg_on()) rbg_report(); return; }      /* (hs14: a match without the ring has its report at the exit too) */
-    rbg_report();
+    rbg_report(); tls_report();
     LOG("r1: RING memory (hs14, fix %s): captures given up for lack of pool memory %lld (pages put back and marked again), old states freed early %lld, captures skipped to keep the oldest needed state %lld; test refusals %lld\n",
         g_rg_poolfix ? "on" : "OFF", g_rg_short_n, g_rg_freed_slots, g_rg_skip_full, g_rg_tp_refused);
     int n = g_rgc_n; double pg = 0, xp = 0; for (int i = 0; i < n; i++) { pg += (double)g_rgc_pg[i]; xp += (double)g_rgc_xp[i]; }

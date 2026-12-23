@@ -82,6 +82,7 @@ int rbn_room_rollback(void); int rbg_squad_active(void);
 
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);
 int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h);
+uint64_t *os_guest_tls(int i); int os_tls_top(void);      /* os_threads.c: the nn::os TLS slots of guest thread i (-1: of the calling thread); how many are in use */
 DWORD guest_thread_tid(int i, HANDLE h);          /* (round 9) os_threads.c: GetThreadId(h) without the system call (SSBU_TIDCACHE) */
 void os_r1_objs(void (*cb)(uint64_t key, int signaled, int count, uint64_t len, uint64_t thread, uint64_t stack, uint64_t stack_size));     /* os_threads.c */
 
@@ -419,7 +420,7 @@ static void threads_report(const char *when) {
 
 
 /* ---------------------------------------------------------------- the other guest threads: held at a wait while memory is copied */
-typedef struct { HANDLE h; Ctx *c; const char *name; uint64_t from; const char *imp; Ctx regs; int held, parked, same; double wait_ms; uint64_t rsp, rip; int cok; } Th;
+typedef struct { HANDLE h; Ctx *c; const char *name; uint64_t from; const char *imp; Ctx regs; int held, parked, same; double wait_ms; uint64_t rsp, rip; int cok; uint64_t *tls; } Th;      /* tls: the thread's nn::os TLS slots (tls_save) */
 /* (R3 hs16) cok: rsp / rip read by th_blocked while this thread is held (suspended by us ever since): live_rsps uses them
  * instead of asking Windows again (GetThreadContext of a thread blocked in the kernel costs ~20 us: 0.5 ms per capture) */
 static int g_audio_free;
@@ -445,7 +446,7 @@ static void park(int restore_mode) {
         g_nth = 0;
         for (int i = 0; guest_thread_info(i, &tc, &nm, &h) && g_nth < 256; i++) {
             if (!h || guest_thread_tid(i, h) == me) continue;
-            Th *t = &g_th[g_nth++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?";
+            Th *t = &g_th[g_nth++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?"; t->tls = os_guest_tls(i);
         }
         g_ninfo = 0; while (guest_thread_info(g_ninfo, &tc, &nm, &h)) g_ninfo++;
     }
@@ -540,6 +541,43 @@ static void restore_thread_regs(void) {     /* callee-saved registers + sp of ea
         for (int r = 19; r < 32; r++) t->c->x[r] = t->regs.x[r];
         for (int r = 8; r < 16; r++) t->c->v[r] = t->regs.v[r];
     }
+}
+/* (2026-12-23) the guest threads' nn::os TLS slots (os_threads.c g_tls_tab: why) go back with the memory they point into: saved with the
+ * threads' places while the threads are held, put back while they are held again. Main's (the thread that saves and loads) and those of every
+ * thread held at the load, also one held at another wait: the memory goes back under it all the same. Not touched: a thread that is never held
+ * (nopus decode: its memory is left out of the state too), one that ended, one made after the state (held for good). A slot handed
+ * out after the state reads 0 again. SSBU_RB_TLS=0: as before (left as they are); 2: timed (report). */
+typedef struct { int n, nth; uint64_t *mp, m[64]; struct { uint64_t *p, v[64]; } t[256]; } TlsSave;
+static TlsSave g_tls_sv;                              /* of the savestates other than the ring's (their threads: g_th) */
+static int g_tls_on = -1; static long long g_tls_back, g_tls_loads, g_tls_ns, g_tls_nl; static double g_tls_ms[2];
+static int tls_on(void) { if (g_tls_on < 0) { const char *e = getenv("SSBU_RB_TLS"); g_tls_on = e && *e ? atoi(e) : 1; } return g_tls_on; }
+static void tls_save(TlsSave *s) {
+    s->n = 0; s->nth = 0; if (!tls_on()) return;
+    double t0 = g_tls_on == 2 ? now_ms() : 0;
+    size_t z = (size_t)(s->n = os_tls_top()) * 8;
+    s->mp = os_guest_tls(-1); memcpy(s->m, s->mp, z);
+    for (int i = 0; i < g_nth; i++) if ((s->t[i].p = g_th[i].tls)) memcpy(s->t[i].v, g_th[i].tls, z);
+    s->nth = g_nth;
+    if (g_tls_on == 2) { g_tls_ms[0] += now_ms() - t0; g_tls_ns++; }
+}
+static int tls_put(uint64_t *p, const uint64_t *v, int n, int top, const char *who) {
+    int k = 0;
+    for (int i = 0; i < top; i++) { uint64_t w = i < n ? v[i] : 0; if (p[i] == w) continue;
+        if (g_tls_back++ < 20) LOG("r1: TLS: %s: slot %d goes back from %llx to %llx (SSBU_RB_TLS)\n", who, i, (unsigned long long)p[i], (unsigned long long)w);
+        p[i] = w; k = 1; }
+    return k;
+}
+static void tls_load(const TlsSave *s) {              /* g_th: the threads of the state s was saved with, in the same order */
+    if (!tls_on()) return;
+    double t0 = g_tls_on == 2 ? now_ms() : 0; int top = os_tls_top(), k = 0;
+    if (s->mp && s->mp == os_guest_tls(-1)) k |= tls_put(s->mp, s->m, s->n, top, "main");
+    for (int i = 0; i < s->nth && i < g_nth; i++) if (g_th[i].held && g_th[i].tls && g_th[i].tls == s->t[i].p) k |= tls_put(g_th[i].tls, s->t[i].v, s->n, top, g_th[i].name);
+    g_tls_loads += k;
+    if (g_tls_on == 2) { g_tls_ms[1] += now_ms() - t0; g_tls_nl++; }
+}
+static void tls_report(void) {
+    if (tls_on()) LOG("r1: TLS: %lld loads put %lld slots of the guest threads back to another value (%d slots in use)\n", g_tls_loads, g_tls_back, os_tls_top());
+    if (g_tls_ns && g_tls_nl) LOG("r1: TLS: %.5f ms a save (%lld), %.5f ms a load (%lld)\n", g_tls_ms[0] / g_tls_ns, g_tls_ns, g_tls_ms[1] / g_tls_nl, g_tls_nl);
 }
 static void park_report(const char *when) {
     char buf[6000]; int o = 0;
@@ -988,7 +1026,7 @@ static void save(Ctx *c) {
     if (g_fast > 0 && g_cycle < g_learn) async_learn();
     double tp0 = now_ms();
     if (g_ra > 0) { if (!ra_hold_quiet(200)) { LOG("r1: RA: first save: no quiet moment within 200 ms: not now (busy: %s)\n", g_ra_busy_first_save()); g_save_failed = 1; return; } } else park_quiet(0);
-    fibers_save();
+    fibers_save(); tls_save(&g_tls_sv);
     double t1b = now_ms();
     if (g_lazy1) { for (int i = 0; i < g_nr; i++) { g_r[i].s = NULL; g_saved_bytes += g_r[i].n; } }      /* (0.2.11) the lazy first save: nothing copied here */
     else { for (int i = 0; i < g_nr; i++) { cp_add_range(g_r[i].s, g_r[i].a, g_r[i].n); g_saved_bytes += g_r[i].n; }
@@ -1109,7 +1147,7 @@ static void restore(Ctx *c) {
         pages += hit;
         if (hit) { ranges_hit++; ranges_hit_bytes += r->n; }
     }
-    restore_thread_regs();
+    restore_thread_regs(); tls_load(&g_tls_sv);
     fibers_restore();
     double t1 = now_ms();
     unpark();
@@ -1212,7 +1250,7 @@ static void fast_save(Ctx *c) {
     if (g_cycle < 10) slow_report("at the save");
     for (size_t i = 0; i < g_nfp; i++) memcpy(g_fbuf + i * PG, g_fpages[i], PG);
     if (g_catch_addr) memcpy(g_catch_copy, (void *)(uintptr_t)g_catch_addr, sizeof g_catch_copy);
-    fibers_save();
+    fibers_save(); tls_save(&g_tls_sv);
     unpark();
     g_fctx = *c;
     double t1 = now_ms();
@@ -1225,7 +1263,7 @@ static void fast_restore(Ctx *c) {
     double th = now_ms();
     for (size_t i = 0; i < g_nfp; i++) memcpy(g_fpages[i], g_fbuf + i * PG, PG);
     if (g_catch_addr) memcpy((void *)(uintptr_t)g_catch_addr, g_catch_copy, sizeof g_catch_copy);
-    restore_thread_regs();
+    restore_thread_regs(); tls_load(&g_tls_sv);
     fibers_restore_all();
     double tc = now_ms();
     if (g_fcheck) fast_check();                        /* debug safety net, still holding the threads */
@@ -2496,7 +2534,7 @@ static void mark_save(Ctx *c) {
     if (g_mcheck) for (int i = 0; i < g_nr; i++) memcpy(g_r[i].s, g_r[i].a, g_r[i].n);
     for (int i = 0; i < g_nx; i++) memcpy(g_x[i].b, g_x[i].a, g_x[i].n);
     /* (the catch table is one of the extras) */
-    fibers_save();
+    fibers_save(); tls_save(&g_tls_sv);
     if (g_prot > 0) prot_all(1);                        /* debug: first writes fault from here on */
     unpark();
     g_mctx = *c;
@@ -2541,7 +2579,7 @@ static void mark_restore(Ctx *c) {
     size_t n = mark_sweep(1);
     for (int i = 0; i < g_nx; i++) memcpy(g_x[i].a, g_x[i].b, g_x[i].n);
     /* (the catch table is one of the extras) */
-    restore_thread_regs();
+    restore_thread_regs(); tls_load(&g_tls_sv);
     fibers_restore_all();
     double t2 = now_ms();
     if (g_mcheck) mark_check();
@@ -2795,7 +2833,7 @@ static int ra_hold_save(void) {
     g_nth = 0;
     for (int i = 0; guest_thread_info(i, &tc, &nm, &h) && g_nth < 256; i++) {
         if (!h || guest_thread_tid(i, h) == me) continue;
-        Th *t = &g_th[g_nth++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?";
+        Th *t = &g_th[g_nth++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?"; t->tls = os_guest_tls(i);
     }
     g_ninfo = 0; while (guest_thread_info(g_ninfo, &tc, &nm, &h)) g_ninfo++;
     static int all_first = -1; if (all_first < 0) { const char *e = getenv("SSBU_RB_HOLD_ALL"); all_first = rgs_wanted() && e && atoi(e) != 0; }
@@ -2993,7 +3031,7 @@ static int ra_save(Ctx *c) {
     for (int i = 0; i < g_nx; i++) cp_add_range(g_x[i].b, g_x[i].a, g_x[i].n);
     cp_run();                                            /* pages + extras, main + helper threads */
     double t3 = now_ms();
-    fibers_save();
+    fibers_save(); tls_save(&g_tls_sv);
     double t4 = now_ms();
     g_ra_cb_bytes = nvn_r1_cb_save();                    /* the command buffers' recordings in progress (host data) */
     double t5 = now_ms();
@@ -3022,7 +3060,7 @@ static void ra_restore(Ctx *c) {
     for (int i = 0; i < g_nx; i++) cp_add_range(g_x[i].a, g_x[i].b, g_x[i].n);
     cp_run();
     double t3 = now_ms();
-    restore_thread_regs();
+    restore_thread_regs(); tls_load(&g_tls_sv);
     fibers_restore_all();
     double t4 = now_ms();
     nvn_r1_cb_restore();
