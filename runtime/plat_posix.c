@@ -933,6 +933,17 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
 #endif
 /* MEM_RESERVE maps the range PROT_NONE (address space only) and MEM_COMMIT is an mprotect; reservations start on 64 KB, the
  * Windows allocation granularity. Decommit (VirtualFree MEM_DECOMMIT) drops the pages, so a new commit reads zeros as on Windows. */
+#ifdef __APPLE__
+/* The exe's own reservation of the game's addresses (tools/lifter/mac_reserve.py: a segment without rights): mapped over, never
+ * given back to the system, which would put its own memory there. 1 = [lo, lo + n) lies in it. */
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+static int vm_ours(uintptr_t lo, size_t n) {
+    static uintptr_t at; static unsigned long size; static int looked;      /* (g_vm_lock held) */
+    if (!looked) { at = (uintptr_t)getsegmentdata(&_mh_execute_header, "__GUEST", &size); looked = 1; if (!at) size = 0; }
+    return lo >= at && n <= size && lo - at <= size - n;
+}
+#endif
 LPVOID VirtualAlloc(LPVOID addr, SIZE_T size, DWORD type, DWORD prot) {
     if (!size) { t_lasterr = ERROR_INVALID_PARAMETER; return NULL; }
     uintptr_t a = (uintptr_t)addr;
@@ -950,6 +961,12 @@ LPVOID VirtualAlloc(LPVOID addr, SIZE_T size, DWORD type, DWORD prot) {
 #endif
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
         void *p;
+#ifdef __APPLE__
+        if (addr && vm_ours(lo, nm)) {                  /* free of ours: mapped over the reservation */
+            int k = seg_find(lo);
+            p = k < g_nseg && g_seg[k].lo < lo + nm ? MAP_FAILED : mmap((void *)lo, nm, mprot, flags | MAP_FIXED, -1, 0);
+        } else
+#endif
         if (addr) p = mmap((void *)lo, nm, mprot, flags | MAP_FIXED_NOREPLACE, -1, 0);
         else {
             /* 64 KB alignment: over-allocate and trim */
@@ -999,6 +1016,11 @@ BOOL VirtualFree(LPVOID addr, SIZE_T size, DWORD type) {
         uintptr_t base = g_seg[i].alloc_base, hi = base;
         int k = seg_find(base);
         while (k < g_nseg && g_seg[k].alloc_base == base) hi = g_seg[k++].hi;
+#ifdef __APPLE__
+        size_t nm = (hi - base + hpage() - 1) & ~(size_t)(hpage() - 1);
+        if (vm_ours(base, nm)) mmap((void *)base, nm, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        else
+#endif
         munmap((void *)base, hi - base);
         ww_drop(base);
         seg_set(base, hi, 0, MEM_FREE, 0, 0);

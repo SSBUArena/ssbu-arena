@@ -673,8 +673,11 @@ def cmd_link(host_only=False):
     if failed:
         return 1
     if TARGET_MACOS:          # host alone (build.py host): the game library's names are left to be found at load
+        import mac_reserve
         game = ['-Wl,-undefined,dynamic_lookup'] if host_only else [os.path.join(HERE, GAME_DLL)]
-        r = subprocess.run([CLANG] + MACOS_MIN + objs + game + ['-Wl,-rpath,@executable_path'] + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
+        r = subprocess.run([CLANG] + MACOS_MIN + objs + game + ['-Wl,-rpath,@executable_path'] + mac_reserve.LINK_FLAGS + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
+        if r.returncode == 0:
+            mac_reserve.reserve(out)      # the game's fixed addresses, set aside when the program is loaded
     elif TARGET_LINUX:
         game = ['-Wl,--unresolved-symbols=ignore-in-object-files'] if host_only else ['-L', HERE, '-l:' + GAME_DLL]      # host alone: a compile + link check, not runnable
         r = subprocess.run([CLANG] + objs + game + ['-Wl,-rpath,$ORIGIN'] + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')

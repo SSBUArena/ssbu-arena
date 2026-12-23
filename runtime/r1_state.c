@@ -62,6 +62,10 @@ void r1_read_retry_note(void) {}
 void r1_register_heap(void) { r1_on(); }
 int r1_hostmem_keep(const char *name) { (void)name; return 0; }
 void mo_esc_note(int kind, int sym, uint64_t addr) { (void)kind; (void)sym; (void)addr; }
+int r1_net_on(void) { return 0; }
+void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) { (void)id; (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
+void r1_prefill_kick(int why) { (void)why; }
+void r1_unstick(double spun_ms, uint64_t lr, struct Ctx *c) { (void)spun_ms; (void)lr; (void)c; }
 #else
 #include <stdio.h>
 #include <stdlib.h>

@@ -47,3 +47,10 @@ void net_room_result(const uint8_t *body, int n, uint64_t gid) { (void)body; (vo
 uint32_t net_rb_match_peer(void) { return 0; }      /* (0.2.89 norb, rb_net.c) */
 long long net_rb_rx_other(void) { return 0; }
 void net_game_cut(uint32_t ip, int ms) { (void)ip; (void)ms; }
+int net_lobby_ticket(char *out, size_t n) { if (n) out[0] = 0; return 0; }      /* (nnonline.c, ranked_rule.c) no online play: no lobby, no ticket, no answer */
+int net_lobby_real(uint32_t *ip, uint16_t *port) { (void)ip; (void)port; return 0; }
+int net_ranked_rules(uint32_t hash, int path, int version, int flags, int wait_ms, char *text, int tn) {
+    (void)hash; (void)path; (void)version; (void)flags; (void)wait_ms;
+    if (tn > 0) text[0] = 0;
+    return -2;
+}
