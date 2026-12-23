@@ -153,10 +153,11 @@ def load(images, gen, name):
     starts = sorted(set(starts) | set(extra))
     env.starts = starts
     entries = generated(folder, name)
-    funcs, every, plt = [], [], 0
+    funcs, every, plt, aborts = [], [], 0, 0
     for a in entries:
         if env.plt_entry(a):
             plt += 1
+            aborts = a if env.plt_symbol(a) == 'abort' else aborts
             continue
         end = env.extent(a)
         some = pads[bisect.bisect_left(pads, a):bisect.bisect_left(pads, end)]
@@ -170,7 +171,7 @@ def load(images, gen, name):
             elif off + 8 <= len(relocated):
                 struct.pack_into('<Q', relocated, off, 0)    # (an import: filled as the empty words)
     return {'name': name, 'base': base, 'img': bytes(img), 'text': lifter.TEXT_SIZE & ~3, 'entries': [a - base for a in entries], 'funcs': funcs,
-            'pads': every, 'plt': plt, 'image': bytes(relocated)}, lifter
+            'pads': every, 'plt': plt, 'abort': aborts, 'image': bytes(relocated)}, lifter
 
 
 # ---------------------------------------------------------------- the check
@@ -278,7 +279,7 @@ class Sweep:
         ends |= {self.base + int(a) for a in np.unique(self.word[far] * 4 + ((w[far] & 0x3FFFFFF ^ 0x2000000) - 0x2000000) * 4).tolist() if a in set_of}
         called = sorted({int(x[2:], 16) for x in set(re.findall(rb'(?<![0-9A-Za-z_])f_[0-9a-f]{8,12}(?![0-9a-z])', open(self.obj, 'rb').read())) & names} | ends)
         done = {f[0] for f in self.done}
-        t = ['#include "runtime.h"\ntypedef void Guest(Ctx *c, uint64_t rp);\ntypedef void Stmt(Ctx *c, const uint64_t *p);\nvoid occt_stub(Ctx *c, uint64_t addr);\n']
+        t = ['#include "runtime.h"\ntypedef void Guest(Ctx *c, uint64_t rp);\ntypedef void Stmt(Ctx *c, const uint64_t *p);\nvoid occt_stub(Ctx *c, uint64_t addr);\nconst uint64_t sweep_abort = 0x%xULL;\n' % self.d['abort']]
         t += ['void f_%x(Ctx *c) { occt_stub(c, 0x%xULL); }\n' % (a, a) for a in called]
         t += ['Guest g_%x;\n' % (self.base + a) for a in sorted(done)]
         t.append('Guest *const sweep_code[] = {%s};\n' % ', '.join('g_%x' % (self.base + a) if k else '0' for (a, _z, _k), k in zip(self.funcs, self.ok)))

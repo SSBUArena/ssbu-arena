@@ -16,6 +16,7 @@ typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64; typedef int64_t 
 typedef void Guest(Ctx *c, u64 rp);
 typedef void Stmt(Ctx *c, const u64 *p);
 extern Stmt *const sweep_fn[];
+extern const u64 sweep_abort;                  /* the module's stub of the C library's abort (0: none) */
 extern Guest *const sweep_code[];              /* occ's functions, in the order of fns.bin (0: left to clang) */
 
 /* what runtime.h's stores and the mark routines work with (the game's shim defines them there) */
@@ -60,6 +61,7 @@ void guest_trap(const char *what, u64 addr) { (void)what; trace = mix(trace ^ ad
 void guest_unimpl(u64 pc, u32 w, const char *what) { (void)what; trace = mix(trace ^ pc ^ (u64)w << 32); if (dump) printf("guest_unimpl %llx %08x\n", (unsigned long long)pc, w); RaiseException(TRAP, 0, 0, NULL); abort(); }
 void stx_diag(Ctx *c, u64 a, u64 e, u64 s, u64 v, int b) { (void)c; trace = mix(trace ^ a ^ e * 3 ^ s * 5 ^ v * 7 ^ (u64)(i64)b << 50); }
 /* Every callee sees every register and may change any: the unwinder reads them all, a script's outlined helpers too. */
+static int aborted;                                            /* the run came back from abort(), which the game never does */
 static int ruin;                                               /* a callee changes registers it should keep: half of the states */
 void occt_stub(Ctx *c, u64 addr) {
     if (dump) {
@@ -68,6 +70,7 @@ void occt_stub(Ctx *c, u64 addr) {
         for (int i = 0; i < 32; i++) printf(" v%d %llx:%llx", i, (unsigned long long)c->v[i].d[1], (unsigned long long)c->v[i].d[0]);
         printf("\n");
     }
+    if (addr == sweep_abort) aborted = 1;
     u64 h = mix(addr ^ calls << 48 ^ c->fn);
     for (int i = 0; i < 32; i++) h = mix(h ^ c->x[i]);
     for (int i = 0; i < 32; i++) h = mix(h ^ c->v[i].d[0] ^ c->v[i].d[1] * 3);
@@ -89,13 +92,13 @@ static u32 here;                                               /* the instructio
 static u32 from; static int tailed, padded;                            /* where this run starts; it ended in another function */
 enum { RAN = 1, TOOK = 2, PASSED = 4 };
 static Fn cur; static u8 now[1 << 20]; static u64 steps;
-/* An address that is none of its jump table's: with the compare before it turned round, a start after it, or a table's address
-   that a callee left in ruins (occt_stub, unless this run's keep x19..x28 as real ones do), the code traps (guest_trap) where the
-   C calls it. In the game's own code, from the start, the two must be alike. */
+/* An address that is none of its jump table's: with the compare before it turned round, a start after it, a table's address
+   that a callee left in ruins (occt_stub, unless this run's keep x19..x28 as real ones do), or after an abort() that the stub came
+   back from (the table may stand right behind it), the code traps (guest_trap) where the C calls it. In the game's own code, from the start, the two must be alike. */
 static int beside_table(u32 pc, u64 v) {
     u64 lo = 0, hi = ntabs;
     while (lo < hi) { u64 m = (lo + hi) / 2; if (tabs[m].pc < pc) lo = m + 1; else hi = m; }
-    if (lo == ntabs || tabs[lo].pc != pc || (from == cur.start && (!calls || !ruin) && !memcmp(code + cur.start / 4, (const void *)(base + cur.start), cur.size))) return 0;
+    if (lo == ntabs || tabs[lo].pc != pc || (from == cur.start && !aborted && (!calls || !ruin) && !memcmp(code + cur.start / 4, (const void *)(base + cur.start), cur.size))) return 0;
     for (u32 k = 0; k < tabs[lo].n; k++) if (base + targets[tabs[lo].first + k] == v) return 0;
     return 1;
 }
@@ -331,7 +334,7 @@ static void one(Guest *fn, u64 seed, u32 way, u64 rp, struct End *e) {   /* (way
     }
     start_state(&e->c, seed);
     e->c.import_from = way; if (nleft || taking) r1_mcmp = 1;
-    calls = trace = 0; budget = 120; fault_at = 0;
+    calls = trace = 0; aborted = 0; budget = 120; fault_at = 0;
     e->fault = run(fn, &e->c, rp);
     e->at = e->fault == EXCEPTION_ACCESS_VIOLATION ? fault_at : 0;
     e->calls = calls; e->trace = trace; e->flags = tailed && !e->fault ? lastflags : 0;

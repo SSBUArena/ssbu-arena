@@ -23,7 +23,7 @@ E_ENTRY = 1
 PLAIN, TWO, CATCH = 0, 1, 2            # f_ alone; with landing pads, u_(c, rp); the same entered through nro_catch_call
 FLAGS = 15
 HELPER_OPT = '-O0'                     # helpers_c() is compiled so, in the build as in the sweep: with a NaN in both operands the first one's comes
-                                       # out, as in the cold code Arena compiled so far; -O2 swaps operands (the sweep found it: 40 functions)
+                                       # out, as in the cold code Arena compiled so far; -O2 swaps operands (the sweep found it: 26 functions gave another NaN)
 u8, u32, u64 = ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint64
 REASONS = {1: 'flags', 2: 'host register', 3: 'context slot', 4: 'vector slot', 5: 'xmm', 6: 'call', 7: 'way out', 8: 'jump', 9: 'helper',
            10: 'a store that is not a marked one', 11: 'a page mark', 12: 'no way for it'}
