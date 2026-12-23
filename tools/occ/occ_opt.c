@@ -180,8 +180,11 @@ static int st_bytes(u32 w) {
     return group == 5 ? vec ? 4 << sz : sz == 2 ? 8 : 4 : vec && w >> 23 & 1 ? 16 : 1 << sz;
 }
 static int is_store(int op) { return op == I_ST || op == I_STP || op == I_VST || op == I_VSTP || op == I_STLR; }
-/* Whether the instruction's stores mark: all but main's through SP (recomp.py WR, WV); an ordered one always. */
+/* Whether the instruction's stores mark: all but main's through SP (recomp.py WR, WV); an ordered one always. The check asks
+   the word itself (unmarked), not what the compiler goes by (marks). */
 static int marks(const J *j, const Ins *n) { return j->in->spmark || n->rn != 31 || n->op == I_STLR; }
+static int ordered(u32 w) { return (w >> 24 & 63) == 8; }     /* (stlr, stlrb, stlrh: 08 in bits 24-29) */
+static int unmarked(const J *j, u32 w) { return !j->in->spmark && (w >> 5 & 31) == 31 && !ordered(w); }
 /* The check: the next store of the instruction is of its register number outs, to its address, as wide as it is. at, x, s, d:
    the address (guest registers in the base and the index, 0: not known, only for a register offset's index); reg: the host
    register with the value, xmm: it is one of those, imm: it is a constant (looked at only in r10). */
@@ -218,7 +221,7 @@ static void did_m(J *j, int pfx, int w, u32 op, int reg, int base, int x, int s,
     else if (writes_m(op, reg)) {                             /* to guest memory: only main's through SP, and only a plain one */
         int imm = op == 0xC6 || op == 0xC7, xmm = op == 0x0F11 || op == 0x0FD6;
         int bytes = op == 0x88 || op == 0xC6 ? 1 : op == 0x89 || op == 0xC7 ? pfx == 0x66 ? 2 : w ? 8 : 4 : op == 0x0FD6 ? 8 : op == 0x0F11 ? pfx ? 4 : 16 : 0;
-        if (!bytes || base == RSP || marks(j, &j->ins[j->i])) WRONG(W_STORE);
+        if (!bytes || base == RSP || !unmarked(j, j->ins[j->i].w)) WRONG(W_STORE);
         else out_ok(j, j->s.th[base], x >= 0, x >= 0 ? j->s.th[x] : 0, s, d, bytes, reg, xmm, imm);
     }
 }
@@ -383,7 +386,15 @@ static u32 symbol(J *j, const char *name) {
     }
 }
 static u32 fsym(J *j, const char *pre, u64 v) { char s[64]; snprintf(s, sizeof s, "%s%llx", pre, (unsigned long long)v); return symbol(j, s); }
-static void call_sym(J *j, u32 sym) { b1(j, 0xE8); sym_ref(j, sym, 4); }
+/* A call of a mark routine is a store: the check reads from the name that goes into the object what it does. */
+static void store_call(J *j, const char *s) {
+    if (memcmp(s, "occ_w", 5) && memcmp(s, "occ_l", 5)) return;
+    u32 w = j->ins[j->i].w; int bits = atoi(s + 5), wide = bits == 128, x = wide ? s[9] - '0' : R10;
+    if (!j->a11.ok || unmarked(j, w) || (ordered(w) && s[4] != 'l')) WRONG(W_MARK);
+    else out_ok(j, j->a11.base, j->a11.has_x, j->a11.x, j->a11.s, j->a11.d, bits / 8, x, wide, 0);
+    loses(j, R10); loses(j, R11); if (wide) wrote_x(j, 5);
+}
+static void call_sym(J *j, u32 sym) { store_call(j, j->names + j->sym[sym].name); b1(j, 0xE8); sym_ref(j, sym, 4); }
 static void jmp_sym(J *j, u32 sym) { b1(j, 0xE9); sym_ref(j, sym, 4); }
 static void rip_sym(J *j, u32 op, int reg, u32 sym, u32 add) {   /* op reg, [rip + sym + add] (64-bit) */
     b1(j, 0x48 | (reg >> 3 & 1) << 2); opbytes(j, op); b1(j, 5 | (reg & 7) << 3); loses(j, reg);
@@ -1185,9 +1196,8 @@ static void st_out(J *j, const Ins *n, Mem m, int q) {
     lea(j, R11, m, 1);
     char s[16];
     if (sz == 4) snprintf(s, sizeof s, "occ_w128_%d", x); else snprintf(s, sizeof s, "occ_%c%d", n->op == I_STLR ? 'l' : 'w', 8 << sz);
-    if (!j->a11.ok || !EFLAGS_FREE(j) || (sz == 4 && (x > 4 || j->s.xv[5] >= 0))) WRONG(W_MARK);
-    out_ok(j, j->a11.base, j->a11.has_x, j->a11.x, j->a11.s, j->a11.d, s[5] == '1' && s[6] == '2' ? 16 : atoi(s + 5) / 8, sz == 4 ? x : R10, sz == 4, 0);
-    call_sym(j, symbol(j, s)); loses(j, R10); loses(j, R11); if (sz == 4) wrote_x(j, 5);
+    if (!EFLAGS_FREE(j) || (sz == 4 && (x > 4 || j->s.xv[5] >= 0))) WRONG(W_MARK);
+    call_sym(j, symbol(j, s));
 }
 static void shift_into(J *j, int d, int kind, int n, int w) { static const u8 op[4] = {SHL, SHR, SAR, ROR}; sh_ri(j, op[kind], d, n, w); }
 

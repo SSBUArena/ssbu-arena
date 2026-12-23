@@ -1,0 +1,414 @@
+/* The native side of occsweep.py: every function occ_opt.c compiled (g_<address>), run beside an interpreter of the same guest
+ * code from the same states, in one process. The interpreter runs an instruction at a time: Arena's own C statement for it
+ * (sweep_fn: recomp.py's text, runtime.h, compiled by clang with the game's flags), branches, calls and pc-relative words
+ * here. Compared: every register, every byte written, what each callee and each trap is given, the flags where another
+ * function goes on with them - and the PAGE MARKS: both maps of the rollback, a missing mark and one too many alike.
+ * What is not run is known: for each instruction, whether a run that agreed to its end executed it, and its branch's ways.
+ * Usage: occsweep <image> <base, hex> <folder> <first> <last> <states> <seed> <code file> <coverage out>
+ * Memory: a page appears where a pointer goes, filled from its address alone; the image is copy-on-write. A callee is a stub
+ * that mixes the registers. (After OpenSmash's tools/dev/occsweep.c, occtest_calls.c.) */
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <malloc.h>
+#include "runtime.h"
+typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64; typedef int64_t i64; typedef int32_t i32; typedef int8_t i8;
+typedef void Guest(Ctx *c, u64 rp);
+typedef void Stmt(Ctx *c, const u64 *p);
+extern Stmt *const sweep_fn[];
+extern Guest *const sweep_code[];              /* occ's functions, in the order of fns.bin (0: left to clang) */
+
+/* what runtime.h's stores and the mark routines work with (the game's shim defines them there) */
+uint8_t *r1_m1, *r1_m2;
+uint64_t r1_lo1, r1_n1, r1_n2;
+int r1_mcmp, r1_fmazero = 1;
+
+#define HEAP_MASK 0x7FFF0ull
+#define HEAPS 0x7E00000000ull
+#define HEAP (HEAPS + ((u64)rich << 24))
+#define HEAP_SIZE (HEAP_MASK + 0x10)
+#define PAGE 4096ull
+#define TRAP 0xE0000001u
+#define TOO_MANY 0xE0000004u
+#define HANG 0xE0000005u
+#define TOO_LONG 0xE0000006u
+typedef struct { u32 start, size, two; } Fn;
+typedef struct { u32 fn, lp; } Pad;
+typedef struct { u32 pc, first, n, pad_; } Tab;
+typedef struct { u32 stmt, args; } Word;
+static const Fn *fns; static const Pad *pads; static const Tab *tabs; static const u32 *targets; static const u32 *word_of, *code, *enter; static const Word *words;
+static const u64 *args; static const u8 *entry, *todo; static u64 npads, ntabs, nenter, base, image_size;
+static u8 *pristine_image;
+static u64 calls, trace, budget, lastflags; static int rich, dump;
+
+static u64 mix(u64 h) { h ^= h >> 31; h *= 0x7FB5D329728EA185ull; h ^= h >> 27; h *= 0x81DADEF4BC2DD44Dull; return h ^ h >> 33; }
+static u64 pattern(u64 a) {                                    /* the 8-byte slot at a, before anything wrote it */
+    u64 h = mix(a);
+    if (rich && (h & 31) < 29) return HEAP + (h >> 8 & HEAP_MASK);
+    switch (h & 15) {
+    case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: return HEAP + (h >> 8 & HEAP_MASK);
+    case 8: case 9: return (h >> 8 & 15) | (h >> 16 & 15) << 32;
+    case 10: case 11: { float f[2] = {(float)(i32)(h >> 8 & 255) / 16 - 8, (float)(i32)(h >> 16 & 255) / 16 - 8}; u64 v; memcpy(&v, f, 8); return v; }
+    case 12: { double d = (double)(i32)(h >> 8 & 1023) / 8 - 64; u64 v; memcpy(&v, &d, 8); return v; }
+    case 13: return h >> 8 & 1 ? h : h >> 9 & 1 ? 0x7FF8000000000321ull ^ (h >> 10 & 1) << 63 : 0x7FC000057FA00006ull ^ (h >> 10 & 1) << 31;
+    default: return 0;
+    }
+}
+
+/* ------------------------------------------------------------------ what the code calls */
+void guest_trap(const char *what, u64 addr) { (void)what; trace = mix(trace ^ addr ^ 0x99); if (dump) printf("guest_trap %s %llx\n", what, (unsigned long long)addr); RaiseException(TRAP, 0, 0, NULL); abort(); }
+void guest_unimpl(u64 pc, u32 w, const char *what) { (void)what; trace = mix(trace ^ pc ^ (u64)w << 32); if (dump) printf("guest_unimpl %llx %08x\n", (unsigned long long)pc, w); RaiseException(TRAP, 0, 0, NULL); abort(); }
+void stx_diag(Ctx *c, u64 a, u64 e, u64 s, u64 v, int b) { (void)c; trace = mix(trace ^ a ^ e * 3 ^ s * 5 ^ v * 7 ^ (u64)(i64)b << 50); }
+/* Every callee sees every register and may change any: the unwinder reads them all, a script's outlined helpers too. */
+void occt_stub(Ctx *c, u64 addr) {
+    if (dump) {
+        printf("call %llu to %llx sp %llx nzcv %u%u%u%u\n", (unsigned long long)calls, (unsigned long long)addr, (unsigned long long)c->x[31], c->N, c->Z, c->C, c->V);
+        for (int i = 0; i < 31; i++) printf(" x%d %llx", i, (unsigned long long)c->x[i]);
+        for (int i = 0; i < 32; i++) printf(" v%d %llx:%llx", i, (unsigned long long)c->v[i].d[1], (unsigned long long)c->v[i].d[0]);
+        printf("\n");
+    }
+    u64 h = mix(addr ^ calls << 48 ^ c->fn);
+    for (int i = 0; i < 32; i++) h = mix(h ^ c->x[i]);
+    for (int i = 0; i < 32; i++) h = mix(h ^ c->v[i].d[0] ^ c->v[i].d[1] * 3);
+    h = mix(h ^ c->tpidr ^ c->ex_addr * 3 ^ c->ex_val * 5 ^ c->ex_val2 * 7);
+    lastflags = c->N | c->Z << 8 | c->C << 16 | (u64)c->V << 24;
+    calls++; trace = mix(trace ^ h);
+    if (calls > budget) RaiseException(TOO_MANY, 0, 0, NULL);
+    for (int i = 0; i < 18; i++) c->x[i] = pattern(h + 8 * (u64)i);
+    for (int i = 0; i < 10; i++) if (!(mix(h + (u64)i) & 3)) c->x[19 + i] = pattern(h + 2400 + 8 * (u64)i);
+    for (int i = 0; i < 8; i++) { c->v[i].d[0] = pattern(h + 800 + 8 * (u64)i); c->v[i].d[1] = pattern(h + 1600 + 8 * (u64)i); }
+    if (!(h >> 9 & 7)) c->v[8 + (h >> 12 & 23)].d[0] = pattern(h + 3000);
+    c->N = h >> 20 & 1; c->Z = h >> 21 & 1; c->C = h >> 22 & 1; c->V = h >> 23 & 1;
+}
+void call_indirect(Ctx *c, u64 addr) { occt_stub(c, addr ^ 0x5555); }
+void rt_ic_miss(Ctx *c, u64 addr, u64 *slot) { if (*slot) abort(); occt_stub(c, addr ^ 0x5555); }
+
+/* ------------------------------------------------------------------ the reference */
+static u32 here;                                               /* the instruction the reference is at */
+static u32 from; static int tailed, padded;                            /* where this run starts; it ended in another function */
+enum { RAN = 1, TOOK = 2, PASSED = 4 };
+static Fn cur; static u8 now[1 << 20]; static u64 steps;
+/* An address that is none of its jump table's: with the compare before it turned round, or a start after it, the code traps
+   (guest_trap) where the C calls it. In the game's own code, from the start, the two must be alike. */
+static int beside_table(u32 pc, u64 v) {
+    u64 lo = 0, hi = ntabs;
+    while (lo < hi) { u64 m = (lo + hi) / 2; if (tabs[m].pc < pc) lo = m + 1; else hi = m; }
+    if (lo == ntabs || tabs[lo].pc != pc || (from == cur.start && !memcmp(code + cur.start / 4, (const void *)(base + cur.start), cur.size))) return 0;
+    for (u32 k = 0; k < tabs[lo].n; k++) if (base + targets[tabs[lo].first + k] == v) return 0;
+    return 1;
+}
+static i64 sxt(u64 v, int bits) { return (i64)(v << (64 - bits)) >> (64 - bits); }
+#define R(n) ((n) == 31 ? 0 : c->x[n])
+static void interpret(Ctx *c, u64 rp) {
+    u32 pc = from, end = cur.start + cur.size; steps = 0; tailed = 0;
+    c->fn = base + cur.start;
+    if (rp && cur.two) {
+        const Pad *p = pads, *end_ = pads + npads; pc = (u32)(rp - base);
+        while (p < end_ && !(p->fn == cur.start && p->lp == pc)) p++;
+        if (p == end_ && padded) guest_trap("", rp);
+        if (p == end_) pc = from;
+    }
+    for (;;) {
+        if (pc >= end) { tailed = 1; occt_stub(c, base + end); return; }
+        if (++steps > 60000) RaiseException(TOO_LONG, 0, 0, NULL);
+        here = pc;
+        u32 w = code[pc >> 2]; u8 *mark = &now[(pc - cur.start) >> 2]; *mark |= RAN;
+        if (w == 0xD503201F) { pc += 4; continue; }
+        int rn = w >> 5 & 31, rt = w & 31, take = -1; i64 to = 0;
+        if ((w >> 26 & 31) == 5) {
+            to = (i64)pc + (sxt(w & 0x3FFFFFF, 26) << 2);
+            if (w >> 31) { c->x[30] = base + pc + 4; occt_stub(c, base + (u64)to); pc += 4; continue; }
+            take = 2;
+        } else if ((w >> 25 & 63) == 0x1A) { to = (i64)pc + (sxt(w >> 5 & 0x7FFFF, 19) << 2); take = ((w >> 31 ? R(rt) : (u32)R(rt)) == 0) ^ (w >> 24 & 1); }
+        else if ((w >> 25 & 63) == 0x1B) { to = (i64)pc + (sxt(w >> 5 & 0x3FFF, 14) << 2); take = !(R(rt) >> (w >> 31 << 5 | (w >> 19 & 31)) & 1) ^ (w >> 24 & 1); }
+        else if (w >> 24 == 0x54) { to = (i64)pc + (sxt(w >> 5 & 0x7FFFF, 19) << 2); take = (w & 15) >= 14 ? 2 : cond(c, w & 15) != 0; }
+        if (take >= 0) {
+            *mark |= take ? TOOK : PASSED;
+            if (!take) { pc += 4; continue; }
+            if (to >= cur.start && to < end) { pc = (u32)to; continue; }
+            tailed = 1; occt_stub(c, base + (u64)to); return;
+        }
+        if ((w & 0xFFFFFC1F) == 0xD63F0000) { u64 t = R(rn); c->x[30] = base + pc + 4; call_indirect(c, t); pc += 4; continue; }
+        if ((w & 0xFFFFFC1F) == 0xD65F0000) return;
+        if ((w & 0xFFFFFC1F) == 0xD61F0000) {                  /* { jt = x; goto L_dispatch; }: any instruction of the function */
+            u64 v = R(rn);
+            if (beside_table(pc, v)) guest_trap("", v);
+            if (v >= base + cur.start && v < base + end && !(v & 3)) { pc = (u32)(v - base); continue; }
+            tailed = 1; call_indirect(c, v); return;
+        }
+        if ((w & 0x1F000000) == 0x10000000) {                  /* adr, adrp */
+            i64 imm = sxt((u64)(w >> 5 & 0x7FFFF) << 2 | (w >> 29 & 3), 21);
+            if (rt != 31) c->x[rt] = w >> 31 ? ((base + pc) & ~0xFFFull) + (u64)(imm * 4096) : base + pc + (u64)imm;
+            pc += 4; continue;
+        }
+        if ((w & 0x3B000000) == 0x18000000 && !(w >> 26 & 1 && w >> 30 == 3)) {   /* a literal */
+            u64 a = base + pc + (u64)(sxt(w >> 5 & 0x7FFFF, 19) << 2); int size = w >> 30;
+            if (w >> 26 & 1) c->v[rt] = rdv(a, 4 << size);
+            else if (size != 3 && rt != 31) c->x[rt] = size == 0 ? rd32(a) : size == 1 ? rd64(a) : (u64)(i64)(i32)rd32(a);
+            pc += 4; continue;
+        }
+        const Word *q = &words[word_of[pc >> 2]];
+        if (q->stmt == ~0u) guest_unimpl(base + pc, w, "");
+        if (q->stmt == ~1u) guest_trap("brk", base + pc);
+        sweep_fn[q->stmt](c, args + q->args);
+        pc += 4;
+    }
+}
+
+/* ------------------------------------------------------------------ memory */
+static u8 *shadows[2]; static u64 fault_at;
+#define shadow shadows[rich]
+static u64 regions[512], extra[2048], pages[256]; static int nregions, nextra, npages;
+/* An address that cannot be (bits 47-63 not all the same) is reported as ~0, but as 0 where rbp or rsp is the base: for a 0,
+ * the address the instruction really made, from its bytes and the registers. */
+static u64 address_made(const CONTEXT *x) {
+    const u8 *p = (const u8 *)x->Rip; const u64 *g = (const u64 *)&x->Rax; int rex = 0;
+    while (*p == 0x66 || *p == 0xF2 || *p == 0xF3 || *p == 0xF0) p++;
+    if ((*p & 0xF0) == 0x40) rex = *p++;
+    if (*p == 0x0F) { p++; if (*p == 0x38 || *p == 0x3A) p++; }
+    p++;
+    int mod = *p >> 6, rm = *p++ & 7; u64 a = 0; i32 d = 0;
+    if (mod == 3 || (mod == 0 && rm == 5)) return 0;
+    if (rm == 4) {
+        int sib = *p++, i = (sib >> 3 & 7) | (rex & 2) << 2, b = (sib & 7) | (rex & 1) << 3;
+        if (i != 4) a = g[i] << (sib >> 6);
+        if (mod == 0 && (sib & 7) == 5) return 0;
+        a += g[b];
+    } else a = g[rm | (rex & 1) << 3];
+    if (mod == 1) d = (i8)*p; else if (mod == 2) memcpy(&d, p, 4);
+    return a + (u64)(i64)d;
+}
+static LONG CALLBACK on_page(EXCEPTION_POINTERS *e) {
+    EXCEPTION_RECORD *r = e->ExceptionRecord;
+    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    u64 a = r->ExceptionInformation[1], p = a & ~(PAGE - 1), g = a & ~0xFFFFull;
+    if (!a && r->ExceptionInformation[0] != 8) { u64 m = address_made(e->ContextRecord); if ((u64)((i64)(m << 16) >> 16) != m) a = ~0ull; }
+    fault_at = a;
+    if (r->ExceptionInformation[0] == 8 || a < 0x10000 || a >= 0x7FFFFFFE0000ull) return EXCEPTION_CONTINUE_SEARCH;
+    if (a >= base && a < base + image_size) {
+        DWORD old;
+        if (r->ExceptionInformation[0] != 1 || npages == 256 || !VirtualProtect((void *)p, PAGE, PAGE_WRITECOPY, &old)) return EXCEPTION_CONTINUE_SEARCH;
+        pages[npages++] = p; return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    int k = 0; while (k < nregions && regions[k] != g) k++;
+    if (k == nregions) {
+        if (nregions == 512 || !VirtualAlloc((void *)g, 0x10000, MEM_RESERVE, PAGE_READWRITE)) return EXCEPTION_CONTINUE_SEARCH;
+        regions[nregions++] = g;
+    }
+    if (nextra == 2048 || !VirtualAlloc((void *)p, PAGE, MEM_COMMIT, PAGE_READWRITE)) return EXCEPTION_CONTINUE_SEARCH;
+    for (u64 i = 0; i < PAGE; i += 8) *(u64 *)(p + i) = pattern(p + i);
+    extra[nextra++] = p;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void settle(u64 *written, u64 *writes) {                /* what the run wrote, and all put back */
+    u64 n = 0, h = 0;
+    for (u64 p = 0; p < HEAP_SIZE; p += PAGE) if (memcmp((void *)(HEAP + p), shadow + p, PAGE)) for (u64 i = p; i < p + PAGE; i += 8) {
+        u64 *a = (u64 *)(HEAP + i), was_ = *(u64 *)(shadow + i);
+        if (*a != was_) { n++; h += mix(mix(HEAP + i) ^ *a); *a = was_; }
+    }
+    for (int k = 0; k < nextra; k++) for (u64 a = extra[k]; a < extra[k] + PAGE; a += 8) { u64 v = *(u64 *)a; if (v != pattern(a)) { n++; h += mix(mix(a) ^ v); } }
+    for (int k = 0; k < nregions; k++) VirtualFree((void *)regions[k], 0, MEM_RELEASE);
+    for (int k = 0; k < npages; k++) {
+        DWORD old; u64 stop = pages[k] + PAGE < base + image_size ? pages[k] + PAGE : base + image_size;
+        for (u64 a = pages[k]; a + 8 <= stop; a += 8) { u64 was_ = *(u64 *)(pristine_image + (a - base)); if (*(u64 *)a != was_) { n++; h += mix(mix(a) ^ *(u64 *)a); *(u64 *)a = was_; } }
+        VirtualProtect((void *)pages[k], PAGE, PAGE_READONLY, &old);
+    }
+    nregions = nextra = npages = 0; *written = n; *writes = h;
+}
+/* The page marks a run left, taken away: window 1 is all the memory at HEAPS, window 2 from 0x7100000000 to the image's end, but for
+ * its last page (so a store there, and any elsewhere, is outside both). Read whole: a mark on a page nobody wrote shows too. */
+static u8 *map1, *map2; static u64 z1, z2, s2;                 /* s2: where the image's own pages begin; those before are looked at once a function */
+static u64 marks_of(u8 *m, u64 at, u64 z, u64 salt, u64 *n) {
+    u64 h = 0;
+    for (u64 i = at; i < z; i += 64) {
+        const u64 *q = (const u64 *)(m + i);
+        if (!(q[0] | q[1] | q[2] | q[3] | q[4] | q[5] | q[6] | q[7])) continue;
+        for (u64 k = i; k < i + 64; k++) if (m[k]) { h += mix(salt + k) * m[k]; ++*n; if (dump) printf("marked %llx\n", (unsigned long long)(salt + (k << 12) - 0x40000)); m[k] = 0; }
+    }
+    return h;
+}
+
+/* ------------------------------------------------------------------ runs */
+static CONTEXT home; static volatile LONG64 started, serial; static volatile int hung; static HANDLE runner;
+static ULONGLONG spent(void) {                                 /* the runner's own CPU time in ms: on a busy PC a run may stand still for long */
+    FILETIME a, b, k, u; GetThreadTimes(runner, &a, &b, &k, &u);
+    return (((ULONGLONG)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((ULONGLONG)u.dwHighDateTime << 32 | u.dwLowDateTime)) / 10000 + 1;
+}
+static DWORD WINAPI watch(void *arg) {
+    (void)arg;
+    for (;;) {
+        Sleep(30);
+        LONG64 s = serial, t = started;
+        if (!t || (LONG64)spent() - t < 2000) continue;
+        SuspendThread(runner);
+        CONTEXT x = {.ContextFlags = CONTEXT_CONTROL}; GetThreadContext(runner, &x);
+        if (serial == s && started == t) { hung = 1; started = 0; SetThreadContext(runner, &home); }
+        ResumeThread(runner);
+    }
+}
+static u64 call(Guest *fn, Ctx *c, u64 rp) {
+    __try { fn(c, rp); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { u64 x = GetExceptionCode(); if (x == EXCEPTION_STACK_OVERFLOW) _resetstkoflw(); return x; }
+    return 0;
+}
+static __declspec(noinline) u64 run(Guest *fn, Ctx *c, u64 rp) {
+    volatile u64 r = HANG; hung = 0;
+    RtlCaptureContext(&home);
+    if (!hung) { serial++; started = (LONG64)spent(); r = call(fn, c, rp); started = 0; }
+    return hung ? HANG : r;
+}
+struct End { Ctx c; u64 fault, at, calls, trace, written, writes, marked, marks, flags; };
+static int heaps;
+static void start_state(Ctx *c, u64 seed) {
+    memset(c, 0, sizeof *c);
+    int few = (int)(mix(seed ^ 77) % 3);                       /* (a third of the states nearly all pointers, a third mostly small numbers) */
+    for (int i = 0; i < 31; i++) {
+        u64 h = mix(seed * 64 + (u64)i), k = h % 100, p = HEAP + (h >> 8 & HEAP_MASK);
+        u64 odd[8] = {h, ~0ull, 0, 1ull << 31, 0xFFFFFFFFull, 1ull << 63, h >> 40, (u64)(i64)(i32)(h >> 9)};
+        c->x[i] = k < (few == 0 ? 90u : few == 1 ? 60u : 35u) ? p + (h >> 45 & 7 ? 0 : h >> 48 & 4095) : k < (few == 2 ? 85u : 95u) ? h >> 20 & 15 : odd[h >> 30 & 7];   /* (some pointers to odd addresses: over a page's end) */
+    }
+    c->x[31] = HEAP + HEAP_SIZE / 2;
+    int odd_ = mix(seed ^ 21) % 5 == 0;                        /* (a fifth of the states: NaNs, quiet and signalling, in half of the vector registers) */
+    for (int i = 0; i < 64; i++) {
+        u64 h = mix(seed * 64 + 0x5000 + (u64)i), v = pattern(h);
+        if ((h >> 40 & 15) == 0) v = 0x7FC000007F800000ull; else if ((h >> 40 & 15) == 1) v = h;
+        if (odd_ && h >> 50 & 1) v = h >> 52 & 1 ? 0x7FF8000000000123ull ^ (h >> 53 & 1) << 63 : 0x7FA000017FC00002ull ^ (h >> 53 & 1) << 31;
+        if (odd_ && (h >> 54 & 7) == 0) v = h >> 57 & 1 ? 0xFFF8000000000000ull : 0xFFC00000FFC00000ull;   /* (x86's own NaN: fnan) */
+        c->v[i / 2].d[i & 1] = v;
+    }
+    u64 f = mix(seed ^ 11); c->N = f & 1; c->Z = f >> 1 & 1; c->C = f >> 2 & 1; c->V = f >> 3 & 1;
+    c->tpidr = HEAP + 0x1000; c->ex_addr = c->x[f >> 8 & 15]; c->ex_val = f >> 20 & 1 ? pattern(c->ex_addr & ~7ull) : f;
+    r1_mcmp = (int)(f >> 5 & 1);
+}
+static void one(Guest *fn, u64 seed, u32 way, u64 rp, struct End *e) {   /* (way: 0 from the start, or from the way-th of the function's `enter`; rp: a landing pad) */
+    int r = (int)(mix(seed ^ 9) & 1);
+    if (r != rich || !heaps) {                                 /* (only the run's own heap can be got at) */
+        DWORD old; rich = !r; VirtualProtect((void *)HEAP, HEAP_SIZE, PAGE_NOACCESS, &old);
+        rich = r; VirtualProtect((void *)HEAP, HEAP_SIZE, PAGE_READWRITE, &old); heaps = 1;
+    }
+    start_state(&e->c, seed);
+    e->c.import_from = way;
+    calls = trace = 0; budget = 120; fault_at = 0;
+    e->fault = run(fn, &e->c, rp);
+    e->at = e->fault == EXCEPTION_ACCESS_VIOLATION ? fault_at : 0;
+    e->calls = calls; e->trace = trace; e->flags = tailed && !e->fault ? lastflags : 0;
+    e->marked = 0; e->marks = marks_of(map1, 0, z1, HEAPS, &e->marked) + marks_of(map2, s2, z2, 0x7100000000ull, &e->marked);
+    settle(&e->written, &e->writes);
+}
+static int same_end(const struct End *a, const struct End *b) {
+    return !memcmp(a->c.x, b->c.x, sizeof a->c.x) && !memcmp(a->c.v, b->c.v, sizeof a->c.v) && a->c.tpidr == b->c.tpidr && a->c.ex_addr == b->c.ex_addr
+        && a->c.ex_val == b->c.ex_val && a->c.ex_val2 == b->c.ex_val2 && a->c.ex_fail == b->c.ex_fail && a->c.fn == b->c.fn && a->flags == b->flags;
+}
+static int same_way(const struct End *a, const struct End *b) { return a->calls == b->calls && a->trace == b->trace && a->written == b->written && a->writes == b->writes && a->marked == b->marked && a->marks == b->marks; }
+/* A load into the zero register, which occ does not make (nor does clang): the one bad access of the reference that may be missing. */
+static int no_load(u32 pc) {
+    u32 w = code[pc >> 2]; int rt = (w & 31) == 31, rt2 = (w >> 10 & 31) == 31;
+    if ((w & 0x3A000000) == 0x28000000 && !(w >> 26 & 1)) return w >> 22 & 1 && (rt || rt2);   /* ldp */
+    if ((w & 0x3A000000) == 0x38000000 && !(w >> 26 & 1)) return w >> 22 & 3 && rt;            /* ldr */
+    return 0;
+}
+/* 0 agrees to the end, 1 agrees to a bad access both make, 2 no verdict, 3 differs */
+static int verdict(const struct End *r, const struct End *o, u32 pc) {
+    if (r->fault == TOO_LONG || r->fault == HANG || r->fault == EXCEPTION_STACK_OVERFLOW) return 2;
+    if (r->fault == EXCEPTION_ACCESS_VIOLATION) {
+        if (o->fault == EXCEPTION_ACCESS_VIOLATION && o->at == r->at && o->calls == r->calls) return same_way(r, o) ? 1 : 3;
+        return no_load(pc) ? 2 : 3;
+    }
+    if (r->fault != o->fault || !same_way(r, o)) return 3;
+    return r->fault || same_end(r, o) ? 0 : 3;
+}
+static const void *load(const char *dir, const char *name, u64 *bytes) {
+    char p[600]; snprintf(p, sizeof p, dir ? "%s/%s" : "%s%s", dir ? dir : "", name);
+    HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); LARGE_INTEGER z = {0};
+    if (f == INVALID_HANDLE_VALUE || !GetFileSizeEx(f, &z)) { fprintf(stderr, "cannot read %s\n", p); exit(2); }
+    if (bytes) *bytes = (u64)z.QuadPart;
+    if (!z.QuadPart) return "";
+    HANDLE m = CreateFileMappingA(f, NULL, PAGE_READONLY, 0, 0, NULL); const void *v = m ? MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : NULL;
+    if (!v) { fprintf(stderr, "cannot map %s\n", p); exit(2); }
+    return v;
+}
+#define LL(x) ((unsigned long long)(x))
+int main(int argc, char **argv) {
+    if (argc < 10) return 2;
+    dump = getenv("OCCSWEEP_DUMP") != NULL;
+    base = _strtoui64(argv[2], NULL, 16); const char *dir = argv[3];
+    u32 first = (u32)atoi(argv[4]), last = (u32)atoi(argv[5]), states = (u32)atoi(argv[6]); u64 seed0 = _strtoui64(argv[7], NULL, 10);
+    int only = getenv("OCCSWEEP_STATE") ? atoi(getenv("OCCSWEEP_STATE")) : -1;
+    HANDLE file = CreateFileA(argv[1], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); LARGE_INTEGER size = {0};
+    HANDLE map = file == INVALID_HANDLE_VALUE ? NULL : CreateFileMappingA(file, NULL, PAGE_WRITECOPY, 0, 0, NULL);
+    if (!map || !GetFileSizeEx(file, &size) || MapViewOfFileEx(map, FILE_MAP_COPY, 0, 0, 0, (void *)base) != (void *)base) { fprintf(stderr, "cannot map the image\n"); return 2; }
+    image_size = (u64)size.QuadPart; pristine_image = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+    DWORD old; VirtualProtect((void *)base, image_size, PAGE_READONLY, &old);
+    fns = load(dir, "fns.bin", NULL); pads = load(dir, "pads.bin", &npads); npads /= sizeof(Pad); tabs = load(dir, "tabs.bin", &ntabs); ntabs /= sizeof(Tab); targets = load(dir, "targets.bin", NULL);
+    word_of = load(dir, "word_of.bin", NULL); words = load(dir, "words.bin", NULL); args = load(dir, "args.bin", NULL);
+    entry = load(dir, "entry.bin", NULL); code = load(NULL, argv[8], NULL);
+    { static char t[600]; snprintf(t, sizeof t, "%s.todo", argv[8]); todo = load(NULL, t, NULL); }
+    { static char t[600]; snprintf(t, sizeof t, "%s.enter", argv[8]); enter = load(NULL, t, &nenter); nenter /= 4; }
+    for (rich = 0; rich < 2; rich++) {
+        if (VirtualAlloc((void *)HEAP, HEAP_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != (void *)HEAP) { fprintf(stderr, "no heap at %llx\n", LL(HEAP)); return 2; }
+        shadow = malloc(HEAP_SIZE);
+        for (u64 i = 0; i < HEAP_SIZE; i += 8) *(u64 *)(HEAP + i) = *(u64 *)(shadow + i) = pattern(HEAP + i);
+    }
+    /* the windows start on a page as the game's do; a page before and one after each are watched too */
+    z1 = 0x3000 + 128; z2 = ((((base + image_size + 0xFFF) >> 12) - 0x7100000) + 128 + 63) & ~63ull;
+    s2 = (base - 0x7100000000ull) >> 12 & ~63ull; map1 = calloc(z1, 1); map2 = calloc(z2, 1); r1_m1 = map1 + 64; r1_m2 = map2 + 64;
+    r1_lo1 = HEAPS; r1_n1 = 0x3000000; r1_n2 = ((base + image_size) & ~0xFFFull) - 0x7100000000ull;
+    AddVectoredExceptionHandler(1, on_page);
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &runner, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    CloseHandle(CreateThread(NULL, 0, watch, NULL, 0, NULL));
+    FILE *cov = fopen(argv[9], "wb"); if (!cov) return 2;
+    static u8 got[1 << 20]; u64 kinds[4] = {0}, runs = 0, own = 0, nmarks = 0;
+    for (u32 k = first; k < last; k++) {
+        cur = fns[k]; u32 n = cur.size / 4; memset(got, 0, n < sizeof got ? n : sizeof got);
+        if (!todo[k] || !sweep_code[k] || n > sizeof got) { for (u32 i = 0; i < n; i++) fputc(0, cov); continue; }
+        fprintf(stderr, "%u\n", k);                            /* (where it was, if the process ends here) */
+        u64 e0 = 0, e1 = nenter, p0 = 0, p1 = npads;
+        while (e0 < e1) { u64 m = (e0 + e1) / 2; if (enter[m] < cur.start) e0 = m + 1; else e1 = m; }
+        while (e1 < nenter && enter[e1] < cur.start + cur.size) e1++;
+        while (p0 < p1) { u64 m = (p0 + p1) / 2; if (pads[m].fn < cur.start) p0 = m + 1; else p1 = m; }
+        while (p1 < npads && pads[p1].fn == cur.start) p1++;
+        padded = p1 > p0;
+        u32 ne = (u32)(e1 - e0), ways = ne + (u32)(p1 - p0), all = ways ? 2 + (states <= 16 ? 3 : states / 5) * ways : states;
+        if (all < states) all = states;
+        for (u32 s = 0; s < all; s++) {
+            if (only >= 0 && s != (u32)only) continue;
+            u32 q = ways && s > 1 ? (s - 2) % ways + 1 : 0, way = q <= ne ? q : 0; from = way ? enter[e0 + way - 1] : cur.start;
+            u64 rp = q > ne ? base + pads[p0 + q - ne - 1].lp : s == 1 && padded ? base + cur.start + 2 : 0;   /* (and one that is no landing pad) */
+            static struct End r, o, x; u64 seed = mix(seed0 * 1000003 + ((u64)cur.start << 20) + s);
+            memset(now, 0, n);
+            one(interpret, seed, way, rp, &r); runs++; nmarks += r.marked;
+            if (r.fault == TOO_LONG) { kinds[2]++; goto next; }
+            u32 pc = here;
+            one(sweep_code[k], seed, way, rp, &o);
+            int v = verdict(&r, &o, pc);
+            if (v == 3) {                                      /* (a stray pointer into this process: only what differs again counts) */
+                one(interpret, seed, way, rp, &x); int again = same_way(&r, &x) && r.fault == x.fault && same_end(&r, &x);
+                one(sweep_code[k], seed, way, rp, &x);
+                if (!again) { own++; printf("SELF %u %u %llx from %llx\n", k, s, LL(base + cur.start), LL(rp ? rp : base + from)); goto next; }
+                printf("%s %u %u %llx from %llx at %llx mcmp %d ref fault %llx@%llx calls %llu trace %llx written %llu/%llx marks %llu/%llx | occ fault %llx@%llx calls %llu trace %llx written %llu/%llx marks %llu/%llx |", verdict(&r, &x, pc) == 3 ? "DIFF" : "ONCE", k, s, LL(base + cur.start), LL(rp ? rp : base + from), LL(base + pc), r1_mcmp,
+                       LL(r.fault), LL(r.at), LL(r.calls), LL(r.trace), LL(r.written), LL(r.writes), LL(r.marked), LL(r.marks), LL(o.fault), LL(o.at), LL(o.calls), LL(o.trace), LL(o.written), LL(o.writes), LL(o.marked), LL(o.marks));
+                if (!r.fault && !o.fault) {
+                    int m = 0;
+                    for (int i = 0; i < 32 && m < 4; i++) if (r.c.x[i] != o.c.x[i]) printf(" x%d %llx/%llx", i, LL(r.c.x[i]), LL(o.c.x[i])), m++;
+                    for (int i = 0; i < 64 && m < 4; i++) if (r.c.v[i / 2].d[i & 1] != o.c.v[i / 2].d[i & 1]) printf(" v%d.%d %llx/%llx", i / 2, i & 1, LL(r.c.v[i / 2].d[i & 1]), LL(o.c.v[i / 2].d[i & 1])), m++;
+                    if (r.flags != o.flags) printf(" flags %llx/%llx", LL(r.flags), LL(o.flags));
+                }
+                printf("\n"); fflush(stdout);
+                if (getenv("OCCSWEEP_FIRST")) { kinds[3]++; break; }
+            }
+            kinds[v]++;
+            if (v < 2) for (u32 i = 0; i < n; i++) got[i] |= v ? now[i] << 4 : now[i];
+        next:
+            if (s >= 3 && s % 4 == 3 && states <= 16) {        /* (every instruction, both ways: no more to see here) */
+                u32 i = 0;
+                for (; i < n; i++) { u32 w = code[(cur.start >> 2) + i]; int two = (w >> 25 & 63) == 0x1A || (w >> 25 & 63) == 0x1B || (w >> 24 == 0x54 && (w & 15) < 14); if (!(got[i] & RAN) || (two && (got[i] & 6) != 6)) break; }
+                if (i == n) break;
+            }
+        }
+        { u64 m = 0; marks_of(map2, 0, s2, 0x7100000000ull, &m); if (m) printf("STRAY %u 0 %llx: %llu pages far from the module marked\n", k, LL(base + cur.start), LL(m)); }
+        fwrite(got, 1, n, cov);
+    }
+    fclose(cov);
+    printf("RUNS %llu end %llu access %llu none %llu differ %llu own %llu marks %llu\n", LL(runs), LL(kinds[0]), LL(kinds[1]), LL(kinds[2]), LL(kinds[3]), LL(own), LL(nmarks));
+    return 0;
+}

@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""Functions compiled by occ_opt.c, checked against an interpreter that runs the lifter's own C statement of every instruction:
+registers, memory, calls and the rollback's page marks (occsweep.c says what is compared).
+
+    occsweep.py --images DIR --gen DIR --work DIR [--modules main,lua2cpp_mario,...|all] [--sample N | --only addr,...|@file]
+                [--rounds 8] [--turning 4] [--states 16] [--seed 1] [--jobs 1] [--source occ_opt.c] [--expect]
+    occsweep.py ... --modules M --replay N        the N-th difference of the last run again, with what both sides did
+
+--images: the folder that holds binaries/<version>/main.elf and work/ro_study (the lift's inputs); --gen: the lift's output
+(gen_eh_o2, gen_nro_eh_o2: only the list of functions is read). Exit code 0: nothing differs (--expect: something does).
+
+A run stops at a bad access or never takes a branch, however many states it is given; so in each further round a branch that
+only went one way is turned round in the guest code (cbz for cbnz, eq for ne) for both sides, and from round --turning on runs
+also start at blocks in the middle (occ_opt.c, In.enter). An entry changes the code of its own block's head, so what a run did
+in the block it started in does not count as covered. (After OpenSmash's tools/dev/occsweep.py.)"""
+import bisect
+import ctypes
+import glob
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, '..', '..')
+RUNTIME = os.path.join(ROOT, 'runtime')
+sys.path[:0] = [HERE, os.path.join(ROOT, 'tools', 'lifter'), os.path.join(ROOT, 'tools', 'nro')]
+import occ
+
+IDLE = subprocess.IDLE_PRIORITY_CLASS
+NUMBER = re.compile(r'(?<![\w.])(?<![pP][+-])(0x[0-9A-Fa-f]+|\d+)(ULL|LL|U|)(?![\w.])')
+KIND = {'ULL': 'p[{}]', 'LL': '(int64_t)p[{}]', 'U': '(uint32_t)p[{}]', '': '(int)p[{}]'}
+
+
+def arg(name, default=None):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+
+def shape(text):
+    """(the statement with its numbers taken out, the numbers)."""
+    nums = []
+
+    def out(m):
+        v = int(m.group(1), 0)
+        nums.append(v & (1 << 64) - 1)
+        return KIND['U' if m.group(2) == '' and v > 0x7FFFFFFF else m.group(2)].format(len(nums) - 1)
+    return NUMBER.sub(out, text), nums
+
+
+def clang(args):
+    r = subprocess.run([occ.CLANG, *args], capture_output=True, text=True, errors='replace', creationflags=IDLE)
+    return r.returncode, r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------- a module as the build lifts it
+def generated(folder, name):
+    """(functions, {landing pad's function}) of the lift's table.c."""
+    text = open(os.path.join(folder, 'table.c')).read()
+    head = text.index('fn_table[' if name == 'main' else 'fn_table_')
+    end = text.index('};', head)
+    return [int(x, 16) for x in re.findall(r'\{ 0x([0-9a-f]+)ULL, f_', text[head:end])]
+
+
+def compute_starts(lifter, base, n):
+    """The lifter's Env.compute_starts, a hundred times faster (--starts compares them)."""
+    img, text, size = lifter.IMG[lifter.FILE_OFF:], None, lifter.TEXT_SIZE
+    w = np.frombuffer(img[:size & ~3], '<u4').astype('i8')
+    at, out = np.arange(len(w)), []
+    bl = (w & 0xFC000000) == 0x94000000
+    out.append(at[bl] * 4 + (((w[bl] & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4)
+    rela = np.frombuffer(img[lifter.RELA:lifter.RELA + lifter.RELASZ // 24 * 24], '<i8').reshape(-1, 3)
+    out.append(rela[rela[:, 1] == 0x403, 2])
+    imm = ((w >> 5 & 0x7FFFF) << 2 | (w >> 29 & 3)) ^ 0x100000
+    imm -= 0x100000
+    adrp, add = (w & 0x9F000000) == 0x90000000, np.nonzero((w & 0xFFC00000) == 0x91000000)[0]
+    found = np.full(len(add), -1)
+    for k in range(8, 0, -1):                              # (the nearest one before it wins)
+        i = add - k
+        hit = (i >= 0) & adrp[np.maximum(i, 0)] & ((w[np.maximum(i, 0)] & 31) == (w[add] >> 5 & 31))
+        found[hit] = i[hit]
+    add, found = add[found >= 0], found[found >= 0]
+    out.append((found * 4 & ~0xFFF) + (imm[found] << 12) + (w[add] >> 10 & 0xFFF))
+    adr = np.nonzero((w & 0x9F000000) == 0x10000000)[0]
+    if hasattr(lifter, 'is_jump_table_adr'):
+        text = img[:size]
+        adr = np.array([i for i in adr.tolist() if not lifter.is_jump_table_adr(text, i)], 'i8')
+    out.append(adr * 4 + imm[adr])
+    out.append(np.array([v for info, sh, v in (struct.unpack_from('<4xBxHQ', img, lifter.SYMTAB + i * 24) for i in range(n)) if sh and info & 15 == 2], 'i8'))
+    first = 0
+    if hasattr(lifter, 'DYN_ENTRIES'):
+        first = 0x80
+        out.append(np.array(lifter.DYN_ENTRIES, 'i8'))
+        extra = os.path.join(ROOT, 'tools', 'nro', 'nro_entries.json')
+        if os.path.exists(extra):
+            out.append(np.array([int(x, 16) for x in json.load(open(extra)).get(lifter.MODULE, [])], 'i8'))
+    a = np.unique(np.concatenate(out))
+    return (a[(a >= first) & (a < size) & (a % 4 == 0)] + base).tolist()
+
+
+def load(images, gen, name):
+    """What occ.Module and the sweep need of a module."""
+    if name == 'main':
+        os.environ['RECOMP_BIN'] = os.path.dirname(glob.glob(os.path.join(images, 'binaries', '*', 'main.elf'))[0])
+        import recomp as lifter
+        img = lifter.IMG[lifter.FILE_OFF:]
+        phoff, phnum = struct.unpack_from('<Q', lifter.IMG, 0x20)[0], struct.unpack_from('<H', lifter.IMG, 0x38)[0]
+        size = max(sum(struct.unpack_from('<Q', lifter.IMG, phoff + i * 56 + o)[0] for o in (16, 40)) for i in range(phnum) if struct.unpack_from('<I', lifter.IMG, phoff + i * 56)[0] == 1)
+        eh = json.load(open(os.path.join(images, 'work', 'eh_main_tables.json')))
+        pads, catchers, extra, folder = eh['pads'], set(eh['catchers']), eh['starts'], os.path.join(gen, 'gen_eh_o2')
+        env = lifter.Env()
+    else:
+        import recomp_nro as lifter
+        m = next(m for m in json.load(open(os.path.join(images, 'work', 'ro_study', 'nro_map.json'))) if m['name'] == name)
+        path = os.path.join(images, 'work', 'ro_study', 'nro', os.path.basename(m['file']))
+        env = lifter.select(path, m['base'] if isinstance(m['base'], int) else int(m['base'], 16))
+        img, (pads, catchers, extra) = lifter.IMG, lifter.eh_info()
+        size = struct.unpack_from('<I', img, 0x18)[0] + struct.unpack_from('<I', img, 0x38)[0]
+        folder = os.path.join(gen, 'gen_nro_eh_o2', name)
+    env.imports, env.full = set(), True
+    base = lifter.BASE
+    starts = compute_starts(lifter, base, (lifter.STRTAB - lifter.SYMTAB) // 24 if name == 'main' else lifter.NSYM)
+    if '--starts' in sys.argv:
+        slow = env.compute_starts()
+        print('%s: %d function starts, %s' % (name, len(slow), 'the same as the lifter finds' if set(slow) | set(extra) == set(starts) | set(extra) else 'NOT the lifter\'s'))
+    starts = sorted(set(starts) | set(extra))
+    env.starts = starts
+    entries = generated(folder, name)
+    funcs, every, plt = [], [], 0
+    for a in entries:
+        if env.plt_entry(a):
+            plt += 1
+            continue
+        end = env.extent(a)
+        some = pads[bisect.bisect_left(pads, a):bisect.bisect_left(pads, end)]
+        funcs.append((a - base, end - a, occ.CATCH if a in catchers else occ.TWO if some else occ.PLAIN))
+        every += [(a - base, lp - base) for lp in some]
+    relocated = bytearray(img[:size].ljust((size + 7) & ~7, b'\0'))
+    for at, n in ((lifter.RELA, lifter.RELASZ), (lifter.JMPREL, lifter.PLTRELSZ)):
+        for off, info, add in struct.iter_unpack('<QQq', img[at:at + n // 24 * 24]):
+            if info & 0xFFFFFFFF == 0x403:
+                struct.pack_into('<Q', relocated, off, base + add)
+            elif off + 8 <= len(relocated):
+                struct.pack_into('<Q', relocated, off, 0)    # (an import: filled as the empty words)
+    return {'name': name, 'base': base, 'img': bytes(img), 'text': lifter.TEXT_SIZE & ~3, 'entries': [a - base for a in entries], 'funcs': funcs,
+            'pads': every, 'plt': plt, 'image': bytes(relocated)}, lifter
+
+
+# ---------------------------------------------------------------- the check
+class Sweep:
+    def __init__(self, d, lifter, funcs, work, jobs, source=None):
+        """funcs: those of d['funcs'] to do here; source: another occ_opt.c."""
+        self.quiet = False
+        self.name, self.base, self.jobs, self.funcs, self.work, self.main = d['name'], d['base'], jobs, funcs, os.path.join(work, d['name']), d['name'] == 'main'
+        os.makedirs(self.work, exist_ok=True)
+        self.flags = ['-O2', '-w', '-ffp-contract=off', '-fno-strict-aliasing', '-DR1_MARK', '-DOCCSWEEP', *(['-DR1_GAMEDLL'] if self.main else []), '-I', RUNTIME]
+        self.words = np.frombuffer(d['img'][:d['text']], '<u4').copy()
+        self.d, self.lifter = d, lifter
+        self.module = occ.Module(d['img'], self.base, funcs, d['entries'], d['pads'], lifter, self.main, re.sub(r'\W', '_', self.name))
+        self.module.source = source
+        self.module.open = True
+        self.at = np.concatenate([[0], np.cumsum([z // 4 for _a, z, _k in funcs])])          # a slot for each instruction of each function
+        self.word = np.concatenate([np.arange(a // 4, (a + z) // 4) for a, z, _k in funcs]) if funcs else np.zeros(0, 'i8')
+        self.func = np.repeat(np.arange(len(funcs)), np.diff(self.at))
+        reach = ctypes.create_string_buffer(len(self.words) + 1)
+        self.module.reach = ctypes.addressof(reach)
+        self.obj = os.path.join(self.work, 'round.obj')
+        self.done, self.left, self.stats = self.module.compile(funcs, self.obj)
+        self.module.reach = None
+        done = set(self.done)
+        self.ok = np.array([f in done for f in funcs], bool)
+        self.inside = (np.frombuffer(reach.raw, 'u1')[self.word] > 0) & self.ok[self.func]
+        self.blocks()
+
+    def blocks(self):
+        """Where a run may start: the first instruction of every block and the one after every call; and what leads to each."""
+        w, at, n = self.words[self.word].astype('i8'), self.word, len(self.word)
+        off = np.zeros(n, 'i8')
+        wide, near, bit = (w & 0x7C000000) == 0x14000000, ((w & 0x7E000000) == 0x34000000) | ((w & 0xFF000010) == 0x54000000), (w & 0x7E000000) == 0x36000000
+        jump = wide & (w >> 31 == 0) | near | bit
+        off[wide] = ((w[wide] & 0x3FFFFFF) ^ 0x2000000) - 0x2000000
+        off[near] = ((w[near] >> 5 & 0x7FFFF) ^ 0x40000) - 0x40000
+        off[bit] = ((w[bit] >> 5 & 0x3FFF) ^ 0x2000) - 0x2000
+        first, size = np.array([a // 4 for a, _z, _k in self.funcs])[self.func], np.array([z // 4 for _a, z, _k in self.funcs])[self.func]
+        to = at + off - first
+        good = jump & (to >= 0) & (to < size)
+        lead = np.zeros(n + 1, bool)
+        dest = self.at[:-1][self.func[good]] + to[good]
+        lead[dest] = True
+        lead[1:][jump | ((w & 0xFC000000) == 0x94000000) | ((w & 0xFFFFFC1F) == 0xD63F0000) | ((w & 0xFFFFFC1F) == 0xD65F0000) | ((w & 0xFFFFFC1F) == 0xD61F0000)] = True
+        arcs = [(np.nonzero(good)[0], dest)]
+        tabs, targets = np.frombuffer(self.module.tabs, '<u4').reshape(-1, 4), np.frombuffer(self.module.targets, '<u4')
+        tab = {int(t[0]): targets[int(t[1]):int(t[1]) + int(t[2])] // 4 for t in tabs}
+        for s in np.nonzero((w & 0xFFFFFC1F) == 0xD61F0000)[0].tolist():
+            t = tab.get(int(at[s]) * 4)
+            if t is not None and len(t):
+                t = self.at[self.func[s]] + t.astype('i8') - first[s]
+                lead[t] = True
+                arcs.append((np.full(len(t), s), t))
+        lead = lead[:n]
+        lead[self.at[:-1]] = True
+        self.block, self.leader = np.cumsum(lead) - 1, np.nonzero(lead)[0]
+        self.arcs = [np.concatenate(x) for x in zip(*arcs)]
+        self.cond = self.inside & (((w & 0x7E000000) == 0x34000000) | bit | (((w & 0xFF000010) == 0x54000000) & ((w & 15) < 14)))
+        self.first = first
+
+    def prepare(self):
+        """The files occsweep.c reads, and the objects every round links."""
+        w, used = self.words, np.zeros(len(self.words), bool)
+        used[self.word[self.ok[self.func]]] = True
+        for mask, value in ((0x7C000000, 0x14000000), (0x7E000000, 0x34000000), (0x7E000000, 0x36000000), (0xFF000010, 0x54000000), (0xFFFFFC1F, 0xD63F0000),
+                            (0xFFFFFC1F, 0xD65F0000), (0xFFFFFC1F, 0xD61F0000), (0x1F000000, 0x10000000), (0x3B000000, 0x18000000)):
+            used &= (w & mask) != value
+        distinct, back = np.unique(w[used], return_inverse=True)
+        word_of, unknown, rows, args, templates = np.zeros(len(w), '<u4'), [], [], [], {}
+        word_of[used] = back
+        for x in distinct.tolist():
+            text = occ.statement(self.lifter, x)
+            if text is None or text.startswith('guest_trap("brk"'):
+                rows += [0xFFFFFFFF if text is None else 0xFFFFFFFE, 0]
+                if text is None:
+                    unknown.append(x)
+                continue
+            if re.search(r'\bgoto\b|\breturn\b|guest_|call_indirect', text):
+                sys.exit('%08x: %s' % (x, text))
+            t, nums = shape(text)
+            rows += [templates.setdefault(t, (len(templates), text))[0], len(args)]
+            args += nums
+        self.unknown = used & np.isin(w, np.array(unknown, '<u4'))
+        self.objects = self.compile_templates(templates)
+        dump = {'fns': struct.pack('<%dI' % (3 * len(self.funcs)), *(x for f in self.funcs for x in f)), 'pads': self.module.pads, 'tabs': self.module.tabs, 'targets': self.module.targets,
+                'word_of': word_of.tobytes(), 'words': np.array(rows, '<u4').tobytes(), 'args': np.array(args, '<u8').tobytes(), 'entry': bytes(self.module.entry)}
+        for n, data in dump.items():
+            open(os.path.join(self.work, n + '.bin'), 'wb').write(data)
+        set_of = set(self.d['entries'])
+        names = {b'f_%x' % (self.base + a) for a in set_of}
+        ends = {self.base + a + z for a, z, _k in self.funcs if a + z in set_of}   # (where one goes on when the last instruction is made a nop)
+        called = sorted({int(x[2:], 16) for x in set(re.findall(rb'(?<![0-9A-Za-z_])f_[0-9a-f]{8,12}(?![0-9a-z])', open(self.obj, 'rb').read())) & names} | ends)
+        done = {f[0] for f in self.done}
+        t = ['#include "runtime.h"\ntypedef void Guest(Ctx *c, uint64_t rp);\ntypedef void Stmt(Ctx *c, const uint64_t *p);\nvoid occt_stub(Ctx *c, uint64_t addr);\n']
+        t += ['void f_%x(Ctx *c) { occt_stub(c, 0x%xULL); }\n' % (a, a) for a in called]
+        t += ['Guest g_%x;\n' % (self.base + a) for a in sorted(done)]
+        t.append('Guest *const sweep_code[] = {%s};\n' % ', '.join('g_%x' % (self.base + a) if k else '0' for (a, _z, _k), k in zip(self.funcs, self.ok)))
+        t.append(''.join('Stmt T_%d;\n' % k for k in range(len(templates))) + 'Stmt *const sweep_fn[] = {%s};\n' % ', '.join(['T_%d' % k for k in range(len(templates))] + ['0']))
+        table, helpers = os.path.join(self.work, 'table.c'), os.path.join(self.work, 'helpers.c')
+        open(table, 'w').write(''.join(t))
+        open(helpers, 'w').write(self.module.helpers_c())
+        jobs = [(table, ['-O1']), (helpers, []), (os.path.join(HERE, 'occsweep.c'), ['-D_CRT_SECURE_NO_WARNINGS']), (os.path.join(HERE, 'occ_marks.S'), [])]
+
+        def one(j):
+            out = os.path.join(self.work, os.path.basename(j[0]).split('.')[0] + '.o')
+            r, text = clang(['-c', *self.flags, *j[1], j[0], '-o', out])
+            if r:
+                sys.exit('%s:\n%s' % (j[0], text[-3000:]))
+            return out
+        with ThreadPoolExecutor(self.jobs) as pool:
+            self.objects += pool.map(one, jobs)
+        self.globals()
+
+    def compile_templates(self, templates):
+        """The statements, their numbers as arguments; one that takes no variable there is refused, not guessed at."""
+        rows = sorted((k, t) for t, (k, _o) in templates.items())
+
+        def one(n):
+            path = os.path.join(self.work, 't%03d' % (n // 400))
+            open(path + '.c', 'w').write('#include "runtime.h"\n' + ''.join('void T_%d(Ctx *c, const uint64_t *p) { %s }\n' % r for r in rows[n:n + 400]))
+            r, text = clang(['-c', *self.flags, '-ferror-limit=20', path + '.c', '-o', path + '.o'])
+            if r:
+                sys.exit('statements that take no variable:\n' + text[-4000:])
+            return path + '.o'
+        with ThreadPoolExecutor(self.jobs) as pool:
+            return list(pool.map(one, range(0, len(rows), 400)))
+
+    def globals(self):
+        """The image as it is loaded, with pointers in nearly all the empty words of its data: one the game sets at run time is
+        zero in the file, and every run ended at the first use of one."""
+        raw = np.frombuffer(self.d['image'], '<u8').copy()
+        a = (self.d['text'] + 7) // 8
+        at = a + np.nonzero(raw[a:] == 0)[0]
+        h = np.random.default_rng(7).integers(0, 1 << 40, len(at), dtype='u8')
+        raw[at] = np.where(h % 16 < 13, 0x7E02000000 + (h >> 8 & 0x3FFF8), np.where(h % 16 < 15, h >> 8 & 7, 0))
+        self.image = os.path.join(self.work, 'image.bin')
+        raw.tofile(self.image)
+
+    def turn(self, turned, on):
+        """The guest code with these branches the other way round (on: a nop for each instruction the lifter does not know)."""
+        code, b = self.words.copy(), (self.words & 0xFF000010) == 0x54000000
+        code[turned & b] ^= 1
+        code[turned & ~b] ^= 1 << 24
+        if on:
+            code[self.unknown] = 0xD503201F
+        return code
+
+    def build(self, code, todo, enter):
+        path, exe = os.path.join(self.work, 'code.bin'), os.path.join(self.work, 'sweep.exe')
+        code.tofile(path)
+        todo.astype('u1').tofile(path + '.todo')
+        self.module.enter = np.unique(np.asarray(enter, '<u4') * 4).astype('<u4').tobytes()
+        open(path + '.enter', 'wb').write(self.module.enter)
+        ctypes.memmove(self.module.img, code.tobytes(), len(code) * 4)
+        now, _left, stats = self.module.compile(self.funcs, self.obj)
+        if now != self.done:
+            self.quiet or print('  this round leaves out %d functions the first did not (%s)' % (len(set(self.done) - set(now)), stats), flush=True)
+            return None, None
+        r, text = clang([*self.objects, self.obj, '-o', exe])
+        if r:
+            sys.exit(text[-3000:])
+        return exe, path
+
+    def go(self, exe, path, todo, states, seed):
+        """One round's runs: (what they went over, the lines about differences, the counts)."""
+        got, lines, counts, n = np.zeros(len(self.word), 'u1'), [], np.zeros(7, 'i8'), len(self.funcs)
+        size = np.where(todo, np.diff(self.at) + 40, 0).cumsum()
+        cuts = [0, *np.unique(np.searchsorted(size, np.linspace(0, size[-1], self.jobs + 1)[1:-1])).tolist(), n]
+
+        def part(p):
+            a, b = p
+            while a < b:
+                out = os.path.join(self.work, 'cov%d.bin' % p[0])
+                for t in range(30):                        # (now and then something of Windows' own is where the image or the heap must go)
+                    with open(out + '.at', 'w') as err:
+                        q = subprocess.run([exe, self.image, '%x' % self.base, self.work, str(a), str(b), str(states), str(seed), path, out], stdout=subprocess.PIPE, stderr=err, text=True, creationflags=IDLE)
+                    if os.path.exists(out):
+                        break
+                    time.sleep(0.02 * t)
+                else:
+                    sys.exit('NOT TESTED: the program does not begin (%#x): %s' % (q.returncode & 0xFFFFFFFF, open(out + '.at').read()[-200:]))
+                lines.extend(x for x in q.stdout.splitlines() if x.startswith(('DIFF', 'ONCE', 'SELF', 'STRAY')))
+                for x in q.stdout.splitlines():
+                    if x.startswith('RUNS'):
+                        counts[:] += [int(v) for v in x.split()[1::2]]
+                stop = b
+                if q.returncode:                           # (it ended: a stray write into the program itself; on with the next)
+                    last = open(out + '.at').read().split()
+                    stop = int(last[-1]) if last and last[-1].isdigit() else a
+                    lines.append('DIFF %d 0 %x the program ended with %#x' % (stop, self.base + self.funcs[stop][0], q.returncode & 0xFFFFFFFF))
+                data = np.fromfile(out, 'u1')
+                s, e = self.at[a], self.at[stop]
+                if len(data) < e - s:
+                    sys.exit('NOT TESTED: a short record, functions %d to %d' % (a, stop))
+                got[s:e] |= data[:e - s]
+                os.remove(out)
+                a = stop + 1 if q.returncode else b
+        with ThreadPoolExecutor(self.jobs) as pool:
+            list(pool.map(part, zip(cuts, cuts[1:])))
+        return got, lines, counts
+
+    def run(self, rounds, turning, states, seed):
+        n, nw, func, inside, cond = len(self.word), len(self.words), self.func, self.inside, self.cond
+        got, met, history = np.zeros(n, 'u1'), np.zeros(n, 'u1'), np.zeros(nw, 'u8')
+        counts, kept, t0 = np.zeros(7, 'i8'), [], time.time()
+        for r in range(rounds):
+            rng = np.random.default_rng((seed, r))
+            strong = got & 15 if r >= turning + 2 else got | got >> 4
+            full = (strong & 1 > 0) & (~cond | (strong & 6 == 6))
+            unfull = inside & ~full
+            todo = self.ok & (np.bincount(func[unfull], minlength=len(self.funcs)) > 0)
+            if not todo.any():
+                break
+            turned, enter, on = np.zeros(nw, bool), [], r % 4 == 3
+            if r >= turning:
+                pick = cond & (strong & 1 > 0) & (strong & 6 != 6) & (rng.random(n) < 0.5) | cond & (strong & 1 == 0) & (rng.random(n) < 0.3)
+                turned[self.word[pick]] = True
+                wanted = np.zeros(len(self.leader) + 1, bool)
+                wanted[self.block[unfull]] = True
+                before = wanted.copy()
+                before[:-1] |= wanted[1:]
+                before[self.block[self.arcs[0]]] |= wanted[self.block[self.arcs[1]]]
+                s = self.leader[before[:-1] & (rng.random(len(self.leader)) < (0.3, 0.12, 0.5, 0.05)[r % 4])]
+                s = s[inside[s] & (self.word[s] != self.first[s]) & todo[func[s]]]
+                enter = np.unique(self.word[s])
+            elif r:
+                one = np.nonzero(cond & (strong & 1 > 0) & (strong & 6 != 6))[0]
+                one = one[np.lexsort((rng.random(len(one)), func[one]))]
+                pick = one[np.concatenate([[True], func[one][1:] != func[one][:-1]])] if len(one) else one   # (one a function)
+                when = np.zeros(len(self.funcs), 'u1')
+                when[func[pick]] = met[pick]
+                turned[self.word[cond & (history[self.word] >> when[func].astype('u8') & 1 > 0)]] = True
+                turned[self.word[pick]] ^= True
+                turned[self.word[one[rng.random(len(one)) < (0.0, 0.15, 0.04, 0.4)[r % 4]]]] ^= True
+            history |= turned.astype('u8') << np.uint64(r)
+            exe, path = self.build(self.turn(turned, on), todo, enter)
+            if not exe:
+                kept.append({'module': self.name, 'line': 'DIFF 0 0 0 round %d: other functions left out' % r})
+                break
+            fresh, lines, c = self.go(exe, path, todo, states, seed)
+            counts += c
+            met[((fresh | fresh >> 4) & 1 > 0) & ((got | got >> 4) & 1 == 0)] = r
+            if len(enter):                                 # (the block a run started in, whatever function's: not as in the game)
+                own = np.zeros(len(self.leader), bool)
+                own[self.block[np.isin(self.word, enter)]] = True
+                fresh[own[self.block]] = 0
+            got |= fresh
+            for x in lines:
+                k = int(x.split()[1])
+                a, z, _k = self.funcs[k]
+                kept.append({'module': self.name, 'line': x, 'round': r, 'state': int(x.split()[2]), 'seed': seed, 'on': on, 'function': k, 'funcs': None,
+                             'turned': (np.nonzero(turned[a // 4:(a + z) // 4])[0] * 4 + a).tolist(), 'enter': [int(e) * 4 for e in enter if a <= e * 4 < a + z]})
+            ends = got & 15
+            self.quiet or print('  round %d: %d functions, %d turned, %d entries; run %.2f %%, run to the end of the function %.2f %%; %d differences, %.0f s' % (
+                r, todo.sum(), turned.sum(), len(enter), 100 * ((got | got >> 4) & 1 > 0)[inside].mean(), 100 * ((ends & 1 > 0) & (~cond | (ends & 6 == 6)))[inside].mean(),
+                sum(k['line'][:4] != 'SELF' for k in kept), time.time() - t0), flush=True)
+        ends = got & 15
+        clear = (ends & 1 > 0) & (~cond | (ends & 6 == 6)) | ~inside
+        self.clear = self.ok & (np.bincount(func[~clear], minlength=len(self.funcs)) == 0)
+        return got, counts, kept
+
+
+def main():
+    ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), IDLE)   # (what it starts is idle too)
+    images, gen, work = os.path.abspath(arg('--images')), arg('--gen'), os.path.abspath(arg('--work'))
+    gen = os.path.abspath(gen) if gen else os.path.join(images, 'work')
+    os.makedirs(work, exist_ok=True)
+    os.environ.setdefault('RECOMP_OCC_DIR', work)
+    names, bad, jobs = arg('--modules', 'main').split(','), 0, int(arg('--jobs', '1'))
+    if names == ['all']:
+        names = ['main'] + [m['name'] for m in json.load(open(os.path.join(images, 'work', 'ro_study', 'nro_map.json')))]
+    for name in names:
+        t0 = time.time()
+        d, lifter = load(images, gen, name)
+        funcs, only = d['funcs'], arg('--only')
+        if only:
+            only = {int(x, 16) for x in (open(only[1:]).read().replace('\n', ',') if only[0] == '@' else only).split(',') if x}
+            funcs = [f for f in funcs if f[0] in only or f[0] + d['base'] in only]
+        elif arg('--sample'):
+            n = min(len(funcs), int(arg('--sample')))
+            funcs = [funcs[i] for i in sorted(np.random.default_rng(int(arg('--seed', '1'))).choice(len(funcs), n, replace=False).tolist())]
+        s = Sweep(d, lifter, funcs, work, jobs, os.path.abspath(arg('--source')) if arg('--source') else None)
+        size = sum(f[1] for f in s.funcs) // 4
+        print('%s: %d functions of %d, %d instructions; %d compiled (%d instructions), %d left to clang; %s; %.0f s' % (
+            name, len(funcs), len(d['funcs']), size, len(s.done), sum(f[1] for f in s.done) // 4, len(s.left), s.stats, time.time() - t0), flush=True)
+        kept_at = os.path.join(s.work, 'differences.json')
+        if arg('--replay'):
+            k = json.load(open(kept_at))[int(arg('--replay'))]
+            s.prepare()
+            turned, todo = np.zeros(len(s.words), bool), np.zeros(len(s.funcs), bool)
+            turned[np.array(k['turned'], 'i8') // 4] = True
+            todo[k['function']] = True
+            exe, path = s.build(s.turn(turned, k['on']), todo, [e // 4 for e in k['enter']])
+            print(k)
+            env = dict(os.environ, OCCSWEEP_DUMP='1', OCCSWEEP_STATE=str(k['state']))
+            subprocess.run([exe, s.image, '%x' % s.base, s.work, str(k['function']), str(k['function'] + 1), str(max(int(arg('--states', '16')), 16)), str(k['seed']), path, os.path.join(s.work, 'cov.replay')], env=env)
+            return 0
+        if not s.done:
+            continue
+        s.prepare()
+        got, counts, kept = s.run(int(arg('--rounds', '8')), int(arg('--turning', '4')), int(arg('--states', '16')), int(arg('--seed', '1')))
+        json.dump(kept, open(kept_at, 'w'))
+        differ = [k for k in kept if k['line'][:4] != 'SELF']
+        for k in differ[:int(arg('--show', '8'))]:
+            print('   ' + k['line'][:420])
+        print('%s: %d runs, %d to the end, %d to a bad access both make, %d without a verdict, %d DIFFERENT (%d functions), %d that did not repeat; %d pages marked; %d of %d functions seen whole; %.0f s' % (
+            name, *counts[:5], len({k['line'].split()[3] for k in differ}), counts[5], counts[6], s.clear.sum(), len(s.done), time.time() - t0), flush=True)
+        bad += len(differ)
+    return int(bool(bad)) if '--expect' not in sys.argv else int(not bad)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
