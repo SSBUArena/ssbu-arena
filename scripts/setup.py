@@ -1240,10 +1240,26 @@ def drop_incomplete_units(cx):
 def step_compile(cx):
     if occ_on(cx):
         gen, env = os.path.join(REPO, 'tools', 'mac', 'gen_arena.py'), build_env(cx)
-        cx.run('compile', [sys.executable, gen, 'main', str(cx.jobs)], env=env)
-        mods = [m for m in (cx.a.modules or 'all').split(',') if m]
-        cx.run('compile', [sys.executable, gen, 'nro', str(cx.jobs)] + ([] if mods == ['all'] else mods), env=env)
-        cx.run('compile', [sys.executable, 'build.py', 'gamedll'], env=cx.env(**{k: v for k, v in env.items() if k != 'RECOMP_NRO_SUFFIX'}))
+        dll_env = cx.env(**{k: v for k, v in env.items() if k != 'RECOMP_NRO_SUFFIX'})
+        failed = []
+
+        def sdk_units():                              # clang's only long part (one function of it takes 8 s): beside the rest
+            try:
+                cx.run('compile', [sys.executable, 'build.py', 'sdkparts'], env=dll_env, log='compile_sdk')
+            except Fail as e:
+                failed.append(e)
+        import threading
+        th = threading.Thread(target=sdk_units, daemon=True)
+        th.start()
+        try:
+            cx.run('compile', [sys.executable, gen, 'main', str(cx.jobs)], env=env)
+            mods = [m for m in (cx.a.modules or 'all').split(',') if m]
+            cx.run('compile', [sys.executable, gen, 'nro', str(cx.jobs)] + ([] if mods == ['all'] else mods), env=env)
+        finally:
+            th.join()
+        if failed:
+            raise failed[0]
+        cx.run('compile', [sys.executable, 'build.py', 'gamedll'], env=dll_env)
         say('  %s %.0f MB, script modules %.0f MB' % (game_lib(cx), os.path.getsize(os.path.join(cx.work, game_lib(cx))) / 1048576.0, disk_mb(os.path.join(cx.work, nro_dir(cx)))))
         return
     drop_incomplete_units(cx)
