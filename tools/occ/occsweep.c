@@ -200,17 +200,21 @@ static LONG CALLBACK on_page(EXCEPTION_POINTERS *e) {
     extra[nextra++] = p;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+/* Warm runs: one from the memory the same run left behind, so that most of its stores change nothing (a store that compares
+   first then makes no mark, an ordered one does). The first run's writes are kept, and made again before each of the others. */
+static struct { u64 a, v; } left_[4096]; static int nleft, taking;
+static void leaves(u64 a, u64 v) { if (taking && nleft < 4096) left_[nleft].a = a, left_[nleft++].v = v; }
 static void settle(u64 *written, u64 *writes) {                /* what the run wrote, and all put back */
     u64 n = 0, h = 0;
     for (u64 p = 0; p < HEAP_SIZE; p += PAGE) if (memcmp((void *)(HEAP + p), shadow + p, PAGE)) for (u64 i = p; i < p + PAGE; i += 8) {
         u64 *a = (u64 *)(HEAP + i), was_ = *(u64 *)(shadow + i);
-        if (*a != was_) { n++; h += mix(mix(HEAP + i) ^ *a); *a = was_; }
+        if (*a != was_) { n++; h += mix(mix(HEAP + i) ^ *a); leaves(HEAP + i, *a); *a = was_; }
     }
-    for (int k = 0; k < nextra; k++) for (u64 a = extra[k]; a < extra[k] + PAGE; a += 8) { u64 v = *(u64 *)a; if (v != pattern(a)) { n++; h += mix(mix(a) ^ v); } }
+    for (int k = 0; k < nextra; k++) for (u64 a = extra[k]; a < extra[k] + PAGE; a += 8) { u64 v = *(u64 *)a; if (v != pattern(a)) { n++; h += mix(mix(a) ^ v); leaves(a, v); } }
     for (int k = 0; k < nregions; k++) VirtualFree((void *)regions[k], 0, MEM_RELEASE);
     for (int k = 0; k < npages; k++) {
         DWORD old; u64 stop = pages[k] + PAGE < base + image_size ? pages[k] + PAGE : base + image_size;
-        for (u64 a = pages[k]; a + 8 <= stop; a += 8) { u64 was_ = *(u64 *)(pristine_image + (a - base)); if (*(u64 *)a != was_) { n++; h += mix(mix(a) ^ *(u64 *)a); *(u64 *)a = was_; } }
+        for (u64 a = pages[k]; a + 8 <= stop; a += 8) { u64 was_ = *(u64 *)(pristine_image + (a - base)); if (*(u64 *)a != was_) { n++; h += mix(mix(a) ^ *(u64 *)a); leaves(a, *(u64 *)a); *(u64 *)a = was_; } }
         VirtualProtect((void *)pages[k], PAGE, PAGE_READONLY, &old);
     }
     nregions = nextra = npages = 0; *written = n; *writes = h;
@@ -247,7 +251,7 @@ static DWORD WINAPI watch(void *arg) {
     }
 }
 static u64 call(Guest *fn, Ctx *c, u64 rp) {
-    __try { fn(c, rp); }
+    __try { for (int i = 0; i < nleft; i++) *(volatile u64 *)left_[i].a = left_[i].v; fn(c, rp); }
     __except (EXCEPTION_EXECUTE_HANDLER) { u64 x = GetExceptionCode(); if (x == EXCEPTION_STACK_OVERFLOW) _resetstkoflw(); return x; }
     return 0;
 }
@@ -287,7 +291,7 @@ static void one(Guest *fn, u64 seed, u32 way, u64 rp, struct End *e) {   /* (way
         rich = r; VirtualProtect((void *)HEAP, HEAP_SIZE, PAGE_READWRITE, &old); heaps = 1;
     }
     start_state(&e->c, seed);
-    e->c.import_from = way;
+    e->c.import_from = way; if (nleft || taking) r1_mcmp = 1;
     calls = trace = 0; budget = 120; fault_at = 0;
     e->fault = run(fn, &e->c, rp);
     e->at = e->fault == EXCEPTION_ACCESS_VIOLATION ? fault_at : 0;
@@ -375,6 +379,11 @@ int main(int argc, char **argv) {
             u32 q = ways && s > 1 ? (s - 2) % ways + 1 : 0, way = q <= ne ? q : 0; from = way ? enter[e0 + way - 1] : cur.start;
             u64 rp = q > ne ? base + pads[p0 + q - ne - 1].lp : s == 1 && padded ? base + cur.start + 2 : 0;   /* (and one that is no landing pad) */
             static struct End r, o, x; u64 seed = mix(seed0 * 1000003 + ((u64)cur.start << 20) + s);
+            nleft = 0;
+            if (s % 3 == 2) {
+                taking = 1; one(interpret, seed, way, rp, &r); taking = 0;
+                if (r.fault == TOO_LONG) { runs++; kinds[2]++; goto next; }
+            }
             memset(now, 0, n);
             one(interpret, seed, way, rp, &r); runs++; nmarks += r.marked;
             if (r.fault == TOO_LONG) { kinds[2]++; goto next; }

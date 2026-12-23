@@ -33,6 +33,7 @@ ROOT = os.path.join(HERE, '..', '..')
 RUNTIME = os.path.join(ROOT, 'runtime')
 sys.path[:0] = [HERE, os.path.join(ROOT, 'tools', 'lifter'), os.path.join(ROOT, 'tools', 'nro')]
 import occ
+import check_stores
 
 IDLE = subprocess.IDLE_PRIORITY_CLASS
 NUMBER = re.compile(r'(?<![\w.])(?<![pP][+-])(0x[0-9A-Fa-f]+|\d+)(ULL|LL|U|)(?![\w.])')
@@ -173,10 +174,21 @@ class Sweep:
         self.obj = os.path.join(self.work, 'round.obj')
         self.done, self.left, self.stats = self.module.compile(funcs, self.obj)
         self.module.reach = None
+        self.stores = None
+        if self.done and self.at[-1] < 3000000:
+            self.stores = self.check_stores()
         done = set(self.done)
         self.ok = np.array([f in done for f in funcs], bool)
         self.inside = (np.frombuffer(reach.raw, 'u1')[self.word] > 0) & self.ok[self.func]
         self.blocks()
+
+    def check_stores(self, funcs=None):
+        """check_stores.py on these functions' code as the build has it (no entries of a test's)."""
+        m, obj = self.module, os.path.join(self.work, 'stores.obj')
+        m.lines, enter, m.enter = obj + '.lines', m.enter, b''
+        m.compile(funcs or self.done, obj)
+        m.enter, m.lines = enter, None
+        return check_stores.check(obj, obj + '.lines', self.d['img'][:self.d['text']], not self.main)
 
     def blocks(self):
         """Where a run may start: the first instruction of every block and the one after every call; and what leads to each."""
@@ -264,13 +276,14 @@ class Sweep:
         self.globals()
 
     def compile_templates(self, templates):
-        """The statements, their numbers as arguments; one that takes no variable there is refused, not guessed at."""
+        """The statements, their numbers as arguments; one that takes no variable there is refused, not guessed at. At -O0, as
+        Arena builds its cold code: with a NaN in both operands the first one's comes out, and -O2 swaps operands as it likes."""
         rows = sorted((k, t) for t, (k, _o) in templates.items())
 
         def one(n):
             path = os.path.join(self.work, 't%03d' % (n // 400))
             open(path + '.c', 'w').write('#include "runtime.h"\n' + ''.join('void T_%d(Ctx *c, const uint64_t *p) { %s }\n' % r for r in rows[n:n + 400]))
-            r, text = clang(['-c', *self.flags, '-ferror-limit=20', path + '.c', '-o', path + '.o'])
+            r, text = clang(['-c', *self.flags, '-O0', '-ferror-limit=20', path + '.c', '-o', path + '.o'])
             if r:
                 sys.exit('statements that take no variable:\n' + text[-4000:])
             return path + '.o'
@@ -435,6 +448,11 @@ def main():
         size = sum(f[1] for f in s.funcs) // 4
         print('%s: %d functions of %d, %d instructions; %d compiled (%d instructions), %d left to clang; %s; %.0f s' % (
             name, len(funcs), len(d['funcs']), size, len(s.done), sum(f[1] for f in s.done) // 4, len(s.left), s.stats, time.time() - t0), flush=True)
+        if s.stores:
+            print('  the stores in the code: %s; %s' % (', '.join('%d %s' % (v, k) for k, v in s.stores[1].items()), '%d WRONG' % len(s.stores[0]) if s.stores[0] else 'none wrong'), flush=True)
+            for x in s.stores[0][:5]:
+                print('    %s' % (x,))
+            bad += len(s.stores[0])
         kept_at = os.path.join(s.work, 'differences.json')
         if arg('--replay'):
             k = json.load(open(kept_at))[int(arg('--replay'))]

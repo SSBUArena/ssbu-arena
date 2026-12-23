@@ -51,6 +51,7 @@ typedef struct {
     u64 open;                                                 /* a test's (tools/dev/occsweep.py): the functions are g_<address>, every call to an f_<address> of the test's */
     const u32 *enter; u64 nenter;                             /* and its (sorted): instructions the test can start a function at, chosen by the context's `import_from` */
     u8 *reach;                                                /* and, a byte a word, the ones it can get to */
+    const char *lines;                                        /* a test's (check_stores.py): the file for (place in .text, guest offset or ~0: none, ~1: a jump table) from which on the code is that instruction's */
 } In;
 
 /* ------------------------------------------------------------------ x86-64 */
@@ -118,6 +119,7 @@ typedef struct {
     u8 *u; u32 un, ucap;                                      /* .xdata */
     Rel *rel; u32 nrel, crel;
     PData *pd; u32 npd, cpd;
+    u32 *line; u32 nline, cline;                              /* (In.lines) */
     u64 *cnt; u32 ncnt, ccnt;                                 /* .occcnt: guest address, entries, instructions run, 0 */
     char *names; u32 nnames, cnames; struct { u32 name, value; i32 sect; } *sym; u32 nsym, csym;
     u32 *hash, chash;
@@ -1033,6 +1035,7 @@ static void trap_code(J *j, u64 pc, int reg, int why) {       /* guest_trap(why,
 }
 
 /* ------------------------------------------------------------------ calls */
+static void line(J *j, u32 pc) { if (!j->in->lines) return; GROW(j->line, j->nline, j->cline, 2); j->line[j->nline++] = j->n; j->line[j->nline++] = pc; }
 static u32 callee(J *j, u32 target) { return fsym(j, "f_", j->in->base + target); }
 static void after_call(J *j, u64 lost) {                      /* lost: the guest registers it writes */
     for (int h = 0; h < 16; h++) if (SCRATCH >> h & 1) loses(j, h); else j->s.th[h] &= ~(u32)lost;
@@ -1918,7 +1921,7 @@ static int function(J *j, Fn f) {
         Blk *q = &j->b[b];
         if (!q->reach) { falls = 0; continue; }
         reserve(j, 4096);
-        j->cur = b; j->i = q->first; j->lock = 0;
+        j->cur = b; j->i = q->first; j->lock = 0; line(j, ~0u);
         if (b) {
             FOR(j, FOR_NEXT, q->first - 1);
             if (q->fixed == 2) { if (!q->st) { q->st = newst(j); empty(q->st); } }   /* a landing pad (or a test's way in): everything in the context */
@@ -1942,7 +1945,7 @@ static int function(J *j, Fn f) {
         }
         for (u32 i = q->first; i < q->end; i++) {
             Ins *n = &j->ins[i]; u32 pc = j->start + 4 * i;
-            FOR(j, FOR_CODE, i);
+            FOR(j, FOR_CODE, i); line(j, pc);
             reserve(j, 4096);
             j->i = i; j->lock = j->vlock = 0; j->outs = 0; j->lnow = j->la[i]; j->lb = (j->la[i] & ~n->def) | n->use;
             in->stats[0]++;
@@ -2011,7 +2014,7 @@ static int function(J *j, Fn f) {
                         else arrive(j, tb);
                         j->tl[j->ntl + (in->targets[t->first + k] - lo) / 4] = go;
                     }
-                    j->ntl += cnt; j->n += 4 * cnt; setstate(j, &keep);
+                    j->ntl += cnt; line(j, ~1u); j->n += 4 * cnt; line(j, ~0u); setstate(j, &keep);
                     falls = 0; break;
                 }
                 int out = where(j, n->imm);
@@ -2047,14 +2050,14 @@ static int function(J *j, Fn f) {
             if (!(j->lnow & FLAGS)) j->s.fl = FL_SLOT;
         }
     }
-    FOR(j, FOR_NEXT, j->nins - 1);
+    FOR(j, FOR_NEXT, j->nins - 1); line(j, ~0u);
     if (falls) {                                               /* the last instruction runs on: into the next function, or nowhere */
         u32 end = j->start + j->size; j->lock = 0; j->lb = j->lnow = GALL; j->i = j->nins - 1;
         reserve(j, 4096);
         if (end < in->img_len && in->entry[end >> 2] & E_ENTRY) do_tail(j, end, -1); else { j->bad = W_DIE; return 0; }
     }
     for (u32 k = 0; k < j->nstub; k++) {
-        FOR(j, FOR_STUB, k);
+        FOR(j, FOR_STUB, k); line(j, ~0u);
         Stub st = j->stub[k]; reserve(j, 4096); j->vlock = 0;
         j->stub[k].at = (i32)j->n; setstate(j, st.s); j->lock = 0; j->lb = j->lnow = GALL; j->i = j->nins - 1; j->cur = j->nb - 1;
         if (st.target != ~1u) j->s.fl = FL_SLOT;               /* (a tail call writes them out from where they are) */
@@ -2157,10 +2160,10 @@ __declspec(dllexport) u64 occ_scan(const In *in, u32 *out, u64 cap) {
 __declspec(dllexport) u64 occ_compile(In *in) {
     J *j = calloc(1, sizeof *j); u64 done = 0; j->in = in;
     for (u64 k = 0; k < in->nfn; k++) {
-        u32 n = j->n, nrel = j->nrel, un = j->un, npd = j->npd, ncnt = j->ncnt; 
+        u32 n = j->n, nrel = j->nrel, un = j->un, npd = j->npd, ncnt = j->ncnt, nline = j->nline;
         in->result[k] = setjmp(j->out) ? 1 : !function(j, in->fn[k]) || j->bad;
         if (j->bad) {                                          /* (as if it had not been written) */
-            j->n = n; j->nrel = nrel; j->un = un; j->npd = npd; j->ncnt = ncnt; 
+            j->n = n; j->nrel = nrel; j->un = un; j->npd = npd; j->ncnt = ncnt; j->nline = nline;
             for (int a = 0; a < 8; a++) for (int b = 0; b < 3; b++) if (j->plain_unwind[a][b] > un) j->plain_unwind[a][b] = 0;
             u32 s = fsym(j, in->open ? "g_" : "f_", in->base + in->fn[k].start); j->sym[s].sect = 0; j->sym[s].value = 0;
             if (in->fn[k].two && !in->open) { s = fsym(j, "u_", in->base + in->fn[k].start); j->sym[s].sect = 0; j->sym[s].value = 0; }
@@ -2169,8 +2172,9 @@ __declspec(dllexport) u64 occ_compile(In *in) {
         done += !in->result[k];
     }
     if (done && !write_object(j)) done = ~0ull;
+    if (in->lines) { FILE *f = fopen(in->lines, "wb"); if (!f || fwrite(j->line, 4, j->nline, f) != j->nline) done = ~0ull; if (f) fclose(f); }
     for (u32 k = 0; k < j->narena; k++) free(j->arena[k]);
-    free(j->arena); free(j->t); free(j->r); free(j->u); free(j->rel); free(j->pd); free(j->cnt); free(j->names); free(j->sym); free(j->hash);
+    free(j->arena); free(j->t); free(j->r); free(j->u); free(j->rel); free(j->pd); free(j->cnt); free(j->line); free(j->names); free(j->sym); free(j->hash);
     free(j->ins); free(j->la); free(j->blk_of); free(j->b); free(j->fix); free(j->stub); free(j->to); free(j->tl); free(j);
     return done;
 }

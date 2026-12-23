@@ -43,6 +43,9 @@ FAULTS = [
     ('an unchanged store not made', [('    movq    %r10, (%r11)\n    retq\n', '    retq\n', 1)], 1),
     ('the window\'s end taken in', [('    cmpq    r1_n1(%rip), %rax\n    jae     11f', '    cmpq    r1_n1(%rip), %rax\n    ja      11f', 1)], 0),
     ('a register lost', [('    popq    %rax\n    retq\n.if', '    leaq 8(%rsp), %rsp\n    retq\n.if', 1)], 0),
+    ('an indirect call: the word not compared', [('    cmpq    %r10, %r11\n    jne     1f\n', '', 1)], 1),
+    ('an indirect call: 32 bits of the address compared', [('    cmpq    %r10, %r11\n', '    cmpl    %r10d, %r11d\n', 1)], 1),
+    ('an indirect call: the offset not signed', [('    movslq  %eax, %rax\n', '    movl    %eax, %eax\n', 1)], 1),
 ]
 
 
@@ -61,7 +64,7 @@ def main():
     work = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()
     os.makedirs(work, exist_ok=True)
     text, jobs = open(os.path.join(HERE, 'occ_marks.S')).read(), []
-    both = [('game', ['-DR1_GAMEDLL']), ('modules', [])]
+    both = [('game', ['-DR1_GAMEDLL', '-DRECOMP_ICACHE']), ('modules', [])]
     for name, flags in both:
         jobs.append((None, name, name, text, flags))
     for k, (what, changes, only) in enumerate(FAULTS):

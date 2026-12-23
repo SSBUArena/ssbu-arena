@@ -10,7 +10,9 @@
 uint8_t *r1_m1, *r1_m2;
 uint64_t r1_lo1, r1_n1, r1_n2;
 int r1_mcmp;
-void rt_ic_miss(Ctx *c, uint64_t addr, uint64_t *slot) { (void)c; (void)addr; (void)slot; }
+static void *reached; static uint64_t *site_slot;             /* (the indirect calls' part, below) */
+void one_fn(Ctx *c) { (void)c; reached = (void *)one_fn; }     /* (before rt_ic_miss: its offset is negative) */
+void rt_ic_miss(Ctx *c, uint64_t addr, uint64_t *slot) { (void)c; (void)addr; reached = (void *)rt_ic_miss; site_slot = slot; }
 void guest_trap(const char *what, uint64_t addr) { (void)what; (void)addr; }
 void stx_diag(Ctx *c, uint64_t a, uint64_t e, uint64_t s, uint64_t v, int b) { (void)c; (void)a; (void)e; (void)s; (void)v; (void)b; }
 int r1_fmazero;
@@ -81,7 +83,32 @@ static void order(int kind, int w, uint32_t off, int change) {
     if (f1 != faults || memcmp(first, seen, sizeof seen)) { if (++bad < 20) printf("kind %d, window %d, offset %x: the marks at the store's fault are others (%d, %d faults)\n", kind, w + 1, off, f1, faults); }
 }
 
+/* occ_target beside runtime.h's call_indirect of one site, its cache word empty, right, and wrong in each part. */
+#ifdef R1_GAMEDLL
+extern void occ_target(void);
+static void two_fn(Ctx *c) { (void)c; reached = (void *)two_fn; }
+static __declspec(noinline) void site(Ctx *c, uint64_t a) { call_indirect(c, a); }
+static void targets(void) {
+    static Ctx c; site(&c, 0); uint64_t *slot = site_slot;
+    static const uint64_t at[] = {0, 4, 0x7100000000ull, 0x7100000004ull, 0x7101234568ull, 0x7201234568ull, 0x101234568ull, 0x70FFFFFFFCull, 0x71FFFFFFFCull, 0x7200000000ull, ~0ull, 0xFFFFFF7101234568ull};
+    void (*fn[3])(Ctx *) = {one_fn, two_fn, 0};
+    for (int f = 0; f < 3; f++) for (int w = 0; w < 12; w++) for (int k = 0; k < 12; k++) {
+        uint64_t word = !fn[f] ? 0 : (at[w] - 0x7100000000ull) << 32 | (uint32_t)((intptr_t)fn[f] - (intptr_t)rt_ic_miss), mine = word;
+        *slot = word; reached = 0; site(&c, at[k]);
+        Regs in, out; for (int r = 0; r < 16; r++) in.r[r] = 0x1111111111111111ull * (uint64_t)r; memset(in.x, 7, sizeof in.x);
+        in.r[2] = at[k]; in.r[8] = (uint64_t)(uintptr_t)&mine;
+        occ_test_call(&in, &out, occ_target); done++;
+        int same = out.r[0] == (uint64_t)(uintptr_t)reached && mine == word && !memcmp(in.x, out.x, sizeof in.x);
+        for (int r = 0; r < 16; r++) if (r != 0 && r != 4 && r != 9 && r != 10 && r != 11 && in.r[r] != out.r[r]) same = 0;
+        if (!same && ++bad < 20) printf("an indirect call to %llx, the word for %llx: another function\n", (unsigned long long)at[k], (unsigned long long)at[w]);
+    }
+}
+#else
+static void targets(void) {}
+#endif
+
 int main(void) {
+    targets();
     area[0] = VirtualAlloc(0, PAGES * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     area[1] = VirtualAlloc((void *)0x7100000000ull, PAGES * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!area[0] || !area[1]) { printf("no memory at 0x7100000000\n"); return 2; }

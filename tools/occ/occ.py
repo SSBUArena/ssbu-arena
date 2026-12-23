@@ -32,7 +32,7 @@ class In(ctypes.Structure):
                 ('pad', ctypes.c_void_p), ('npad', u64), ('tab', ctypes.c_void_p), ('ntab', u64), ('targets', ctypes.c_void_p),
                 ('word', ctypes.c_void_p), ('nword', u64), ('tag', ctypes.c_char_p), ('path', ctypes.c_char_p), ('result', ctypes.c_void_p),
                 ('stats', u64 * 8), ('isa', u64), ('count', u64), ('ic', u64), ('spmark', u64), ('open', u64), ('enter', ctypes.c_void_p),
-                ('nenter', u64), ('reach', ctypes.c_void_p)]
+                ('nenter', u64), ('reach', ctypes.c_void_p), ('lines', ctypes.c_char_p)]
 
 
 _dll = {}
@@ -128,7 +128,7 @@ class Module:
         self.tabs = struct.pack('<%dI' % (4 * len(tabs)), *(x for t in tabs for x in t))
         self.targets = struct.pack('<%dI' % len(targets), *targets)
         self.words, self.nword, self.text, rows = b'', 0, {}, []
-        self.open, self.enter, self.reach, self.source = False, b'', None, None
+        self.open, self.enter, self.reach, self.source, self.lines = False, b'', None, None, None
         cap = 1 << 22
         out = (u32 * cap)()
         n = dll().occ_scan(ctypes.byref(self._in(funcs)), out, cap)
@@ -151,6 +151,7 @@ class Module:
         s.nfn, s.npad, s.ntab, s.nword, s.nenter = len(funcs), self.npad, self.ntab, self.nword, len(self.enter) // 4
         s.entry, s.tag, s.path = ctypes.addressof(self.entry), self.tag.encode(), path.encode('mbcs')
         s.ic, s.spmark, s.open, s.reach = self.main, not self.main, self.open, self.reach
+        s.lines = self.lines and self.lines.encode('mbcs')
         s.count = os.environ.get('RECOMP_OCC_COUNT') == '1'
         if result is not None:
             s.result = ctypes.addressof(result)
