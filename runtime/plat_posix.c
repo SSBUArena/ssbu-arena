@@ -639,7 +639,37 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     pthread_mutex_unlock(&o->m);
     return r;
 }
+#ifdef __APPLE__
+/* A timer and one other object, whichever comes first (the pacing wait of an online match: the frame's time, or the other
+ * player's packet): asleep on the other object, so it wakes at once for that (0.01 ms; a look every millisecond: 1.0), and on time. */
+static DWORD wait_timer_or(const HANDLE *hs, DWORD t, DWORD ms) {
+    PlatObj *tm = hs[t], *o = hs[1 - t];
+    int64_t end = ms == INFINITE ? INT64_MAX : mono_ns() + (int64_t)ms * 1000000LL;
+    for (;;) {
+        pthread_mutex_lock(&tm->m);
+        int due = ready_locked(tm, 1);
+        int64_t at = tm->due_ns && tm->due_ns < end ? tm->due_ns : end;
+        pthread_mutex_unlock(&tm->m);
+        pthread_mutex_lock(&o->m);
+        if (due && t == 0) { pthread_mutex_unlock(&o->m); return WAIT_OBJECT_0; }
+        if (ready_locked(o, 1)) { pthread_mutex_unlock(&o->m); return WAIT_OBJECT_0 + 1 - t; }
+        int64_t left = at - mono_ns();
+        if (due || left <= 0) { pthread_mutex_unlock(&o->m); if (due) return WAIT_OBJECT_0 + t; if (at == end) return WAIT_TIMEOUT; continue; }
+        struct timespec ts = {0, left < 1000000 ? left : 1000000};      /* (a longer one wakes 1.7 ms late, up to 3; of a millisecond at most: 0.08) */
+        pthread_cond_timedwait_relative_np(&o->cv, &o->m, &ts);
+        pthread_mutex_unlock(&o->m);
+    }
+}
+#endif
 DWORD WaitForMultipleObjects(DWORD n, const HANDLE *hs, BOOL all, DWORD ms) {
+#ifdef __APPLE__
+    static int poll = -1; if (poll < 0) { const char *e = getenv("SSBU_WAIT_POLL"); poll = e && *e == '1'; }      /* (test) 1 = the look every millisecond, as before */
+    if (!poll && n == 2 && !all && is_obj(hs[0]) && is_obj(hs[1])) {
+        int a = ((PlatObj *)hs[0])->kind == PO_TIMER, b = ((PlatObj *)hs[1])->kind == PO_TIMER;
+        if (a != b) return wait_timer_or(hs, a ? 0 : 1, ms);
+    }
+    if (n == 1) return WaitForSingleObject(hs[0], ms);
+#endif
     /* rare (diagnostic threads): polls every millisecond; with `all` the objects are taken one after another, not at once as on Windows */
     int64_t end = ms == INFINITE ? INT64_MAX : mono_ns() + (int64_t)ms * 1000000LL;
     for (;;) {
