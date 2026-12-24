@@ -546,6 +546,8 @@ static void tls_save(TlsSave *s) {
     for (int i = 0; i < g_nth; i++) if ((s->t[i].p = g_th[i].tls)) memcpy(s->t[i].v, g_th[i].tls, z);
     s->nth = g_nth;
     if (g_tls_on == 2) { g_tls_ms[0] += now_ms() - t0; g_tls_ns++; }
+    static int seen = -1;                             /* (2) slots in use: at the first state, and whenever a new one is handed out (64 at most: must stay flat) */
+    if (g_tls_on == 2 && s->n != seen) { LOG("r1: TLS: %d slots in use at save %lld (before: %d)\n", s->n, g_tls_ns, seen); seen = s->n; }
 }
 static int tls_put(uint64_t *p, const uint64_t *v, int n, int top, const char *who) {
     int k = 0;

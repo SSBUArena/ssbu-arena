@@ -2195,6 +2195,30 @@ static void rg_trap_report(void) {
         g_tr_loads >= g_tr_on ? (double)g_tr_armed / (double)(g_tr_loads / g_tr_on) : 0.0, g_tr_vpfail, g_tr_dup, (long long)g_tr_unk, (unsigned long long)g_tr_unk_a, b);
 }
 static void dcstale_after_load(void);                   /* (0.2.77, TEST ONLY) r1_state.c */
+/* (2026-12-24, TEST ONLY: SSBU_RB_TLS=2) after a load: do the nn::os TLS slots of a thread that is never held (ra_free: nopus decode; tls_load
+ * leaves them as they are) point into memory this load put back? The slot itself can be unchanged and what it points to be older. A slot's
+ * value is looked up in the load's page list (16 KB from it); a value that is no guest address is counted, nothing is read or changed. */
+static long long g_tfc_loads, g_tfc_seen, g_tfc_set, g_tfc_back;
+static void rg_tls_free_check(long long frame) {
+    int top = os_tls_top(); g_tfc_loads++;
+    for (int i = 0; i < g_nth; i++) {
+        if (!g_th[i].tls || !ra_free(g_th[i].name)) continue;
+        g_tfc_seen++;
+        for (int j = 0; j < top; j++) {
+            uint64_t v = g_th[i].tls[j]; int hit = 0;
+            if (!v) continue;
+            g_tfc_set++;
+            for (size_t n = 0; n < g_rg_ntl && !hit; n++) {
+                uint32_t id = g_rg_tl[n]; if (id < g_rg_n1 && g_dc[id]) continue;
+                uint64_t a = (uint64_t)(uintptr_t)rg_addr(id); hit = a + PG > v && a < v + 0x4000;
+            }
+            if (hit && g_tfc_back++ < 20) LOG("r1: TLS: load of frame %lld: %s: slot %d (%llx) points into memory this load put back\n", frame, g_th[i].name, j, (unsigned long long)v);
+        }
+    }
+}
+static void rg_tls_free_report(void) {
+    if (g_tfc_loads) LOG("r1: TLS: never-held threads: %lld loads looked at, thread there %lld times, slots in use by it %lld, pointing into memory put back %lld\n", g_tfc_loads, g_tfc_seen, g_tfc_set, g_tfc_back);
+}
 int r1_ring_load(long long frame, Ctx *c) {         /* (SSBU_PMCMARK: the load as its own part) */
     if (!g_pmk_on) return r1_ring_load_i(frame, c);
     pmk_mark(5); int r = r1_ring_load_i(frame, c); pmk_note(); return r;
@@ -2477,7 +2501,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
     g_nfib = g->nfib; memcpy(g_fib, g->fib, (size_t)g->nfib * sizeof *g_fib);
     if (g->fpool_used) memcpy(g_fpool, g->fpool, g->fpool_used);
     g_fpool_used = g->fpool_used;
-    restore_thread_regs(); tls_load(&g->tls); double t2a = now_ms();
+    restore_thread_regs(); tls_load(&g->tls); if (g_tls_on == 2) rg_tls_free_check(frame); double t2a = now_ms();
     fibers_restore_all(); double t2b = now_ms();
     if (rg_h1load() == 2) rg_workers_go_early();          /* (round 11, TEST) SSBU_RB_H1LOAD=2: the task workers go on here (below) */
     rgc_after(); double t2c = now_ms();
@@ -3280,7 +3304,7 @@ static double rg_mean(const double *v, int n) { double s = 0; for (int i = 0; i 
 static void rgs_report(void) {
     ls_report();                                          /* R4 */
     if (!g_rg_ready) { if (rbg_on()) rbg_report(); return; }      /* (hs14: a match without the ring has its report at the exit too) */
-    rbg_report(); tls_report();
+    rbg_report(); tls_report(); rg_tls_free_report();
     LOG("r1: RING memory (hs14, fix %s): captures given up for lack of pool memory %lld (pages put back and marked again), old states freed early %lld, captures skipped to keep the oldest needed state %lld; test refusals %lld\n",
         g_rg_poolfix ? "on" : "OFF", g_rg_short_n, g_rg_freed_slots, g_rg_skip_full, g_rg_tp_refused);
     int n = g_rgc_n; double pg = 0, xp = 0; for (int i = 0; i < n; i++) { pg += (double)g_rgc_pg[i]; xp += (double)g_rgc_xp[i]; }
