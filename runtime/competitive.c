@@ -30,7 +30,7 @@ int ranked_rule_force_on(void), ranked_rule_active(void);
 void ranked_rule_begin(const char *why, int classic, int kind, int time_s), ranked_rule_keep(void), ranked_rule_end(const char *why), ranked_rule_tick(void);
 int ranked_queue_enter(int path, char *text, int tn);      /* (0.2.84) ranked_rule.c: the rules aligned + their hash told the lobby at the queue entry */
 void menu_popup(const char *title, const char *text);
-static int g_rq_entered;                     /* (0.2.84) ranked_queue_enter done for this press of the tile (cleared at the main menu) */
+static volatile int g_rq_entered;                     /* (0.2.84) ranked_queue_enter done for this press of the tile (cleared at the main menu) */
 static volatile LONG g_comp_keeper;          /* (0.2.78) 1 = comp_keep runs (it keeps the ranked rule and ends it at the main menu) */
 static int comp_rr_on(void) { return ranked_rule_force_on() && g_comp_keeper; }
 
@@ -220,7 +220,7 @@ static volatile LONG g_quick, g_quick_skip_rules;
 static uint8_t g_quick_saved[3][8], g_quick_saved_4b; static int g_quick_have;      /* (+ 0x4b of copy 1: comp_stage_state) */
 static int g_quick_kind = -1, g_quick_time = -1;            /* the values written (-1 = not written) */
 int comp_quickplay(void) { return g_quick != 0; }
-static int g_native_asked;                             /* (0.2.51) comp_native_usable */
+static volatile int g_native_asked;                             /* (0.2.51) comp_native_usable */
 static void comp_rule_dump(const char *why) {
     for (int i = 0; i < 3; i++) {
         volatile uint8_t *r = (volatile uint8_t *)(uintptr_t)GA(k_rules[i]);
@@ -308,6 +308,7 @@ static int comp_quick_begin(void) {           /* 1 = the quick match starts (the
  * in: comp_online_login); otherwise the classic matchmaking of 0.2.50 is played (a lobby without the game server, or the server
  * down), and the log says so. SSBU_ONLINE_MM_PROBE_MS: the longest wait for the answer (default 1500). */
 static uint64_t comp_online_obj(void);
+static volatile int g_login_started;                             /* comp_online_login: 0 not asked since the main menu, 1 asked, 2 ended without logging in */
 static int comp_native_usable(void) {
     int online_nex_reachable(int ms);
     static uint32_t last_seq_seen; static int last = -1;
@@ -315,7 +316,7 @@ static int comp_native_usable(void) {
     int logged = o && *(volatile uint8_t *)(uintptr_t)(o + 0x244);
     const char *e = getenv("SSBU_ONLINE_MM_PROBE_MS"); int ms = e && atoi(e) > 0 ? atoi(e) : 1500;
     (void)last_seq_seen;
-    if (g_native_asked) return last;                    /* (asked once per press of the tile: comp_scene clears it at the main menu) */
+    if (g_native_asked) return last;                    /* (asked once per press of the tile: comp_keep clears it at the main menu) */
     g_native_asked = 1;
     int ok = online_nex_reachable(ms);
     printf("competitive UI: Online Matchmaking: the game's online session is %s, the game server %s: %s\n", logged ? "logged in" : "not logged in", ok ? "answers" : "does NOT answer",
@@ -335,7 +336,6 @@ static void comp_scene(Ctx *c, void *user) {
     if (ui && ui[0] == '1') {
         if ((s >> 24) == 0x01 && g_quick) comp_quick_end("back at the main menu");
         if ((s >> 24) == 0x01) comp_online_rule_back();      /* (0.2.52) */
-        if ((s >> 24) == 0x01) { g_native_asked = 0; g_rq_entered = 0; }
         if (s == SEQ_ONLINE_ANYONE && comp_quick_native() && comp_native_usable() && comp_rr_on()) ranked_rule_begin("Online Ranked (the game's own Online mode)", 0, -1, -1);      /* (0.2.78) */
         if (s == SEQ_ONLINE_ANYONE && comp_quick_native() && comp_native_usable() && !g_rq_entered) {      /* (0.2.84) the queue entry, once per press */
             char t[100]; g_rq_entered = 1;
@@ -419,8 +419,15 @@ static DWORD WINAPI comp_keep(LPVOID arg) {
         e = getenv("SSBU_TEST_RULE_KIND"); if (e && *e) test_kind = atoi(e);
         if (test_time >= 0) { printf("competitive: TEST rules on every rule copy: rule kind %d, time %d s (SSBU_TEST_RULE_TIME)\n", test_kind, test_time); fflush(stdout); } }
     InterlockedExchange(&g_comp_keeper, 1);
+    int at_menu = 0;
     for (;;) {
         comp_clear();
+        /* back at the main menu: what is done once per press of the Online Ranked tile may be done again (a connection error logs the
+         * game out: the next press logs in again). Here and not in comp_scene, which is not called for the main menu; only on
+         * the way in, so nothing is cleared under a press */
+        int menu = (*(volatile uint32_t *)(uintptr_t)CURRENT_SEQUENCE >> 24) == 0x01;
+        if (menu && !at_menu) { g_native_asked = 0; g_rq_entered = 0; g_login_started = 0; }
+        at_menu = menu;
         ranked_rule_tick();                   /* (0.2.78) SSBU_RANKED_RULE_FORCE: kept while a ranked match flow is on, ended at the main menu */
         if (test_time >= 0 && !g_quick) for (int i = 0; i < 3; i++) {
             volatile uint8_t *r = (volatile uint8_t *)(uintptr_t)GA(k_rules[i]);
@@ -547,19 +554,20 @@ static void comp_online_dump(const char *why) {
  * service account (3, nn::account), bit 2 the user + the game server login (4, 5 = NEX: its callback 0x71016850f0 sets + 0x244 and
  * goes to state 11) and 10, bits 3..8 the states 0xd, 0x10, 0x11, 0x14..0x16; the game's callers pass 0x1ff, 0x1fc or 0xcc). The
  * Arena tile goes straight to Quickplay, so nobody started it: the scene's state 0 found the object not logged in and ended the scene.
- * Here, the first time state 0 finds it not logged in and idle, the game's own start is called (SSBU_QUICK_NATIVE_LOGIN = the steps,
- * hex, default 1ff; 0 = not called, the scene ends as before) and state 0 is held (not run) while the login runs: logged in -> state 0
+ * Here, the first time after the main menu that state 0 finds it not logged in and idle, the game's own start is called
+ * (SSBU_QUICK_NATIVE_LOGIN = the steps, hex, default 1ff; 0 = not called, the scene ends as before) and state 0 is held (not run)
+ * while the login runs: logged in -> state 0
  * runs and the scene goes on with its own flow; the object back at state 0 / 1 / 9 without + 0x244 (a step failed: the game shows
  * its own error), or 90 s -> state 0 runs and the scene ends as before. Every change of the object's state is logged. */
 static int comp_online_login(Ctx *c, uint64_t o) {          /* 1 = state 0 held this frame */
-    static int started, last_state = -2, frames; static unsigned steps = 0x1ff; static ULONGLONG t0;
+    static int last_state = -2, frames; static unsigned steps = 0x1ff; static ULONGLONG t0;
     int st = *(volatile int32_t *)(uintptr_t)(o + 0x218);
     if (st != last_state) { printf("competitive probe: online session state %d -> %d (+0x244 %u)\n", last_state, st, *(volatile uint8_t *)(uintptr_t)(o + 0x244)); fflush(stdout); last_state = st; }
     if (*(volatile uint8_t *)(uintptr_t)(o + 0x244)) return 0;
-    if (!started) {
+    if (!g_login_started) {
         const char *e = getenv("SSBU_QUICK_NATIVE_LOGIN"); if (e && *e) steps = (unsigned)strtoul(e, NULL, 16);
         if (!steps || (st != 0 && st != -1)) return 0;
-        started = 1; t0 = GetTickCount64(); frames = 0;
+        g_login_started = 1; t0 = GetTickCount64(); frames = 0;
         uint64_t save[32]; memcpy(save, c->x, sizeof save);
         c->x[0] = o; c->x[1] = steps;
         call_guest(c, GA(0x7101685520ull));
@@ -568,9 +576,9 @@ static int comp_online_login(Ctx *c, uint64_t o) {          /* 1 = state 0 held 
         printf("competitive probe: the game's online login started (steps %x): result %llx\n", steps, (unsigned long long)r); fflush(stdout);
         return 1;
     }
-    if (started == 2) return 0;
+    if (g_login_started == 2) return 0;
     if (++frames > 3 && (st == 0 || st == 1 || st == 9 || st == -1 || GetTickCount64() - t0 > 90000)) {
-        started = 2;
+        g_login_started = 2;
         printf("competitive probe: the game's online login ended without logging in (state %d, %llu ms): the Online scene ends\n", st, (unsigned long long)(GetTickCount64() - t0)); fflush(stdout);
         return 0;
     }
