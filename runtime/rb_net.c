@@ -1271,6 +1271,7 @@ void rbn_rx(const uint8_t *p, int n) {
     ReleaseSRWLockExclusive(&g_rq_lock);
     if (g_rq_ev) SetEvent(g_rq_ev);
 }
+long long rbn_heard_at(void) { return (long long)g_rx_last_ms; }      /* (online_getready.c) GetTickCount64 of the other game's last rollback message, 0 = never */
 static int rbn_peer_heard_ms(void) {                    /* (R3 lwr) any rollback message of the other game (its pings come every 100 ms) */
     LONG64 last = g_rx_last_ms;
     return last ? (int)(GetTickCount64() - (ULONGLONG)last) : -1;
