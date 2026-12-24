@@ -19,6 +19,9 @@
  *                             skipped instead of stopping the game (the picture is then NOT the game's)
  *
  * Vulkan declarations: vk_min.h (see there why it is not the Khronos header). The loader is vulkan-1.dll. */
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -455,6 +458,51 @@ static void vk_restart_self(const wchar_t *var, const wchar_t *value) {
 #endif
     ExitProcess(5);
 }
+#ifdef __APPLE__
+#include <dlfcn.h>
+typedef void *OcId, *OcSel;                         /* (objc's own headers have another BOOL than windows.h) */
+extern void objc_msgSend(void);
+extern OcSel sel_registerName(const char *name);
+extern OcId object_getClass(OcId o), class_getInstanceMethod(OcId c, OcSel s), objc_retain(OcId o);
+extern void objc_release(OcId o), *method_getImplementation(OcId m), *class_replaceMethod(OcId c, OcSel s, void *f, const char *types);
+extern const char *method_getTypeEncoding(OcId m);
+/* macOS: MoltenVK asks Metal for its newest language, whose header has far more in it for textures than an older one's: a
+ * shader's text took 93 ms, 50 to 61 ms as Metal 2.4 or 3.0 (40 of the game's, macOS 27, M4; the same text). There is no
+ * setting for it in MoltenVK, so Metal's own call is given the older language here. A text that needs more is compiled as it
+ * was asked for. SSBU_MSL_VERSION=0: off; 30: 3.0. */
+static void (*g_nl_async)(OcId, OcSel, OcId, OcId, void (^)(OcId, OcId));
+static unsigned long g_msl_ver;
+static void nl_async(OcId dev, OcSel sel, OcId text, OcId opt, void (^done)(OcId, OcId)) {
+    OcSel get = sel_registerName("languageVersion"), set = sel_registerName("setLanguageVersion:");
+    unsigned long was = opt ? ((unsigned long (*)(OcId, OcSel))objc_msgSend)(opt, get) : 0;
+    if (was <= g_msl_ver) { g_nl_async(dev, sel, text, opt, done); return; }
+    ((void (*)(OcId, OcSel, unsigned long))objc_msgSend)(opt, set, g_msl_ver);
+    objc_retain(text); objc_retain(opt);
+    g_nl_async(dev, sel, text, opt, ^(OcId lib, OcId err) {
+        if (lib) { objc_release(text); objc_release(opt); done(lib, err); return; }
+        static volatile LONG refused;
+        LONG n = InterlockedIncrement(&refused);
+        if (n <= 20) printf("nvn_vk: a shader's Metal text needs a newer language than %lu.%lu (%ld so far): compiled with Metal's own choice\n", g_msl_ver >> 16, g_msl_ver & 15, (long)n);
+        ((void (*)(OcId, OcSel, unsigned long))objc_msgSend)(opt, set, was);
+        g_nl_async(dev, sel, text, opt, done);
+        objc_release(text); objc_release(opt);
+    });
+}
+static void msl_version_hook(void) {              /* before the instance is made */
+    const char *e = getenv("SSBU_MSL_VERSION");
+    int v = e ? atoi(e) : 24;
+    if (v <= 0 || g_nl_async) return;
+    void *m = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
+    OcId (*make)(void) = m ? (OcId (*)(void))dlsym(m, "MTLCreateSystemDefaultDevice") : NULL;
+    OcId dev = make ? make() : NULL;
+    OcSel sel = sel_registerName("newLibraryWithSource:options:completionHandler:");
+    OcId f = dev ? class_getInstanceMethod(object_getClass(dev), sel) : NULL;
+    if (!f) { printf("nvn_vk: Metal's language version is left as it is\n"); return; }
+    g_msl_ver = (unsigned long)(v / 10) << 16 | (unsigned long)(v % 10);
+    g_nl_async = (void (*)(OcId, OcSel, OcId, OcId, void (^)(OcId, OcId)))method_getImplementation(f);
+    class_replaceMethod(object_getClass(dev), sel, (void *)nl_async, method_getTypeEncoding(f));
+}
+#endif
 /* Render thread, once. Returns 1; any failure prints its cause and ends the process with code 5 (as the OpenGL path does). */
 int nvn_vk_init(void *hwnd) {
     static const char *const k_wanted[] = {"VK_KHR_swapchain", "VK_EXT_extended_dynamic_state3", "VK_EXT_vertex_input_dynamic_state", "VK_KHR_push_descriptor", "VK_EXT_custom_border_color",
@@ -463,6 +511,12 @@ int nvn_vk_init(void *hwnd) {
     VkResult r;
     V.hwnd = hwnd;
     vk_init_guard_begin();                              /* (0.2.91) SSBU_VK_INIT_GUARD: before the loader reads its environment */
+#ifdef __APPLE__      /* MoltenVK's settings, read when it is loaded (an environment that sets them wins): every core may compile
+                       * shaders at once (two otherwise); the shaders' Metal texts are kept packed, in memory and in the file */
+    setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+    msl_version_hook();
+    setenv("MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM", "1", 0);
+#endif
     V.loader = LoadLibraryA("vulkan-1.dll");
     if (!V.loader) { printf("nvn_vk: vulkan-1.dll cannot be loaded (error %lu): no Vulkan driver on this PC\n", GetLastError()); fflush(stdout); vk_unavailable(); }
 #define X(ret, name, args) name = vk_sym(#name);

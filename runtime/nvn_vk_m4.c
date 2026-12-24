@@ -2138,6 +2138,30 @@ void nvn_vk_program_set(void *prog) {
 }
 static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(PipeRec)); }
 static void cache_wipe_stale(void);                /* SSBU_PREPARE_ONLY: the records of an older shader version (below prep_start) */
+#ifdef __APPLE__
+/* The file holds the shaders as Metal text, and MoltenVK has Metal compile all of it as the device is made. That is quick only
+ * where macOS has compiled these very texts before: after an update of macOS, or with another version of the language, it held
+ * the start for minutes. So its name has both, and an older one is thrown away: its pipelines are in the list (pipes.bin) and
+ * made behind the start like any others. */
+static unsigned pcache_tag(void) {
+    char os[64] = ""; size_t n = sizeof os - 1; unsigned h = 2166136261u;
+    sysctlbyname("kern.osversion", os, &n, NULL, 0);
+    for (const char *c = os; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+    return (h ^ (unsigned)g_msl_ver) * 16777619u;
+}
+static void pcache_drop_old(void) {
+    char pat[300], path[600]; WIN32_FIND_DATAA fd;
+    if (getenv("SSBU_MSL_VERSION")) return;
+    snprintf(pat, sizeof pat, "%s/pipelines_*.bin", vkc_dir());
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        snprintf(path, sizeof path, "%s/%s", vkc_dir(), fd.cFileName);
+        if (strcmp(path, g_pcache_path) && DeleteFileA(path)) printf("nvn_vk: the pipeline cache of another macOS or Metal language thrown away: %s\n", fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+#endif
 static void prewarm_start(void) {
     if (getenv("SSBU_PREPARE_ONLY") && atoi(getenv("SSBU_PREPARE_ONLY"))) cache_wipe_stale();
     InitializeCriticalSection(&g_sh_lock); InitializeCriticalSection(&g_gpl_lock);
@@ -2153,6 +2177,10 @@ static void prewarm_start(void) {
         VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         void *data = NULL;
         snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_%04x_%04x_%08x.bin", vkc_dir(), (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+#ifdef __APPLE__
+        snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_%04x_%04x_%08x_%08x.bin", vkc_dir(), (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion, pcache_tag());
+        pcache_drop_old();
+#endif
         LONG64 tp0 = tk(), tp1;
         LARGE_INTEGER pfq; QueryPerformanceFrequency(&pfq);
         FILE *fp = fopen(g_pcache_path, "rb");
