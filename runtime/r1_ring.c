@@ -1055,6 +1055,7 @@ static int r1_ring_capture_i(long long frame, Ctx *c) {
         RgSlot *s = &g_rg[0]; g_rg_head = 0; g_rg_count = 1;
         s->frame = frame; s->nent = 0; g_rg_ln_last = frame;      /* (round 10) */
         rg_meta_capture(s, &g_ctx_save);
+        s->tls = g_tls_sv;                                /* (2026-12-24) save() let the threads go already: their nn::os TLS slots as they were with the memory, not as they are now */
         LOG("r1: RING: base state (frame %lld): full save in %.1f ms (save %.1f, release %.1f, ring init + meta %.1f)\n", frame, now_ms() - t0, ts1 - ts0, ts2 - ts1, now_ms() - ts2);
         return 1;
     }
