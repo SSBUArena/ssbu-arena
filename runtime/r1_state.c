@@ -531,11 +531,12 @@ static void restore_thread_regs(void) {     /* callee-saved registers + sp of ea
 /* (2026-12-23) the guest threads' nn::os TLS slots (os_threads.c g_tls_tab: why) go back with the memory they point into: saved with the
  * threads' places while the threads are held, put back while they are held again. Main's (the thread that saves and loads) and those of every
  * thread held at the load, also one held at another wait: the memory goes back under it all the same. Not touched: a thread that is never held
- * (nopus decode: its memory is left out of the state too), one that ended, one made after the state (held for good). A slot handed
- * out after the state reads 0 again. SSBU_RB_TLS=0: as before (left as they are); 2: timed (report). */
+ * (nopus decode: its decoder state and output are left out of the state; it runs on during a load, so its slots cannot be put back: 2 counts
+ * those that changed), one that ended, one made after the state (held for good). A slot handed
+ * out after the state reads 0 again. SSBU_RB_TLS=0: as before (left as they are); 2: timed and counted (report). */
 typedef struct { int n, nth; uint64_t *mp, m[64]; struct { uint64_t *p, v[64]; } t[256]; } TlsSave;
 static TlsSave g_tls_sv;                              /* of the savestates other than the ring's (their threads: g_th) */
-static int g_tls_on = -1; static long long g_tls_back, g_tls_loads, g_tls_ns, g_tls_nl; static double g_tls_ms[2];
+static int g_tls_on = -1; static long long g_tls_back, g_tls_loads, g_tls_ns, g_tls_nl, g_tls_free_n; static double g_tls_ms[2]; static int ra_free(const char *n);
 static int tls_on(void) { if (g_tls_on < 0) { const char *e = getenv("SSBU_RB_TLS"); g_tls_on = e && *e ? atoi(e) : 1; } return g_tls_on; }
 static void tls_save(TlsSave *s) {
     s->n = 0; s->nth = 0; if (!tls_on()) return;
@@ -560,8 +561,13 @@ static void tls_load(const TlsSave *s) {              /* g_th: the threads of th
     for (int i = 0; i < s->nth && i < g_nth; i++) if (g_th[i].held && g_th[i].tls && g_th[i].tls == s->t[i].p) k |= tls_put(g_th[i].tls, s->t[i].v, s->n, top, g_th[i].name);
     g_tls_loads += k;
     if (g_tls_on == 2) { g_tls_ms[1] += now_ms() - t0; g_tls_nl++; }
+    if (g_tls_on == 2) for (int i = 0; i < s->nth && i < g_nth; i++) {      /* (only counted) a thread never held whose slots changed since the state: its pointers are not put back */
+        if (g_th[i].held || !g_th[i].tls || g_th[i].tls != s->t[i].p || !ra_free(g_th[i].name)) continue;
+        for (int j = 0; j < top; j++) if (g_th[i].tls[j] != (j < s->n ? s->t[i].v[j] : 0)) g_tls_free_n++;
+    }
 }
 static void tls_report(void) {
+    if (tls_on() == 2) LOG("r1: TLS: %lld slots of threads that are never held had changed at a load (left as they were)\n", g_tls_free_n);
     if (tls_on()) LOG("r1: TLS: %lld loads put %lld slots of the guest threads back to another value (%d slots in use)\n", g_tls_loads, g_tls_back, os_tls_top());
     if (g_tls_ns && g_tls_nl) LOG("r1: TLS: %.5f ms a save (%lld), %.5f ms a load (%lld)\n", g_tls_ms[0] / g_tls_ns, g_tls_ns, g_tls_ms[1] / g_tls_nl, g_tls_nl);
 }
