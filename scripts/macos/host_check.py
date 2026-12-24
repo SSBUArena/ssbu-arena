@@ -67,6 +67,12 @@ def main():
     else:
         verdict = 'the host runtime compiles and links for %s' % ('macOS' if mac else 'Linux')
     print('\nRESULT: ' + verdict)
+    if not code and not mac:
+        names_ok, names_out = link_check(run)
+        print(names_out)
+        verdict += '; ' + names_out
+        if not names_ok:
+            code = 1
     if a.imgui and not code:
         menu_ok, menu_out = menu_symbols(cx.work, mac)
         print(menu_out)
@@ -83,6 +89,29 @@ def main():
         with open(summary, 'a', encoding='utf-8') as f:
             f.write('## ' + a.target + ' host runtime\n\n%s\n\n%s\n\n```\n%s\n```\n\n```\n%s\n```\n' % (verdict, mod_verdict, mod_out[-8000:], out[-60000:]))
     return 1 if code or not mod_ok else 0
+
+
+LINK_CHECK = '''import os, re, subprocess, sys, build
+d = "link_check"; os.makedirs(d, exist_ok=True)
+names = re.findall(r"(?m)^\\s+(\\w+)", open(sys.argv[1], encoding="utf-8").read().split("EXPORTS", 1)[1])
+with open(os.path.join(d, "game.c"), "w") as f: f.write("".join("void %s(void) {}\\n" % n for n in names))
+lib = os.path.join(d, "libgame.so")
+subprocess.run([build.CLANG, "-shared", "-fPIC", os.path.join(d, "game.c"), "-o", lib], check=True)
+o = os.path.join("obj_host", "ssbu_native")
+objs = [os.path.join(o, n) for n in sorted(os.listdir(o)) if n.endswith(".obj")]
+r = subprocess.run([build.CLANG] + objs + [lib] + build.LIBS + ["-o", os.path.join(d, "exe")], capture_output=True, text=True, errors="replace")
+print(r.stdout + r.stderr)
+sys.exit(r.returncode)
+'''
+
+
+def link_check(run):
+    """Linux: links again with a stand-in game library, so the linker names functions that are defined nowhere."""
+    code, out = run([sys.executable, '-c', LINK_CHECK, os.path.join(REPO, 'runtime', 'nocrt', 'ssbu_game.def')])
+    if not code:
+        return True, 'every name of the exe is defined'
+    missing = sorted(set(re.findall(r'undefined (?:reference to|symbol:) [`\']?(\w+)', out)))
+    return False, 'names of the exe NOT DEFINED anywhere: ' + ' '.join(missing) if missing else 'the link against the stand-in game library fails:\n' + out[-3000:]
 
 
 def menu_symbols(work, mac):

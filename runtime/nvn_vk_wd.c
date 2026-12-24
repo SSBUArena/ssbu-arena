@@ -403,6 +403,7 @@ static void wd_stop(void) {
  * The file is read again whenever it changes (every 500 ms): up to 4 lines "<hex address> <1|2|4|8> <w|rw>" (an empty
  * file clears them). Every thread of the process gets them; each new place that touches an address is logged once,
  * "hwwatch: #<slot> <address> = <value> by <host pc [guest f_..]>" with the 8 callers under it, at most 40 places a slot. */
+#ifdef _WIN32
 static volatile uint64_t g_hw_addr[4]; static volatile int g_hw_len[4], g_hw_rw[4], g_hw_n;
 static uint64_t g_hw_seen[4][40]; static volatile LONG g_hw_nseen[4]; static volatile LONG64 g_hw_hits[4];
 static DWORD g_hw_tid;
@@ -505,3 +506,10 @@ void hwwatch_stack(const char *tag) {               /* TEST ONLY (SSBU_HWWATCH):
     for (int i = 1; i < m; i++) { wd_addr(pcs[i], s, sizeof s); printf("hwwatch: %s %d %s\n", tag, i, s); }
     fflush(stdout);
 }
+#else                                                   /* no debug registers from inside the process here (Linux: ptrace, perf) */
+void hwwatch_start(void) {
+    const char *e = getenv("SSBU_HWWATCH");
+    if (e && e[0]) { printf("hwwatch: SSBU_HWWATCH is not available in this build (Windows only): nothing is watched\n"); fflush(stdout); }
+}
+void hwwatch_stack(const char *tag) { printf("hwwatch: %s: no call stack in this build (Windows only)\n", tag); fflush(stdout); }
+#endif
