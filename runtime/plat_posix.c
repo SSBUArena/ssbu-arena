@@ -315,6 +315,35 @@ HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTIN
     if (tid) { while (!__atomic_load_n(&o->tid, __ATOMIC_ACQUIRE)) sched_yield(); *tid = (DWORD)o->tid; }
     return o;
 }
+/* Timer queue: the default queue's one-shot timers, each a thread that waits for its time or for the delete. Two owners
+ * (the thread and the caller's handle); the last one frees it. */
+typedef struct { WAITORTIMERCALLBACK fn; PVOID arg; DWORD due; HANDLE cancel; int refs; } PlatTimer;
+static void timer_release(PlatTimer *t) { if (!__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL)) { CloseHandle(t->cancel); free(t); } }
+static DWORD timer_thread(LPVOID p) {
+    PlatTimer *t = p;
+    if (WaitForSingleObject(t->cancel, t->due) == WAIT_TIMEOUT) t->fn(t->arg, TRUE);
+    timer_release(t);
+    return 0;
+}
+BOOL CreateTimerQueueTimer(HANDLE *out, HANDLE queue, WAITORTIMERCALLBACK fn, PVOID arg, DWORD due, DWORD period, ULONG flags) {
+    (void)flags;                                         /* WT_EXECUTEONLYONCE is what period 0 does */
+    if (!out || !fn || queue || period) { t_lasterr = ERROR_INVALID_PARAMETER; return FALSE; }
+    PlatTimer *t = calloc(1, sizeof *t);
+    if (!t) { t_lasterr = ERROR_NOT_ENOUGH_MEMORY; return FALSE; }
+    t->fn = fn; t->arg = arg; t->due = due; t->refs = 2; t->cancel = CreateEventA(NULL, TRUE, FALSE, NULL);
+    *out = t;                                            /* before the thread: the callback may look at it */
+    HANDLE h = CreateThread(NULL, 0, timer_thread, t, 0, NULL);
+    if (!h) { *out = NULL; CloseHandle(t->cancel); free(t); return FALSE; }
+    CloseHandle(h);
+    return TRUE;
+}
+BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done) {
+    if (queue || !timer || done) { t_lasterr = ERROR_INVALID_PARAMETER; return FALSE; }
+    PlatTimer *t = timer;
+    SetEvent(t->cancel);
+    timer_release(t);
+    return TRUE;
+}
 DWORD ResumeThread(HANDLE h) {
     if (!is_obj(h)) return (DWORD)-1;
     PlatObj *o = h;
@@ -1874,6 +1903,13 @@ BOOL GetUserPreferredUILanguages(DWORD flags, ULONG *count, LPWSTR list, ULONG *
     list[k] = 0;                                         /* the list ends with an empty string */
     *count = 1; *size = (ULONG)k + 1;
     return TRUE;
+}
+WORD GetUserDefaultUILanguage(void) {
+    static const struct { char tag[3]; WORD id; } l[] = {{"en", 0x09}, {"it", LANG_ITALIAN}, {"fr", 0x0c}, {"de", 0x07}, {"es", 0x0a}, {"nl", 0x13}, {"ru", 0x19}, {"ja", 0x11}, {"ko", 0x12}, {"zh", 0x04}};
+    char tag[64];
+    locale_tag(tag, sizeof tag);
+    for (size_t i = 0; i < sizeof l / sizeof *l; i++) if (!strncasecmp(tag, l[i].tag, 2) && (!tag[2] || tag[2] == '-')) return l[i].id;
+    return LANG_NEUTRAL;
 }
 int GetUserDefaultLocaleName(LPWSTR out, int n) { char tag[64]; locale_tag(tag, sizeof tag); return MultiByteToWideChar(CP_UTF8, 0, tag, -1, out, n); }
 

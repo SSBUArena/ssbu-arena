@@ -41,6 +41,8 @@ static void sleep_overshoot(const char *what) {     /* macOS coalesces the timer
     printf("     Sleep(20), worst of 5, %s: %.1f ms\n", what, worst);
 }
 #endif
+static volatile LONG tq_sum;
+static void CALLBACK tq_fire(PVOID p, BOOLEAN fired) { if (fired) InterlockedExchangeAdd(&tq_sum, (LONG)(uintptr_t)p); }
 int main(void) {
 #ifdef __APPLE__
     sleep_overshoot("default QoS");
@@ -261,6 +263,15 @@ int main(void) {
     }
     cnt = 64;
     CHECK(GetWriteWatch(0, any, 4096, pages, &cnt, &gr) != 0, "write watch: unwatched memory refused");
+    /* timer queue: a one-shot timer fires once with its argument; a deleted one never does */
+    HANDLE tq = NULL, tq2 = NULL;
+    CHECK(CreateTimerQueueTimer(&tq, NULL, tq_fire, (PVOID)(uintptr_t)3, 30, 0, WT_EXECUTEONLYONCE) &&
+          CreateTimerQueueTimer(&tq2, NULL, tq_fire, (PVOID)(uintptr_t)100, 60, 0, WT_EXECUTEONLYONCE), "CreateTimerQueueTimer");
+    CHECK(DeleteTimerQueueTimer(NULL, tq2, NULL) && tq_sum == 0, "DeleteTimerQueueTimer before its time");
+    Sleep(200);
+    CHECK(tq_sum == 3, "timer queue: one fired once, the deleted one did not");
+    CHECK(DeleteTimerQueueTimer(NULL, tq, NULL), "DeleteTimerQueueTimer after it fired");
+    CHECK(!CreateTimerQueueTimer(&tq, NULL, tq_fire, NULL, 10, 10, 0) && GetLastError() == ERROR_INVALID_PARAMETER, "periodic timer refused");
     /* fibers */
     main_fiber = ConvertThreadToFiber(NULL);
     fib = CreateFiberEx(0, 1 << 20, 0, fiber_fn, (LPVOID)5);

@@ -83,6 +83,7 @@ typedef UINT MMRESULT;
 #define ERROR_ACCESS_DENIED 5
 #define ERROR_INVALID_HANDLE 6
 #define ERROR_NOT_ENOUGH_MEMORY 8
+#define ERROR_OUTOFMEMORY 14
 #define ERROR_NO_MORE_FILES 18
 #define ERROR_SHARING_VIOLATION 32
 #define ERROR_HANDLE_EOF 38
@@ -93,6 +94,8 @@ typedef UINT MMRESULT;
 #define ERROR_DIR_NOT_EMPTY 145
 #define ERROR_ALREADY_EXISTS 183
 #define ERROR_INVALID_ADDRESS 487
+#define ERROR_NO_SYSTEM_RESOURCES 1450
+#define ERROR_COMMITMENT_LIMIT 1455
 #define LOWORD(l) ((WORD)((DWORD_PTR)(l) & 0xffff))
 #define HIWORD(l) ((WORD)(((DWORD_PTR)(l) >> 16) & 0xffff))
 #define MAKEWORD(a, b) ((WORD)(((BYTE)(a)) | ((WORD)((BYTE)(b))) << 8))
@@ -134,6 +137,7 @@ void Sleep(DWORD ms);
 #define YieldProcessor() __builtin_ia32_pause()
 #endif
 #define MemoryBarrier() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#define _ReadWriteBarrier() __atomic_thread_fence(__ATOMIC_ACQ_REL)   /* compiler barrier on x86-64; also keeps store order on arm64 */
 #define TIMERR_NOERROR 0
 #define timeBeginPeriod(ms) ((MMRESULT)TIMERR_NOERROR)
 #define timeEndPeriod(ms) ((MMRESULT)TIMERR_NOERROR)
@@ -229,6 +233,8 @@ BOOL GetExitCodeThread(HANDLE h, DWORD *code);
 #define THREAD_PRIORITY_ABOVE_NORMAL 1
 #define THREAD_PRIORITY_HIGHEST 2
 #define THREAD_PRIORITY_TIME_CRITICAL 15
+#define THREAD_MODE_BACKGROUND_BEGIN 0x10000              /* no effect here, as every priority (SetThreadPriority) */
+#define THREAD_MODE_BACKGROUND_END 0x20000
 BOOL SetThreadPriority(HANDLE h, int prio);
 int GetThreadPriority(HANDLE h);
 #define SetThreadPriorityBoost(h, off) TRUE       /* no priority boost to turn off on Linux */
@@ -253,6 +259,11 @@ HANDLE CreateWaitableTimerExW(SECURITY_ATTRIBUTES *sa, LPCWSTR name, DWORD flags
 #define CreateWaitableTimerA(sa, manual, name) CreateWaitableTimerExW(sa, NULL, 0, TIMER_ALL_ACCESS)
 #define CreateWaitableTimer CreateWaitableTimerA
 BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *due, LONG period, void *fn, LPVOID arg, BOOL resume);
+typedef void (*WAITORTIMERCALLBACK)(PVOID, BOOLEAN);
+#define WT_EXECUTEONLYONCE 0x8
+/* one-shot timers of the default queue only (queue NULL, period 0); anything else fails with ERROR_INVALID_PARAMETER */
+BOOL CreateTimerQueueTimer(HANDLE *out, HANDLE queue, WAITORTIMERCALLBACK fn, PVOID arg, DWORD due, DWORD period, ULONG flags);
+BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done);      /* done NULL only: does not wait */
 DWORD WaitForSingleObject(HANDLE h, DWORD ms);
 DWORD WaitForMultipleObjects(DWORD n, const HANDLE *hs, BOOL all, DWORD ms);
 #define WaitForSingleObjectEx(h, ms, a) WaitForSingleObject(h, ms)
@@ -307,6 +318,7 @@ LPVOID GetFiberData(void);
 #define PAGE_EXECUTE 0x10
 #define PAGE_EXECUTE_READ 0x20
 #define PAGE_EXECUTE_READWRITE 0x40
+#define PAGE_EXECUTE_WRITECOPY 0x80
 #define PAGE_GUARD 0x100
 #define WRITE_WATCH_FLAG_RESET 1
 typedef struct {
@@ -367,6 +379,9 @@ BOOL UnmapViewOfFile(LPCVOID p);
 #define _isatty isatty
 #define __time64_t time_t
 #define _time64 time
+#define _strtoi64 strtoll
+#define _strtoui64 strtoull
+#define __popcnt64(v) ((uint64_t)__builtin_popcountll(v))
 #define _mkgmtime64 timegm
 #define _mkgmtime timegm
 #define _localtime64_s(tm, t) (localtime_r((t), (tm)) ? 0 : 22)
@@ -618,6 +633,10 @@ DWORD SetThreadExecutionState(DWORD flags);              /* display required = S
 #define MUI_LANGUAGE_NAME 0x8
 BOOL GetUserPreferredUILanguages(DWORD flags, ULONG *count, LPWSTR list, ULONG *size);   /* from $LANGUAGE / $LC_ALL / $LC_MESSAGES / $LANG */
 int GetUserDefaultLocaleName(LPWSTR out, int n);
+#define LANG_NEUTRAL 0x00
+#define LANG_ITALIAN 0x10
+#define PRIMARYLANGID(id) ((WORD)(id) & 0x3ff)
+WORD GetUserDefaultUILanguage(void);                     /* primary language only; unknown: LANG_NEUTRAL */
 
 BOOL IsBadReadPtr(const void *p, UINT_PTR n);           /* VirtualQuery over the range */
 BOOL IsBadWritePtr(void *p, UINT_PTR n);

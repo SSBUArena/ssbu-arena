@@ -315,6 +315,7 @@ static void speed_init(void) {
 /* The loading screen: the game presents its first frame 30-60 s after the start (longer on a first run), and until then
  * nothing draws the window (it showed white). Until the first present the window is painted here with GDI: dark
  * background, the name, "Caricamento" and a moving bar; a 50 ms timer animates it and stops at the first frame. */
+#ifdef _WIN32
 static DWORD g_splash_t0;
 /* The first-run shader preparation (nvn_vk_draw.c prep_first_hold) holds the game before its first frame: while this
  * screen is up it shows the preparation here (percentage, the bar, time left) instead of presenting its own screen,
@@ -427,6 +428,9 @@ static int place_load(int *x, int *y, int *maxed) {
     fclose(f);
     return got == 3;
 }
+#else                                                   /* no splash here: the caller shows the progress */
+int display_splash_prep(int pct, int eta_s, int loading) { (void)pct; (void)eta_s; (void)loading; return 0; }
+#endif
 
 int oe_exit_request(void);                            /* nnmisc.c */
 /* PR #24 (v1Ta44): the game's picture is 16:9 (its window texture is 1920x1080). The renderers place it with display_fit;
@@ -532,6 +536,7 @@ void display_set_window_mode(int mode) { if (g_hwnd_menu) PostMessageA(g_hwnd_me
 void display_set_client_size(int w, int h) { if (g_hwnd_menu) PostMessageA(g_hwnd_menu, WM_APP + 0x52, (WPARAM)w, (LPARAM)h); }
 int display_window_mode(void) { return g_full ? (g_topmost ? 2 : 1) : 0; }
 #include "loading_anim.c"                            /* U3: the loading animation until the game's first present */
+#endif
 /* (amd-fixes) the hard end of the game (close_watchdog below, menu.cpp exit_game) first waits for a save of the pipeline cache
  * in progress (nvn_vk_m4.c pcache_save_live / the exit path), at most SSBU_VK_PCSAVE_EXITWAIT seconds (default 30; 0 = no
  * wait, as before), with the window hidden: a cache cut off there was lost, and the next start made its pipelines again. */
@@ -550,6 +555,7 @@ void display_exit_wait_cache(void) {
     printf("the pipeline cache save %s after %.1f s of waiting\n", g_pcache_saving ? "was NOT finished" : "finished", (double)(GetTickCount64() - t0) / 1000.0);
     fflush(stdout);
 }
+#ifdef _WIN32
 /* closing the window: a game that does not end within 4 s (an exit handler or a thread that never returns: testers saw the
  * window freeze after the X while closing the console window worked) is ended here, its log flushed first */
 static DWORD WINAPI close_watchdog(LPVOID arg) {

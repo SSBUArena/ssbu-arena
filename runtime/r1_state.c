@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <windows.h>
+#include "runtime.h"
 __declspec(dllexport) uint8_t *r1_m1, *r1_m2;
 __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;
 int r1_on(void) {
@@ -42,6 +43,10 @@ int r1_ra_present_mode(void) { return 0; }
 void r1_stats_report(void) {}
 int r1_poll(int ticks) { (void)ticks; return 0; }
 void r1_pad(uint64_t *b, int *lx, int *ly, int *rx, int *ry) { (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
+int r1_net_on(void) { return 0; }                       /* (nnhid.c) port 2 is this PC's own player */
+void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) { (void)id; (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
+void r1_prefill_kick(int why) { (void)why; }            /* no shadow to fill */
+void r1_unstick(double spun_ms, uint64_t lr, Ctx *c) { (void)spun_ms; (void)lr; (void)c; }      /* only after a load of the ring */
 void r1_init(void) { r1_on(); }
 void r1_on_decommit(void *p, size_t n) { (void)p; (void)n; }
 void r1_dc_begin(void) {}

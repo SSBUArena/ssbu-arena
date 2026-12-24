@@ -14,6 +14,7 @@
 #include <windows.h>
 #include "runtime.h"
 
+#ifdef _WIN32
 __declspec(dllimport) void game_bind(void *h, void *t);
 
 static uint8_t *g_cov_base;
@@ -110,3 +111,9 @@ __attribute__((constructor)) static void cov_start(void) {
     if (h) CloseHandle(h);
     printf("coverage: TEST ONLY: %.0f MB of game code are guard pages; used functions go to %s\n", guarded / 1048576.0, g_cov_path);
 }
+#else                                                   /* guard pages and the vectored handler are Windows' */
+__attribute__((constructor)) static void cov_start(void) {
+    const char *e = getenv("SSBU_COVERAGE");
+    if (e && e[0]) { printf("coverage: SSBU_COVERAGE is not available in this build (Windows only): no file is written\n"); fflush(stdout); }
+}
+#endif
