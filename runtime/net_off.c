@@ -44,6 +44,11 @@ int net_ping_on(void) { return 0; }
 void net_ping_set(int on) { (void)on; }
 void net_ranked_result(const uint8_t *body, int n, uint64_t gid) { (void)body; (void)n; (void)gid; }      /* (0.2.53) no online play: no ranked result */
 void net_room_result(const uint8_t *body, int n, uint64_t gid) { (void)body; (void)n; (void)gid; }      /* (0.2.58) no online play: no room result */
+int net_lobby_ticket(char *out, size_t n) { (void)out; (void)n; return 0; }      /* (nnonline.c) no lobby pass */
+int net_lobby_real(uint32_t *ip, uint16_t *port) { (void)ip; (void)port; return 0; }      /* (nnonline.c) the lobby is not known */
+int net_ranked_rules(uint32_t hash, int path, int version, int flags, int wait_ms, char *text, int tn) {      /* (ranked_rule.c) -2: not connected */
+    (void)hash; (void)path; (void)version; (void)flags; (void)wait_ms; if (text && tn) text[0] = 0; return -2;
+}
 uint32_t net_rb_match_peer(void) { return 0; }      /* (0.2.89 norb, rb_net.c) */
 long long net_rb_rx_other(void) { return 0; }
 void net_game_cut(uint32_t ip, int ms) { (void)ip; (void)ms; }

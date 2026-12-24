@@ -32,6 +32,7 @@ def child(target):
     if target != 'windows':
         os.environ['RECOMP_TARGET'] = target
     sys.modules['build'] = types.ModuleType('build')         # build.py / build_nro.py are not needed by compile_file
+    sys.modules['build'].compile_game_data = None            # build_opt.py wraps it at import; not called here
     sys.modules['build_nro'] = types.ModuleType('build_nro')
     sys.path.insert(0, LIFTER)
     import build_opt as B
