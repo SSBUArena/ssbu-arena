@@ -26,6 +26,7 @@ typedef struct VStage {
     uint64_t hp;                                   /* (amd-shader-prep) the code's hash before the version / resolution-scale parts (ssrc_hpre): what the seed list names; 0 = not known (a stage from a record without its code) */
 #ifdef __APPLE__
     uint32_t cext[18];                             /* bytes of constant buffer n its text reads at fixed places (spv_ext) */
+    uint64_t spv; VkShaderModule slim; SRWLOCK slim_lk; int slim_done;      /* stage_mod: its SPIR-V's name, the module of the tidied text */
 #endif
 } VStage;
 /* MX_VK_VERSION, part of every hash: change it when mx_translate's Vulkan text or these records change. (amd-fixes) 7 = the
@@ -74,6 +75,14 @@ typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; u
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
 typedef struct { int stage, code_len, serial; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem; } SSrc;
+#ifdef __APPLE__      /* the pipeline list at work: "THE MAC'S LIST" below */
+struct VStage;
+static void sw_handed(const struct VStage *v);
+static int sw_job_named(const SSrc *src, const int *has);
+static int sw_first(int who, const SSrc *src);
+static int sw_on(void), sw_min(void);
+static volatile LONG g_sw_load; static LONG64 g_sw_free; static int g_sw_cap;
+#endif
 static CRITICAL_SECTION g_sh_lock;
 static CONDITION_VARIABLE g_sh_cv, g_jq_cv;        /* g_sh_cv: something was finished; g_jq_cv: a job was queued */
 /* ---- Session 12: the freeze watchdog's wait registry (nvn_vk_wd.c writes the report). Every wait of ours that has no
@@ -95,10 +104,46 @@ static void wd_leave(int i) { if (i >= 0) g_wd_wait[i].tid = 0; }
 #define WD_SLEEP(cv, lock, ms) do { int wd_i_ = wd_enter(__func__, __LINE__); SleepConditionVariableCS(cv, lock, ms); wd_leave(wd_i_); } while (0)
 static VkPipelineCache g_pcache;
 static LONG64 g_pw_stages, g_pw_pipes, g_pw_failed, g_pipe_miss;
+#ifdef __APPLE__
+/* macOS: MoltenVK holds the pipeline cache's one lock while it turns a stage into Metal's language and compiles it, so the
+ * workers made one pipeline at a time (first fight of a prepared cache: pieces of the picture missing for 15 s). A pipeline
+ * that no earlier run recorded goes through one of PCS_N caches, by its fragment stage; they are merged into g_pcache when it
+ * is saved. A cache in use is held shared, for the merge exclusive (g_pcs_want: nobody new begins meanwhile). */
+#define PCS_N 16
+static VkPipelineCache g_pcs[PCS_N]; static SRWLOCK g_pcs_lk[PCS_N + 1]; static volatile LONG g_pcs_want; static int g_pcs_main; /* g_pcache was read from a file */ static PFN_vkMergePipelineCaches g_pcs_merge;
+static void pcs_open(void) {
+    const char *e = getenv("SSBU_VK_PCS");
+    if (e && e[0] == '0') return;
+    g_pcs_merge = (PFN_vkMergePipelineCaches)vkGetDeviceProcAddr(V.device, "vkMergePipelineCaches");
+    VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    for (int i = 0; i < PCS_N && g_pcs_merge; i++) if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcs[i]) != VK_SUCCESS) g_pcs[i] = NULL;
+}
+static int pcs_take(uint64_t h, int recorded) {      /* the cache to use (pcs_of), held until pcs_give */
+    int i = recorded && g_pcs_main || !h ? PCS_N : (int)((h * 0x9E3779B97F4A7C15ull) >> 60);
+    if (i < PCS_N && !g_pcs[i]) i = PCS_N;
+    while (g_pcs_want) Sleep(1);
+    AcquireSRWLockShared(&g_pcs_lk[i]);
+    return i;
+}
+static volatile LONG64 g_pcs_ctk, g_pcs_cn, g_pcs_tk, g_pcs_n, g_slim_tk, g_slim_n, g_slim_in, g_slim_out;      /* the pipelines no earlier run made: Metal's time; the tidied stages */
+static VkPipelineCache pcs_of(int i) { return i < PCS_N ? g_pcs[i] : g_pcache; }
+static void pcs_give(int i) { ReleaseSRWLockShared(&g_pcs_lk[i]); }
+static void pcs_all(void) {                        /* before g_pcache is read out */
+    if (!g_pcs_merge) return;
+    InterlockedExchange(&g_pcs_want, 1);
+    AcquireSRWLockExclusive(&g_pcs_lk[PCS_N]);
+    for (int i = 0; i < PCS_N; i++) if (g_pcs[i]) { AcquireSRWLockExclusive(&g_pcs_lk[i]); g_pcs_merge(V.device, g_pcache, 1, &g_pcs[i]); ReleaseSRWLockExclusive(&g_pcs_lk[i]); }
+    ReleaseSRWLockExclusive(&g_pcs_lk[PCS_N]);
+    InterlockedExchange(&g_pcs_want, 0);
+}
+#endif
 #include "nvn_vk_prewarm.h"                         /* PR #33: SSBU_VK_PREWARM_PROFILE=1, the prewarm's measurements; pw_graphics / pw_compute */
 static VStage *g_vstage[4096], *g_vh[4096];        /* by hb, by h */
 static uint32_t g_vstage_ids;
 static int (*g_glsl_to_spirv)(int, const char *, uint32_t **, size_t *, char *, size_t);
+#ifdef __APPLE__
+static void (*g_spirv_slim)(uint32_t *, size_t *);      /* SSBU_SPV_OPT=0: NULL */
+#endif
 static void (*g_spirv_free)(uint32_t *);
 enum { H_STAGE_DRAW, H_STAGE_WAIT, H_PIPE_DRAW, H_PIPE_WAIT, H_N };
 static LONG64 g_hold_n[H_N], g_hold_tk[H_N], g_hold_max;
@@ -298,6 +343,66 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     free(words); fclose(fp);
     return mod;
 }
+#ifdef __APPLE__
+/* The shader module a pipeline is made of: the stage's SPIR-V tidied by the optimiser (vk_glslang_shim.c), which gives
+ * MoltenVK and Metal much less text to read. Done once for each stage that a pipeline uses and kept in the cache under a
+ * name of its own; v->mod (the SPIR-V as translated) when that is off or not possible. Any thread. */
+static uint32_t *spv_words(uint64_t h, size_t *count) {          /* malloc'ed, NULL when it is not there */
+    size_t pn = 0;
+    uint32_t *own = NULL;
+    const uint32_t *pw = vkp_get(0x100, h, &pn);
+    if (!pw) {
+        char path[VKC_PATH];
+        snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+        FILE *fp = fopen(path, "rb");
+        if (!fp) return NULL;
+        fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
+        own = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
+        if (own && fread(own, 1, (size_t)n, fp) != (size_t)n) { free(own); own = NULL; }
+        fclose(fp);
+        if (!own) return NULL;
+        pw = own; pn = (size_t)n;
+    }
+    uint32_t *w = spz_open(pw, pn, &pn);
+    if (!w && !own && pn > 20 && pn % 4 == 0 && (w = malloc(pn)) != NULL) memcpy(w, pw, pn);
+    if (!w) { w = own; own = NULL; }
+    free(own);
+    if (w && w[0] != 0x07230203) { free(w); w = NULL; }
+    *count = pn / 4;
+    return w;
+}
+#define MOD_LATER ((VkShaderModule)(uintptr_t)1)      /* v->mod of a graphics stage whose module is made by stage_mod: 24,787 modules in memory took 2.5 GB */
+static int mod_later(int s) { return s != 5 && g_spirv_slim && !g_offline; }
+static VkShaderModule stage_mod(VStage *v) {
+    if (!g_spirv_slim || !v->spv || g_offline) return v->mod;
+    AcquireSRWLockExclusive(&v->slim_lk);
+    if (!v->slim_done) {
+        uint64_t h = v->spv ^ 0x534C494D534C494DULL;
+        size_t n = 0;
+        uint32_t *w = spv_words(h, &n);
+        if (!w && (w = spv_words(v->spv, &n)) != NULL) {
+            char path[VKC_PATH], tmp[VKC_PATH + 32];
+            LONG64 t0 = tk(); size_t n0 = n;
+            g_spirv_slim(w, &n);
+            InterlockedAdd64(&g_slim_tk, tk() - t0); InterlockedIncrement64(&g_slim_n); InterlockedAdd64(&g_slim_in, (LONG64)n0 * 4); InterlockedAdd64(&g_slim_out, (LONG64)n * 4);
+            snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+            snprintf(tmp, sizeof tmp, "%s.%lx", path, (unsigned long)GetCurrentThreadId());
+            FILE *fp = fopen(tmp, "wb");
+            if (fp) { int ok = spz_write(fp, w, n) || fwrite(w, 4, n, fp) == n; ok = !fclose(fp) && ok; if (!ok || rename(tmp, path)) remove(tmp); }
+        }
+        if (w) {
+            VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize = n * 4; ci.pCode = w; spv_ext(w, n); memcpy(v->cext, t_cext, sizeof v->cext);
+            if (vkCreateShaderModule(V.device, &ci, NULL, &v->slim) != VK_SUCCESS) v->slim = NULL;
+            free(w);
+        }
+        v->slim_done = 1;
+        if (!v->slim && v->mod == MOD_LATER) vkd_fail("the shader cache %s cannot be written or read (is the disk full?)", vkc_dir());
+    }
+    ReleaseSRWLockExclusive(&v->slim_lk);
+    return v->slim ? v->slim : v->mod;
+}
+#endif
 /* (amd-shader-prep) a stage of the preparation on a device without pipeline libraries needs only its record and SPIR-V file:
  * no shader module is made (the driver's time, and its heap lock, are kept for the game). SSBU_VK_PREP_NOMOD=0: made as before. */
 static int prep_nomod_on(void) { static int on = -1; if (on < 0) on = !(getenv("SSBU_VK_PREP_NOMOD") && !atoi(getenv("SSBU_VK_PREP_NOMOD"))); return on; }
@@ -354,7 +459,7 @@ static void vstage_from_rec(VStage *v, const StageRec *r, uint64_t vh, VkShaderM
     v->uses_alpha = r->uses_alpha; v->nsmp = r->nsmp; memcpy(v->smp, r->smp, sizeof v->smp);
     v->mod = mod; v->ok = 1;
 #ifdef __APPLE__
-    memcpy(v->cext, t_cext, sizeof v->cext);
+    memcpy(v->cext, t_cext, sizeof v->cext); v->spv = r->spv;
 #endif
 }
 static int key_fits(int s, const uint32_t *want, const uint32_t *have, uint32_t dep, uint32_t tex) {
@@ -394,8 +499,14 @@ static void mxin_fill(MxIn *in, const SSrc *src, const uint32_t *key, uint32_t f
 }
 /* Any thread, no lock: fills v (in the table, state 1) from its record on disk, else with the translator and glslang. */
 static int prep_nomod(const VStage *v) { return v->temp && !D.has_gpl && !g_offline && prep_nomod_on(); }
+#ifdef __APPLE__
+static void sw_stage_made(const VStage *v);
+#endif
 static void vstage_build(VStage *v, const SSrc *src) {
     int s = v->stage, done = 0, nomod = prep_nomod(v);
+#ifdef __APPLE__
+    if (mod_later(s)) { nomod = 1; memset(t_cext, 0, sizeof t_cext); }
+#endif
     char path[VKC_PATH];
     StageRec r;
     size_t pn = 0;
@@ -431,7 +542,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
             if (in.screen_scale) { InterlockedIncrement64(&g_rs_stages); if (strstr(out.glsl, "mx_fcs)")) InterlockedIncrement64(&g_rs_fcs); if (strstr(out.glsl, "mx_tf(")) InterlockedIncrement64(&g_rs_tf); }
             v->mod = module_from_glsl(s, out.glsl, what, &spv_hash, nomod);
 #ifdef __APPLE__
-            memcpy(v->cext, t_cext, sizeof v->cext);
+            memcpy(v->cext, t_cext, sizeof v->cext); v->spv = spv_hash;
 #endif
             v->cbufs = out.cbufs; v->ssbos = out.ssbos; v->ssbo_w = out.ssbo_written; v->images = out.images; v->in_attr = out.in_attr; v->out_attr = out.out_attr;
             v->dep = s == 0 ? out.int_dep : 0; v->tex_units = out.tex_units; v->uses_alpha = out.uses_alpha; v->nsmp = out.nsmp;
@@ -463,6 +574,9 @@ static void vstage_build(VStage *v, const SSrc *src) {
     EnterCriticalSection(&g_sh_lock);
     if (v->ok && !v->temp) { v->next_h = g_vh[v->h & 4095]; g_vh[v->h & 4095] = v; }      /* temp (session 10): a stage of the preparation that is in no table */
     v->state = 2;
+#ifdef __APPLE__
+    if (v->ok && !v->temp) sw_stage_made(v);
+#endif
     WakeAllConditionVariable(&g_sh_cv);
     LeaveCriticalSection(&g_sh_lock);
 }
@@ -990,6 +1104,9 @@ static double pipe_build(Pipe *p) {
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vs->mod; st[0].pName = "main";
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs ? fs->mod : NULL; st[1].pName = "main";
+#ifdef __APPLE__
+    st[0].module = stage_mod(vs); if (fs) st[1].module = stage_mod(fs);
+#endif
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = k->topo_class == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : k->topo_class == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -1038,7 +1155,14 @@ static double pipe_build(Pipe *p) {
     gi.pNext = &ri; gi.stageCount = fs ? 2 : 1; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout; NVK_VI_PIPE(k, dyn, &gi)
     LONG64 t_whole = tk();
+#ifdef __APPLE__
+    int pcs = pcs_take(fs ? fs->hb : vs->hb, p->recorded);
+    VkResult r = pw_graphics(pcs_of(pcs), &gi, &p->p);
+    pcs_give(pcs);
+    if (!p->recorded) { InterlockedAdd64(&g_pcs_tk, tk() - t_whole); InterlockedIncrement64(&g_pcs_n); }
+#else
     VkResult r = pw_graphics(g_pcache, &gi, &p->p);
+#endif
     if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines (vertex stage %u, fragment stage %u, %d colour targets, depth format %d): %s", k->vs, k->fs, k->ncolor, k->dfmt, vk_result_name(r));
     {   /* (amd-start-hold) TEST ONLY, SSBU_VK_TEST_PIPE_MS=<ms>: every whole pipeline costs that much more (a Sleep on the thread
          * that makes it), to see on a fast GPU what a start does where one costs ~180 ms (an AMD RX 6750 XT whose pipeline cache
@@ -1099,7 +1223,11 @@ static int sig_note(const PKey *k, int *idx) {     /* g_sh_lock held: the index 
 static void cont_learn(PairRec *pr);
 static void gpl_shared_vs(VStage *vs);
 /* ---- the job queue of the workers */
-typedef struct Job { struct Job *next; int kind, sshade, cont, has[3], prep; /* prep (session 10): a variation of the preparation (queue g_pq) */ Pipe *pipe; VStage *lvs, *lfs; /* kind 5 (session 9): the pair library of these two stages */ PKey k; uint32_t key0[4], key1[4]; SSrc src[3]; uint64_t cbase, csize, cobase; /* kind 4 (session 7): a copy of a container to walk, its size, the address it was copied from */ uint8_t data[1]; } Job;      /* kind: 0 a program handed over, 1 one pipeline, 2 the stages and the pipeline of a draw the look-ahead met */
+typedef struct Job { struct Job *next;
+#ifdef __APPLE__
+    int later;                                     /* sw_later */
+#endif
+    int kind, sshade, cont, has[3], prep; /* prep (session 10): a variation of the preparation (queue g_pq) */ Pipe *pipe; VStage *lvs, *lfs; /* kind 5 (session 9): the pair library of these two stages */ PKey k; uint32_t key0[4], key1[4]; SSrc src[3]; uint64_t cbase, csize, cobase; /* kind 4 (session 7): a copy of a container to walk, its size, the address it was copied from */ uint8_t data[1]; } Job;      /* kind: 0 a program handed over, 1 one pipeline, 2 the stages and the pipeline of a draw the look-ahead met */
 static Job *g_jq_head, *g_jq_tail, *g_bq_head, *g_bq_tail;      /* g_bq: the background queue (container scan, session 6): taken only when g_jq is empty */
 static LONG64 g_jq_queued, g_jq_done, g_bq_queued, g_bq_done;
 /* Session 10, the PREPARATION queue: every variation of every container of the game's data (prep_main, end of this file).
@@ -1323,6 +1451,10 @@ static VStage *pw_stage(int s, uint64_t vh) {
     pw_unlock(held);
     StageRec r;
     VkShaderModule mod = NULL;
+#ifdef __APPLE__
+    int later = mod_later(s);
+    if (later) { memset(t_cext, 0, sizeof t_cext); if (stage_rec_read(s, vh, &r)) mod = spv_have(r.spv); } else
+#endif
     if (stage_rec_read(s, vh, &r)) mod = module_from_spv(r.spv);      /* the files and the module: without the lock */
     held = pw_lock();
     while (mod && !(v = pw_stage_find(s, vh))) {   /* not published meanwhile: is the game's own path making or holding it? */
@@ -1348,6 +1480,9 @@ static VStage *pw_stage(int s, uint64_t vh) {
     load->value = v; load->done = 1;
     WakeAllConditionVariable(&g_pw_load_cv);
     pw_unlock(held);
+#ifdef __APPLE__
+    if (later) mod = NULL;
+#endif
     if (mod) vkDestroyShaderModule(V.device, mod, NULL);      /* the game's path made this variant: ours is not needed */
     return v;
 }
@@ -1358,6 +1493,9 @@ static void pw_loads_free(void) {                  /* prewarm_wait, after g_pw_g
         g_pw_loads[i] = NULL;
     }
 }
+#ifdef __APPLE__
+static int sw_later(Job *j, int bg);              /* "THE MAC'S LIST" below */
+#endif
 /* A worker that is about to make a vertex stage gives the fragment stage of the same program to another worker first
  * (kind 3), so that a program created in the middle of a fight costs the longer of the two stages, not their sum. */
 static void spawn_stage(const SSrc *src, const uint32_t *key) {
@@ -1410,6 +1548,9 @@ static void spawn_stage_fo(const SSrc *src, const uint32_t *key) {      /* as sp
     uint8_t *d = j->data;
     j->kind = 3; j->cont = -7; memcpy(j->key1, key, 16);
     job_copy_src(j, &d, 1, src);
+#ifdef __APPLE__
+    if (sw_later(j, -1)) return;
+#endif
     EnterCriticalSection(&g_sh_lock);
     job_push_front(j);
     LeaveCriticalSection(&g_sh_lock);
@@ -1422,14 +1563,26 @@ static void pcache_save_live(LONG64 frame, LONG64 draws);
 static void m4_barrier(LONG64 frame, LONG64 draws) {
     static int on = -1;
     pcache_save_live(frame, draws);                /* (amd-fixes) on every path (whole pipelines too, where the barrier below is off) */
-    if (on < 0) { const char *e = getenv("SSBU_VK_BARRIER"); on = e ? atoi(e) != 0 : D.has_gpl; }
+    if (on < 0) { const char *e = getenv("SSBU_VK_BARRIER"); on = e ? atoi(e) != 0 : D.has_gpl;
+#ifdef __APPLE__
+        if (!e && sw_on()) on = 1;                 /* the listed pipelines of what is being loaded */
+#endif
+    }
+#ifdef __APPLE__
+    if (g_in_fight) g_sw_load = 0;
+#define BAR_S (sw_on() ? 45 : 20)
+#define BQ_WAIT ((!sw_on() || g_sw_load) && g_bq_queued - g_bq_done > g_sw_free)
+#else
+#define BAR_S 20
+#define BQ_WAIT (g_bq_queued != g_bq_done)
+#endif
     if (!on || draws > 60 || !g_pw_nthread) return;
     /* (Arena) in a rollback match a frame with few draws is the picture after a lite re-run pass, not a loading screen:
      * held here it froze the game up to 1.4 s (lwr_f5_c3_vps_loss, countdown: the shaders handed over at "GO") */
     { int r1_rb_paced(void); if (r1_rb_paced()) return; }
     int save = 0;
     EnterCriticalSection(&g_sh_lock);
-    if (g_jq_queued != g_jq_done || g_bq_queued != g_bq_done) {
+    if (g_jq_queued != g_jq_done || BQ_WAIT) {
         LONG64 t0 = tk();
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         /* session 10: a loading screen that waits for the workers anyway (after the boot: frame 300 on) also waits for the
@@ -1438,7 +1591,7 @@ static void m4_barrier(LONG64 frame, LONG64 draws) {
         int keep = frame >= 300 && g_pk_queued != g_pk_done;
         if (keep) { g_prep_urgent = 1; g_bar_keep_n++; WakeAllConditionVariable(&g_jq_cv); }
         LONG64 d0 = g_jq_done + g_bq_done, tlast = t0;
-        while ((g_jq_queued != g_jq_done || g_bq_queued != g_bq_done || (keep && g_pk_queued != g_pk_done)) && tk() - t0 < 20 * fq.QuadPart) {
+        while ((g_jq_queued != g_jq_done || BQ_WAIT || (keep && g_pk_queued != g_pk_done)) && tk() - t0 < BAR_S * fq.QuadPart) {
             WD_SLEEP(&g_sh_cv, &g_sh_lock, 20);
             if (tk() - t0 > fq.QuadPart * 15 / 100 && tk() - tlast > fq.QuadPart / 10) {      /* session 11: held longer than 150 ms: the same picture again, with the progress bar, ten times a second */
                 LONG64 tot = g_jq_queued + g_bq_queued - d0, dn = g_jq_done + g_bq_done - d0;
@@ -1452,7 +1605,7 @@ static void m4_barrier(LONG64 frame, LONG64 draws) {
         LONG64 dt = tk() - t0;
         if (keep) { g_bar_keep_tk += dt; printf("nvn_vk_barrier: frame %lld: the loading screen also waited for the preparation's containers kept in memory (%.0f ms in all for this frame)\n", (long long)frame, (double)dt * 1000.0 / (double)fq.QuadPart); }
         g_bar_n++; g_bar_tk += dt; if (dt > g_bar_max) g_bar_max = dt;
-        if (g_jq_queued != g_jq_done || g_bq_queued != g_bq_done) { g_bar_timeout++; printf("nvn_vk_barrier: TIME-OUT at frame %lld: after 20 s the workers still have %lld + %lld jobs: the frame is presented, pipelines may be made at a draw\n", (long long)frame, (long long)(g_jq_queued - g_jq_done), (long long)(g_bq_queued - g_bq_done)); }
+        if (g_jq_queued != g_jq_done || BQ_WAIT) { g_bar_timeout++; printf("nvn_vk_barrier: TIME-OUT at frame %lld: after 20 s the workers still have %lld + %lld jobs: the frame is presented, pipelines may be made at a draw\n", (long long)frame, (long long)(g_jq_queued - g_jq_done), (long long)(g_bq_queued - g_bq_done)); }
         else if (dt * 10 > fq.QuadPart) printf("nvn_vk_barrier: frame %lld (a loading screen: %lld draws) was held %.0f ms until the workers had finished every queued stage and pipeline\n", (long long)frame, (long long)draws, (double)dt * 1000.0 / (double)fq.QuadPart);
         save = g_pcsave_want && frame >= 300 && !fight_recent();
     }
@@ -1480,6 +1633,9 @@ static void variants_known(const SSrc *src, uint64_t hb) {
         if (how == 1) { InterlockedIncrement64(&g_w_stages); InterlockedIncrement64(&g_var_known); }
     }
 }
+#ifdef __APPLE__
+static void sw_variants(const SSrc *src);            /* the pipeline list at work: "THE MAC'S LIST" below */
+#endif
 static int g_pix_ready;
 static LONG64 g_pix_ambiguous;
 static uint8_t g_pix_announced[1024];
@@ -1500,6 +1656,9 @@ static void job_prog(Job *j) {
         else if (nf > 1) InterlockedIncrement64(&g_pix_ambiguous);
     }
     if (j->has[0] && j->has[1] && !j->prep) spawn_stage(&j->src[1], zero);      /* the preparation puts nothing on the foreground queue */
+#ifdef __APPLE__
+    for (int i = 0; i < 2; i++) if (j->has[i]) sw_variants(&j->src[i]);
+#endif
     if (j->has[2]) {
         VStage *c = stage_ensure(&j->src[2], ssrc_hb(&j->src[2]), zero, 0, &how);
         if (how == 1) InterlockedIncrement64(&g_w_stages);
@@ -1510,6 +1669,9 @@ static void job_prog(Job *j) {
     VStage *vs = stage_ensure(&j->src[0], hv, zero, 0, &how), *fs = NULL;
     if (how == 1) InterlockedIncrement64(&g_w_stages);
     if (j->has[1]) { fs = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), zero, 0, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); }
+#ifdef __APPLE__
+    if (j->prep != 4) { sw_handed(vs); sw_handed(fs); }
+#endif
     if (!vs->ok || (fs && !fs->ok)) return;
     variants_known(&j->src[0], hv);                /* session 7: what earlier runs needed of this code at a draw */
     if (fs) variants_known(&j->src[1], fs->hb);
@@ -1676,6 +1838,9 @@ static PrepSt prep_stage_k(const SSrc *src, const uint32_t *vk, uint32_t fo, int
     LONG64 t0 = tk();
     t->hb = hb; t->stage = src->stage; t->code_len = src->code_len; t->fo = fo; t->state = 1; t->temp = 1; memcpy(t->key, vk, 16);
     int nomod = prep_nomod(t);
+#ifdef __APPLE__
+    if (mod_later(src->stage)) nomod = 1;
+#endif
     vstage_build(t, src);
     LONG64 t1 = tk();
     InterlockedIncrement64(&g_prep_stages); if (t->from_rec) InterlockedIncrement64(&g_prep_fromrec);
@@ -1765,6 +1930,10 @@ static void seed_out(const PKey *k, const VStage *vs, const VStage *fs, int comp
     SeedRec r;
     memset(&r, 0, sizeof r);
     r.compute = (uint32_t)compute; r.has_fs = fs != NULL;
+#ifdef __APPLE__
+    {   int debug_match_setups(void);              /* a match was set up (SSBU_DEBUG_MATCH) */
+        if (debug_match_setups() || g_in_fight || fight_recent()) r.compute |= 2; }      /* THE MAC'S LIST: first used by a match, not by the menus */
+#endif
     seed_stage_of(&r.vs, vs);
     if (fs) seed_stage_of(&r.fs, fs);
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
@@ -1776,6 +1945,23 @@ static void seed_out(const PKey *k, const VStage *vs, const VStage *fs, int comp
     fclose(fp);
     g_seed_out_n++;
 }
+#ifdef __APPLE__
+/* THE MAC'S LIST, the collection: also the code of every stage the game handed over or announced (<file>.codes, 8 bytes
+ * each; tools/vk/seed_mac.py): how often a pipeline is drawn WHEN its stages are there. */
+static void seed_codes(const Job *j) {
+    static int on = -1; static char path[300]; static uint64_t seen[1 << 16]; static int n;
+    if (on < 0) { const char *e = getenv("SSBU_VK_SEED_OUT"); if (e && e[0]) snprintf(path, sizeof path, "%s.codes", e); on = e && e[0]; }
+    if (!on || (j->kind != 0 && j->kind != 3)) return;
+    for (int i = 0; i < 2; i++) if (j->has[i]) {
+        uint64_t h = ssrc_hpre(&j->src[i]);
+        unsigned k = (unsigned)(h >> 48);
+        EnterCriticalSection(&g_sh_lock);
+        while (seen[k] && seen[k] != h) k = (k + 1) & 65535;
+        if (!seen[k] && n < 60000) { seen[k] = h; n++; FILE *fp = fopen(path, "ab"); if (fp) { fwrite(&h, 1, 8, fp); fclose(fp); } }
+        LeaveCriticalSection(&g_sh_lock);
+    }
+}
+#endif
 static int seedvar_cmp(const void *a, const void *b) { const SeedStage *x = a, *y = b; return x->hp < y->hp ? -1 : x->hp > y->hp ? 1 : memcmp(x, y, sizeof *x); }
 static uint64_t seed_vh(SeedStage *st, int snorm_here) {      /* the variant hash on this device (st's key normalised in place) */
     if (st->stage == 0 && !snorm_here) st->key[0] &= 0xffffu;      /* bits 16 + n: attribute n decoded from A2B10G10R10 SNORM (this GPU fetches it as it is) */
@@ -1805,6 +1991,153 @@ static int seed_late_mode(void) {
     int m = e && e[0] ? atoi(e) : 1;
     return m < 0 || m > 2 ? 1 : m;
 }
+#ifdef __APPLE__
+/* THE MAC'S LIST. On Windows the list's pipelines are made after the preparation; whole pipelines through Metal take about
+ * 0.3 s each, a fight uses some 450 (300 of them in every fight), so here the ones the game is about to need go first. The
+ * list says which pipelines the menus use. As soon as both stages of an entry are handed over, its pipeline is queued: one
+ * of the menus in the job queue (the game's thread waits for it), one of a fight in the background queue: made while the
+ * player is in the menus, and what is left is waited for in the loading screen of a fight (m4_barrier; g_sw_load: something
+ * of a fighter or a stage was handed over). A program the list does not name goes behind everything else and nobody waits
+ * for it. Made pipelines are recorded in pipes.bin, so that later starts have them from the pipeline cache.
+ * Behind that, outside fights, the preparation makes the rest of the list: first what most of our runs used (the menus, the
+ * fight's own screen, common effects), then the other fighters and stages, then the programs nobody named (their text only).
+ * SeedRec.compute: bit 0 a compute stage, bit 1 not used in the menus, bits 8-15 its share of the runs in percent, bits 16-23
+ * the same of the runs in which both its stages were handed over (tools/vk/seed_mac.py). */
+#define SW_COMMON 30
+#define SW_MOST 85
+#define SW_GIVEN 30
+typedef struct { uint64_t hp; uint32_t share, menu; } SwCode;
+static int *g_sw_i[2]; static uint8_t *g_sw_q /* 1 queued behind, 2 queued in front */, *g_sw_share, *g_sw_fight; static SwCode *g_sw_hp; static int g_sw_nhp;      /* entries by vertex / fragment stage; the codes it names, sorted */
+static LONG64 g_sw_n, g_sw_later; static int g_sw_min = SW_MOST;      /* the preparation makes the pipelines with this share now */
+static volatile LONG g_sw_load; static int g_sw_cap = 1;      /* workers for the list behind the menus */
+static struct Job *g_sw_last_head, *g_sw_last_tail; static int g_sw_last_open;      /* programs nobody named, kept until the preparation has made the list (sw_last) */
+static __thread int t_sw_behind;                   /* this worker runs a job of the preparation */
+static int sw_cmp0(const void *a, const void *b) { uint64_t x = g_seed_pr[*(const int *)a].vs_h, y = g_seed_pr[*(const int *)b].vs_h; return x < y ? -1 : x > y; }
+static int sw_cmp1(const void *a, const void *b) { uint64_t x = g_seed_pr[*(const int *)a].fs_h, y = g_seed_pr[*(const int *)b].fs_h; return x < y ? -1 : x > y; }
+static int sw_cmph(const void *a, const void *b) { const SwCode *x = a, *y = b; return x->hp < y->hp ? -1 : x->hp > y->hp ? 1 : 0; }
+static void sw_open(void) {                        /* seed_load, before the workers */
+    const char *e = getenv("SSBU_VK_SEED_FIRST");      /* 0: the list only in the background */
+    if (e && e[0] == '0') return;
+    int *a = malloc((size_t)g_seed_n * sizeof *a), *b = malloc((size_t)g_seed_n * sizeof *b);
+    g_sw_q = calloc((size_t)g_seed_n + 1, 1);
+    if (!a || !b || !g_sw_q) { free(a); free(b); return; }
+    for (int i = 0; i < g_seed_n; i++) a[i] = b[i] = i;
+    qsort(a, (size_t)g_seed_n, sizeof *a, sw_cmp0); qsort(b, (size_t)g_seed_n, sizeof *b, sw_cmp1);
+    qsort(g_sw_hp, (size_t)g_sw_nhp, sizeof *g_sw_hp, sw_cmph);
+    {   int k = 0;
+        for (int i = 0; i < g_sw_nhp; i++) if (!k || g_sw_hp[k - 1].hp != g_sw_hp[i].hp) g_sw_hp[k++] = g_sw_hp[i]; else { if (g_sw_hp[i].share > g_sw_hp[k - 1].share) g_sw_hp[k - 1].share = g_sw_hp[i].share; g_sw_hp[k - 1].menu |= g_sw_hp[i].menu; }
+        g_sw_nhp = k; }
+    g_sw_i[1] = b; g_sw_i[0] = a;
+    g_sw_last_open = 1;
+}
+static int sw_named(uint64_t hp) {                  /* 1 + its largest share, 0: not in the list */
+    SwCode k = {hp, 0, 0}, *c = bsearch(&k, g_sw_hp, (size_t)g_sw_nhp, sizeof k, sw_cmph);
+    return c ? 1 + (int)c->share : 0;
+}
+static int sw_on(void) { return g_sw_i[0] != NULL; }
+static int sw_min(void) { return g_sw_min; }
+static int sw_job_named(const SSrc *src, const int *has) {      /* the same for a program */
+    int n = -1;
+    for (int i = 0; i < 3; i++) if (has[i]) { int k = sw_named(ssrc_hpre(&src[i])); if (n < 0 || (g_sw_min ? k < n : k > n)) n = k; }      /* first the programs with both stages in the list; at the end also a stage that is drawn with another program's */
+    return n < 0 ? 0 : n;
+}
+static int sw_job_class(const SSrc *src, const int *has) {      /* 2 the menus use it, 1 a fight does, 0 not in the list */
+    int n = 0;
+    for (int i = 0; i < 3; i++) if (has[i]) { SwCode k = {ssrc_hpre(&src[i]), 0, 0}, *c = bsearch(&k, g_sw_hp, (size_t)g_sw_nhp, sizeof k, sw_cmph); if (c && n < 1 + (int)c->menu) n = 1 + (int)c->menu; }
+    return n;
+}
+static void sw_queue(int i, int behind) {          /* g_sh_lock held: both stages of entry i are there */
+    if (g_sw_fight[i] == 2 && !behind) { behind = 1; if (g_sw_share[i] < g_sw_min) g_sw_share[i] = 100; }      /* its stages are there, but most fights with them never draw it: made behind, nobody waits */
+    if (g_sw_q[i] >= (behind ? 1 : 2) || (behind && g_sw_share[i] < g_sw_min)) return;
+    Job *j = calloc(1, sizeof *j);
+    g_sw_q[i] = behind ? 1 : 2; g_sw_n++;
+    j->kind = 9; j->cont = i;
+    if (behind) { j->prep = 2; job_push_prep(j); }
+    else if (g_sw_fight[i]) { if (g_sw_share[i] < SW_COMMON && nvn_front_frame_next() >= 300) g_sw_load = 1; job_push_bg(j); }      /* (the start hands over programs of single fighters too) */
+    else job_push(j);
+}
+static void sw_stage_made(const VStage *v) {       /* g_sh_lock held: v can be drawn with from now on, or the game handed it over */
+    if (!g_sw_i[0] || v->stage == 5) return;
+    int w = v->stage == 1, lo = 0, hi = g_seed_n;
+    const int *ix = g_sw_i[w];
+#define SW_H(i) (w ? g_seed_pr[ix[i]].fs_h : g_seed_pr[ix[i]].vs_h)
+    while (lo < hi) { int m = (lo + hi) / 2; if (SW_H(m) < v->h) lo = m + 1; else hi = m; }
+    for (; lo < g_seed_n && SW_H(lo) == v->h; lo++) {
+        const PipeRec *r = &g_seed_pr[ix[lo]];
+        if (r->compute || (w ? !pw_stage_find(0, r->vs_h) : r->fs_h && !pw_stage_find(1, r->fs_h))) continue;
+        sw_queue(ix[lo], t_sw_behind);
+    }
+#undef SW_H
+}
+static void sw_handed(const VStage *v) {           /* a worker, after a program of the game: its stages may have been there already */
+    if (!g_sw_i[0] || !v || !v->ok) return;
+    EnterCriticalSection(&g_sh_lock);
+    sw_stage_made(v);
+    LeaveCriticalSection(&g_sh_lock);
+}
+static void sw_rest(int share) {                   /* the preparation's thread: from here on the entries with this share */
+    if (!g_sw_i[0]) return;
+    EnterCriticalSection(&g_sh_lock);
+    g_sw_min = share;
+    for (int i = 0; i < g_seed_n; i++) {
+        const PipeRec *r = &g_seed_pr[i];
+        if (!g_sw_q[i] && !r->compute && pw_stage_find(0, r->vs_h) && (!r->fs_h || pw_stage_find(1, r->fs_h))) sw_queue(i, 1);
+    }
+    LeaveCriticalSection(&g_sh_lock);
+}
+static void sw_last(void) {                        /* the preparation's thread, after the list: the programs nobody named */
+    EnterCriticalSection(&g_sh_lock);
+    g_sw_last_open = 0;
+    for (Job *j = g_sw_last_head, *n; j; j = n) { n = j->next; job_push_prep(j); }
+    g_sw_last_head = g_sw_last_tail = NULL;
+    LeaveCriticalSection(&g_sh_lock);
+}
+static void sw_variants(const SSrc *src) {         /* a worker: the variants of this code that the list names */
+    if (!g_sw_i[0]) return;
+    uint64_t hp = ssrc_hpre(src), hb = hb_fin(hp, src->stage);
+    int lo = 0, hi = g_seed_nvar, how;
+    while (lo < hi) { int m = (lo + hi) / 2; if (g_seed_var[m].hp < hp) lo = m + 1; else hi = m; }
+    for (; lo < g_seed_nvar && g_seed_var[lo].hp == hp; lo++) if (g_seed_var[lo].stage == src->stage) stage_ensure(src, hb, g_seed_var[lo].key, g_seed_var[lo].fo, &how);
+}
+static int sw_first(int who, const SSrc *src) {    /* a compute program met for the first time by the game's side (0) or the preparation (1) */
+    static uint64_t seen[2][256]; static int n[2];
+    uint64_t hp = ssrc_hpre(src);
+    int i = 0, mine = 0;
+    EnterCriticalSection(&g_sh_lock);
+    while (i < n[who] && seen[who][i] != hp) i++;
+    if (i == n[who]) { mine = 1; if (i < 256) seen[who][n[who]++] = hp; }
+    LeaveCriticalSection(&g_sh_lock);
+    return mine;
+}
+/* A worker took a program of the game (bg: 1 from the background queue, 0 from the job queue), or the game's own thread is about
+ * to queue it (-1; not in a fight, where that thread does nothing extra): 1 when it was put where it belongs instead. */
+static int sw_later(Job *j, int bg) {
+    if (!g_sw_i[0] || j->prep || j->later || (bg < 0 && fight_recent())) return 0;
+    j->later = 1;
+    int c = sw_job_class(j->src, j->has), once = j->has[2] && !j->has[0] && !j->has[1];
+    if (c == 1 && once) c = 2;                     /* a dispatch cannot be left out: waited for wherever it is handed over */
+    if (once) {                                    /* the game hands the same compute program over in many objects: one job for all (each held a worker, up to 6 s) */
+        if (!sw_first(0, &j->src[2])) {
+            EnterCriticalSection(&g_sh_lock);
+            if (bg > 0) g_bq_done++; else if (!bg) g_jq_done++;
+            WakeAllConditionVariable(&g_sh_cv);
+            LeaveCriticalSection(&g_sh_lock);
+            free(j); return 1;
+        }
+    }
+    if (c == 1 && bg > 0) j->prep = 3;
+    if (c == 2 || (c == 1 && bg > 0)) return 0;
+    EnterCriticalSection(&g_sh_lock);
+    g_sw_later++;
+    j->prep = c ? 3 : 4;                           /* (neither puts its second stage on the job queue) */
+    if (!c && once) { j->later = 2; g_sw_free++; job_push_bg(j); }      /* a compute program no run used: made now all the same, but nobody waits for it */
+    else if (c) job_push_bg(j); else if (g_sw_last_open) { j->next = NULL; if (g_sw_last_tail) g_sw_last_tail->next = j; else g_sw_last_head = j; g_sw_last_tail = j; } else job_push_prep(j);
+    if (bg > 0) g_bq_done++; else if (!bg) g_jq_done++;
+    WakeAllConditionVariable(&g_sh_cv);
+    LeaveCriticalSection(&g_sh_lock);
+    return 1;
+}
+#endif
 /* prewarm_start, before the workers: the seed's entries as pipes.bin records of this device, appended to g_pw_rec; the
  * caller sorts and removes the duplicates. */
 static void seed_load(void) {
@@ -1817,7 +2150,11 @@ static void seed_load(void) {
     else {
         char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, MAX_PATH);
         char *sl = strrchr(exe, '\\'); if (sl) sl[1] = 0;
+#ifdef __APPLE__
+        snprintf(path, sizeof path, "%spipes_seed_mac.bin", exe);
+#else
         snprintf(path, sizeof path, "%spipes_seed.bin", exe);
+#endif
     }
     FILE *fp = fopen(path, "rb");
     if (!fp) { printf("nvn_vk_seed: no shipped pipeline list (%s)\n", path); return; }
@@ -1825,8 +2162,12 @@ static void seed_load(void) {
     const char *why = NULL;
     if (fread(&h, 1, sizeof h, fp) != sizeof h || h.magic != SEED_MAGIC) why = "not a seed file";
     else if (h.version != SEED_VERSION || h.pkey_size != sizeof(PKey)) why = "another version of the list (key size or format)";
+#ifdef __APPLE__      /* the Mac's own list (its keys hold the blend state and the vertex layout): collected on a device like this one */
+    else if (h.flags != seed_flags_here()) why = "collected on another kind of device";
+#else
     else if (!(h.flags & SEED_F_EDS3) || !(h.flags & SEED_F_VIDS)) why = "collected on a GPU without extended dynamic state 3 / dynamic vertex input";
     else if (!D.has_eds3 || !D.has_vids) why = "this GPU lacks extended dynamic state 3 or dynamic vertex input: its keys hold blend state / the vertex layout, the list's do not";
+#endif
     if (why) { fclose(fp); printf("nvn_vk_seed: %s NOT used: %s\n", path, why); return; }
     _fseeki64(fp, 0, SEEK_END); long long bytes = _ftelli64(fp); _fseeki64(fp, sizeof h, SEEK_SET);
     int n = (int)((bytes - (long long)sizeof h) / (long long)sizeof(SeedRec));
@@ -1848,6 +2189,13 @@ static void seed_load(void) {
             if (o->k.dfmt == VK_FORMAT_X8_D24_UNORM_PACK32 && d24 != VK_FORMAT_X8_D24_UNORM_PACK32) { o->k.dfmt = d24; nd24++; }
             else if (o->k.dfmt == VK_FORMAT_D24_UNORM_S8_UINT && d24s8 != VK_FORMAT_D24_UNORM_S8_UINT) { o->k.dfmt = d24s8; nd24++; }
         }
+#ifdef __APPLE__
+        uint32_t share = r->compute >> 8 & 255, fight = r->compute >> 1 & 1, given = r->compute >> 16 & 255;
+        o->compute = r->compute &= 1;
+        if (!g_sw_hp) { g_sw_hp = malloc((size_t)n * 2 * sizeof *g_sw_hp); g_sw_share = calloc((size_t)n, 1); g_sw_fight = calloc((size_t)n, 1); if (!g_sw_hp || !g_sw_share || !g_sw_fight) vkd_fail("out of memory (the pipeline list)"); }
+        g_sw_share[g_seed_n] = (uint8_t)(share > 100 ? 100 : share); g_sw_fight[g_seed_n] = (uint8_t)(fight ? 1 + (given < SW_GIVEN) : 0);
+        { g_sw_hp[g_sw_nhp++] = (SwCode){r->vs.hp, share, !fight}; if (r->has_fs) g_sw_hp[g_sw_nhp++] = (SwCode){r->fs.hp, share, !fight}; }
+#endif
         o->vs_h = seed_vh(&r->vs, snorm);
         if (r->has_fs) o->fs_h = seed_vh(&r->fs, snorm);
         if (r->vs.hp && (r->vs.fo || r->vs.key[0] | r->vs.key[1] | r->vs.key[2] | r->vs.key[3])) g_seed_var[g_seed_nvar++] = r->vs;
@@ -1857,6 +2205,9 @@ static void seed_load(void) {
     free(in);
     qsort(g_seed_var, (size_t)g_seed_nvar, sizeof *g_seed_var, seedvar_cmp);
     {   int k = 0; for (int i = 0; i < g_seed_nvar; i++) if (!k || memcmp(&g_seed_var[k - 1], &g_seed_var[i], sizeof *g_seed_var)) g_seed_var[k++] = g_seed_var[i]; g_seed_nvar = k; }
+#ifdef __APPLE__
+    sw_open();
+#endif
     {   int late = seed_late_mode();
         if (late && prep_planned()) {              /* (amd-start-hold) not into the start-up prewarm: seed_after_prep / seed_late_queue */
             g_seed_on = 1; g_seed_late = late;
@@ -1911,8 +2262,14 @@ static void seed_job(int idx) {
     Pipe *p = pipe_find(&k, h);
     if (!p) { p = pipe_new(&k, vs, fs, h, 1); p->recorded = 1; mine = 1; }
     else if (p->state == 0) { p->state = 1; mine = 1; }
+#ifdef __APPLE__
+    if (mine && g_sw_q) p->recorded = 0;           /* not in the pipeline cache's file yet (pcs_take) */
+#endif
     if (mine) { int idx2; sig_note(&k, &idx2); PairRec *pr0 = pair_get(vs, fs); pr0->drawn = 1; if (idx2 >= 0) pr0->used |= 1ull << idx2; }
     LeaveCriticalSection(&g_sh_lock);
+#ifdef __APPLE__
+    if (mine && g_sw_q) { pipe_build(p); if (!p->recorded) { p->recorded = 1; piperec_append(&k, vs, fs, 0); } InterlockedIncrement64(&g_seed_made); } else
+#endif
     if (mine) { pipe_build(p); InterlockedIncrement64(&g_seed_made); } else InterlockedIncrement64(&g_seed_had);
     seed_job_done();
 }
@@ -1949,6 +2306,12 @@ static void seed_after_prep(void) {
  * job queue, 1 the background queue, 2 the preparation queue): run, counted, freed. Part 2 of pw_main, and part 1 with
  * SSBU_VK_PW_INTERLEAVE (amd-start-hold). */
 static void pw_job_run(Job *j, Pipe *p, int bg) {
+#ifdef __APPLE__
+    t_sw_behind = bg == 2;
+    if (bg != 2) seed_codes(j);
+    if ((j->kind == 0 || (j->kind == 3 && j->cont == -7)) && bg != 2 && sw_later(j, bg)) return;
+    if (j->kind == 3 && j->cont == -7) sw_variants(&j->src[1]);
+#endif
     if (j->kind == 0) { if (j->prep == 2) job_prep(j); else job_prog(j); }
     else if (j->kind == 2) job_draw(j);
     else if (j->kind == 3) { int how; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, 0, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok && D.has_gpl && gpl_sep() && !g_offline && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, &lh); } else if (j->cont == -7 && v && v->ok) gpl_fo_made(v); }
@@ -1959,9 +2322,10 @@ static void pw_job_run(Job *j, Pipe *p, int bg) {
     else if (j->kind == 8) pix_announce(j->cont, 0);
     else if (j->kind == 9) seed_job(j->cont);      /* (amd-shader-prep) a pipeline of the seed list, after the preparation */
     else if (p) { pipe_build(p); InterlockedIncrement64(&g_w_pipes); }
-    int pk = j->prep == 1;
+    int pk = j->prep == 1, unwaited = bg == 1 && j->later == 2;
     free(j);
     EnterCriticalSection(&g_sh_lock);
+    if (unwaited) g_sw_free--;
     if (bg == 2) { g_pq_done++; g_pq_running--; if (pk) g_pk_done++; } else if (bg) g_bq_done++; else g_jq_done++;
     WakeAllConditionVariable(&g_sh_cv);
     LeaveCriticalSection(&g_sh_lock);
@@ -2116,6 +2480,9 @@ void nvn_vk_program_set(void *prog) {
     for (int i = 0; i < 3; i++) if (has[i]) job_copy_src(j, &d, i, &s[i]);
     uint64_t hn[2] = {0, 0};
     if (holdlog_on()) for (int i = 0; i < 2; i++) if (has[i]) hn[i] = ssrc_hb(&s[i]);      /* session 8: hashed before the lock is taken */
+#ifdef __APPLE__
+    if (sw_later(j, -1)) return;                   /* the list sorts it here: the caller does not wait for a worker to do it */
+#endif
     LONG64 tb = tk();
     nvn_setsh_part[5] += tb - ta;
     EnterCriticalSection(&g_sh_lock);
@@ -2127,10 +2494,15 @@ void nvn_vk_program_set(void *prog) {
     int fr = fight_recent();
     /* session 7: in a fight the caller (the game's main thread) is not held at all: a draw that needs the program waits for it
      * on the render thread, a program not drawn in this frame costs nothing */
-    if (!fr && (g_jq_queued - g_jq_done > g_pw_nthread || g_bq_queued > g_bq_done)) {
+#ifdef __APPLE__
+#define BQ_HOLDS (!g_sw_i[0] && g_bq_queued > g_bq_done)      /* with the list: what waits there is not needed for the picture */
+#else
+#define BQ_HOLDS (g_bq_queued > g_bq_done)
+#endif
+    if (!fr && (g_jq_queued - g_jq_done > g_pw_nthread || BQ_HOLDS)) {
         LONG64 t0 = tk();
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-        while ((g_jq_queued - g_jq_done > g_pw_nthread || g_bq_queued > g_bq_done) && tk() - t0 < 30 * fq.QuadPart) WD_SLEEP(&g_sh_cv, &g_sh_lock, 100);
+        while ((g_jq_queued - g_jq_done > g_pw_nthread || BQ_HOLDS) && tk() - t0 < 30 * fq.QuadPart) WD_SLEEP(&g_sh_cv, &g_sh_lock, 100);
         g_set_held++; g_set_held_tk += tk() - t0;
         nvn_setsh_part[7] += tk() - t0;
     }
@@ -2170,6 +2542,9 @@ static void prewarm_start(void) {
     if (getenv("SSBU_VK_CACHE")) printf("nvn_vk: cache folder %s (SSBU_VK_CACHE)\n", vkc_dir());
     {   char why[768]; HMODULE m = vk_glslang_load(why, sizeof why);
         g_glsl_to_spirv = m ? (void *)GetProcAddress(m, "ssbu_glsl_to_spirv") : NULL; g_spirv_free = m ? (void *)GetProcAddress(m, "ssbu_spirv_free") : NULL;
+#ifdef __APPLE__
+        {   const char *e = getenv("SSBU_SPV_OPT"); g_spirv_slim = m && !(e && e[0] == '0') ? (void *)GetProcAddress(m, "ssbu_spirv_slim") : NULL; }
+#endif
         if (!g_glsl_to_spirv || !g_spirv_free) vkd_fail("%s", why);
         if (getenv("SSBU_GLSLANG_DIAG") && atoi(getenv("SSBU_GLSLANG_DIAG")) == 2) { printf("nvn_vk: ssbu_glslang.dll loaded\n"); fflush(stdout); }
     }
@@ -2191,6 +2566,9 @@ static void prewarm_start(void) {
         printf("nvn_vk: pipeline cache %s: %llu KB read (file read %.0f ms, driver took it in %.0f ms: start-up time on the thread that creates the device)\n", g_pcache_path, (unsigned long long)(ci.initialDataSize >> 10), (double)(tp1 - tp0) * 1000.0 / (double)pfq.QuadPart, (double)(tk() - tp1) * 1000.0 / (double)pfq.QuadPart);
         free(data);
     }
+#ifdef __APPLE__
+    pcs_open(); { WIN32_FILE_ATTRIBUTE_DATA fa; g_pcs_main = GetFileAttributesExA(g_pcache_path, GetFileExInfoStandard, &fa) && (fa.nFileSizeLow || fa.nFileSizeHigh); }
+#endif
     pbin_open();                                   /* (perf-1201) SSBU_VK_PBIN */
     /* Blind prediction (pair x most used pass signatures) is OFF unless SSBU_VK_PREDICT=1: measured on a first run it made
      * 8,418 pipelines of which draws used 324, and kept the workers from the programs being handed over. The look-ahead
@@ -2390,6 +2768,11 @@ static void m4_report(void) {
     printf("nvn_vk: texture descriptor sets: %lld reused after a full comparison of their lists, %lld hash hits with a different list (given a set of their own); samplers given a dummy because the texture is of another kind than the shader declares: %lld\n", (long long)R.sets_reused, (long long)R.tset_collisions, (long long)R.dummy_kind);
     printf("nvn_vk_m4: holds of the render thread at a draw: %lld, %.0f ms in all, longest %.1f ms (stage made at the draw %lld / %.0f ms, stage waited for %lld / %.0f ms, pipeline made at the draw %lld / %.0f ms, pipeline waited for %lld / %.0f ms)\n",
            (long long)n, (double)t * k, (double)g_hold_max * k, (long long)g_hold_n[0], (double)g_hold_tk[0] * k, (long long)g_hold_n[1], (double)g_hold_tk[1] * k, (long long)g_hold_n[2], (double)g_hold_tk[2] * k, (long long)g_hold_n[3], (double)g_hold_tk[3] * k);
+#ifdef __APPLE__
+    {   LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); double f = 1000.0 / (double)fq.QuadPart;
+        printf("nvn_vk_metal: %lld new pipelines, %.1f ms each (%d caches); %lld compute pipelines, %.1f ms each; %lld stages tidied, %.1f ms each, %.1f -> %.1f MB\n", (long long)g_pcs_n, g_pcs_n ? (double)g_pcs_tk * f / (double)g_pcs_n : 0.0, g_pcs_merge ? PCS_N : 1, (long long)g_pcs_cn, g_pcs_cn ? (double)g_pcs_ctk * f / (double)g_pcs_cn : 0.0,
+               (long long)g_slim_n, g_slim_n ? (double)g_slim_tk * f / (double)g_slim_n : 0.0, (double)g_slim_in / 1048576.0, (double)g_slim_out / 1048576.0); }
+#endif
     printf("nvn_vk_m4: workers: %lld programs handed over, %lld stages made by them, %lld pipelines made by them; look-ahead: %lld pipelines and %lld draws with stages still to make sent ahead, %.0f ms of reading in all; blind prediction: %lld keys, %lld used; pass signatures %d; nvnProgramSetShaders held its caller %lld times, %.0f ms in all\n",
            (long long)g_w_progs, (long long)g_w_stages, (long long)g_w_pipes, (long long)g_scan_pipes, (long long)g_scan_jobs, (double)g_tm[9] * k, (long long)g_pred_made, (long long)g_pred_used, g_nsig, (long long)g_set_held, (double)g_set_held_tk * k);
     printf("nvn_vk_cscan: searches for a container header: %lld made (%lld given up at their time budget); answered by an interval a failed search had proved empty: %lld at once, %lld after looking at the steps above it\n", (long long)g_cs_search, (long long)g_cs_gaveup, (long long)g_cs_neg_hit, (long long)g_cs_neg_ext);
@@ -2513,6 +2896,9 @@ static void pcache_save_at(int where, int marker) {
     if (where == 2) { ready = CreateEventA(NULL, TRUE, FALSE, NULL); g_pcprobe_stop = 0; probe = CreateThread(NULL, 0, pcprobe_main, ready, 0, NULL); WaitForSingleObject(ready, 3000); }
     g_gap_max = 0;
     LONG64 t0 = tk();
+#ifdef __APPLE__
+    pcs_all();
+#endif
     if (where != 2) {                             /* one call: the buffer is sized from the file of the last save */
         WIN32_FILE_ATTRIBUTE_DATA fa;
         if (GetFileAttributesExA(g_pcache_path, GetFileExInfoStandard, &fa) && (fa.nFileSizeLow || fa.nFileSizeHigh)) {
@@ -2747,12 +3133,20 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
             (*njobs)++;
             continue;
         }
+#ifdef __APPLE__      /* -5: only the programs the list names, those with the share g_sw_min, into memory */
+        int named = tag == -5 ? sw_job_named(s, has) : 0;
+        if (tag == -5 && (named <= sw_min() || (has[2] && !has[0] && !sw_first(1, &s[2])))) continue;
+#endif
         size_t need = 0;
         for (int i = 0; i < 3; i++) if (has[i]) need += (size_t)s[i].code_len + s[i].cdata_size + 16;
         Job *j = calloc(1, sizeof *j + need);
         uint8_t *d = j->data;
         j->cont = tag < 0 ? 0 : tag;               /* tag -1 / -2 (session 10): a container of the preparation, read from the game's data: no pair bookkeeping, its own queue (-1 made into memory, -2 into the cache only); -4: a container file announced from the index (background queue, as the scan's) */
         j->prep = tag == -4 ? 3 : tag < 0 ? -tag : 0;
+#ifdef __APPLE__
+        if (tag == -5) j->prep = 4;
+        if (tag == -4 && sw_on()) j->prep = 0;     /* sorted by a worker (sw_later) */
+#endif
         for (int i = 0; i < 3; i++) if (has[i]) job_copy_src(j, &d, i, &s[i]);
         if (tag >= 0) InterlockedAdd64(&g_cs_bytes, (LONG64)need);
         EnterCriticalSection(&g_sh_lock);
@@ -3042,6 +3436,9 @@ static DWORD WINAPI prep_main(void *arg) {
         g_prep_state = 3;
         printf("nvn_vk_prep: NO PREPARATION: no *.bnsh file in %s and none could be made from data.arc. A container the game hands over inside a fight will be translated and compiled at its draws.\n", dir);
         seed_late_queue();                         /* (amd-start-hold) the list's pipelines are not in the start-up prewarm: made here instead */
+#ifdef __APPLE__
+        sw_last();
+#endif
         return 0;
     }
     g_prep_state = 0;
@@ -3100,6 +3497,35 @@ static DWORD WINAPI prep_main(void *arg) {
     for (int i = g_prep_nfiles - 1; i >= (g_prep_keep > 0 ? g_prep_keep : 0); i--) if (!g_prep_file[i].late && g_prep_file[i].layout) { ord[no++] = i; nlay++; }
     for (int i = g_prep_keep > 0 ? g_prep_keep : 0; i < g_prep_nfiles; i++) if (!g_prep_file[i].late && !g_prep_file[i].layout) ord[no++] = i;
     printf("nvn_vk_prep: order: %d file(s) whose pool an earlier run saw laid inside a fight, then %d layout-archive containers (smallest first), then %d others (largest first)\n", nlate, nlay, no - nlate - nlay);
+#ifdef __APPLE__
+    for (int round = 0; round < 3 && sw_on() && !g_prep_marked && !g_m4_quit; round++) {      /* the programs the list names: the common ones, then the others */
+        LONG64 tr = tk();
+        int cap = g_prep_cap;
+        g_prep_cap = round == 2 ? (cap + g_sw_cap) / 2 : g_sw_cap;
+        if (round) sw_rest(round == 1 ? SW_COMMON : 0);
+        for (int i = 0; i < g_prep_nfiles && !g_m4_quit; i++) {
+            snprintf(path, sizeof path, "%s/%s", dir, g_prep_file[i].name);
+            FILE *fp = fopen(path, "rb");
+            size_t n = g_prep_file[i].size;
+            uint8_t *raw = fp && n >= 0x60 ? malloc(n + 128) : NULL, *buf = raw ? raw + 16 : NULL;
+            int nj = 0;
+            if (buf && fread(buf, 1, n, fp) == n && g32((uint64_t)(uintptr_t)buf) == 0x48534E42u) cont_walk((uint64_t)(uintptr_t)buf, (uint64_t)n, -5, &nj, 0);
+            free(raw);
+            if (fp) fclose(fp);
+            EnterCriticalSection(&g_sh_lock);
+            while (g_pq_queued - g_pq_done > 600 && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 200);
+            LeaveCriticalSection(&g_sh_lock);
+        }
+        EnterCriticalSection(&g_sh_lock);
+        while (g_pq_done < g_pq_queued && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 200);
+        LeaveCriticalSection(&g_sh_lock);
+        g_prep_cap = cap;
+        printf("nvn_vk_prep: the list's %s: done %.1f s after they were begun (frame %lld); pipelines of the list queued so far: %lld of %d\n", round == 2 ? "other programs and pipelines" : round ? "common programs and pipelines" : "programs and pipelines of nearly every fight",
+               (double)(tk() - tr) / (double)fq.QuadPart, (long long)nvn_front_frame_next(), (long long)g_sw_n, g_seed_n);
+        fflush(stdout);
+    }
+    sw_last();
+#endif
     for (int oi = 0; oi < todo && !g_m4_quit; oi++) {
         int i = ord[oi];
         snprintf(path, sizeof path, "%s/%s", dir, g_prep_file[i].name);
@@ -3257,6 +3683,9 @@ static void prep_start(void) {
         g_prep_cap = 1;
         printf("nvn_vk_prep: integrated GPU: the preparation behind the menus uses one worker (SSBU_VK_IGPU_ONE_WORKER=0: %d)\n", g_pw_nthread > 1 ? g_pw_nthread / 2 : 1);
     }
+#ifdef __APPLE__
+    g_sw_cap = getenv("SSBU_VK_PREP_WORKERS") || g_pw_nthread < 4 ? g_prep_cap : g_pw_nthread - 2;      /* for the list */
+#endif
     if (getenv("SSBU_VK_PREP_KEEP")) g_prep_keep = atoi(getenv("SSBU_VK_PREP_KEEP"));
     /* session 14: VK_KEYS_VERSION = the version of what feeds the driver's keys besides the shader text: the library layout
      * (the one-layout sets: 66 buffers, 128 samplers) and the dynamic-state list. RAISE IT when either changes: every stage
@@ -3289,6 +3718,9 @@ static void prep_start(void) {
         fflush(stdout);
         TerminateProcess(GetCurrentProcess(), g_prep_marked && on && g_m4_on ? 0 : 3);
     }
+#ifdef __APPLE__
+    if (!on || !g_m4_on || g_prep_marked) sw_last();
+#endif
     if (!on || !g_m4_on) return;
     g_prep_thread = CreateThread(NULL, 0, prep_main, NULL, 0, NULL);
     if (g_prep_only && !g_prep_marked) CloseHandle(CreateThread(NULL, 0, prep_only_progress, NULL, 0, NULL));

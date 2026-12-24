@@ -760,7 +760,7 @@ def find_imgui(cx, deps):
 
 MAC_MIN = '-mmacosx-version-min=14.4'          # os_sync_wait_on_address (runtime/plat_posix.c): macOS 14.4 and newer
 MAC_HINT = '\n(scripts/macos/install_mac.sh installs everything the macOS build needs; see BUILDING_MAC.md)'
-GLSLANG_LIBS_MAC = (['-lglslang', '-lglslang-default-resource-limits'],                    # Homebrew's shared glslang
+GLSLANG_LIBS_MAC = (['-lglslang', '-lglslang-default-resource-limits', '-lSPIRV-Tools-opt', '-lSPIRV-Tools'],                    # Homebrew's shared glslang
                     ['-lglslang', '-lglslang-default-resource-limits', '-lSPIRV', '-lMachineIndependent', '-lGenericCodeGen',
                      '-lOSDependent', '-lSPIRV-Tools-opt', '-lSPIRV-Tools', '-lc++'])      # static glslang
 
@@ -1379,6 +1379,9 @@ def link_mac(cx):
             if i == len(libs_list) - 1:
                 raise
     cx.run('link', [sys.executable, 'build.py', 'link'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}, RECOMP_EXE=LINUX_EXE))
+    seed = os.path.join(REPO, 'tools', 'vk', 'pipes_seed_mac.bin')      # the pipelines a fight uses (nvn_vk_m4.c "THE MAC'S LIST")
+    if os.path.isfile(seed):
+        shutil.copy2(seed, os.path.join(cx.work, 'pipes_seed_mac.bin'))
     for f in (LINUX_EXE, 'ssbu_glslang.dylib', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)

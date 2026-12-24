@@ -2956,7 +2956,13 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = v->mod; ci.stage.pName = "main"; ci.layout = v->cl;
         VkPipeline cp = NULL;
+#ifdef __APPLE__
+        int pcs = pcs_take(v->hb, v->cp_recorded); LONG64 tc = tk();      /* a cache of its own, as the graphics pipelines (nvn_vk_m4.c: pcs_take): they waited for each other */
+        VkResult r = pcs_of(pcs) == g_pcache ? pw_compute(&ci, &cp) : vkCreateComputePipelines(V.device, pcs_of(pcs), 1, &ci, NULL, &cp);
+        pcs_give(pcs); InterlockedAdd64(&g_pcs_ctk, tk() - tc); InterlockedIncrement64(&g_pcs_cn);
+#else
         VkResult r = pw_compute(&ci, &cp);         /* PR #33: vkCreateComputePipelines (g_pcache), measured with SSBU_VK_PREWARM_PROFILE=1 */
+#endif
         if (r != VK_SUCCESS) vkd_fail("vkCreateComputePipelines (compute stage %u): %s", v->id, vk_result_name(r));
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
@@ -5118,6 +5124,10 @@ static void vkd_shutdown(void) {
     for (int i = 0; i < 4096; i++) for (VStage *v = g_vstage[i], *n; v; v = n) {
         n = v->next;
         if (v->cp) { vkDestroyPipeline(V.device, v->cp, NULL); vkDestroyPipelineLayout(V.device, v->cl, NULL); vkDestroyDescriptorSetLayout(V.device, v->cdl[0], NULL); vkDestroyDescriptorSetLayout(V.device, v->cdl[1], NULL); }
+#ifdef __APPLE__
+        if (v->slim) vkDestroyShaderModule(V.device, v->slim, NULL);
+        if (v->mod == MOD_LATER) v->mod = NULL;
+#endif
         if (v->mod) vkDestroyShaderModule(V.device, v->mod, NULL);
         free(v);
     }

@@ -407,6 +407,9 @@ static void sq_put_hook(Ctx *c, void *user) {
     if (st0 >= 2 && st0 <= 4 && rd32(part + 0x60) != st0) { printf("[squad] change of fighter (part +%llx): state %u -> %u at fight frame %u\n", (unsigned long long)(part - g_sq_obj), st0, rd32(part + 0x60), sq_obj32(g_sq_obj + 0x112c)); fflush(stdout); }
 }
 static volatile LONG g_dm_setups;                      /* match set-ups seen (player 1's record built) */
+#ifdef __APPLE__
+int debug_match_setups(void) { return (int)g_dm_setups; }      /* nvn_vk_m4.c, the pipeline list's collection */
+#endif
 #ifdef _WIN32
 static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep) {
     static volatile LONG shown;

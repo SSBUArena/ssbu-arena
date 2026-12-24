@@ -30,6 +30,31 @@ static void init_once_posix(void) { g_init_ok = glslang_initialize_process() != 
 #define InitOnceExecuteOnce(o, f, a, c) (pthread_once((o), init_once_posix), g_init_ok)
 #endif
 
+#ifdef __APPLE__
+/* macOS: the translated shaders keep every register of the console in a variable that each line reads and writes again.
+ * Windows' and Linux' drivers clean that up themselves; MoltenVK writes it all out as Metal text (600 KB a shader), which
+ * Metal then has to read. The optimiser's passes that only follow values through variables and drop what is never used:
+ * none of them touches arithmetic. Called for the stages a pipeline is made of (nvn_vk_m4.c, stage_mod), not for all. */
+#include <spirv-tools/libspirv.h>
+static void spv_quiet(spv_message_level_t l, const char *f, const spv_position_t *p, const char *m) { (void)l; (void)f; (void)p; (void)m; }      /* it needs one, or it throws */
+__declspec(dllexport) void ssbu_spirv_slim(uint32_t *words, size_t *count) {      /* in place; as it was when a pass fails */
+    static const char *const pass[] = {"--inline-entry-points-exhaustive", "--eliminate-dead-functions", "--eliminate-local-single-block", "--eliminate-local-single-store",
+                                       "--ssa-rewrite", "--eliminate-dead-branches", "--merge-blocks", "--eliminate-dead-code-aggressive"};
+    spv_optimizer_t *o = spvOptimizerCreate(SPV_ENV_VULKAN_1_3);
+    spv_optimizer_options op = spvOptimizerOptionsCreate();
+    spv_binary b = NULL;
+    int ok = o && op;
+    if (o) spvOptimizerSetMessageConsumer(o, spv_quiet);
+    for (size_t i = 0; ok && i < sizeof pass / sizeof *pass; i++) ok = spvOptimizerRegisterPassFromFlag(o, pass[i]);
+    if (ok) spvOptimizerOptionsSetRunValidator(op, false);
+    if (ok && spvOptimizerRun(o, words, *count, &b, op) == SPV_SUCCESS && b && b->wordCount > 5 && b->wordCount < *count) {
+        memcpy(words, b->code, b->wordCount * 4); *count = b->wordCount;
+    }
+    if (b) spvBinaryDestroy(b);
+    if (op) spvOptimizerOptionsDestroy(op);
+    if (o) spvOptimizerDestroy(o);
+}
+#endif
 __declspec(dllexport) void ssbu_spirv_free(uint32_t *words) { free(words); }
 
 __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count, char *log, size_t log_size) {
