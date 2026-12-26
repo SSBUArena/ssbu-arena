@@ -63,7 +63,7 @@ namespace Arena
             {
                 if (!File.Exists(arcl)) return arcl + " is not there";
                 byte[] d = File.ReadAllBytes(arcl);
-                if (d.Length < 24 || Encoding.ASCII.GetString(d, 0, 8) != "SSBUARCL") return arcl + " is not a linked archive";
+                if (d.Length < 24 || !(Encoding.ASCII.GetString(d, 0, 8) is "SSBUARCL" or "SSBUARCK")) return arcl + " is not a linked archive";
                 uint ns = BitConverter.ToUInt32(d, 16);
                 int pos = 24;
                 for (uint i = 0; i < ns; i++)
@@ -171,7 +171,6 @@ namespace Arena
             if (v == null) { WhyNot = "its game update is not one SSBU Arena handles"; return null; }
             string mod = Path.Combine(dir, @"dump\modules");
             if (!File.Exists(Path.Combine(mod, "romfs_vanilla.cfg")) && !File.Exists(Path.Combine(mod, "romfs.cfg"))) { WhyNot = "its game data is not set up"; return null; }
-            if (File.Exists(Path.Combine(mod, "romfs.crypt"))) { WhyNot = "its game data is read from the encrypted game file (OpenSmash's \"save disk space\"): only a decrypted copy can be shared"; return null; }
             // (fix/install-launcher-errors) blocks OpenSmash's installer could not confirm: install.py refuses that game data
             // (shared_gamedata.py), so it is not offered either (0.2.74 asked, then the install stopped: 4 reports). Read here, without Python.
             // (fix/launcher-0277) only with SSBU_SHARED_UNVERIFIED=refuse (0.2.76) or SSBU_SHARED_STRICT=0: OpenSmash itself goes on

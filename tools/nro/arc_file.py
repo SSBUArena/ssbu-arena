@@ -12,6 +12,10 @@ data.arcl format (little-endian):
     sources: u64 size | u64 last-write time (Windows FILETIME) | u32 path bytes | path (UTF-8, absolute)
     ranges, sorted by offset, covering [0, size) with no gap:
         u64 offset in data.arc | u64 length | u64 offset in the source | u32 source (0xFFFFFFFF: zeros) | u32 0
+When OpenSmash reads the game in place from the player's own encrypted file ("Save disk space"), the magic is "SSBUARCK" and the last
+source is OpenSmash's romfs.crypt, which no range names: it lists the encrypted bytes of the other sources with their key
+("<file>\\t<from>\\t<to>\\t<nca>\\t<key>\\t<counter>": AES-128-CTR, the counter block of file byte o being <counter>, then
+(o - <nca>) / 16). What is read of those bytes is decrypted as it is read; the key stays in OpenSmash's file only.
 A source whose size or write time is no longer the recorded one makes the map stale: it is refused (never read), and the
 installer is run again (the other product changed or removed its files).
 
@@ -23,6 +27,7 @@ import os
 import struct
 
 ARCL_MAGIC = b'SSBUARCL'
+ARCK_MAGIC = b'SSBUARCK'       # with encrypted sources (an Arena from before this form refuses it, instead of reading encrypted bytes)
 ZEROS = 0xFFFFFFFF
 
 
@@ -36,8 +41,50 @@ def file_stamp(path):
     return st.st_size, st.st_mtime_ns // 100 + 116444736000000000
 
 
-def write_arcl(path, size, sources, ranges):
-    """sources: [path]; ranges: [(offset, length, source offset, source index or ZEROS)] in order, covering [0, size)."""
+def _same(a, b):
+    f = lambda p: p.replace('/', '\\').lower()
+    return f(a) == f(b)
+
+
+def crypt_regions(crypt, sources):
+    """romfs.crypt's lines for `sources` (paths; one source may have several names): [[(from, to, nca, key, counter)] of each source].
+    As OpenSmash's runtime reads it: a line for another file is not looked at, the same line twice counts once, two different
+    lines for the same bytes are an error."""
+    out = [[] for _ in sources]
+    with open(crypt, encoding='utf-8-sig') as f:
+        for line in f:
+            p = line.rstrip('\r\n').split('\t')
+            if len(p) != 6:
+                continue
+            for i, names in enumerate(sources):
+                if not any(_same(p[0], n) for n in ([names] if isinstance(names, str) else names)):
+                    continue
+                r = (int(p[1]), int(p[2]), int(p[3]), bytes.fromhex(p[4]), bytes.fromhex(p[5]))
+                if len(r[3]) != 16 or len(r[4]) != 8 or not r[2] <= r[0] < r[1]:
+                    raise ValueError('%s: a line cannot be read' % crypt)
+                if r in out[i]:
+                    continue
+                if any(q[0] < r[1] and r[0] < q[1] for q in out[i]):
+                    raise ValueError('%s has two different lines for the same part of a file' % crypt)
+                out[i].append(r)
+    return out
+
+
+def decrypt(regions, off, data):
+    """data = the bytes of a source from off on: those inside its encrypted regions decrypted"""
+    for lo, hi, nca, key, ctr in regions:
+        a, b = max(off, lo), min(off + len(data), hi)
+        if a < b:
+            from Crypto.Cipher import AES
+            pos = a - nca
+            c = AES.new(key, AES.MODE_CTR, nonce=ctr, initial_value=pos >> 4)
+            c.decrypt(bytes(pos & 15))
+            data = data[:a - off] + c.decrypt(data[a - off:b - off]) + data[b - off:]
+    return data
+
+
+def write_arcl(path, size, sources, ranges, crypt=None):
+    """crypt: OpenSmash's romfs.crypt when some of the sources are encrypted. sources: [path]; ranges: [(offset, length, source offset, source index or ZEROS)] in order, covering [0, size)."""
     pos = 0
     for off, ln, _, _ in ranges:
         if off != pos or ln <= 0:
@@ -45,7 +92,9 @@ def write_arcl(path, size, sources, ranges):
         pos += ln
     if pos != size:
         raise ValueError('data.arcl ranges cover %d of %d bytes' % (pos, size))
-    out = bytearray(ARCL_MAGIC + struct.pack('<QII', size, len(sources), len(ranges)))
+    if crypt:
+        sources = list(sources) + [crypt]
+    out = bytearray((ARCK_MAGIC if crypt else ARCL_MAGIC) + struct.pack('<QII', size, len(sources), len(ranges)))
     for p in sources:
         p = os.path.abspath(p)
         sz, mt = file_stamp(p)
@@ -63,7 +112,7 @@ def read_arcl(path):
     """-> (size, [(path, size, mtime)], [(offset, length, source offset, source)])"""
     with open(path, 'rb') as f:
         d = f.read()
-    if d[:8] != ARCL_MAGIC:
+    if d[:8] not in (ARCL_MAGIC, ARCK_MAGIC):
         raise OSError('%s: not a linked archive' % path)
     size, ns, nr = struct.unpack_from('<QII', d, 8)
     p, srcs = 24, []
@@ -105,6 +154,11 @@ class ArclFile(io.RawIOBase):
         self.name = path
         self.size, srcs, self.ranges = read_arcl(path)
         self.starts = [r[0] for r in self.ranges]
+        with open(path, 'rb') as f:
+            crypt = srcs.pop()[0] if f.read(8) == ARCK_MAGIC else None
+        self.crypt = crypt_regions(crypt, [p for p, _, _ in srcs]) if crypt else [[] for _ in srcs]
+        if crypt and not any(self.crypt):
+            raise StaleLink('the shared game data cannot be used: %s names none of its files. Run the installer again (Repair).' % crypt)
         self.files = [open(p, 'rb') for p, _, _ in srcs]
         self.pos = 0
 
@@ -137,7 +191,7 @@ class ArclFile(io.RawIOBase):
                 chunk = f.read(n)
                 if len(chunk) != n:
                     raise OSError('%s: short read in a source of the linked archive' % self.name)
-                out += chunk
+                out += decrypt(self.crypt[src], at + (off - roff), chunk)
             off += n
             size -= n
             k += 1

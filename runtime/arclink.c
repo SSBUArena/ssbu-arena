@@ -11,11 +11,18 @@
  * the other product cannot rewrite or delete them under it, and it can still read them itself. A source whose size or
  * last-write time is not the recorded one makes the map STALE: nothing of it is read (the other product changed its data:
  * the installer makes the link again, or a dump of Arena's own). Nothing is ever written to a source.
+ * OpenSmash's "Save disk space" keeps no decrypted copy: it reads the player's own encrypted file in place and
+ * lists the encrypted bytes, with their key, in dump\modules\romfs.crypt. Then the magic is "SSBUARCK" and the last source is that
+ * file (no range names it): "<file>\t<from>\t<to>\t<nca>\t<key>\t<counter>" for file bytes [from, to), AES-128-CTR, the counter
+ * block of file byte o = <counter> (8 bytes), then (o - <nca>) / 16 big-endian. What is read of them is decrypted in place with
+ * the processor's AES instructions, as OpenSmash's runtime does (runtime/hle_fs.c). Nothing decrypted, and no key, is written.
  * When data.arc is there it wins; data.arcp (the light archive) comes before data.arcl. */
 #ifdef _WIN32
 typedef struct { uint64_t off, len, at; uint32_t src, pad; } ArclRange;
 #define ARCL_ZEROS 0xFFFFFFFFu
 #define ARCL_MAX_SRC 8
+#define ARCL_MAX_CRYPT 32
+typedef struct { uint64_t from, to, nca; uint32_t src; uint8_t rk[11][16], ctr[8]; } ArclCrypt;
 static struct {
     int state;                          /* 0 not loaded, 1 loaded, -1 refused */
     char dir[MAX_PATH];                 /* the RomFS folder it was loaded from */
@@ -23,6 +30,8 @@ static struct {
     uint32_t nsrc;
     HANDLE src[ARCL_MAX_SRC];
     ArclRange *r;
+    uint32_t ncrypt;
+    ArclCrypt crypt[ARCL_MAX_CRYPT];
     char why[600];
 } g_arcl;
 static SRWLOCK g_arcl_lock = SRWLOCK_INIT;
@@ -32,6 +41,89 @@ static HANDLE arcl_open_utf8(const char *path, DWORD share) {
     wchar_t w[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, (int)(sizeof w / sizeof w[0]))) return INVALID_HANDLE_VALUE;
     return CreateFileW(w, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+}
+
+/* ---- encrypted sources (romfs.crypt) */
+#include <wmmintrin.h>
+#include <intrin.h>
+#define ARCL_AES __attribute__((target("aes,sse4.1")))
+static int arcl_aes_ok(void) { int r[4]; __cpuid(r, 1); return (r[2] >> 25) & 1; }
+ARCL_AES static __m128i arcl_aes_next(__m128i k, __m128i g) {
+    k = _mm_xor_si128(k, _mm_slli_si128(k, 4)); k = _mm_xor_si128(k, _mm_slli_si128(k, 4)); k = _mm_xor_si128(k, _mm_slli_si128(k, 4));
+    return _mm_xor_si128(k, _mm_shuffle_epi32(g, 0xff));
+}
+ARCL_AES static void arcl_aes_key(const uint8_t *key, uint8_t rk[11][16]) {
+    __m128i k = _mm_loadu_si128((const __m128i *)key);
+    _mm_storeu_si128((__m128i *)rk[0], k);
+#define ARCL_STEP(i, rcon) k = arcl_aes_next(k, _mm_aeskeygenassist_si128(k, rcon)); _mm_storeu_si128((__m128i *)rk[i], k);
+    ARCL_STEP(1, 0x01) ARCL_STEP(2, 0x02) ARCL_STEP(3, 0x04) ARCL_STEP(4, 0x08) ARCL_STEP(5, 0x10)
+    ARCL_STEP(6, 0x20) ARCL_STEP(7, 0x40) ARCL_STEP(8, 0x80) ARCL_STEP(9, 0x1b) ARCL_STEP(10, 0x36)
+#undef ARCL_STEP
+}
+/* p[0..n): the bytes from offset pos on (counted from <nca>), decrypted in place; eight blocks side by side */
+ARCL_AES static void arcl_aes_ctr(const ArclCrypt *c, uint64_t pos, uint8_t *p, uint64_t n) {
+    __m128i rk[11], s[8]; uint64_t hi, block = pos >> 4; uint32_t skip = (uint32_t)(pos & 15);
+    for (int i = 0; i < 11; i++) rk[i] = _mm_loadu_si128((const __m128i *)c->rk[i]);
+    memcpy(&hi, c->ctr, 8);
+    while (n) {
+        for (int j = 0; j < 8; j++) s[j] = _mm_xor_si128(_mm_set_epi64x((long long)_byteswap_uint64(block + (uint64_t)j), (long long)hi), rk[0]);
+        for (int i = 1; i < 10; i++) for (int j = 0; j < 8; j++) s[j] = _mm_aesenc_si128(s[j], rk[i]);
+        for (int j = 0; j < 8; j++) s[j] = _mm_aesenclast_si128(s[j], rk[10]);
+        if (!skip && n >= 128) {
+            for (int j = 0; j < 8; j++) _mm_storeu_si128((__m128i *)p + j, _mm_xor_si128(_mm_loadu_si128((const __m128i *)p + j), s[j]));
+            p += 128; n -= 128; block += 8;
+            continue;
+        }
+        uint32_t m = 128 - skip < n ? 128 - skip : (uint32_t)n;      /* the start inside a block, the end */
+        for (uint32_t i = 0; i < m; i++) p[i] ^= ((const uint8_t *)s)[skip + i];
+        p += m; n -= m; block += (skip + m) >> 4; skip = (skip + m) & 15;
+    }
+}
+/* p[0..n) as read from source src at offset at */
+static void arcl_decrypt(uint32_t src, uint64_t at, uint8_t *p, uint64_t n) {
+    for (uint32_t k = 0; k < g_arcl.ncrypt; k++) {
+        const ArclCrypt *c = &g_arcl.crypt[k];
+        uint64_t lo = at > c->from ? at : c->from, hi = at + n < c->to ? at + n : c->to;
+        if (c->src == src && lo < hi) arcl_aes_ctr(c, lo - c->nca, p + (lo - at), hi - lo);
+    }
+}
+static int arcl_same_path(const char *a, const char *b) {
+    for (;; a++, b++) {
+        char x = *a == '/' ? '\\' : *a, y = *b == '/' ? '\\' : *b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+static int arcl_hex(const char *s, uint8_t *out, int n) { for (int i = 0; i < n; i++) { unsigned v; if (sscanf(s + 2 * i, "%2x", &v) != 1) return 0; out[i] = (uint8_t)v; } return 1; }
+/* romfs.crypt (open as h) for the sources names[0..n): NULL, or what is wrong with it */
+static const char *arcl_crypt_load(HANDLE h, char (*names)[MAX_PATH * 2], uint32_t n) {
+    LARGE_INTEGER z; DWORD got = 0;
+    if (!GetFileSizeEx(h, &z) || z.QuadPart <= 0 || z.QuadPart > (1 << 20)) return "cannot be read";
+    char *b = malloc((size_t)z.QuadPart + 1); const char *bad = NULL;
+    if (!b) return "cannot be read (out of memory)";
+    if (!ReadFile(h, b, (DWORD)z.QuadPart, &got, NULL) || got != (DWORD)z.QuadPart) bad = "cannot be read";
+    else b[got] = 0;
+    for (char *l = b, *e; !bad && *l; l = e) {
+        e = l + strcspn(l, "\n"); if (*e) *e++ = 0;
+        char *tab = strchr(l, '\t'); if (!tab) continue;
+        *tab = 0;
+        unsigned long long from, to, nca; char key[40], ctr[24]; uint8_t k[16];
+        if (sscanf(tab + 1, "%llu\t%llu\t%llu\t%32s\t%16s", &from, &to, &nca, key, ctr) != 5 || strlen(key) != 32 || strlen(ctr) != 16) continue;
+        for (uint32_t s = 0; s < n && !bad; s++) {
+            if (!arcl_same_path(l, names[s])) continue;
+            ArclCrypt c; memset(&c, 0, sizeof c); c.from = from; c.to = to; c.nca = nca; c.src = s;
+            if (nca > from || from >= to || !arcl_hex(key, k, 16) || !arcl_hex(ctr, c.ctr, 8)) { bad = "has a line that cannot be read"; break; }
+            arcl_aes_key(k, c.rk);
+            uint32_t q = 0; while (q < g_arcl.ncrypt && (g_arcl.crypt[q].src != s || g_arcl.crypt[q].from >= to || g_arcl.crypt[q].to <= from)) q++;
+            if (q < g_arcl.ncrypt) { if (memcmp(&g_arcl.crypt[q], &c, sizeof c)) bad = "has two different lines for the same part of the game file"; continue; }
+            if (g_arcl.ncrypt == ARCL_MAX_CRYPT) { bad = "has too many lines"; break; }
+            g_arcl.crypt[g_arcl.ncrypt++] = c;
+        }
+    }
+    SecureZeroMemory(b, (size_t)z.QuadPart); free(b);
+    return bad ? bad : g_arcl.ncrypt ? NULL : "names none of the linked files";
 }
 
 /* (fix/shared-install) shared_from.json's "checks" beside the RomFS folder (<dir>\..\shared_from.json): -1 = no file, 1 = no such
@@ -73,12 +165,13 @@ int arcl_load(const char *dir) {
     CloseHandle(h);
     snprintf(g_arcl.dir, sizeof g_arcl.dir, "%s", dir);
     g_arcl.why[0] = 0;
-    if (!ok || memcmp(d, "SSBUARCL", 8)) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s cannot be read or is not a linked archive", p); goto refuse; }
+    int enc = ok && !memcmp(d, "SSBUARCK", 8);
+    if (!ok || (!enc && memcmp(d, "SSBUARCL", 8))) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s cannot be read or is not a linked archive", p); goto refuse; }
     uint64_t pos = 24, end = (uint64_t)fs.QuadPart;
     uint32_t nsrc, nr;
     memcpy(&g_arcl.size, d + 8, 8); memcpy(&nsrc, d + 16, 4); memcpy(&nr, d + 20, 4);
     if (nsrc > ARCL_MAX_SRC || !nr) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s: %u sources, %u ranges", p, nsrc, nr); goto refuse; }
-    uint64_t srcsize[ARCL_MAX_SRC];
+    uint64_t srcsize[ARCL_MAX_SRC]; char names[ARCL_MAX_SRC][MAX_PATH * 2];
     for (uint32_t i = 0; i < nsrc; i++) {
         uint64_t sz, mt; uint32_t len; char path[MAX_PATH * 2];
         if (pos + 20 > end) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s is cut short", p); goto refuse; }
@@ -99,7 +192,14 @@ int arcl_load(const char *dir) {
             snprintf(g_arcl.why, sizeof g_arcl.why, "%s changed since the link was made (its size or date is not the recorded one)", path);
             goto refuse;
         }
-        srcsize[i] = sz;
+        srcsize[i] = sz; memcpy(names[i], path, len + 1);
+    }
+    if (enc) {
+        if (nsrc < 2) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s is cut short", p); goto refuse; }
+        if (!arcl_aes_ok()) { snprintf(g_arcl.why, sizeof g_arcl.why, "OpenSmash reads the game from your own encrypted game file (\"Save disk space\"), which needs a processor with AES instructions: this one has none"); goto refuse; }
+        const char *bad = arcl_crypt_load(g_arcl.src[nsrc - 1], names, nsrc - 1);
+        if (bad) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s %s", names[nsrc - 1], bad); goto refuse; }
+        nsrc--;                                            /* (no range may name it; it stays open: nobody rewrites it meanwhile) */
     }
     if (pos + (uint64_t)nr * sizeof(ArclRange) != end) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s: wrong size for %u ranges", p, nr); goto refuse; }
     g_arcl.r = malloc((size_t)nr * sizeof(ArclRange));
@@ -130,14 +230,14 @@ int arcl_load(const char *dir) {
     }
     free(d);
     g_arcl.state = 1;
-    printf("arclink: %s: data.arc (%.2f GB) read from %u file(s) of another install, %llu ranges (shared game data)\n", p,
-           g_arcl.size / 1073741824.0, g_arcl.nsrc, (unsigned long long)g_arcl.n);
+    printf("arclink: %s: data.arc (%.2f GB) read from %u file(s) of another install, %llu ranges (shared game data)%s\n", p,
+           g_arcl.size / 1073741824.0, nsrc, (unsigned long long)g_arcl.n, enc ? ", decrypted as read" : "");
     ReleaseSRWLockExclusive(&g_arcl_lock);
     return 1;
 refuse:
     free(d); free(g_arcl.r); g_arcl.r = NULL; g_arcl.n = 0;
     for (uint32_t i = 0; i < g_arcl.nsrc; i++) CloseHandle(g_arcl.src[i]);
-    g_arcl.nsrc = 0;
+    g_arcl.nsrc = 0; g_arcl.ncrypt = 0;
     g_arcl.state = -1;
     printf("arclink: the shared game data cannot be used: %s\n", g_arcl.why);
     ReleaseSRWLockExclusive(&g_arcl_lock);
@@ -180,10 +280,12 @@ static uint64_t arcl_pread_x(uint64_t off, void *buf, uint64_t size, int guest) 
                     void r1_wrote(uint64_t, uint64_t); void r1_read_retry_note(void);
                     r1_wrote((uint64_t)(uintptr_t)((char *)buf + done + got_all), chunk); r1_read_retry_note();
                     memset(&ov, 0, sizeof ov); ov.Offset = (DWORD)sp; ov.OffsetHigh = (DWORD)(sp >> 32);
-                    if (ReadFile(g_arcl.src[r->src], (char *)buf + done + got_all, chunk, &g, &ov) && g) { got_all += g; continue; }
+                    if (ReadFile(g_arcl.src[r->src], (char *)buf + done + got_all, chunk, &g, &ov) && g) { arcl_decrypt(r->src, sp, (uint8_t *)buf + done + got_all, g); got_all += g; continue; }
                 }
                 return done + got_all;
             }
+            arcl_decrypt(r->src, sp, (uint8_t *)buf + done + got_all, g);
+            if (guest && g_arcl.ncrypt) { void r1_wrote(uint64_t, uint64_t); r1_wrote((uint64_t)(uintptr_t)((char *)buf + done + got_all), g); }      /* (a rollback save between the read and here kept the encrypted bytes: these pages are saved again) */
             got_all += g;
         }
         done += n;

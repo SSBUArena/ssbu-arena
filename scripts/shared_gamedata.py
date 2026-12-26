@@ -15,7 +15,9 @@ What Arena makes in its own folder (<build>\\dump_shared, about 90 MB):
 
 Checks before anything is used (any failure: nothing is made, the normal install goes on):
     - the folder is an OpenSmash install (tools\\install_windowsmash.ps1, dump\\modules) and its game data is the vanilla
-      cfg (romfs_vanilla.cfg, never a mods map) in the layered form, not encrypted in place (no romfs.crypt)
+      cfg (romfs_vanilla.cfg, never a mods map) in the layered form
+    - read in place from the player's own encrypted file (OpenSmash's "Save disk space": dump\\modules\\romfs.crypt lists the
+      encrypted bytes): read through it, decrypted as read (tools/nro/arc_file.py); nothing decrypted is written
     - the layer map lies inside that OpenSmash folder; (0.2.85) the files it names (the base / update NCAs) may lie outside it
       too (OpenSmash's layered cfg can name the NCAs in an emulator's NAND, e.g. ...\\user\\nand\\user\\Contents\\registered\\
       <id>.nca): each one must be a regular file on a local drive, no link / junction / reparse point anywhere on its path, no
@@ -287,9 +289,6 @@ class RomImage:
             cfg = os.path.join(mod, 'romfs.cfg')
         self.cfg = cfg
         self.plain = None
-        if os.path.isfile(os.path.join(mod, 'romfs.crypt')):
-            raise NotUsable('its game data is read in place from the encrypted game file (romfs.crypt): only a decrypted '
-                            'copy can be shared')
         try:
             with open(cfg, encoding='utf-8-sig') as f:
                 lines = [l.strip() for l in f.read().splitlines() if l.strip()]
@@ -309,6 +308,7 @@ class RomImage:
             raise NotUsable('%s is outside the OpenSmash folder: not read' % self.map)
         if not os.path.isfile(self.map):
             raise NotUsable('%s is missing' % self.map)
+        self._crypt(mod, lines[2:])
         for p in self.paths:                    # (0.2.85) the NCAs may lie outside (an emulator's NAND): read only, checked
             source_ok(p, root)
         with open(self.map, 'rb') as f:
@@ -325,7 +325,11 @@ class RomImage:
         """romfs.cfg's plain form (OpenSmash's nca.py romfs-cfg): the RomFS image lies whole in one file from an offset (the game
         decrypted into dump\\modules, a dump with its update merged in)"""
         p = self._local(lines[0], mod)
-        if not inside(p, root):
+        self.paths = [p]
+        self._crypt(mod, lines[:1])
+        if self.crypt:                          # (the player's own encrypted file, wherever it is: read only, checked)
+            source_ok(p, root)
+        elif not inside(p, root):
             raise NotUsable('%s is outside the OpenSmash folder: not read' % p)
         if not os.path.isfile(p):
             raise NotUsable('%s is missing' % p)
@@ -333,9 +337,22 @@ class RomImage:
         size = os.path.getsize(p)
         if off >= size:
             raise NotUsable('%s: the RomFS offset %d is past the end of %s' % (self.cfg, off, p))
-        self.plain, self.map, self.paths = p, None, [p]
+        self.plain, self.map = p, None
         self.size, self.layers = size - off, [(0, 0, off)]
         self._open()
+
+    def _crypt(self, mod, named):
+        """the encrypted bytes of the sources (romfs.crypt). self.crypt: that file, or None when it names none of them (it is left
+        from an earlier set-up, OpenSmash does not look at it either)"""
+        f = os.path.join(mod, 'romfs.crypt')
+        self.regions, self.crypt = [[] for _ in self.paths], None
+        if os.path.isfile(f):
+            try:
+                self.regions = arc_file.crypt_regions(f, [(a, b) for a, b in zip(named, self.paths)])
+            except (ValueError, OSError) as e:
+                raise NotUsable(str(e))
+            if any(self.regions):
+                self.crypt = f
 
     def _open(self):
         if not self.layers or self.layers[0][0] != 0:
@@ -402,7 +419,7 @@ class RomImage:
             else:
                 f = self.files[src]
                 f.seek(soff)
-                b += f.read(n)
+                b += arc_file.decrypt(self.regions[src], soff, f.read(n))
         return bytes(b)
 
     def walk(self, d=0, prefix=''):
@@ -581,7 +598,7 @@ def _check(root):
                 'arc_size': asize, 'ranges': len(ext), 'nrr': [(p, o, s) for p, o, s in nrr],
                 'other_files': [p for p, _, _ in files if p.lower() != '/data.arc' and not p.lower().startswith('/.nrr/')],
                 'fonts': sorted(n for n in os.listdir(fonts) if n.lower().endswith('.bfttf')) if os.path.isdir(fonts) else [],
-                'source_bytes': sum(os.path.getsize(p) for p in img.paths), 'form': 'plain' if img.plain else 'layered',
+                'source_bytes': sum(os.path.getsize(p) for p in img.paths), 'form': 'plain' if img.plain else 'layered', 'in_place': bool(img.crypt),
                 'checks': CHECKS_VERSION if content else 1, 'unverified_blocks': unconfirmed}
     finally:
         img.close()
@@ -629,7 +646,7 @@ def make(root, out, full=False, say=print):
         ranges = []
         for off, n, src, soff in img.extents(info['arc_offset'], info['arc_size']):
             ranges.append((off - info['arc_offset'], n, soff, arc_file.ZEROS if src == LAYER_ZERO else src))
-        arc_file.write_arcl(os.path.join(part, 'romfs', 'data.arcl'), info['arc_size'], img.paths, ranges)
+        arc_file.write_arcl(os.path.join(part, 'romfs', 'data.arcl'), info['arc_size'], img.paths, ranges, img.crypt)
         for p, o, s in info['nrr']:
             with open(os.path.join(part, 'romfs', '.nrr', os.path.basename(p)), 'wb') as f:
                 f.write(img.read(o, s))

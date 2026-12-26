@@ -201,8 +201,6 @@ namespace Arena
             string mod = Path.Combine(os, @"dump\modules");
             if (!File.Exists(Path.Combine(mod, "romfs_vanilla.cfg")) && !File.Exists(Path.Combine(mod, "romfs.cfg")))
                 return Fail(o, a, OsCode.OpenSmashNotFound, "OpenSmash Ultimate's game data is not set up yet (dump\\modules\\romfs.cfg is missing): finish OpenSmash's own setup first");
-            if (File.Exists(Path.Combine(mod, "romfs.crypt")))
-                return Fail(o, a, OsCode.GameFilesInvalid, "OpenSmash Ultimate reads its game data from the encrypted game file (its \"save disk space\" choice): SSBU Arena can share only a decrypted copy");
 
             // 2. the install folder
             string here = Paths.DirNoSlash(Path.GetDirectoryName(Path.GetFullPath(Updater.ExePath)));

@@ -11,7 +11,7 @@ Checks:
   (b) one source outside the OpenSmash folder (a made-up NAND): read; the bytes behind the layer map come from it; it is unchanged
   (c) an outside source that does not exist: "missing"
   (d) the layer map itself outside: refused ("outside the OpenSmash folder")
-  (e) a mods map: refused; romfs.crypt: refused
+  (e) a mods map: refused; a romfs.crypt that names none of the files is left over: not looked at (tests/shared_crypt_test.py reads through one)
   (f) an outside source behind a junction (or a symbolic link, if this PC lets us make one): refused ("link or junction")
   (g) an outside source that is a folder, not a file: refused
   (h) a network path (\\\\server\\share\\x.nca): refused without touching the network
@@ -129,9 +129,10 @@ def main():
         os.remove(os.path.join(root, 'dump', 'modules', 'romfs_layers.bin'))       # (no romfs_vanilla.cfg either: the mods cfg is read)
         ok, why = refused(root, ['mods map'])
         check('(e) mods map: refused (%s)' % why, ok)
-        root, _, _ = make_os(base, 'os_crypt', outside_dir=os.path.join(base, 'nand_crypt'), crypt=True)
-        ok, why = refused(root, ['romfs.crypt'])
-        check('(e) romfs.crypt: refused (%s)' % why, ok)
+        root, _, ub = make_os(base, 'os_crypt', outside_dir=os.path.join(base, 'nand_crypt'), crypt=True)
+        img = sg.RomImage(root)
+        check('(e) left-over romfs.crypt: read as without it', img.crypt is None and img.read(0xD0, 32) == ub[0x10:0x30])
+        img.close()
 
         # (f) behind a junction (mklink /J needs no rights); a symbolic link to the file when this PC allows it
         real = os.path.join(base, 'nand_real')
