@@ -630,8 +630,12 @@ static void rg_free_all(void) {                         /* (hs13) a ring that co
 /* (rb-ms 2026-11-10) SSBU_RB_LOADHASH=1: captures hash the pages they copy, loads skip the pages already holding the value (r1_state.c cp_part_hash) */
 /* (rb-8ms 2026-11-12) default 6 = bits 2 + 4: a capture does not keep a page written with the same bytes as its newest value (~63% of
  * them: capture 1.45 -> 1.27 ms, ~1100 pages kept of ~2950), a load hashes only the pages that were "the same" at their newest capture and
- * skips those that still are (~54%; the others are copied at once): load 1.95 -> 1.67 ms (TaC). SSBU_RB_LOADHASH=0: off (as before). */
-static int rg_loadhash(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_LOADHASH"); v = e && *e ? atoi(e) : 6; } return v; }
+ * skips those that still are (~54%; the others are copied at once): load 1.95 -> 1.67 ms (TaC). SSBU_RB_LOADHASH=0: off (as before).
+ * (26/12) The default only with the AES hash (cph_pick): on a processor without AES-NI the hash is a sum of products, a weaker one that no
+ * match has tried, and a changed page it misses is a wrong frame that nobody sees. There every page is copied, unless SSBU_RB_LOADHASH asks.
+ * (No miss is known of either: tests/test_rb_page_hash.py.) */
+static int rg_loadhash(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_LOADHASH"); v = e && *e ? atoi(e) : cph_strong() ? 6 : 0;
+    if (!v) LOG("r1: RING: every page written is copied, none skipped by its hash (%s)\n", e && *e ? "SSBU_RB_LOADHASH=0" : "no AES hash here"); } return v; }
 static int rg_init(void) {
     g_rg_n1 = g_win1 ? (size_t)(g_wn1 >> 12) : 0; g_rg_n2 = (size_t)(WN2 >> 12);
     g_rg_nx = 0; for (int i = 0; i < g_nx; i++) g_rg_nx += g_x[i].n / PG;

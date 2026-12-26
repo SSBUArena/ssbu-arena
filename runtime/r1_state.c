@@ -2219,13 +2219,16 @@ __attribute__((target("xsave"))) static void cpu_simd_probe(void) {
     }
     { const char *e = getenv("SSBU_RB_NT_AVX2"); if (g_cpu_avx2 && !(e && e[0] == '0')) g_cp_nt_fn = cp_page_nt_avx2; }
 }
-__attribute__((target("xsave"))) static void cph_pick(void) {                              /* once, before the first capture */
+static int cph_strong(void) {                             /* 1 = cph_pick takes the AES hash */
     cpu_simd_probe();
+    const char *e = getenv("SSBU_RB_LOADHASH_AVX2"), *fh = getenv("SSBU_RB_FASTHASH");
+    return g_cpu_aes && !(e && e[0] == '0') && !(fh && fh[0] == '0');
+}
+static void cph_pick(void) {                              /* once, before the first capture */
+    int strong = cph_strong();
     const char *e = getenv("SSBU_RB_LOADHASH_AVX2");
     if (e && e[0] == '0') return;
-    const char *fh = getenv("SSBU_RB_FASTHASH");
-    int fast_h = !(fh && fh[0] == '0');
-    if (fast_h && g_cpu_aes) {
+    if (strong) {
         g_ph = page_hash_aesni;
         g_cph_cp = g_cpu_avx2 ? cp_page_nt_h_aesni_avx2 : cp_page_nt_h_aesni;
         g_cph_aesni = 1; g_cph_avx2 = g_cpu_avx2;
