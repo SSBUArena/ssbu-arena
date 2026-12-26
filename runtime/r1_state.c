@@ -3629,10 +3629,13 @@ static void hm_mark(uint64_t d, uint64_t n) {
     if (o < r1_n1) { (*pm1)[o >> 12] = 1; memset(g_l1 + (o >> 6), 1, (size_t)(((o + n - 1) >> 6) - (o >> 6) + 1)); return; }
     o = d - WIN2; if (o < r1_n2) { (*pm2)[o >> 12] = 1; memset(g_l2 + (o >> 6), 1, (size_t)(((o + n - 1) >> 6) - (o >> 6) + 1)); }
 }
+/* (26/12, OpenSmash's match 14 crash) the pages a copy writes are taken (lb_open) before it: a write that faults on a page still read-only
+ * can come back from Windows without the upper halves of the ymm registers, and a 32-byte copy then goes on with zeros (upper_halves.h) */
+static void lb_open(uint64_t a, uint64_t n);
 static void hm_copy(uint64_t d, uint64_t s, uint64_t n) {
     while (n) {
         uint64_t piece = PG - (d & (PG - 1)); if (piece > n) piece = n;
-        if (memcmp((void *)(uintptr_t)d, (void *)(uintptr_t)s, (size_t)piece)) { hm_mark(d, piece); memcpy((void *)(uintptr_t)d, (void *)(uintptr_t)s, (size_t)piece); }
+        if (memcmp((void *)(uintptr_t)d, (void *)(uintptr_t)s, (size_t)piece)) { lb_open(d, piece); hm_mark(d, piece); memcpy((void *)(uintptr_t)d, (void *)(uintptr_t)s, (size_t)piece); }
         d += piece; s += piece; n -= piece;
     }
 }
@@ -3640,17 +3643,17 @@ static void hm_set(uint64_t d, int v, uint64_t n) {
     while (n) {
         uint64_t piece = PG - (d & (PG - 1)); if (piece > n) piece = n;
         const uint8_t *q = (const uint8_t *)(uintptr_t)d;
-        if (q[0] != (uint8_t)v || (piece > 1 && memcmp(q, q + 1, (size_t)piece - 1))) { hm_mark(d, piece); memset((void *)(uintptr_t)d, v, (size_t)piece); }
+        if (q[0] != (uint8_t)v || (piece > 1 && memcmp(q, q + 1, (size_t)piece - 1))) { lb_open(d, piece); hm_mark(d, piece); memset((void *)(uintptr_t)d, v, (size_t)piece); }
         d += piece; n -= piece;
     }
 }
 static int hm_apart(uint64_t d, uint64_t s, uint64_t n) { return d + n <= s || s + n <= d; }
 static void m_memcpy(Ctx *c) { if (hm_mode() >= 2 && hm_apart(c->x[0], c->x[1], c->x[2])) { hm_copy(c->x[0], c->x[1], c->x[2]); return; }
-    r1_mark_range(c->x[0], c->x[2]); memcpy((void *)(uintptr_t)c->x[0], (void *)(uintptr_t)c->x[1], (size_t)c->x[2]); }
+    lb_open(c->x[0], c->x[2]); r1_mark_range(c->x[0], c->x[2]); memcpy((void *)(uintptr_t)c->x[0], (void *)(uintptr_t)c->x[1], (size_t)c->x[2]); }
 static void m_memmove(Ctx *c) { if (hm_mode() >= 2 && hm_apart(c->x[0], c->x[1], c->x[2])) { hm_copy(c->x[0], c->x[1], c->x[2]); return; }
-    r1_mark_range(c->x[0], c->x[2]); memmove((void *)(uintptr_t)c->x[0], (void *)(uintptr_t)c->x[1], (size_t)c->x[2]); }
+    lb_open(c->x[0], c->x[2]); r1_mark_range(c->x[0], c->x[2]); memmove((void *)(uintptr_t)c->x[0], (void *)(uintptr_t)c->x[1], (size_t)c->x[2]); }
 static void m_memset(Ctx *c) { if (hm_mode() >= 2) { hm_set(c->x[0], (int)c->x[1], c->x[2]); return; }
-    r1_mark_range(c->x[0], c->x[2]); memset((void *)(uintptr_t)c->x[0], (int)c->x[1], (size_t)c->x[2]); }
+    lb_open(c->x[0], c->x[2]); r1_mark_range(c->x[0], c->x[2]); memset((void *)(uintptr_t)c->x[0], (int)c->x[1], (size_t)c->x[2]); }
 static uint8_t *g_dc_unused;                           /* window 1: 1 = the game decommitted the page (no VirtualQuery per page: ~1 ms each in this region) */
 static void dc_set(void *p, size_t n, int v) {
     if (!g_dc || !g_win1) return;

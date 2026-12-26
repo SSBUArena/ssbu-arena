@@ -12,6 +12,7 @@ void code_prefetch(HMODULE m);
 #include <time.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "upper_halves.h"                             /* the C library's copies without 32-byte registers (once in the exe) */
 
 #define NNINIT_STARTUP GA(GUEST_BASE + 0x2c55e0ULL)
 #define NN_MAIN GA(GUEST_BASE + 0x2c5620ULL)
