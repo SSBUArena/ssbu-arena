@@ -75,7 +75,7 @@ void mo_esc_note(int kind, int sym, uint64_t addr) { (void)kind; (void)sym; (voi
 
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);
 int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h);
-uint64_t *os_guest_tls(int i); int os_tls_top(void); int os_threads_starting(void);      /* os_threads.c: the nn::os TLS slots of guest thread i (-1: of the calling thread); how many are in use */
+uint64_t *os_guest_tls(int i); int os_tls_top(void); int os_threads_starting(long *began);      /* os_threads.c: the nn::os TLS slots of guest thread i (-1: of the calling thread); how many are in use */
 DWORD guest_thread_tid(int i, HANDLE h);          /* (round 9) os_threads.c: GetThreadId(h) without the system call (SSBU_TIDCACHE) */
 void os_r1_objs(void (*cb)(uint64_t key, int signaled, int count, uint64_t len, uint64_t thread, uint64_t stack, uint64_t stack_size));     /* os_threads.c */
 
@@ -448,7 +448,21 @@ static int th_list(int from) {
  * SSBU_RB_HOLDMORE=0: not asked (as before). */
 static int g_hold_more_on = -1; static long long g_hold_more_n, g_hold_more_fail;
 static int hold_more_on(void) { if (g_hold_more_on < 0) { const char *e = getenv("SSBU_RB_HOLDMORE"); g_hold_more_on = !(e && e[0] == '0'); } return g_hold_more_on; }
-static int th_starting(double limit) { if (!os_threads_starting()) return 0; for (double t0 = now_ms(); os_threads_starting(); SwitchToThread()) if (now_ms() - t0 > limit) return 1; return 0; }
+/* Is a guest thread just starting? Waited for, `limit` ms; 1 = still there. A load that may not be refused suspends the threads made after its
+ * state for good, wherever they are: one stopped before its place is counted (or while it lets another one go) stays "starting" for good, and
+ * every hold would fail from then on. So after 500 ms of failed asks with no thread let go meanwhile those are not waited for any more. */
+static int g_th_lost; static double g_th_wait0;
+static int th_starting(double limit) {
+    static long began0; long began; int n;
+    for (double t0 = now_ms();; SwitchToThread()) {
+        n = os_threads_starting(&began); if (n < g_th_lost) g_th_lost = n > 0 ? n : 0;      /* (a lost one went on after all) */
+        if (n <= g_th_lost) { g_th_wait0 = 0; return 0; }
+        double t = now_ms();
+        if (g_th_wait0 == 0 || began != began0) { g_th_wait0 = t; began0 = began; }
+        if (t - g_th_wait0 > 500) { LOG("r1: hold: %d guest threads have been starting for 500 ms (stopped by a load?): not waited for any more\n", n - g_th_lost); g_th_lost = n; g_th_wait0 = 0; return 0; }
+        if (t - t0 > limit) return 1;
+    }
+}
 static int th_more(double limit) {
     if (!hold_more_on()) return 0;
     if (th_starting(limit)) { g_hold_more_fail++; return -1; }

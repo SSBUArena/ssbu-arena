@@ -26,7 +26,7 @@ int main(void) {
     o[1000] = o[7]; thread_register(&o[7], &c[1000]);                           /* thread 7 started again */
     while (guest_thread_info(n, &tc, &nm, &h)) { CHECK(tc == &c[n] && h == (n == 7 ? NULL : n == 1000 ? o[7].thread : o[n].thread)); n++; }
     CHECK(n == 1001);
-    CHECK(!os_threads_starting()); g_th_began = 1002; CHECK(os_threads_starting()); g_th_began = 1001; CHECK(!os_threads_starting());
+    long b; g_th_began = 1002; CHECK(os_threads_starting(&b) == 1 && b == 1002); g_th_began = 1001; CHECK(os_threads_starting(NULL) == 0);
     for (int i = 0; i < 1000; i++) CHECK(os_guest_tls(i)[3] == i);              /* (each its own) */
     CHECK(guest_thread_tid(900, o[900].thread) == GetCurrentThreadId());
     o[900].finished = 1; CHECK(guest_thread_info(900, &tc, &nm, &h) && !h);

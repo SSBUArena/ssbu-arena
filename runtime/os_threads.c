@@ -304,7 +304,7 @@ static void thread_slots_stale(Obj *o, LONG slot) { for (LONG j = 0; j < slot &&
 /* (26/12) threads let go (os_StartThread / pthread_create) and threads that took their place: between the two a new thread runs and no list
  * shows it. The rollback's hold waits for it (r1_state.c th_more); a thread at a wait is never between the two for another one. */
 static volatile LONG g_th_began, g_th_there;
-int os_threads_starting(void) { LONG b = g_th_began; return (int)(b - g_th_there) > 0; }
+int os_threads_starting(long *began) { LONG b = g_th_began; if (began) *began = b; return (int)(b - g_th_there); }      /* how many are between the two; *began: let go so far */
 /* a guest thread that starts takes the next place (on that thread) */
 static void thread_register(Obj *o, Ctx *c) {
     LONG slot = InterlockedIncrement(&g_threads_n) - 1;

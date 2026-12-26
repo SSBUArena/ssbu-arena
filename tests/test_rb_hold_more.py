@@ -15,7 +15,8 @@ HEAD = r'''
 typedef struct { uint64_t x[31], import_from; const char *in_import; } Ctx;
 /* the made-up threads: 1 starts another (`starts`) when it is first held; `late` = that one takes its place only after so many asks */
 static Ctx ctx[16]; static int nthr, susp[16], starts, late, starting, never;
-static int os_threads_starting(void) { if (starting && !never && --late <= 0) { starting = 0; nthr++; } return starting; }
+static long let_go;
+static int os_threads_starting(long *b) { if (starting && !never && --late <= 0) { starting = 0; nthr++; } *b = let_go; return starting; }
 static int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h) { if (i >= nthr) return 0; *c = &ctx[i]; *name = "t"; *h = (HANDLE)(uintptr_t)(i + 1); return 1; }
 static DWORD fake_suspend(HANDLE h) { int i = (int)(uintptr_t)h - 1; if (i == 1 && starts) { starts = 0; if (late || never) starting = 1; else nthr++; } return susp[i]++; }
 static DWORD fake_resume(HANDLE h) { return susp[(int)(uintptr_t)h - 1]--; }
@@ -47,7 +48,12 @@ int main(void) {
         fresh(1, 50, 0); CHECK(HOLD() && held(4) && g_ninfo == 4);              /* it had no place yet: waited for */
     }
     if (on) { fresh(1, 0, 1); CHECK(!ra_hold_save() && held(0) && g_hold_more_fail == 1); starting = 0;     /* never there: no hold, everybody goes on */
-        for (int i = 0; i < g_nth; i++) CHECK(!g_th[i].held); }
+        for (int i = 0; i < g_nth; i++) CHECK(!g_th[i].held);
+        /* one that is lost for good: the holds fail for 500 ms, and work again after that; a new one is waited for as before */
+        double t0 = now_ms(); int bad = 0; g_th_wait0 = 0; fresh(0, 0, 1); starting = 1; while (!ra_hold_save()) { bad++; CHECK(held(0) && now_ms() - t0 < 900); }
+        CHECK(bad > 10 && held(3) && g_th_lost == 1 && now_ms() - t0 > 450);
+        memset(susp, 0, sizeof susp); CHECK(ra_hold_save() && held(3)); memset(susp, 0, sizeof susp); let_go++; starting = 2; CHECK(!ra_hold_save() && held(0));
+        starting = 0; CHECK(ra_hold_save() && held(3) && g_th_lost == 0); }
     /* a load to a state with 3 threads: the 4th was made after it, the 5th while the others were held */
     fresh(0, 0, 0); nthr = 4; g_ninfo = 3; stop_born_threads(); CHECK(g_nborn == 1 && susp[3] == 1 && born_late(5) == 0);
     nthr = 5; CHECK(born_late(5) == on && susp[4] == 0);
