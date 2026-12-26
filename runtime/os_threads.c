@@ -301,6 +301,10 @@ void os_wait_report(FILE *out) {
  * run's context with the NEW run's thread handle, a context that never changes again (guest code, no import) paired with a
  * live thread. The older slots of the object are stale from then on: no handle is given out for them. */
 static void thread_slots_stale(Obj *o, LONG slot) { for (LONG j = 0; j < slot && j < GT_MAX; j++) if (g_threads[j].o == o) g_threads[j].stale = 1; }
+/* (26/12) threads let go (os_StartThread / pthread_create) and threads that took their place: between the two a new thread runs and no list
+ * shows it. The rollback's hold waits for it (r1_state.c th_more); a thread at a wait is never between the two for another one. */
+static volatile LONG g_th_began, g_th_there;
+int os_threads_starting(void) { LONG b = g_th_began; return (int)(b - g_th_there) > 0; }
 /* a guest thread that starts takes the next place (on that thread) */
 static void thread_register(Obj *o, Ctx *c) {
     LONG slot = InterlockedIncrement(&g_threads_n) - 1;
@@ -308,6 +312,7 @@ static void thread_register(Obj *o, Ctx *c) {
     if (slot == GT_MAX * 3 / 4) printf("guest threads: %d made in this session, places for %d: restart the game before long\n", (int)slot, GT_MAX);
     if (slot == GT_MAX) printf("guest threads: all %d places are used: the threads made from now on are NOT held by the rollback: restart the game\n", GT_MAX);
     thread_slots_stale(o, slot);
+    InterlockedIncrement(&g_th_there);
 }
 /* hitch.c (SSBU_HITCH): guest thread i -> context, name, host handle; 0 past the end. */
 int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h) {
@@ -506,7 +511,7 @@ static void os_StartThread(Ctx *c) {
           (unsigned long long)o->fn, o->priority, o->ideal_core, (unsigned long long)o->core_mask, (unsigned long long)o->stack_size, (unsigned long long)c->x[30]);
     InterlockedIncrement(&g_thread_count);
     o->thread = CreateThread(NULL, (SIZE_T)256 << 20, thread_main, o, STACK_SIZE_PARAM_IS_A_RESERVATION | CREATE_SUSPENDED, NULL);
-    if (o->thread) { SetThreadPriority(o->thread, host_priority(o->priority)); apply_sched(o->thread, o->core_mask); ResumeThread(o->thread); }
+    if (o->thread) { SetThreadPriority(o->thread, host_priority(o->priority)); apply_sched(o->thread, o->core_mask); InterlockedIncrement(&g_th_began); ResumeThread(o->thread); }
 }
 /* boot.c, on the main guest thread before the game starts: main.npdm gives it core 0 and priority 44 - 28 = 16 */
 void os_apply_main_sched(void) {
@@ -1259,6 +1264,7 @@ static void pt_create(Ctx *c) {
     SetThreadPriority(o->thread, host_priority(o->priority));
     apply_sched(o->thread, o->core_mask);
     wr64(A0, o->key);
+    InterlockedIncrement(&g_th_began);
     ResumeThread(o->thread);
     RET(0);
 }

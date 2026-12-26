@@ -26,6 +26,7 @@ int main(void) {
     o[1000] = o[7]; thread_register(&o[7], &c[1000]);                           /* thread 7 started again */
     while (guest_thread_info(n, &tc, &nm, &h)) { CHECK(tc == &c[n] && h == (n == 7 ? NULL : n == 1000 ? o[7].thread : o[n].thread)); n++; }
     CHECK(n == 1001);
+    CHECK(!os_threads_starting()); g_th_began = 1002; CHECK(os_threads_starting()); g_th_began = 1001; CHECK(!os_threads_starting());
     for (int i = 0; i < 1000; i++) CHECK(os_guest_tls(i)[3] == i);              /* (each its own) */
     CHECK(guest_thread_tid(900, o[900].thread) == GetCurrentThreadId());
     o[900].finished = 1; CHECK(guest_thread_info(900, &tc, &nm, &h) && !h);
@@ -40,11 +41,11 @@ int main(void) {
 class GuestThreads(unittest.TestCase):
     def test_table(self):
         code = HEAD
-        for start in ('static uint64_t g_tls_tab[', 'static struct { Obj *o; Ctx *c;', 'static volatile LONG g_threads_n;', 'static int g_tidcache'):
+        for start in ('static uint64_t g_tls_tab[', 'static struct { Obj *o; Ctx *c;', 'static volatile LONG g_threads_n;', 'static int g_tidcache', 'static volatile LONG g_th_began'):
             line = [l for l in src_cut.source('os_threads.c') if l.startswith(start)]
             self.assertEqual(len(line), 1, start)
             code += line[0] + '\n'
-        for start in ('static __attribute__((noinline)) uint64_t *tls_mine(', 'uint64_t *os_guest_tls(', 'static void thread_slots_stale(', 'static void thread_register(',
+        for start in ('static __attribute__((noinline)) uint64_t *tls_mine(', 'uint64_t *os_guest_tls(', 'static void thread_slots_stale(', 'int os_threads_starting(', 'static void thread_register(',
                       'int guest_thread_info(', 'DWORD guest_thread_tid('):
             code += src_cut.cut('os_threads.c', start)
         out = src_cut.run(code + MAIN)[0].split('\n')
@@ -53,6 +54,8 @@ class GuestThreads(unittest.TestCase):
 
     def test_both_starts_use_it(self):
         s = '\n'.join(src_cut.source('os_threads.c'))
+        self.assertEqual(len(re.findall(r'InterlockedIncrement\(&g_th_began\);\s+ResumeThread\(o->thread\);', s)), 2)
+        self.assertEqual(s.count('ResumeThread(o->thread);'), 2)
         self.assertEqual(len(re.findall(r'^    thread_register\(o, c\);', s, re.M)), 2)
 
 

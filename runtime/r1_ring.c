@@ -2574,6 +2574,15 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
         for (int i = 0; i < g_nth; i++) if (g_th[i].held) { ResumeThread(g_th[i].h); g_th[i].held = 0; }
         SwitchToThread();
     }
+    /* (26/12, SSBU_RB_HOLDMORE) a guest thread started after stop_born_threads' count, by one that was not back at its wait yet: it would run
+     * on under the load. It is at its very start (maybe inside a lock of the host's), so the load is refused as for a thread still
+     * running, and the next one finds it in the count; a load that may not be refused any more holds it here */
+    {   int late = g_th_running ? 0 : born_late(g_ra_park_ms);
+        if (late) {
+            int refuse = rg_runfix() && rgs_wanted() && !rg_force_load(); static int said;
+            if (said++ < 20) LOG("r1: RING load of frame %lld: %d guest threads started while the others were being held: %s\n", frame, late, refuse ? "the load is refused" : "held for good");
+            if (refuse) g_th_running += late; else stop_born_more();
+        } }
     jl2_load_check(frame, k);
     /* (R3 pub1: fx2j / fx3h, c0000005 in the sound thread's memcpy right after "nus3::audio update not back at its wait after 500 ms
      * ... now guest code") a thread that is still RUNNING guest code (not blocked at a wait) after the hold's 500 ms was suspended in

@@ -75,7 +75,7 @@ void mo_esc_note(int kind, int sym, uint64_t addr) { (void)kind; (void)sym; (voi
 
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);
 int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h);
-uint64_t *os_guest_tls(int i); int os_tls_top(void);      /* os_threads.c: the nn::os TLS slots of guest thread i (-1: of the calling thread); how many are in use */
+uint64_t *os_guest_tls(int i); int os_tls_top(void); int os_threads_starting(void);      /* os_threads.c: the nn::os TLS slots of guest thread i (-1: of the calling thread); how many are in use */
 DWORD guest_thread_tid(int i, HANDLE h);          /* (round 9) os_threads.c: GetThreadId(h) without the system call (SSBU_TIDCACHE) */
 void os_r1_objs(void (*cb)(uint64_t key, int signaled, int count, uint64_t len, uint64_t thread, uint64_t stack, uint64_t stack_size));     /* os_threads.c */
 
@@ -432,19 +432,37 @@ static long long g_sockwait_short;                    /* (0.2.85, report) of tho
  * restore_mode 1: hold each once it waits at the SAME guest return address as at the save (500 ms at most) */
 static struct { HANDLE h; int timeouts; } g_tmo[256]; static int g_ntmo;
 static int *tmo_of(HANDLE h) { for (int i = 0; i < g_ntmo; i++) if (g_tmo[i].h == h) return &g_tmo[i].timeouts; if (g_ntmo < 256) { g_tmo[g_ntmo].h = h; return &g_tmo[g_ntmo++].timeouts; } return NULL; }
-static void park(int restore_mode) {
-    DWORD me = GetCurrentThreadId();
-    Ctx *tc; const char *nm; HANDLE h;
-    if (!restore_mode) {
-        g_nth = 0;
-        for (int i = 0; guest_thread_info(i, &tc, &nm, &h) && g_nth < 256; i++) {
-            if (!h || guest_thread_tid(i, h) == me) continue;
-            Th *t = &g_th[g_nth++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?"; t->tls = os_guest_tls(i);
-        }
-        g_ninfo = 0; while (guest_thread_info(g_ninfo, &tc, &nm, &h)) g_ninfo++;
+/* the guest threads that run, from place `from` on, to g_th (not the calling one); returns how many places there are */
+static int th_list(int from) {
+    DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h; int i = from;
+    for (; guest_thread_info(i, &tc, &nm, &h); i++) {
+        if (!h || guest_thread_tid(i, h) == me) continue;
+        if (g_nth >= 256) { static int said; if (!said++) LOG("r1: more than 256 guest threads run at once: thread %s is NOT held by the rollback\n", nm ? nm : "?"); continue; }
+        Th *t = &g_th[g_nth++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?"; t->tls = os_guest_tls(i);
     }
+    return i;
+}
+/* (26/12) every thread of g_th is held: is one there that was started after the list was made, by a thread that ran on until its hold? It
+ * would run while the state is saved or loaded. 0 = none; 1 = put at the end of g_th, to be held too; -1 = one was still starting after
+ * `limit` ms (it has no place yet, so nobody can hold it). Asked again until 0: with every thread held nobody starts another.
+ * SSBU_RB_HOLDMORE=0: not asked (as before). */
+static int g_hold_more_on = -1; static long long g_hold_more_n, g_hold_more_fail;
+static int hold_more_on(void) { if (g_hold_more_on < 0) { const char *e = getenv("SSBU_RB_HOLDMORE"); g_hold_more_on = !(e && e[0] == '0'); } return g_hold_more_on; }
+static int th_starting(double limit) { if (!os_threads_starting()) return 0; for (double t0 = now_ms(); os_threads_starting(); SwitchToThread()) if (now_ms() - t0 > limit) return 1; return 0; }
+static int th_more(double limit) {
+    if (!hold_more_on()) return 0;
+    if (th_starting(limit)) { g_hold_more_fail++; return -1; }
+    int was = g_nth; g_ninfo = th_list(g_ninfo);
+    if (g_nth == was) return 0;
+    if (g_hold_more_n++ < 20) LOG("r1: hold: thread %s was started while the others were being held: held too\n", g_th[was].name);
+    return 1;
+}
+static void park(int restore_mode) {
+    if (!restore_mode) { g_nth = 0; g_ninfo = th_list(0); }
     g_th_mismatch = 0;
-    for (int i = 0; i < g_nth; i++) {
+    int first = 0;
+more:
+    for (int i = first; i < g_nth; i++) {
         Th *t = &g_th[i];
         double t0 = now_ms();
         t->held = 0; t->parked = 0; t->same = 0; t->wait_ms = 0;
@@ -463,6 +481,7 @@ static void park(int restore_mode) {
         if (!restore_mode) { t->from = t->c->import_from; t->imp = t->c->in_import; t->regs = *t->c; }
         else { t->same = t->parked; if (!t->same) g_th_mismatch++; }
     }
+    if (!restore_mode) { first = g_nth; if (th_more(g_park_ms) > 0) goto more; }
 }
 static void slow_report(const char *when) {        /* which thread made the hold long */
     char b[1500]; int o = 0;
@@ -1169,19 +1188,32 @@ static const char *where(uint8_t *a) {
     return b;
 }
 
-static void stop_born_threads(void) {      /* guest threads created in the window do not exist at the save point: held for good */
-    Ctx *tc; const char *nm; HANDLE h; int o = 0; g_nborn = 0;
-    for (int i = g_ninfo; guest_thread_info(i, &tc, &nm, &h); i++) {
+static int g_born_o, g_born_to;            /* (26/12) g_born_to: the places looked at so far */
+static void stop_born_more(void) {         /* those that came since stop_born_threads (called again when every other thread is held; g_th and g_ninfo are the saved state's) */
+    Ctx *tc; const char *nm; HANDLE h;
+    for (; guest_thread_info(g_born_to, &tc, &nm, &h); g_born_to++) {
         if (!h || GetThreadId(h) == GetCurrentThreadId()) continue;
         SuspendThread(h); g_nborn++;
-        if (o < 1900) o += snprintf(g_born + o, sizeof g_born - o, " [%s %s]", nm ? nm : "?", tc->in_import ? tc->in_import : "guest code");
+        if (g_born_o < 1900) g_born_o += snprintf(g_born + g_born_o, sizeof g_born - g_born_o, " [%s %s]", nm ? nm : "?", tc->in_import ? tc->in_import : "guest code");
     }
-    g_born[o] = 0;
+    g_born[g_born_o] = 0;
+}
+static void stop_born_threads(void) {      /* guest threads created in the window do not exist at the save point: held for good */
+    g_nborn = 0; g_born_o = 0; g_born_to = g_ninfo; stop_born_more();
+}
+/* (26/12) at a load, every thread held: was one started since stop_born_threads (th_more's case)? It is only counted here */
+static int born_late(double limit) {
+    if (!hold_more_on()) return 0;
+    if (th_starting(limit)) { g_hold_more_fail++; return 1; }
+    Ctx *tc; const char *nm; HANDLE h; int n = 0;
+    for (int i = g_born_to; guest_thread_info(i, &tc, &nm, &h); i++) if (h && GetThreadId(h) != GetCurrentThreadId()) n++;
+    g_hold_more_n += n; return n;
 }
 static void restore(Ctx *c) {
     double tp0 = now_ms();
     if (!getenv("SSBU_R1_KEEP_NEW_THREADS")) stop_born_threads();
     park_quiet(1);
+    if (!getenv("SSBU_R1_KEEP_NEW_THREADS") && hold_more_on()) { th_starting(g_park_ms); stop_born_more(); }
     double t0 = now_ms();
     g_ne = 0;
     size_t pages = 0, ranges_hit = 0, ranges_hit_bytes = 0, skipped = 0;
@@ -2826,15 +2858,9 @@ static int hf_same(Th *t) {
 static void hf_note(Th *t) { unsigned i = (unsigned)(((uintptr_t)t->h >> 2) % HF_N); g_hf[i].h = t->h; g_hf[i].imp = t->c->in_import; g_hf[i].from = t->c->import_from; g_hf[i].rsp = g_tb_rsp; g_hf[i].rip = g_tb_rip; }
 static long long g_hold_par_fast, g_hold_par_ok, g_hold_par_back;      /* (round 9, SSBU_RB_HOLDPAR) threads held by HOLDFAST / by the question, let go */
 static int ra_hold_save(void) {
-    DWORD me = GetCurrentThreadId(); Ctx *tc; const char *nm; HANDLE h;
     if (g_hp_on < 0) g_hp_on = getenv("SSBU_RB_HOLD_PROF") && atoi(getenv("SSBU_RB_HOLD_PROF")) > 0;
     if (g_hp_on) g_hp_holds++;
-    g_nth = 0;
-    for (int i = 0; guest_thread_info(i, &tc, &nm, &h) && g_nth < 256; i++) {
-        if (!h || guest_thread_tid(i, h) == me) continue;
-        Th *t = &g_th[g_nth++]; memset(t, 0, sizeof *t); t->h = h; t->c = tc; t->name = nm ? nm : "?"; t->tls = os_guest_tls(i);
-    }
-    g_ninfo = 0; while (guest_thread_info(g_ninfo, &tc, &nm, &h)) g_ninfo++;
+    g_nth = 0; g_ninfo = th_list(0);
     static int all_first = -1; if (all_first < 0) { const char *e = getenv("SSBU_RB_HOLD_ALL"); all_first = rgs_wanted() && e && atoi(e) != 0; }
     int af = all_first;      /* (round 9: 2 = HOLDPAR's pre-suspension for this hold) */      /* opt-in: saved ~0.07 ms only; rb2f1 crashed with it (cause not shown) */
     static uint8_t pre[256];                                /* (R2 round 3, ring only) every thread suspended first, then checked: the kernel delivers the suspends together */
@@ -2858,7 +2884,9 @@ static int ra_hold_save(void) {
                                * this a failed hold left them suspended for good - the sound thread stopped in 3 of 7 TaC runs, r9_hp) */
     }
     if (af == 1) for (int i = 0; i < g_nth; i++) pre[i] = !ra_free(g_th[i].name) && SuspendThread(g_th[i].h) != (DWORD)-1;
-    for (int i = 0; i < g_nth; i++) {
+    int first = 0;
+more:
+    for (int i = first; i < g_nth; i++) {
         Th *t = &g_th[i];
         if (ra_free(t->name)) continue;
         if (t->held) continue;                                /* (round 9, HOLDPAR: held in the pass above) */
@@ -2892,6 +2920,13 @@ static int ra_hold_save(void) {
         }
         if (g_hp_on) hp_add(t->name, now_ms() - t0, spins);
         t->from = t->c->import_from; t->imp = t->c->in_import; t->regs = *t->c;
+    }
+    first = g_nth;
+    int mr = th_more(g_ra_park_ms); if (mr > 0) goto more;      /* (26/12) a thread started meanwhile: held too */
+    if (mr < 0) {                                         /* (one still starting: this hold fails, as with a thread that reaches no wait) */
+        for (int j = 0; j < g_nth; j++) if (g_th[j].held) { if (!(g_snd_keep && snd_kept_at(g_th[j].h) >= 0)) ResumeThread(g_th[j].h); g_th[j].held = 0; }
+        g_ra_busy = "a thread that is just starting"; g_ra_busy_imp = NULL; g_ra_skip_why[2]++;
+        return 0;
     }
     for (int i = 0; i < g_nth; i++) if (g_th[i].held && sock_wait_mark(g_th[i].imp)) g_sockwait_holds++;
     return 1;
@@ -3051,6 +3086,7 @@ static void ra_restore(Ctx *c) {
         g_ra_fiber_waits++;
         SwitchToThread();
     }
+    if (hold_more_on()) { th_starting(g_ra_park_ms); stop_born_more(); }
     double t1 = now_ms();
     cp_init(); g_cp_defer = 1;
     size_t n = mark_sweep(1);
