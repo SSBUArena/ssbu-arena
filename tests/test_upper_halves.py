@@ -69,6 +69,22 @@ class UpperHalves(unittest.TestCase):
         if has_avx:                                       # the test can see one: with the switch as before there are some
             self.assertGreater(wide_before, 0)
 
+    def test_page_copy(self):
+        # a load's page copy: the store that meets the read-only page is not a 32-byte one, and the page is right
+        code = HEAD.replace('static LONG CALLBACK on_fault', '#include <intrin.h>\n#include <immintrin.h>\n#ifndef __AVXINTRIN_H\n#include <avxintrin.h>\n#include <avx2intrin.h>\n#endif\nstatic LONG CALLBACK on_fault')
+        code += 'static void cp_page_nt_sse2(uint8_t *d, const uint8_t *s) { memcpy(d, s, PG); }\n' + src_cut.cut('r1_state.c', '__attribute__((target("avx2"))) static void cp_page_nt_avx2(')
+        code += r'''
+int main(void) {
+    static __declspec(align(4096)) unsigned char src[PG]; DWORD old; int bad = 0; if (__isa_available < 2) { printf("0 0 0"); return 0; } if (!IsProcessorFeaturePresent(40)) { printf("0 0 0"); return 0; }
+    mem = VirtualAlloc(NULL, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); AddVectoredExceptionHandler(1, on_fault);
+    for (int r = 0; r < 200; r++) { for (int i = 0; i < PG; i++) src[i] = (unsigned char)(i * 37 + r + 1); VirtualProtect(mem, PG, PAGE_READONLY, &old); cp_page_nt_avx2(mem, src); bad += memcmp(mem, src, PG) != 0; }
+    printf("%ld %ld %d", faults, wide, bad); return 0;
+}
+'''
+        faults, wide, bad = map(int, src_cut.run(code)[0].split())
+        self.assertIn(faults, (0, 200))
+        self.assertEqual((wide, bad), (0, 0))
+
 
 if __name__ == '__main__':
     unittest.main()

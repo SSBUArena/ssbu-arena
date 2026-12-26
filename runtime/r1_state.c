@@ -2092,6 +2092,9 @@ static void cp_page_nt_h(uint8_t *d, const uint8_t *s, uint64_t out[2]) {      /
  * changed capture pages and LOADSNAP copies; falls back to SSE2 if destination is only 16-byte aligned (e.g. g_catch). */
 __attribute__((target("avx2"))) static void cp_page_nt_avx2(uint8_t *d, const uint8_t *s) {
     if (((uintptr_t)d & 31) != 0) { cp_page_nt_sse2(d, s); return; }
+    /* (26/12) a load's target can be a page still read-only (the lazy base) or only reserved: its first store faults and is mended (lb_veh,
+     * rg_load_fault), and the ymm registers can come back without their upper halves (upper_halves.h). So the first store is this one */
+    _mm_stream_si128((__m128i *)d, _mm_loadu_si128((const __m128i *)s)); _ReadWriteBarrier();
     __m256i *D = (__m256i *)d; const __m256i *S = (const __m256i *)s;
     for (int i = 0; i < 4096 / 32; i += 8) {
         __m256i a0 = _mm256_loadu_si256(S + i),     a1 = _mm256_loadu_si256(S + i + 1);
