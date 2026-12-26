@@ -800,13 +800,13 @@ static void rg_stack_one(uint64_t lo, uint64_t n, void **buf, size_t cap, long l
  * RESULT (round 15, loop BF r15h1, control): ~9.8 of ~56 stacks per question round would be skipped, but 2618 pages were found on them in
  * 27659 such questions (the load's own copies into held threads' stacks show up at the next question): not proved safe, and the gain is
  * at most ~10 x 2.7 us per round. OFF by default (0); do not turn on without handling the load's writes. */
-static int g_sk_on = -1; static uint64_t g_sk_cyc[1024], g_sk_lo[1024]; static uint8_t g_sk_have[1024], g_sk_flag;
+static int g_sk_on = -1; static uint64_t g_sk_cyc[R1_STK_MAX], g_sk_lo[R1_STK_MAX]; static uint8_t g_sk_have[R1_STK_MAX], g_sk_flag;
 static long long g_sk_asked, g_sk_skipped, g_sk_ctl_n, g_sk_ctl_pages, g_sk_qfail;
 static void (*g_sk_inner)(uint64_t lo, uint64_t n);
 void os_r1_stacks_ex(void (*cb)(int idx, uint64_t lo, uint64_t n, HANDLE h));
 static void rg_sk_cb(int i, uint64_t lo, uint64_t n, HANDLE h) {
     g_sk_flag = 0;
-    if (g_sk_on > 0 && h && i < 1024) {
+    if (g_sk_on > 0 && h && i < R1_STK_MAX) {
         ULONG64 cy = 0;
         if (QueryThreadCycleTime(h, &cy)) {
             if (g_sk_have[i] && cy == g_sk_cyc[i] && lo == g_sk_lo[i]) { if (g_sk_on == 1) { g_sk_skipped++; return; } g_sk_flag = 1; g_sk_ctl_n++; }
@@ -832,11 +832,11 @@ static void rg_stack_cb(uint64_t lo, uint64_t n) {
  * on main (~60 GetWriteWatch, 0.06 + 0.04 ms). rg_pww asks them all before the sweep, spread over main and the copy helpers: the stacks'
  * pages are marked in the mark maps as rg_stack_cb does (two threads may set the same byte to 1), the extras' answers are kept per piece
  * for the rgx_each that follows (it uses them instead of asking). Same questions, same answers. SSBU_RB_PWW=0: on main as before. */
-static uint64_t g_pw_lo[1024], g_pw_n[1024]; static int g_pw_ns, g_pw_nx, g_pw_parts, g_pw_on = -1, g_pw_stacks_done, g_pw_x_ready;
+static uint64_t g_pw_lo[R1_STK_MAX], g_pw_n[R1_STK_MAX]; static int g_pw_ns, g_pw_nx, g_pw_parts, g_pw_on = -1, g_pw_stacks_done, g_pw_x_ready;
 static void **g_pw_buf[PSW_MAX]; static size_t g_pw_bufcap; static long long g_pw_pages[PSW_MAX], g_pw_fail[PSW_MAX], g_pw_runs;
 static void **g_pw_xaddr; static size_t g_pw_xcap; static ULONG_PTR *g_pw_xcnt; static int8_t *g_pw_xok; static int g_pw_xn;
-static uint8_t g_pw_cf[1024]; static long long g_pw_cpg[PSW_MAX];
-static void rg_pw_collect(uint64_t lo, uint64_t n) { if (g_pw_ns < 1024) { g_pw_lo[g_pw_ns] = lo; g_pw_n[g_pw_ns] = n; g_pw_cf[g_pw_ns] = g_sk_flag; g_pw_ns++; } }
+static uint8_t g_pw_cf[R1_STK_MAX]; static long long g_pw_cpg[PSW_MAX];
+static void rg_pw_collect(uint64_t lo, uint64_t n) { if (g_pw_ns < R1_STK_MAX) { g_pw_lo[g_pw_ns] = lo; g_pw_n[g_pw_ns] = n; g_pw_cf[g_pw_ns] = g_sk_flag; g_pw_ns++; } }
 static void rg_pw_part(int k) {
     g_pw_pages[k] = g_pw_fail[k] = g_pw_cpg[k] = 0;
     for (int t = k; t < g_pw_ns + g_pw_nx; t += g_pw_parts) {
@@ -852,7 +852,7 @@ static void rg_pww(int extras) {                       /* extras: the extras' an
     if (g_pw_on < 0) { const char *e = getenv("SSBU_RB_PWW"); g_pw_on = !(e && e[0] == '0'); }
     if (!g_pw_on || g_ncp <= 0 || g_ncp + 1 > PSW_MAX) return;
     g_pw_ns = 0; rg_stacks_each(rg_pw_collect);
-    if (g_pw_ns >= 1024) return;                        /* (more stacks than the list holds: the old way) */
+    if (g_pw_ns >= R1_STK_MAX) return;                        /* (more stacks than the list holds: the old way) */
     size_t mx = 0; for (int i = 0; i < g_pw_ns; i++) { size_t np = (size_t)((g_pw_n[i] + 0x2fff) >> 12); if (np > mx) mx = np; }
     if (mx + 256 > g_pw_bufcap) { for (int k = 0; k < PSW_MAX; k++) { free(g_pw_buf[k]); g_pw_buf[k] = NULL; } g_pw_bufcap = mx + 256; }
     for (int k = 0; k <= g_ncp; k++) if (!g_pw_buf[k] && !(g_pw_buf[k] = malloc(g_pw_bufcap * sizeof(void *)))) return;
@@ -867,8 +867,8 @@ static void rg_pww(int extras) {                       /* extras: the extras' an
     for (int k = 0; k < g_pw_parts; k++) { g_sw_pages += g_pw_pages[k] + g_pw_cpg[k]; g_sw_fail += g_pw_fail[k]; g_sk_ctl_pages += g_pw_cpg[k]; }
     g_pw_stacks_done = 1; g_pw_x_ready = g_pw_nx > 0; g_pw_runs++;
 }
-static uint64_t g_sw_lo[1024], g_sw_hi[1024]; static int g_sw_n;
-static void rg_stack_list(uint64_t lo, uint64_t n) { if (g_sw_n < 1024) { g_sw_lo[g_sw_n] = lo; g_sw_hi[g_sw_n] = lo + n; g_sw_n++; } }
+static uint64_t g_sw_lo[R1_STK_MAX], g_sw_hi[R1_STK_MAX]; static int g_sw_n;
+static void rg_stack_list(uint64_t lo, uint64_t n) { if (g_sw_n < R1_STK_MAX) { g_sw_lo[g_sw_n] = lo; g_sw_hi[g_sw_n] = lo + n; g_sw_n++; } }
 static void rg_sp_check(uint64_t sp, const char *who) {      /* an SP inside a window must be in a registered stack */
     uint64_t w1 = (uint64_t)(uintptr_t)g_win1;
     if (!((w1 && sp >= w1 && sp < w1 + g_wn1) || (sp >= WIN2 && sp < WIN2 + WN2))) return;
@@ -2403,14 +2403,14 @@ static void rg_loadwarm(size_t pages) {
  * the extras' allocation that holds its SP. Also: NVN pool pages, other window pages, other extras; each split by "predicted the same"
  * (LOADHASH bit 4: hashed, not copied when equal). Report line "RING load classes". Nothing changes in the load. */
 static int g_lc_on = -1; static long long g_lc_loads, g_lc_cnt[8][2];
-static uint64_t g_lc_slo[1024], g_lc_shi[1024]; static int g_lc_ns;
-static void rg_lc_stk(uint64_t lo, uint64_t n) { if (g_lc_ns < 1024) { g_lc_slo[g_lc_ns] = lo; g_lc_shi[g_lc_ns] = lo + n; g_lc_ns++; } }
+static uint64_t g_lc_slo[R1_STK_MAX], g_lc_shi[R1_STK_MAX]; static int g_lc_ns;
+static void rg_lc_stk(uint64_t lo, uint64_t n) { if (g_lc_ns < R1_STK_MAX) { g_lc_slo[g_lc_ns] = lo; g_lc_shi[g_lc_ns] = lo + n; g_lc_ns++; } }
 static uint64_t g_lc_mlo, g_lc_mhi, g_lc_msp_seen;
 static void rg_ldclass(RgSlot *g) {
     if (g_lc_on < 0) { const char *e = getenv("SSBU_RB_LDCLASS"); g_lc_on = e ? atoi(e) : 0; }
     if (g_lc_on <= 0) return;
     g_lc_ns = 0; os_r1_stacks(rg_lc_stk);
-    static uint64_t minsp[1024]; for (int k = 0; k < g_lc_ns; k++) minsp[k] = ~0ull;
+    static uint64_t minsp[R1_STK_MAX]; for (int k = 0; k < g_lc_ns; k++) minsp[k] = ~0ull;
     uint64_t msp = g->ctx.x[31];
     if (!(msp >= g_lc_mlo && msp < g_lc_mhi)) {           /* main's stack allocation (extras): found once */
         MEMORY_BASIC_INFORMATION m; g_lc_mlo = g_lc_mhi = 0;

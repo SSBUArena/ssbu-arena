@@ -10,6 +10,7 @@
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "r1_limits.h"
 /* L1 round 3, TEST ONLY: guest sync calls during the SSBU_L1_TRACE window (display.c) */
 #ifdef _WIN32
 int display_l1_trace(void); double display_l1_ms(void); const char *guest_thread_name_of(unsigned long tid);
@@ -211,7 +212,7 @@ static __declspec(thread) uint64_t t_thread;          /* guest ThreadType* of th
  * took the cache away and left the pointer (nu::GraphicsDevice::Update: c0000005 in f_7103929760 at its next free). So the ring saves and
  * restores the slots (r1_state.c tls_save / tls_load), and they are not thread-local themselves: another thread reaches them by the
  * thread's place in g_threads (os_guest_tls), also after that thread ended. A thread without a place has its own, not restored. */
-static uint64_t g_tls_tab[256][64];
+static uint64_t g_tls_tab[GT_MAX][64];
 static __declspec(thread) uint64_t *t_tlsp;           /* this thread's slots */
 static volatile LONG g_tls_top;                       /* slots ever handed out: the highest + 1 */
 static __attribute__((noinline)) uint64_t *tls_mine(void) {      /* (not inlined: as fiber_cur, below) */
@@ -219,7 +220,7 @@ static __attribute__((noinline)) uint64_t *tls_mine(void) {      /* (not inlined
     if (!t_tlsp && !(t_tlsp = calloc(64, sizeof *t_tlsp))) guest_trap("nn::os TLS: no memory for a thread's slots", 0);
     return t_tlsp;
 }
-uint64_t *os_guest_tls(int i) { return i < 0 ? tls_mine() : i < 256 ? g_tls_tab[i] : NULL; }      /* of guest thread i (guest_thread_info), -1: of the calling thread */
+uint64_t *os_guest_tls(int i) { return i < 0 ? tls_mine() : i < GT_MAX ? g_tls_tab[i] : NULL; }      /* of guest thread i (guest_thread_info), -1: of the calling thread */
 int os_tls_top(void) { return (int)g_tls_top; }
 static uint64_t g_tls_dtor[64];                       /* guest destructor of each slot, 0 = none */
 static volatile LONG g_tls_used[64];
@@ -261,12 +262,12 @@ static Ctx *new_ctx(uint64_t stack_top) {
 }
 
 /* Every guest thread's context, so a report can say where each one is. */
-static struct { Obj *o; Ctx *c; int stale; volatile DWORD tid; } g_threads[256];      /* (R3 lwr) stale: an older run of the same thread object (started again); (round 9) tid: the host thread id of this run */
+static struct { Obj *o; Ctx *c; int stale; volatile DWORD tid; } g_threads[GT_MAX];      /* (R3 lwr) stale: an older run of the same thread object (started again); (round 9) tid: the host thread id of this run */
 static volatile LONG g_threads_n;
 
 void dump_guest_threads(FILE *out) {
     fprintf(out, "\nguest threads (last function entered, link register):\n");
-    for (int i = 0; i < g_threads_n && i < 256; i++) {
+    for (int i = 0; i < g_threads_n && i < GT_MAX; i++) {
         Obj *o = g_threads[i].o;
         Ctx *c = g_threads[i].c;
         fprintf(out, "  %-20s %s  f_%llx  lr=%llx  %s%s (from %llx)\n", o->name ? (const char *)(uintptr_t)o->name : "?",
@@ -282,7 +283,7 @@ void dump_guest_threads(FILE *out) {
 static Obj *obj_peek(uint64_t key);                   /* below (R1): a look-up without the table lock */
 void os_wait_report(FILE *out) {
     fprintf(out, "  guest threads (blocking import, its first argument, the state of that nn::os object):\n");
-    for (int i = 0; i < g_threads_n && i < 256; i++) {
+    for (int i = 0; i < g_threads_n && i < GT_MAX; i++) {
         Obj *o = g_threads[i].o;
         Ctx *c = g_threads[i].c;
         if (!o || !c) continue;
@@ -299,10 +300,18 @@ void os_wait_report(FILE *out) {
  * game's NetSystem thread, each time a Local Wireless session starts) is the same object: its older slot kept the finished
  * run's context with the NEW run's thread handle, a context that never changes again (guest code, no import) paired with a
  * live thread. The older slots of the object are stale from then on: no handle is given out for them. */
-static void thread_slots_stale(Obj *o, LONG slot) { for (LONG j = 0; j < slot && j < 256; j++) if (g_threads[j].o == o) g_threads[j].stale = 1; }
+static void thread_slots_stale(Obj *o, LONG slot) { for (LONG j = 0; j < slot && j < GT_MAX; j++) if (g_threads[j].o == o) g_threads[j].stale = 1; }
+/* a guest thread that starts takes the next place (on that thread) */
+static void thread_register(Obj *o, Ctx *c) {
+    LONG slot = InterlockedIncrement(&g_threads_n) - 1;
+    if (slot < GT_MAX) { t_tlsp = g_tls_tab[slot]; g_threads[slot].tid = GetCurrentThreadId(); _ReadWriteBarrier(); g_threads[slot].o = o; g_threads[slot].c = c; }
+    if (slot == GT_MAX * 3 / 4) printf("guest threads: %d made in this session, places for %d: restart the game before long\n", (int)slot, GT_MAX);
+    if (slot == GT_MAX) printf("guest threads: all %d places are used: the threads made from now on are NOT held by the rollback: restart the game\n", GT_MAX);
+    thread_slots_stale(o, slot);
+}
 /* hitch.c (SSBU_HITCH): guest thread i -> context, name, host handle; 0 past the end. */
 int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h) {
-    if (i < 0 || i >= g_threads_n || i >= 256 || !g_threads[i].o || !g_threads[i].c) return 0;
+    if (i < 0 || i >= g_threads_n || i >= GT_MAX || !g_threads[i].o || !g_threads[i].c) return 0;
     *c = g_threads[i].c; *name = g_threads[i].o->name ? (const char *)(uintptr_t)g_threads[i].o->name : NULL; *h = g_threads[i].o->finished || g_threads[i].stale ? NULL : g_threads[i].o->thread;
     return 1;
 }
@@ -313,7 +322,7 @@ int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h) {
 static int g_tidcache = -1;
 DWORD guest_thread_tid(int i, HANDLE h) {
     if (g_tidcache < 0) { const char *e = getenv("SSBU_TIDCACHE"); g_tidcache = !(e && e[0] == '0'); }
-    if (g_tidcache && i >= 0 && i < 256 && i < g_threads_n && g_threads[i].tid && g_threads[i].o && h == g_threads[i].o->thread) return g_threads[i].tid;
+    if (g_tidcache && i >= 0 && i < GT_MAX && i < g_threads_n && g_threads[i].tid && g_threads[i].o && h == g_threads[i].o->thread) return g_threads[i].tid;
     return h ? GetThreadId(h) : 0;
 }
 void hitch_cur_ctx(Ctx *c);
@@ -321,15 +330,15 @@ void hitch_cur_ctx(Ctx *c);
 const char *guest_thread_name_of(DWORD tid) {
     if (g_tidcache < 0) { const char *e = getenv("SSBU_TIDCACHE"); g_tidcache = !(e && e[0] == '0'); }
     if (g_tidcache) {                                 /* (round 9) the ids each run recorded: a live run's id is unique (its handle is open) */
-        for (int i = 0; i < g_threads_n && i < 256; i++) {
+        for (int i = 0; i < g_threads_n && i < GT_MAX; i++) {
             Obj *o = g_threads[i].o;
             if (o && o->thread && !g_threads[i].stale && g_threads[i].tid == tid) return o->name ? (const char *)(uintptr_t)o->name : "?";
         }
-        for (int i = 0; i < g_threads_n && i < 256; i++) if (!g_threads[i].tid) { Obj *o = g_threads[i].o;      /* (a run not recorded yet: asked) */
+        for (int i = 0; i < g_threads_n && i < GT_MAX; i++) if (!g_threads[i].tid) { Obj *o = g_threads[i].o;      /* (a run not recorded yet: asked) */
             if (o && o->thread && GetThreadId(o->thread) == tid) return o->name ? (const char *)(uintptr_t)o->name : "?"; }
         return NULL;
     }
-    for (int i = 0; i < g_threads_n && i < 256; i++) {
+    for (int i = 0; i < g_threads_n && i < GT_MAX; i++) {
         Obj *o = g_threads[i].o;
         if (o && o->thread && GetThreadId(o->thread) == tid) return o->name ? (const char *)(uintptr_t)o->name : "?";
     }
@@ -359,9 +368,7 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     { void display_perf_thread(void); display_perf_thread(); }      /* track V session 14: the game's threads on the performance cores of a hybrid CPU (display.c; SSBU_PCORES=0 off) */
     Ctx *c = new_ctx(o->stack + o->stack_size);
     wr64(c->tpidr + 0x1f8, o->key);                   /* Horizon thread-local region: the ThreadType pointer lives at +0x1f8 */
-    LONG slot = InterlockedIncrement(&g_threads_n) - 1;
-    if (slot < 256) { t_tlsp = g_tls_tab[slot]; g_threads[slot].tid = GetCurrentThreadId(); _ReadWriteBarrier(); g_threads[slot].o = o; g_threads[slot].c = c; }
-    thread_slots_stale(o, slot);
+    thread_register(o, c);
     c->x[0] = o->arg;
     trace_printf("--- thread %llx started (entry %llx, name %s)\n", (unsigned long long)o->key, (unsigned long long)o->fn,
                  o->name ? (const char *)(uintptr_t)o->name : "?");
@@ -379,14 +386,15 @@ static DWORD WINAPI thread_main(LPVOID arg) {
 
 /* (Arena perf) every guest stack handed to a thread or a fiber (r1_ring.c write-watches them: stores relative to the SP
  * carry no page mark). Kept for good (a stack's memory may be reused: asking about it then is harmless). */
-static struct { uint64_t lo, n, key; } g_r1_stk[1024]; static int g_r1_nstk; static SRWLOCK g_r1_stk_lock = SRWLOCK_INIT;      /* key: the thread whose own stack it is (0: a fibre's) */
+static struct { uint64_t lo, n, key; } g_r1_stk[R1_STK_MAX]; static int g_r1_nstk; static SRWLOCK g_r1_stk_lock = SRWLOCK_INIT;      /* key: the thread whose own stack it is (0: a fibre's) */
 static void r1_stack_note_k(uint64_t lo, uint64_t n, uint64_t key);
 static void r1_stack_note(uint64_t lo, uint64_t n) { r1_stack_note_k(lo, n, 0); }
 static void r1_stack_note_k(uint64_t lo, uint64_t n, uint64_t key) {
     if (!lo || !n) return;
     AcquireSRWLockExclusive(&g_r1_stk_lock);
     int i; for (i = 0; i < g_r1_nstk; i++) if (g_r1_stk[i].lo == lo) { if (n > g_r1_stk[i].n) g_r1_stk[i].n = n; g_r1_stk[i].key = key; break; }
-    if (i == g_r1_nstk && g_r1_nstk < 1024) { g_r1_stk[i].lo = lo; g_r1_stk[i].n = n; g_r1_stk[i].key = key; g_r1_nstk++; }
+    if (i == g_r1_nstk && g_r1_nstk == R1_STK_MAX) { static int said; if (!said++) printf("r1: more than %d guest stacks: the stores to the new ones are NOT tracked by the rollback\n", R1_STK_MAX); }
+    if (i == g_r1_nstk && g_r1_nstk < R1_STK_MAX) { g_r1_stk[i].lo = lo; g_r1_stk[i].n = n; g_r1_stk[i].key = key; g_r1_nstk++; }
     ReleaseSRWLockExclusive(&g_r1_stk_lock);
 }
 void os_r1_stacks(void (*cb)(uint64_t lo, uint64_t n)) {
@@ -1210,9 +1218,7 @@ static DWORD WINAPI pthread_main(LPVOID arg) {
     t_thread = o->key;
     Ctx *c = new_ctx(o->stack + o->stack_size);
     wr64(c->tpidr + 0x1f8, o->key);                   /* the ThreadType pointer, as for nn::os threads */
-    LONG slot = InterlockedIncrement(&g_threads_n) - 1;
-    if (slot < 256) { t_tlsp = g_tls_tab[slot]; g_threads[slot].tid = GetCurrentThreadId(); _ReadWriteBarrier(); g_threads[slot].o = o; g_threads[slot].c = c; }
-    thread_slots_stale(o, slot);
+    thread_register(o, c);
     c->x[0] = o->arg;
     trace_printf("--- pthread %llx started (entry %llx)\n", (unsigned long long)o->key, (unsigned long long)o->fn);
     call_guest(c, o->fn);

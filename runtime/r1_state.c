@@ -69,6 +69,7 @@ void mo_esc_note(int kind, int sym, uint64_t addr) { (void)kind; (void)sym; (voi
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "r1_limits.h"
 #include "commit_probe.h"                           /* (rb-mem) ask Windows for commit (page file growth) before rollback is turned off */
 
 
