@@ -3794,10 +3794,11 @@ void r1_dc_defer_commit(void *p, size_t n) {             /* nnsdk.c os_AllocateM
     if (a < g_win1) { n -= (size_t)(g_win1 - a); a = g_win1; }
     if (n > (size_t)(g_win1 + g_wn1 - a)) n = (size_t)(g_win1 + g_wn1 - a);
     size_t i0 = (size_t)(a - g_win1) >> 12, i1 = ((size_t)(a - g_win1) + n + PG - 1) >> 12;
+    uint8_t keep = g_rbg_in_match ? 2 : 0;            /* (26/12) in the match a load can go back to before this clear: noted still; outside one no load comes: done with */
     AcquireSRWLockExclusive(&g_dfr_lock);
     for (size_t i = i0; i < i1; ) {
         if (!(g_dfr[i] & 2)) { i++; continue; }
-        size_t j = i; while (j < i1 && (g_dfr[j] & 2)) { if (g_dfr[j] & 1) g_dfr_now--; g_dfr[j] = 2; j++; }
+        size_t j = i; while (j < i1 && (g_dfr[j] & 2)) { if (g_dfr[j] & 1) g_dfr_now--; g_dfr[j] = keep; j++; }
         uint8_t *z = g_win1 + (i << 12); size_t len = (j - i) << 12;
         r1_wrote((uint64_t)(uintptr_t)z, len);            /* marked (the ring takes the old bytes first), then cleared */
         memset(z, 0, len); g_dfr_zero += (long long)(j - i); g_dfr_zcalls++;
@@ -3812,7 +3813,10 @@ static void dfr_flush(void) {                            /* rb_rollback.c rbg_fi
     for (size_t r = 0; r < g_dfr_nrun; r++) {
         size_t i0 = g_dfr_run[r][0], i1 = i0 + g_dfr_run[r][1];
         for (size_t i = i0; i < i1; ) {
-            if (!(g_dfr[i] & 1) || dfr_mode() == 2) { g_dfr[i] = (g_dfr[i] & 1) ? 2 : 0; i++; continue; }      /* (=2: still given back: cleared when the game takes it again) */
+            /* =2: still given back: cleared when the game takes it again. (26/12) So is a page the game had taken again (bit 1 alone): a load
+             * may have gone back to before that, and it lies there given back with its old bytes. Before, its note went here (the game then got
+             * the old bytes instead of zeros), also that of every page given back twice in the match (its second run came by here) */
+            if (!(g_dfr[i] & 1) || dfr_mode() == 2) { g_dfr[i] = g_dfr[i] ? 2 : 0; i++; continue; }
             size_t j = i; while (j < i1 && (g_dfr[j] & 1)) { g_dfr[j] = 0; j++; }
             uint8_t *a = g_win1 + (i << 12); size_t len = (j - i) << 12;
             r1_dc_begin(); r1_on_decommit(a, len);
