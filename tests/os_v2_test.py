@@ -6,6 +6,7 @@ No game runs, nothing goes on the network, the player's own files are not touche
     python tests/os_v2_test.py [path of SSBU Arena.exe]
 
 Checks:
+- a game older than its launcher (an update that stopped): --os-status update_pending, online --play 57 update_needed.
 - --os-status: still "v":1, plus "protocol":2, "min_protocol", "commands", "settings_rev", "launcher_open".
 - --settings-get: the schema's groups with the values; only region, ping and crash_reports are shared with OpenSmash.
 - --settings-set: the values written where Arena's window writes them (launcher.ini, graphics.ini, controllers.ini
@@ -122,6 +123,22 @@ def main():
         check('os-status: v1 line with protocol 2', rc == 0 and s.get('v') == 1 and s.get('protocol') == 2 and s.get('min_protocol') == 1, out)
         check('os-status: commands, settings_rev, launcher_open false', 'settings-set' in s.get('commands', []) and len(s.get('settings_rev') or '') == 16
               and s.get('launcher_open') is False and s.get('play_running') is False, out)
+
+        # a game older than the launcher (its update stopped): said by --os-status, refused by an online --play; offline it plays
+        check('os-status: update_pending false', s.get('update_pending') is False, out)
+        proj, pend = os.path.join(root, 'tools', 'launcher', 'arena', 'ArenaLauncher.csproj'), os.path.join(root, 'build', 'update_pending.txt')
+        write(os.path.join(root, 'build', 'work', 'ssbu_native.exe'), 'not a game, SSBU_ONLINE\n')
+        for what, path, text, old in (('sources of 0.1.0', proj, '<Version>0.1.0</Version>\n', True), ('sources of 99.0.0', proj, '<Version>99.0.0</Version>\n', False),
+                                      ('an update that did not end', pend, 'x\n', True)):
+            write(path, text)
+            s = last(run(exe, '--os-status')[1])
+            rc, ls, out = run(exe, '--play', '--no-ui')
+            e = last(ls)
+            check('%s: update_pending %s, online --play %s' % (what, old, 'refused: update_needed, action setup' if old else 'goes on to the next check'),
+                  s.get('update_pending') is old and ((rc == 57 and e.get('error') == 'update_needed' and e.get('action') == 'setup') if old else rc not in (0, 57)), out)
+        rc, ls, out = run(exe, '--play', '--no-ui', '--offline')
+        check('an update that did not end: offline --play is not refused for it', rc not in (0, 57), out)
+        os.remove(pend)
 
         # get
         rc, ls, out = run(exe, '--settings-get')

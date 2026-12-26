@@ -665,6 +665,8 @@ static void tx(const void *p, int n, const struct sockaddr_in *to) {
 void rbn_rx(const uint8_t *p, int n);                  /* rb_net.c */
 static volatile uint32_t g_rb_peer;
 int net_rb_ready(void) { return g_cfg > 0 && g_joined && g_sock != INVALID_SOCKET; }
+/* why this game is not in the lobby, in the lobby's own words ("update SSBU Arena: ..."); NULL = joined, or no answer yet */
+const char *net_reject_text(void) { return g_cfg > 0 && !g_joined && g_reject[0] ? g_reject : NULL; }
 /* (R3 pub1, testers 2026-10-20: "messages sent 0, received 0" for 120 s with the other player in the room) the destination was
  * only learnt from a message received (g_rb_peer), so the joiner's first messages went to "0 = every other player of this lobby
  * code", which the PUBLIC lobby drops (tools_net/ssbu_lobby.py: destination 0 only with a private code): neither game ever

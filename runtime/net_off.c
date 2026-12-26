@@ -11,6 +11,7 @@ int net_log_level(void) { return 0; }
 void net_start(void) {}
 uint32_t net_my_ip(void) { return 0; }
 int net_rb_no_destination(void) { return 0; }      /* (R3 pub1) rb_net.c's notice */
+const char *net_reject_text(void) { return 0; }    /* net_relay.c */
 int net_rb_ready(void) { return 0; }                /* rb_net.c (rollback over the network: off without online play) */
 int net_rb_send(const void *p, int n) { (void)p; (void)n; return 0; }
 int net_lobby_gone(void) { return 0; }

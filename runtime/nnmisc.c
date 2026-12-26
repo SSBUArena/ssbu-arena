@@ -608,9 +608,11 @@ static void err_Variant_toCode(Ctx *c) { RET(rd64(A0 + 4)); }
  * runs (SSBU_SEQ / SSBU_PLAY / SSBU_PRESS / SSBU_SCRIPT) and SSBU_ERROR_DIALOG=0 only log, so tests never hang. */
 static void err_dialog(unsigned category, unsigned number) {
     const char *off = getenv("SSBU_ERROR_DIALOG");
-    char text[160];
+    char text[320]; const char *net_reject_text(void), *refused = category == 2618 ? net_reject_text() : NULL;      /* (2618: the network services) */
+    if (refused) printf("nn::err::ShowError: the online lobby refused this game: %s\n", refused);
     if ((off && off[0] == '0') || getenv("SSBU_SEQ") || getenv("SSBU_PLAY") || getenv("SSBU_PRESS") || getenv("SSBU_SCRIPT")) return;
-    snprintf(text, sizeof text, "Error Code: %04u-%04u\n\nAn error has occurred.", category, number);
+    if (refused) snprintf(text, sizeof text, "The online lobby refused this game:\n%s\n\nError Code: %04u-%04u", refused, category, number);
+    else snprintf(text, sizeof text, "Error Code: %04u-%04u\n\nAn error has occurred.", category, number);
     MessageBoxA(NULL, text, "Error", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
 }
 static void err_ShowErrorResult(Ctx *c) {                 /* (Result): the console shows the error applet */

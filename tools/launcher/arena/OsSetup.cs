@@ -295,8 +295,9 @@ namespace Arena
             if (r != null && Updater.LauncherOutdated(r) && !a.DryRun)
             {
                 Phase(o, "download", 3, "Downloading SSBU Arena " + r.Version);
+                bool marked = Updater.MarkPending();      // (a stop between here and the game's update: --os-status and --play know the game is the old one)
                 try { NewLauncher(r); }
-                catch (Exception e) { return Fail(o, a, OsCode.DownloadFailed, "the newer launcher could not be downloaded: " + e.Message); }
+                catch (Exception e) { if (marked) Updater.UnmarkPending(); return Fail(o, a, OsCode.DownloadFailed, "the newer launcher could not be downloaded: " + e.Message); }
                 Info(o, "launcher updated to " + r.Version + ": the setup goes on with it");
                 return RunChild(Updater.ExePath, a.ToArgs().Concat(a.Child ? new string[0] : new[] { "--os-child" }).ToList(), o);
             }
@@ -552,7 +553,7 @@ namespace Arena
             o.Emit(OsProtocol.Event("status", "installed", true, "ready", ready, "version", Ver, "commit", Updater.InstalledCommit(),
                                     "install_dir", Core.Repo, "build_dir", Core.Build, "exe", Updater.ExePath, "game_version", gv,
                                     "shared_from", SharedData.LinkedFrom(), "cleanup", File.Exists(Path.Combine(Core.Work, "gen_cleanup.txt")) ? "A" : "none",
-                                    "update_pending", File.Exists(Path.Combine(Core.Repo, @"build\update_pending.txt")),
+                                    "update_pending", File.Exists(Path.Combine(Core.Repo, @"build\update_pending.txt")) || Updater.GameBehind() != null,
                                     "protocol", OsProtocol.Protocol, "min_protocol", OsProtocol.MinProtocol, "commands", OsProtocol.Commands,
                                     "game_running", GameRunningHere(Core.Work), "launcher_open", OsLocks.WindowOpen(), "setup_running", OsLocks.Exists(OsLocks.Setup),
                                     "play_running", OsLocks.Exists(OsLocks.Play), "settings_rev", rev));

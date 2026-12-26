@@ -128,6 +128,14 @@ namespace Arena
                 throw new Stop(OsCode.GameRunning, "The game is already running: close it first");
             }
 
+            // the launcher is new, the game is not: the lobby refuses it (2618-0201 in Ranked). OpenSmash's action "setup" ends the update
+            string behind = online ? Updater.GameBehind() : null;
+            if (behind != null)
+            {
+                Updater.Log("play (OpenSmash): " + behind);
+                throw new Stop(OsCode.UpdateNeeded, "SSBU Arena needs its update before you can play online (" + behind + "): press Update");
+            }
+
             // the shared game data linked again when OpenSmash changed its files (MainWindow.SharedEnsure)
             if (SharedData.InUse)
             {

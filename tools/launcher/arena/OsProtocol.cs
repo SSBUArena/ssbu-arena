@@ -54,6 +54,7 @@ namespace Arena
         ArenaMenu = 53,              // Arena's menu files are missing: --action repair-files (or --play --allow-original-menu)
         GameCode = 54,               // the game DLL was not built from this version's sources: --action repair-code
         SharedData = 55,             // OpenSmash's game files cannot be used any more (moved, changed): --setup-from-opensmash
+        UpdateNeeded = 57,           // online with a game older than the launcher (an update that stopped): --setup-from-opensmash
         NoPass = 56,                 // online without a usable lobby ticket: a fresh one, then --play again
         NotSupported = 60,           // Wine / Proton / CrossOver
         Internal = 70,
@@ -195,7 +196,7 @@ namespace Arena
             { OsCode.InstallFailed, "install_failed" }, { OsCode.BuildFailed, "build_failed" }, { OsCode.NotInstalled, "not_installed" },
             { OsCode.LaunchFailed, "launch_failed" }, { OsCode.NotSupported, "not_supported" }, { OsCode.Internal, "internal_error" },
             { OsCode.OnlineSettings, "online_settings" }, { OsCode.GameFiles, "game_files" }, { OsCode.Codecs, "codecs" }, { OsCode.ArenaMenu, "arena_menu" },
-            { OsCode.GameCode, "game_code" }, { OsCode.SharedData, "shared_data" }, { OsCode.NoPass, "no_pass" },
+            { OsCode.GameCode, "game_code" }, { OsCode.SharedData, "shared_data" }, { OsCode.UpdateNeeded, "update_needed" }, { OsCode.NoPass, "no_pass" },
         };
 
         /// <summary>(os-protocol-v2) what fixes an error of --play: an --action name, "settings" (the settings: --settings-get / --page
@@ -209,7 +210,7 @@ namespace Arena
                 case OsCode.Codecs: return "install-codecs";
                 case OsCode.ArenaMenu: return "repair-files";
                 case OsCode.GameCode: return "repair-code";
-                case OsCode.SharedData: return "setup";
+                case OsCode.SharedData: case OsCode.UpdateNeeded: return "setup";
                 case OsCode.NoPass: return "ticket";
                 case OsCode.NotInstalled: return "setup";
                 case OsCode.OpenSmashDataDamaged: return "opensmash_files";      // (fix/0281) OpenSmash's own: dump again / check its files, or own files
@@ -588,6 +589,10 @@ namespace Arena
     /// <summary>(fix/0281) small rules of the launcher kept here, where tools/launcher/arena_tests checks them</summary>
     public static class OsRules
     {
+        /// <summary>the sources here (their launcher's version) are older than this launcher; unknown: no</summary>
+        public static bool Behind(string sources, Version launcher) =>
+            Version.TryParse(sources, out var v) && new Version(v.Major, v.Minor, Math.Max(v.Build, 0)) < new Version(launcher.Major, launcher.Minor, Math.Max(launcher.Build, 0));
+
         /// <summary>the text of 3 busy for what holds SSBU Arena: another --play, a setup, a page of the window, else the launcher.
         /// The caller passes the locks other than its own (--play's own Play mutex made "already being played from another --play"
         /// the text of every busy, also with only the launcher's window open)</summary>

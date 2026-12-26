@@ -211,6 +211,27 @@ namespace Arena
 
         // (0.2.23) update.py writes the commit before the build: an update that stopped after it (a file in use) looked done and the old game stayed
         static string UpdatePending => Path.Combine(Core.Repo, @"build\update_pending.txt");
+        /// <summary>why the game here is older than this launcher (its update did not run or did not end), null = it is not. A hand-off
+        /// that replaced the launcher and stopped before the game's update left a new launcher over the old game: it looked ready and
+        /// the lobby refused it. SSBU_ARENA_OLD_GAME_CHECK=0: not looked at</summary>
+        public static string GameBehind()
+        {
+            if (Core.Repo == null || DevCopy || Environment.GetEnvironmentVariable("SSBU_ARENA_OLD_GAME_CHECK") == "0") return null;
+            if (File.Exists(UpdatePending)) return "the update of the game to " + Current.ToString(3) + " has not ended";
+            try
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(Core.Repo, @"tools\launcher\arena\ArenaLauncher.csproj")), @"<Version>\s*([0-9.]+)\s*</Version>");
+                return m.Success && OsRules.Behind(m.Groups[1].Value, Current) ? "the game is still " + m.Groups[1].Value + ", the launcher is " + Current.ToString(3) : null;
+            }
+            catch { return null; }
+        }
+        /// <summary>before the launcher is replaced: the game's update is still to come. True = written now (taken back when the download fails)</summary>
+        public static bool MarkPending()
+        {
+            if (Core.Repo == null || DevCopy || File.Exists(UpdatePending)) return false;
+            try { File.WriteAllText(UpdatePending, "an update of the game began and has not ended well yet\n"); return true; } catch { return false; }
+        }
+        public static void UnmarkPending() { try { File.Delete(UpdatePending); } catch { } }
         /// (fix/0281) never to an older version than this launcher's: a 0.2.81 launcher put the published 0.2.80's sources back over
         /// its own install because only the commit was compared (OsRules.ReleaseNotOlder)
         public static bool GameOutdated(Release r) => r?.Commit != null && Installed && !DevCopy && OsRules.ReleaseNotOlder(r.Version, Current) &&
