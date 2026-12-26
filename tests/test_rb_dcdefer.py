@@ -12,7 +12,7 @@ HEAD = r'''
 #include <string.h>
 #define PG 4096
 #define LOG(...) ((void)0)
-static uint8_t *g_win1; static uint64_t g_wn1 = 256 * PG; static int g_rbg_in_match, g_rbg_noring;
+static uint8_t *g_win1; static uint64_t g_wn1 = 256 * PG; static int g_rbg_in_match, g_rbg_noring, g_rg_count;
 static void dch_note(void *p, size_t n, int k) {} void r1_wrote(uint64_t a, uint64_t n) {}
 static void r1_dc_begin(void) {} static void r1_dc_end(void) {} static void r1_on_decommit(void *p, size_t n) {} static void cxxrt_mem_changed(uint64_t a, uint64_t n) {}
 '''

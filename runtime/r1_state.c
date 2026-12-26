@@ -3851,7 +3851,7 @@ void r1_dc_defer_commit(void *p, size_t n) {             /* nnsdk.c os_AllocateM
     if (a < g_win1) { n -= (size_t)(g_win1 - a); a = g_win1; }
     if (n > (size_t)(g_win1 + g_wn1 - a)) n = (size_t)(g_win1 + g_wn1 - a);
     size_t i0 = (size_t)(a - g_win1) >> 12, i1 = ((size_t)(a - g_win1) + n + PG - 1) >> 12;
-    uint8_t keep = g_rbg_in_match ? 2 : 0;            /* (26/12) in the match a load can go back to before this clear: noted still; outside one no load comes: done with */
+    uint8_t keep = g_rbg_in_match || g_rg_count ? 2 : 0;      /* (26/12) in the match (or with its base state made) a load can go back to before this clear: noted still; outside one no load comes: done with */
     AcquireSRWLockExclusive(&g_dfr_lock);
     for (size_t i = i0; i < i1; ) {
         if (!(g_dfr[i] & 2)) { i++; continue; }
