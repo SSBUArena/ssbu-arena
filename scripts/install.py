@@ -114,12 +114,7 @@ TOOLS = {   # checked 2026-10-19: SDL3 and glslang equal GitHub's own asset dige
 # (None, None) until the maintainer has uploaded the package made from this commit and written its hash here; the
 # download is refused when the hash does not match, and setup.py uses the package only with the tree it was built from.
 # SSBU Arena has no runtime release yet (the package of ssbu-recomp is built from another tree and would be refused).
-# (test 0.2.94) TEST BUILD: no package is pinned, so nothing is downloaded (not 0.2.92's or 0.2.93's runtime: setup.py would refuse
-# them for these sources anyway). The runtime is a ssbu-runtime-<commit>.zip of THIS commit put into deps\ (or --runtime <zip>), or,
-# without one, built here (MSVC Build Tools). TEST_0294.md says how.
-RUNTIME_RELEASE = (None, None)
-# (test 0.2.94) a test build never updates itself: update.py would put the published release's sources over this folder
-TEST_BUILD = '0.2.94-test2'
+RUNTIME_RELEASE = ('https://github.com/ssbuarena/ssbu-arena/releases/download/v0.2.92/ssbu-runtime-9ac1582dc5.zip', 'e6f771e6b4562a6666406864ab70343326dc64f1132f965a6e7dbbb3a054741d')
 
 SETUP_STEPS = ['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'rollback', 'check']
 # expected seconds with 12 jobs (compile and nro scale with 12 / jobs), measured 2026-10-24 on a Ryzen 5 3600 (6 cores,
@@ -269,19 +264,6 @@ def step_update(cx):
     a = cx.a
     if a.no_self_update:
         return 'skip', 'self-update is off (--no-self-update)'
-    if TEST_BUILD:
-        # an install last built by another version (a git checkout switched to this branch, a ZIP copied over): no update.py ran
-        # to name the step to repeat, so setup.py would find every step done and build nothing. Repeat from tables once (the
-        # compilers redo only what changed; the new objects' stamp compiles the game DLL again); build\test_build.txt after a good build.
-        try:
-            with open(os.path.join(BUILD, 'test_build.txt'), encoding='utf-8') as f:
-                have = f.read().strip()
-        except OSError:
-            have = ''
-        if have != TEST_BUILD and os.path.isfile(os.path.join(BUILD, 'state.json')) and not a.dry_run:
-            cx.rebuild_from = 'tables'
-            return 'skip', 'test build %s: no self-update; built before by %s: setup.py repeats from tables once' % (TEST_BUILD, have or 'another version')
-        return 'skip', 'test build %s: no self-update (it would bring back the published release)' % TEST_BUILD
     if a.dry_run:
         return 'dry', 'would ask GitHub for a newer version (scripts/update.py) and start again if files changed'
     lines = []
@@ -2009,12 +1991,6 @@ def main(argv=None):
             return 0
         say('== Build the game')
         step_build(cx, P)
-        if TEST_BUILD and not a.dry_run:          # (test 0.2.94) see step_update
-            try:
-                with open(os.path.join(BUILD, 'test_build.txt'), 'w', encoding='utf-8') as f:
-                    f.write(TEST_BUILD + '\n')
-            except OSError:
-                pass
         run_step(cx, P, 'menu', step_menu)
         run_step(cx, P, 'files', step_files)
         if not a.no_shortcuts:
