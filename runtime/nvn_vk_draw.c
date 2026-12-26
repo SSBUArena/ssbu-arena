@@ -2166,6 +2166,7 @@ static int16_t g_cb_bgc[256];                      /* entry + 1 of the dispatch 
 static uint8_t g_cb_real[256], g_cb_lo[256];       /* this batch: named by something drawn / by a left-out draw */
 static void bgc_ban(int e);
 static CDisp g_cdisp[2048];
+static uint32_t g_cb_prog[256][5];                 /* (TEST, SSBU_RB_MARK_AUDIT) the program that wrote a buffer last: hash of its code, its length, the groups */
 static int g_ncdisp, g_cb_live, g_cb_pending, g_cb_cached = -1;
 static uint64_t g_cb_serial;                       /* the submission the pending CBs wait for */
 /* SSBU_VK_CBKEEP: the buffer's bytes go to guest memory. With the snapshot of the fill (SSBU_VK_CBMERGE, the default) only
@@ -2290,6 +2291,7 @@ static void cb_land(int midbatch) {                /* the GPU has finished every
             continue;
         }
 #ifdef R1_MARK
+        { extern int g_ma_cb_on; void r1_ma_cb(uint64_t, uint64_t, const uint32_t *); if (g_ma_cb_on && g_cb_keep <= 0 && c->dirty) r1_ma_cb(c->addr, c->size, g_cb_prog[i]); }
         if (g_cb_keep <= 0 && c->dirty) { void r1_wrote(uint64_t, uint64_t); r1_wrote(c->addr, c->size); }      /* R1 (r1_state.c): the copy-back below is marked */
 #endif
         AcquireSRWLockShared(&g_cb_r1lock);              /* (Arena) a load does not add its cut in the middle of this copy-back */
@@ -3014,6 +3016,9 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         d->wm_off = wm_off; d->written = v->ssbo_w; memcpy(d->cb, wcb, sizeof wcb);
     }
     memcpy(g_last_wcb, wcb, sizeof wcb);
+#ifdef R1_MARK
+    { extern int g_ma_cb_on; if (g_ma_cb_on && v->ssbo_w) { uint32_t w5[5] = {(uint32_t)fnv(0xcbf29ce484222325ULL, st->code, (size_t)st->code_len), (uint32_t)st->code_len, gx, gy, gz}; for (int k = 0; k < 16; k++) if (wcb[k] >= 0) memcpy(g_cb_prog[wcb[k]], w5, sizeof w5); } }
+#endif
     if (g_ld_cap) ld_dispatch(p, v, bufs);        /* (amd-black) lumdiag: the small storage buffers it wrote */
 }
 /* Everything of a draw up to the draw call. topo: NVN primitive. Returns 0 when the draw cannot be done (counted as skipped). */

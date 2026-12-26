@@ -1299,6 +1299,10 @@ static void rbg_step_body(Ctx *c) {
     memset(g_tt, 0, sizeof g_tt); memset(g_ttn, 0, sizeof g_ttn);
     if (!gorb) g_rbg_tick0 = 0;
     int stalled = 0; double ts = 0;
+    /* SSBU_RB_FIRST_LOG=<n> (TEST ONLY, default off): the match's first n frames, one line each: when (the PC's own clock, the same for two games on
+     * one PC), what this game has sent and what it has of the other's, how long it waited */
+    static int fl = -1; static long long fl_done = -1; static double fl_t0, fl_t1; if (fl < 0) { const char *e = getenv("SSBU_RB_FIRST_LOG"); fl = e ? atoi(e) : 0; }
+    double fl_in = fl > 0 ? now_ms() : 0; if (i < fl_done) fl_done = -1;
     for (;;) {
         rbn_drain(i);
         int m = rbg_take_mm();
@@ -1325,6 +1329,11 @@ static void rbg_step_body(Ctx *c) {
         else rbg_wait_until(now_ms() + 0.5);
     }
     if (stalled) { g_rbg_stall_ms += now_ms() - ts; g_gl_stall += now_ms() - ts; }
+    if (fl > 0 && i <= fl && i > fl_done) {
+        char st[200]; rbn_status(st, sizeof st); double t = now_ms(); if (fl_done < 0) fl_t0 = fl_t1 = fl_in; fl_done = i;
+        LOG("r1: RB NET FIRST: frame %lld: reached at %.1f ms (clock %.1f), %.1f ms after the frame before was let go, waited %.1f ms: %s\n", i, fl_in - fl_t0, fl_in, fl_in - fl_t1, t - fl_in, st);
+        fl_t1 = t;
+    }
     r1_ring_let_go();
     rbg_peer_gone_check(i);                             /* (SSBU_ONLINE_PEER_GONE_S) a ranked match whose other game went silent */
     rbn_finalize(g_rbg_pend > 0 && g_rbg_pend - 1 < i ? g_rbg_pend - 1 : i);      /* (R3 pub1) a refused load: its frames are not final yet */

@@ -684,6 +684,7 @@ static int rg_init(void) {
 }
 static RgSlot *rg_slot(int i) { return &g_rg[(g_rg_head + i) % g_rg_cap]; }     /* i = 0 oldest */
 static void jl2_load_check(long long frame, int k); static void jl2_hold_note(int kind, long long frame); static void jl2_dump(const char *why); static void jl2_init(void);      /* (rb-8ms 13/11) SSBU_RB_JOBLOG=2, at the end */
+static void ma_open(void);
 void r1_ring_let_go(void) { if (g_rg_kept) { unpark(); g_rg_kept = 0; } }      /* after a capture made with g_rg_keep and no load */
 /* (R3 hs11) the threads held for a load that follows at once, WITHOUT a capture of the state that is about to be thrown away
  * (the load finds what was written since the newest capture by its own sweep); r1_ring_load / r1_ring_let_go lets them go */
@@ -691,6 +692,7 @@ int r1_ring_hold(void) {
     if (!g_rg_ready || g_rg_kept) return g_rg_kept;
     if (!ra_hold_quiet(g_rg_park_ms)) return 0;
     jl2_hold_note(9, g_ff);
+    ma_open();
     g_rg_kept = 1; return 1;
 }
 long long r1_ring_oldest(void) { return g_rg_count ? rg_slot(0)->frame : -1; }
@@ -698,6 +700,7 @@ long long r1_ring_newest(void) { return g_rg_count ? rg_slot(g_rg_count - 1)->fr
 double r1_ring_last_ms(int load) { return g_rg_last[load ? 1 : 0]; }
 void r1_ring_release(void) {                              /* every slot dropped: the newest values stay (g_rg_idx), the logs' old values go back to the pool */
     for (int i = 0; i < g_rg_count; i++) rg_slot_drop(rg_slot(i), 1);
+    ma_open();
     g_rg_count = 0; g_rg_head = 0;
     { void nnldn_ring_reset(void); nnldn_ring_reset(); }      /* (SSBU_ONLINE_NEX_REPLAY) no load can come: the NEX stream log is dropped */
 }
@@ -1119,43 +1122,142 @@ typedef struct { uint8_t *a; uint32_t n; } MaBlk; static MaBlk *g_ma_b; static i
 static uint32_t g_ma_hit[MA_HITS], g_ma_pl = 0xffffffffu; static uint8_t g_ma_zero[PG];
 static struct { uint32_t id; int n; } g_ma_u[1024]; static int g_ma_nu;
 static int g_ma_who; static volatile LONG g_ma_ro_n; static uint32_t g_ma_ro[1024];      /* the pages made read-only */
-static Site g_ma_site[256]; static int g_ma_nsite; static SRWLOCK g_ma_lock = SRWLOCK_INIT;
+static SRWLOCK g_ma_lock = SRWLOCK_INIT;
 static uint8_t *ma_map(uint32_t id, int host) {
     return id < g_rg_n1 ? (host && g_lines ? g_m1h : *pm1) + id : (host && g_lines ? g_m2h : *pm2) + (id - g_rg_n1);
 }
 static uint32_t ma_id(uint8_t *a) { return g_win1 && a >= g_win1 && a < g_win1 + g_wn1 ? (uint32_t)((size_t)(a - g_win1) >> 12) : (uint32_t)(g_rg_n1 + (((uintptr_t)a - WIN2) >> 12)); }
 /* a write to such a page runs alone (trap flag) and the page is closed again behind it; it counts only if it changed the page and the page had
- * no mark (a store of the same bytes needs none). The first write with a mark opens the page. */
-static __declspec(thread) uint8_t *t_ma_pg, t_ma_old[PG]; static volatile LONG g_ma_steps;
-static void ma_site(EXCEPTION_POINTERS *e, uint64_t rip);
-static __declspec(thread) uint64_t t_ma_rip;
+ * no mark (a store of the same bytes needs none). The first write with a mark opens the page.
+ * SSBU_RB_MARK_AUDIT_READ=1 (with WHO): who READS the pages found? From one capture or load to the next each of them is closed (no access); a read or a
+ * write in it runs alone, the page is closed again, and the reader is kept with its call chain. A copy routine may read a page in a thousand
+ * pieces, so a page is left open after 16 steps (every fourth capture, page by page in turn: 2000): counted as "left open". Open while the threads are
+ * held (the ring and the audit read it). What the kernel reads for a caller fails in a closed page: only for tests. */
+#define MA_CH 14
+typedef struct { int rd, nf, n, ndiff, npg; uint64_t base[MA_CH], rva[MA_CH], gfn; const char *thr; uint32_t pg[24]; int lo, hi; long long f0; } MaSite;
+static MaSite g_ma_s[512]; static int g_ma_ns; static long long g_ma_s_over, g_ma_frame;
+static int g_ma_rd; static volatile LONG g_ma_closed; static SRWLOCK g_ma_pl_lock = SRWLOCK_INIT;
+static volatile LONG g_ma_st[1024]; static int g_ma_blind[1024], g_ma_lo[1024], g_ma_hi[1024]; static volatile LONG g_ma_steps; static long long g_ma_closes, g_ma_nolock;
+typedef struct { uint8_t *p; int k, wr; uint64_t rip; } MaPend;
+static __declspec(thread) MaPend t_ma_q[4]; static __declspec(thread) int t_ma_nq; static __declspec(thread) uint8_t *t_ma_old;
+/* the call chain from ctx by the unwind tables: (module base, offset) each */
+static int ma_chain(const CONTEXT *from, uint64_t *base, uint64_t *rva, int max) {
+    CONTEXT c = *from; int n = 0;
+    while (n < max && c.Rip) {
+        DWORD64 b = 0; RUNTIME_FUNCTION *rf = RtlLookupFunctionEntry(c.Rip, &b, NULL); uint64_t rip = c.Rip;
+        if (!b) { HMODULE h = NULL; if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)rip, &h)) b = (DWORD64)(uintptr_t)h; }
+        base[n] = b; rva[n++] = rip - b; uint64_t sp = c.Rsp;
+        if (!b || (sp & 7)) break;
+        if (rf) { void *hd; DWORD64 est; RtlVirtualUnwind(UNW_FLAG_NHANDLER, b, c.Rip, rf, &c, &hd, &est, NULL); }
+        else { c.Rip = *(uint64_t *)(uintptr_t)c.Rsp; c.Rsp += 8; }
+        if (c.Rsp <= sp) break;
+    }
+    return n;
+}
+/* the game's own code: a module that is neither the program nor a system one */
+static int ma_is_game(uint64_t base) {
+    static struct { uint64_t b; int g; } m[256]; static int n;
+    if (!base || base == (uint64_t)(uintptr_t)GetModuleHandleA(NULL)) return 0;
+    for (int i = 0; i < n; i++) if (m[i].b == base) return m[i].g;
+    char f[MAX_PATH] = ""; GetModuleFileNameA((HMODULE)(uintptr_t)base, f, MAX_PATH); _strlwr(f); int g = f[0] && !strstr(f, "\\windows\\");
+    if (n < 256) { m[n].b = base; m[n++].g = g; }
+    return g;
+}
+static void ma_print_chain(const uint64_t *base, const uint64_t *rva, int nf) {
+    char b[1500]; int at = 0;
+    for (int i = 0; i < nf && at < (int)sizeof b - 90; i++) {
+        char f[MAX_PATH] = "?"; const char *p = "?"; if (base[i]) { GetModuleFileNameA((HMODULE)(uintptr_t)base[i], f, MAX_PATH); p = strrchr(f, '\\'); p = p ? p + 1 : f; }
+        at += snprintf(b + at, sizeof b - (size_t)at, "%s%.40s+%llx", i ? " < " : "", p, (unsigned long long)rva[i]);
+    }
+    LOG("r1:       %s\n", b);
+}
+static void ma_site(const CONTEXT *c, int rd, uint64_t rip, int k, int off) {
+    uint64_t base[MA_CH], rva[MA_CH]; CONTEXT cc = *c; cc.Rip = rip; int nf = ma_chain(&cc, base, rva, MA_CH);
+    Ctx *tc; const char *nm, *thr = "main or host"; HANDLE th; uint64_t gfn = 0;
+    for (int i = 0; guest_thread_info(i, &tc, &nm, &th); i++) if (th && GetThreadId(th) == GetCurrentThreadId()) { thr = nm ? nm : "?"; gfn = tc->fn; }
+    AcquireSRWLockExclusive(&g_ma_lock);
+    int i; for (i = 0; i < g_ma_ns; i++) { MaSite *q = &g_ma_s[i];      /* the same place for the first six frames, but for the place inside the innermost function */
+        if (q->rd == rd && q->nf == nf && q->base[0] == base[0] && (q->rva[0] >> 6) == (rva[0] >> 6) && !memcmp(q->rva + 1, rva + 1, sizeof *rva * (size_t)(nf > 6 ? 5 : nf - 1))) break; }
+    if (i == g_ma_ns) { if (i < 512) { MaSite *q = &g_ma_s[g_ma_ns++]; memset(q, 0, sizeof *q); q->rd = rd; q->nf = nf; memcpy(q->base, base, sizeof base); memcpy(q->rva, rva, sizeof rva); q->thr = thr; q->gfn = gfn; q->lo = PG; q->f0 = g_ma_frame; } else g_ma_s_over++; }
+    if (i < 512) { MaSite *q = &g_ma_s[i]; q->n++; if (off < q->lo) q->lo = off; if (off > q->hi) q->hi = off; if (off + 32 > g_ma_lo[k] && off <= g_ma_hi[k]) q->ndiff++;
+        int p = 0; while (p < q->npg && p < 24 && q->pg[p] != g_ma_ro[k]) p++; if (p == q->npg && p < 24) q->pg[q->npg++] = g_ma_ro[k]; }
+    ReleaseSRWLockExclusive(&g_ma_lock);
+}
 static LONG CALLBACK ma_veh(EXCEPTION_POINTERS *e) {
-    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP && t_ma_pg) {
-        uint8_t *p = t_ma_pg; uint32_t id = ma_id(p); DWORD old; t_ma_pg = NULL;
-        if (memcmp(p, t_ma_old, PG) && !*ma_map(id, 0) && !*ma_map(id, 1)) ma_site(e, t_ma_rip);
-        if (!*ma_map(id, 0) && !*ma_map(id, 1) && InterlockedIncrement(&g_ma_steps) < 200000) VirtualProtect(p, PG, PAGE_READONLY, &old);
-        e->ContextRecord->EFlags &= ~0x100u;
+    DWORD old;
+    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP && t_ma_nq) {
+        for (int j = 0; j < t_ma_nq; j++) {
+            MaPend *q = &t_ma_q[j]; uint32_t id = ma_id(q->p); int un = !*ma_map(id, 0) && !*ma_map(id, 1);
+            if (q->wr && un && t_ma_old && memcmp(q->p, t_ma_old + j * PG, PG)) ma_site(e->ContextRecord, 0, q->rip, q->k, 0);
+            LONG st = InterlockedIncrement(&g_ma_st[q->k]);
+            AcquireSRWLockShared(&g_ma_pl_lock);
+            if (g_ma_rd) { if (g_ma_closed) { if (st < ((q->k + g_ma_closes) % 4 ? 16 : 2000)) VirtualProtect(q->p, PG, PAGE_NOACCESS, &old); else g_ma_blind[q->k]++; } }
+            else if (un && InterlockedIncrement(&g_ma_steps) < 200000) VirtualProtect(q->p, PG, PAGE_READONLY, &old);
+            ReleaseSRWLockShared(&g_ma_pl_lock);
+        }
+        t_ma_nq = 0; e->ContextRecord->EFlags &= ~0x100u;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
-    if (!g_ma_ro_n || e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || e->ExceptionRecord->ExceptionInformation[0] != 1) return EXCEPTION_CONTINUE_SEARCH;
+    if (!g_ma_ro_n || e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    int wr = e->ExceptionRecord->ExceptionInformation[0] == 1; if (!wr && !(g_ma_rd && e->ExceptionRecord->ExceptionInformation[0] == 0)) return EXCEPTION_CONTINUE_SEARCH;
     uint8_t *a = (uint8_t *)(uintptr_t)e->ExceptionRecord->ExceptionInformation[1], *m; size_t pi;
     if (!win_index(a, &m, &pi)) return EXCEPTION_CONTINUE_SEARCH;
     uint32_t id = ma_id(a); int k = 0, n = g_ma_ro_n; while (k < n && g_ma_ro[k] != id) k++;
     if (k == n) return EXCEPTION_CONTINUE_SEARCH;
-    DWORD old; uint8_t *p = (uint8_t *)((uintptr_t)a & ~(uintptr_t)(PG - 1)); VirtualProtect(p, PG, PAGE_READWRITE, &old);
-    if (!*ma_map(id, 0) && !*ma_map(id, 1)) { memcpy(t_ma_old, p, PG); t_ma_pg = p; t_ma_rip = e->ContextRecord->Rip; e->ContextRecord->EFlags |= 0x100u; }
+    uint8_t *p = (uint8_t *)((uintptr_t)a & ~(uintptr_t)(PG - 1)); if (!VirtualProtect(p, PG, PAGE_READWRITE, &old)) return EXCEPTION_CONTINUE_SEARCH;      /* (given back meanwhile: not ours) */
+    if (!wr) ma_site(e->ContextRecord, 1, e->ContextRecord->Rip, k, (int)(a - p));
+    if (t_ma_nq < 4 && (g_ma_rd || (!*ma_map(id, 0) && !*ma_map(id, 1)))) {
+        if (wr && !t_ma_old) t_ma_old = VirtualAlloc(NULL, 4 * PG, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (wr && t_ma_old) memcpy(t_ma_old + t_ma_nq * PG, p, PG);
+        t_ma_q[t_ma_nq].p = p; t_ma_q[t_ma_nq].k = k; t_ma_q[t_ma_nq].wr = wr; t_ma_q[t_ma_nq++].rip = e->ContextRecord->Rip; e->ContextRecord->EFlags |= 0x100u;
+    }
     return EXCEPTION_CONTINUE_EXECUTION;
 }
-static void ma_site(EXCEPTION_POINTERS *e, uint64_t rip) {
-    uint64_t ret = 0, gfn = 0; HMODULE h = NULL; char mn[MAX_PATH] = "?"; Ctx *tc; const char *nm, *thr = "main or host"; HANDLE th;
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)rip, &h)) GetModuleFileNameA(h, mn, MAX_PATH);
-    const char *b = strrchr(mn, '\\'); b = b ? b + 1 : mn; ret = *(uint64_t *)(uintptr_t)e->ContextRecord->Rsp - (uint64_t)(uintptr_t)GetModuleHandleA(NULL);
-    for (int i = 0; guest_thread_info(i, &tc, &nm, &th); i++) if (th && GetThreadId(th) == GetCurrentThreadId()) { thr = nm ? nm : "?"; gfn = tc->fn; }
+/* the threads are held: every closed page open (before the ring looks at memory) / closed again (after it) */
+static void ma_open(void) {
+    if (!g_ma_rd || !g_ma_closed) return;
+    int got = 0; for (double t = now_ms(); !(got = TryAcquireSRWLockExclusive(&g_ma_pl_lock)) && now_ms() - t < 50;) SwitchToThread();
+    if (!got) g_ma_nolock++;
+    InterlockedExchange(&g_ma_closed, 0);
+    for (int k = 0; k < g_ma_ro_n; k++) { DWORD old; VirtualProtect(rg_addr(g_ma_ro[k]), PG, PAGE_READWRITE, &old); }
+    if (got) ReleaseSRWLockExclusive(&g_ma_pl_lock);
+}
+static void ma_close(void) {
+    if (!g_ma_rd || g_ma_closed) return;
+    g_ma_closes++;
+    for (int k = 0; k < g_ma_ro_n; k++) g_ma_st[k] = 0;
+    InterlockedExchange(&g_ma_closed, 1);
+    for (int k = 0; k < g_ma_ro_n; k++) { MEMORY_BASIC_INFORMATION m; DWORD old; uint8_t *a = rg_addr(g_ma_ro[k]); if (VirtualQuery(a, &m, sizeof m) && m.State == MEM_COMMIT && m.Protect == PAGE_READWRITE) VirtualProtect(a, PG, PAGE_NOACCESS, &old); }
+}
+/* the graphics side: a compute program's buffer copied back into guest memory (nvn_vk_draw.c cb_land) */
+static struct { uint64_t a, n; uint32_t prog, len, gx, gy, gz; int c; } g_ma_cb[512]; static int g_ma_ncb; int g_ma_cb_on;
+void r1_ma_cb(uint64_t a, uint64_t n, const uint32_t *w) {
     AcquireSRWLockExclusive(&g_ma_lock);
-    int i; for (i = 0; i < g_ma_nsite; i++) if (g_ma_site[i].rip == rip - (uint64_t)(uintptr_t)h && !strcmp(g_ma_site[i].mod, b)) break;
-    if (i == g_ma_nsite && i < 256) { Site *q = &g_ma_site[g_ma_nsite++]; q->rip = rip - (uint64_t)(uintptr_t)h; q->caller = ret; strncpy(q->mod, b, 47); q->thr = thr; q->gfn = gfn; }
-    if (i < 256) g_ma_site[i].n++;
+    int i = 0; while (i < g_ma_ncb && !(g_ma_cb[i].a == a && g_ma_cb[i].n == n && g_ma_cb[i].prog == w[0])) i++;
+    if (i == g_ma_ncb && i < 512) { g_ma_ncb++; g_ma_cb[i].a = a; g_ma_cb[i].n = n; g_ma_cb[i].prog = w[0]; g_ma_cb[i].len = w[1]; g_ma_cb[i].gx = w[2]; g_ma_cb[i].gy = w[3]; g_ma_cb[i].gz = w[4]; }
+    if (i < 512) g_ma_cb[i].c++;
     ReleaseSRWLockExclusive(&g_ma_lock);
+}
+static void ma_report(void) {                              /* every page, every place that wrote or read one */
+    if (g_ma_n <= 0) return;
+    LOG("r1: MARK AUDIT LIST after %lld captures: %d pages not marked\n", g_ma_runs, g_ma_nu);
+    for (int u = 0; u < g_ma_nu; u++) {
+        uint64_t a = (uint64_t)(uintptr_t)rg_addr(g_ma_u[u].id); char b[400] = ""; int at = 0, k = 0;
+        while (k < g_ma_ro_n && g_ma_ro[k] != g_ma_u[u].id) k++;
+        for (int i = 0; i < g_ma_ncb && at < 300; i++) if (g_ma_cb[i].a < a + PG && g_ma_cb[i].a + g_ma_cb[i].n > a)
+            at += snprintf(b + at, sizeof b - (size_t)at, "; compute %08x wrote %llx+%llx %d times", g_ma_cb[i].prog, (unsigned long long)g_ma_cb[i].a, (unsigned long long)g_ma_cb[i].n, g_ma_cb[i].c);
+        LOG("r1:   PAGE %llx %s: %d times, bytes %x..%x, left open %d times%s\n", (unsigned long long)a, where((uint8_t *)(uintptr_t)a), g_ma_u[u].n, k < 1024 ? g_ma_lo[k] : 0, k < 1024 ? g_ma_hi[k] : 0, k < 1024 ? g_ma_blind[k] : 0, b);
+    }
+    for (int i = 0; i < g_ma_ncb; i++) LOG("r1:   COMPUTE %08x (%u bytes of code, last %u x %u x %u) wrote %llx+%llx %d times\n", g_ma_cb[i].prog, g_ma_cb[i].len, g_ma_cb[i].gx, g_ma_cb[i].gy, g_ma_cb[i].gz, (unsigned long long)g_ma_cb[i].a, (unsigned long long)g_ma_cb[i].n, g_ma_cb[i].c);
+    int cnt[4] = {0};
+    for (int i = 0; i < g_ma_ns; i++) {
+        MaSite *q = &g_ma_s[i]; int g = ma_is_game(q->base[0]), via = 0; for (int f = 1; f < q->nf; f++) via |= ma_is_game(q->base[f]);
+        cnt[q->rd * 2 + g]++;
+        char b[300]; int at = 0; b[0] = 0; for (int p = 0; p < q->npg && at < 250; p++) at += snprintf(b + at, sizeof b - (size_t)at, " %llx", (unsigned long long)(uintptr_t)rg_addr(q->pg[p]));
+        LOG("r1:   %s %s [%s] f_%llx %d times (%d in the bytes that differ), first at frame %lld, offsets %x..%x, pages%s%s\n", g ? "GAME CODE" : via ? "program, for the game," : "program", q->rd ? "READS" : "WRITES WITHOUT A MARK", q->thr, (unsigned long long)q->gfn, q->n, q->ndiff, q->f0, q->lo, q->hi, b, q->npg >= 24 ? " ..." : "");
+        ma_print_chain(q->base, q->rva, q->nf);
+    }
+    LOG("r1: MARK AUDIT PLACES: written by game code %d, by the program %d; read by game code %d, by the program %d; readers looked for %s (closed %lld times, not alone %lld times); %lld places over the table\n", cnt[1], cnt[0], cnt[3], cnt[2], g_ma_rd ? "yes" : "NO", g_ma_closes, g_ma_nolock, g_ma_s_over);
 }
 static const uint8_t *ma_want(uint32_t id, const uint8_t *a) {      /* the value the page must have; NULL: not one of the ring's */
     if (id < g_rg_n1 ? g_ns1[id] || g_dc[id] : g_ns2[id - g_rg_n1]) return NULL;
@@ -1200,7 +1302,7 @@ static int ma_on(void) {
         if (g_ma_n && g_ls_active) { LOG("r1: MARK AUDIT: the learned set is on, not the marks: NOT on\n"); g_ma_n = 0; }
         if (g_ma_n && !(g_ma_b = malloc(65536 * sizeof *g_ma_b))) g_ma_n = 0;
         e = getenv("SSBU_RB_MARK_AUDIT_FAULT"); g_ma_fault = e ? atoi(e) : 0;
-        e = getenv("SSBU_RB_MARK_AUDIT_WHO"); g_ma_who = g_ma_n && e && atoi(e) > 0; if (g_ma_who) AddVectoredExceptionHandler(1, ma_veh);
+        e = getenv("SSBU_RB_MARK_AUDIT_WHO"); g_ma_who = g_ma_n && e && atoi(e) > 0; e = getenv("SSBU_RB_MARK_AUDIT_READ"); g_ma_rd = g_ma_who && e && atoi(e) > 0; g_ma_cb_on = g_ma_n > 0; if (g_ma_who) AddVectoredExceptionHandler(1, ma_veh);
         if (g_ma_n) LOG("r1: MARK AUDIT on: every page once in %d captures%s\n", g_ma_n, g_ma_fault ? ", with planted faults" : "");
     }
     return g_ma_n > 0;
@@ -1221,6 +1323,7 @@ static void ma_plant(void) {                               /* before the sweep: 
 }
 static void ma_run(long long frame) {                      /* threads held, the marked pages taken */
     if (!ma_on()) return;
+    g_ma_frame = frame;
     double t = now_ms(); int wd = g_ra_wd_pause; g_ra_wd_pause = 1;
     g_ma_nb = 0; g_ma_next = 0; g_ma_nhit = 0;
     dc_copy_lock(1);
@@ -1236,32 +1339,60 @@ static void ma_run(long long frame) {                      /* threads held, the 
         if (*ma_map(id, 0) || *ma_map(id, 1)) { g_ma_late++; continue; }      /* marked since the sweep: a thread that is not held */
         g_ma_miss++;
         int u = 0; while (u < g_ma_nu && g_ma_u[u].id != id) u++;
+        int first = -1, last = -1, nd = 0; for (int i = 0; w && i < PG; i++) if (a[i] != w[i]) { if (first < 0) first = i; last = i; nd++; }
         if (u < g_ma_nu) g_ma_u[u].n++;
         else {
             if (g_ma_nu < 1024) { g_ma_u[g_ma_nu].id = id; g_ma_u[g_ma_nu++].n = 1; }
             if (g_ma_nu <= 60) {
-                int first = -1, nd = 0; for (int i = 0; w && i < PG; i++) if (a[i] != w[i]) { if (first < 0) first = i; nd++; }
                 LOG("r1: MARK AUDIT frame %lld: NOT MARKED %s: %d bytes differ, the first at +%x (was %016llx, is %016llx)\n", frame, where(a), nd, first,
                     first < 0 ? 0ull : *(const unsigned long long *)(w + (first & ~7)), first < 0 ? 0ull : *(const unsigned long long *)(a + (first & ~7)));
             }
         }
         rg_remark(id);
-        if (g_ma_who && u < 1024 && g_ma_u[u].n <= 4) {
+        if (g_ma_who && u < 1024) {
             int k = 0; while (k < g_ma_ro_n && g_ma_ro[k] != id) k++;
-            if (k == g_ma_ro_n && k < 1024) { g_ma_ro[k] = id; MemoryBarrier(); g_ma_ro_n = k + 1; }
+            if (k == g_ma_ro_n && k < 1024) { g_ma_ro[k] = id; g_ma_lo[k] = PG; g_ma_hi[k] = -1; MemoryBarrier(); g_ma_ro_n = k + 1; }
+            if (k < 1024 && first >= 0) { if (first < g_ma_lo[k]) g_ma_lo[k] = first; if (last > g_ma_hi[k]) g_ma_hi[k] = last; }
+            if (g_ma_u[u].n > 4) continue;
             MEMORY_BASIC_INFORMATION mq; DWORD old; if (k < 1024 && VirtualQuery(a, &mq, sizeof mq) && mq.Protect == PAGE_READWRITE) { pro[npro++] = a; (void)old; }
         }
     }
     dc_copy_lock(0);
     if (g_ma_pl != 0xffffffffu && g_ma_n == 1) { LOG("r1: MARK AUDIT frame %lld: THE PLANTED FAULT WAS NOT FOUND (%s)\n", frame, where(rg_addr(g_ma_pl))); rg_remark(g_ma_pl); g_ma_pl = 0xffffffffu; g_ma_gone++; }
-    for (int i = 0; i < npro; i++) { uint32_t id = ma_id(pro[i]); DWORD old; *ma_map(id, 0) = 0; *ma_map(id, 1) = 0; VirtualProtect(pro[i], PG, PAGE_READONLY, &old); }      /* (no mark left by the lines above: it must come from the writer) */
+    for (int i = 0; i < npro; i++) { uint32_t id = ma_id(pro[i]); DWORD old; *ma_map(id, 0) = 0; *ma_map(id, 1) = 0; if (!g_ma_rd) VirtualProtect(pro[i], PG, PAGE_READONLY, &old); }      /* (no mark left by the lines above: it must come from the writer) */
+    ma_close();
     g_ra_wd_pause = wd; g_ma_runs++; g_ma_ms += now_ms() - t;
     if (g_ma_runs == 1 || g_ma_runs % 100 == 0) {
         LOG("r1: MARK AUDIT: %lld captures, %.0f pages compared each, %.1f ms each: %lld times a page NOT MARKED (%d pages), %lld written during the hold; planted %lld, found %lld, not found %lld; %lld given back meanwhile\n",
             g_ma_runs, (double)g_ma_cmp / (double)g_ma_runs, g_ma_ms / (double)g_ma_runs, g_ma_miss, g_ma_nu, g_ma_late, g_ma_planted, g_ma_found, g_ma_gone, (long long)g_ma_freed);
-        for (int i = 0; i < g_ma_nsite && i < 40; i++) LOG("r1:   WRITES WITHOUT A MARK: %s+%llx (called from exe+%llx) [%s] f_%llx  %d times\n", g_ma_site[i].mod, (unsigned long long)g_ma_site[i].rip, (unsigned long long)g_ma_site[i].caller, g_ma_site[i].thr, (unsigned long long)g_ma_site[i].gfn, g_ma_site[i].n);
+        if (g_ma_runs % 250 == 0) ma_report();
         for (int u = 0; u < g_ma_nu && u < 12; u++) if (g_ma_u[u].n > 1) LOG("r1:   %s %d times\n", where(rg_addr(g_ma_u[u].id)), g_ma_u[u].n);
     }
+}
+/* SSBU_RB_SKIP_WHO=1 (TEST ONLY, default off): a capture skipped because a thread did not reach its wait: where is that thread (all the task workers when a job
+ * fiber is the cause)? Its call chain at the end of the wait, added up by place; the list at the end of the match. */
+static struct { int nf, n; uint64_t base[MA_CH], rva[MA_CH], gfn; char thr[40]; long long f0, f1; } g_skw[256]; static int g_nskw, g_skw_on = -1; static long long g_skw_over;
+static void skw_note(long long frame) {
+    if (g_skw_on < 0) { const char *e = getenv("SSBU_RB_SKIP_WHO"); g_skw_on = e && atoi(e) > 0; }
+    if (g_skw_on <= 0) return;
+    int fib = g_ra_busy && strstr(g_ra_busy, "job fiber") != NULL;
+    for (int i = 0; i < g_nth; i++) {
+        if (!(g_th[i].name && (fib ? strstr(g_th[i].name, "TaskWorker") != NULL : g_th[i].name == g_ra_busy))) continue;
+        static CONTEXT c; uint64_t base[MA_CH], rva[MA_CH]; int nf = 0; memset(&c, 0, sizeof c); c.ContextFlags = CONTEXT_FULL;
+        if (SuspendThread(g_th[i].h) == (DWORD)-1) continue;
+        if (GetThreadContext(g_th[i].h, &c)) nf = ma_chain(&c, base, rva, MA_CH);
+        uint64_t gfn = g_th[i].c ? g_th[i].c->fn : 0; ResumeThread(g_th[i].h);
+        if (nf < 2) continue;
+        int k = 0; for (; k < g_nskw; k++) {              /* the same functions around it: the frames from the third on (the innermost place moves) */
+            int from = nf > 4 && g_skw[k].nf > 4 ? 2 : 0; if (g_skw[k].nf == nf && !strncmp(g_skw[k].thr, g_th[i].name, 39) && !memcmp(g_skw[k].rva + from, rva + from, sizeof *rva * (size_t)(nf - from))) break; }
+        if (k == g_nskw) { if (k >= 256) { g_skw_over++; continue; } g_nskw++; g_skw[k].nf = nf; memcpy(g_skw[k].base, base, sizeof base); memcpy(g_skw[k].rva, rva, sizeof rva); g_skw[k].gfn = gfn; strncpy(g_skw[k].thr, g_th[i].name, 39); g_skw[k].f0 = frame; }
+        g_skw[k].n++; g_skw[k].f1 = frame;
+    }
+}
+static void skw_report(void) {
+    if (g_skw_on <= 0) return;
+    LOG("r1: SKIPPED CAPTURES by place: %lld skipped, %d places, %lld over the table; holds that failed: task worker %lld, audio %lld, other thread %lld, job fiber %lld\n", g_rg_cap_fail, g_nskw, g_skw_over, g_ra_skip_why[0], g_ra_skip_why[1], g_ra_skip_why[2], g_ra_skip_why[3]);
+    for (int k = 0; k < g_nskw; k++) { LOG("r1:   %d times [%s] f_%llx, frames %lld .. %lld\n", g_skw[k].n, g_skw[k].thr, (unsigned long long)g_skw[k].gfn, g_skw[k].f0, g_skw[k].f1); ma_print_chain(g_skw[k].base, g_skw[k].rva, g_skw[k].nf); }
 }
 static int r1_ring_capture_i(long long frame, Ctx *c);
 int r1_ring_capture(long long frame, Ctx *c) {      /* (SSBU_PMCMARK: the capture as its own part) */
@@ -1299,8 +1430,9 @@ static int r1_ring_capture_i(long long frame, Ctx *c) {
         if (g_rg_skip_full <= 10) LOG("r1: RING: capture at frame %lld skipped: the ring is full and its oldest state (frame %lld) is the newest one at or before frame %lld, which a rollback may still need\n", frame, rg_slot(0)->frame, g_rg_need);
         return 0;
     }
-    if (!ra_hold_quiet(g_rg_park_ms)) { g_rgp_seg = seg_was; g_rg_cap_fail++; if (g_rg_cap_fail <= 20 || g_rg_cap_fail % 100 == 0) LOG("r1: RING: capture %lld (frame %lld) skipped: thread %s not at a wait within %.1f ms (in %s)\n", g_rg_cap_fail, frame, g_ra_busy ? g_ra_busy : "?", g_rg_park_ms, g_ra_busy_imp ? g_ra_busy_imp : "guest code"); return 0; }
+    if (!ra_hold_quiet(g_rg_park_ms)) { g_rgp_seg = seg_was; g_rg_cap_fail++; skw_note(frame); if (g_rg_cap_fail <= 20 || g_rg_cap_fail % 100 == 0) LOG("r1: RING: capture %lld (frame %lld) skipped: thread %s not at a wait within %.1f ms (in %s)\n", g_rg_cap_fail, frame, g_ra_busy ? g_ra_busy : "?", g_rg_park_ms, g_ra_busy_imp ? g_ra_busy_imp : "guest code"); return 0; }
     jl2_hold_note(10, frame);
+    ma_open();
     double t1 = now_ms();
     { void os_r1_fibers_inc_on(void); os_r1_fibers_inc_on(); }      /* (rollback 8 ms) the threads are held: the fiber list from now on kept, not rebuilt */
     if (g_rg_count == g_rg_cap) { rg_slot_drop(rg_slot(0), 1); g_rg_head = (g_rg_head + 1) % g_rg_cap; g_rg_count--; }
@@ -2587,6 +2719,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
             if (said++ < 20) LOG("r1: RING load of frame %lld: %d guest threads started while the others were being held: %s\n", frame, late, refuse ? "the load is refused" : "held for good");
             if (refuse) g_th_running += late; else stop_born_more();
         } }
+    ma_open();
     jl2_load_check(frame, k);
     /* (R3 pub1: fx2j / fx3h, c0000005 in the sound thread's memcpy right after "nus3::audio update not back at its wait after 500 ms
      * ... now guest code") a thread that is still RUNNING guest code (not blocked at a wait) after the hold's 500 ms was suspended in
@@ -2847,6 +2980,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
     { double _t = now_ms(); dm_alloc_check("after the load", frame); g_tt[16] += now_ms() - _t; g_ttn[16]++; }
     { extern volatile LONG g_font_job_in; g_font_job_in = 0; }      /* (crash phase) every capture was taken with the font job not running: so is the loaded state */
     if (g_tr_on) rg_trap_arm(pages);                       /* (round 16, diagnosis) SSBU_RB_LDTRAP */
+    ma_close();
     unpark();
     if (rg_h1load() == 1) rg_workers_go_early();          /* (round 11, TEST) SSBU_RB_H1LOAD=1: H1 let go at the end of the load */
     g_mp[4] += t2a - t2; g_mp[5] += t2b - t2a; g_mp[6] += t2c - t2b; g_mp[7] += t3 - t2c; g_mp[8] += now_ms() - t3; g_mp_n[1]++;
@@ -3625,6 +3759,7 @@ static void rgs_report(void) {
     ls_report();                                          /* R4 */
     if (!g_rg_ready) { if (rbg_on()) rbg_report(); return; }      /* (hs14: a match without the ring has its report at the exit too) */
     rbg_report(); tls_report(); rg_tls_free_report();
+    ma_open(); ma_report(); skw_report();
     LOG("r1: RING memory (hs14, fix %s): captures given up for lack of pool memory %lld (pages put back and marked again), old states freed early %lld, captures skipped to keep the oldest needed state %lld; test refusals %lld\n",
         g_rg_poolfix ? "on" : "OFF", g_rg_short_n, g_rg_freed_slots, g_rg_skip_full, g_rg_tp_refused);
     int n = g_rgc_n; double pg = 0, xp = 0; for (int i = 0; i < n; i++) { pg += (double)g_rgc_pg[i]; xp += (double)g_rgc_xp[i]; }
