@@ -46,7 +46,9 @@ CHECK = os.environ.get('RECOMP_SPROMO_CHECK', '0') not in ('', '0')
 # stays for every other caller). A C-level inlining: the same program by construction (the guest registers / c->fn / LR writes are
 # the same statements in the same order); the gain is the -O0 call chains (no guest-register flush at each call, frames folded).
 INLINE = int(os.environ.get('RECOMP_SPROMO_INLINE', '60') or 0)
-JEM = (0x7103915000, 0x7103940000)
+# the game's jemalloc by game version (the folder name of RECOMP_BIN, as in build_opt.py): on 13.0.5 the same 638 functions, none changed, +0x5b0
+JEM_AT = {'13.0.5': (0x71039155b0, 0x71039405b0)}
+JEM = JEM_AT.get(os.path.basename(os.path.normpath(os.environ.get('RECOMP_BIN') or '.')), (0x7103915000, 0x7103940000))
 
 
 def _range(mode):

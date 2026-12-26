@@ -25,7 +25,9 @@ import re
 import struct
 import threading
 
-RO_LO, RO_HI = 0x7100000000 + 0x39c8000, 0x7100000000 + 0x4f15f60       # main.elf R-- segment (checked when the image is read)
+# main.elf's R-- segment (checked when the image is read): 13.0.4, 13.0.5 (one page further, the same size; on both none of the
+# 337,481 relocations lands in it)
+RO_AT = ((0x71039c8000, 0x7104f15f60), (0x71039c9000, 0x7104f16f60))
 _img = None
 _img_lock = threading.Lock()
 
@@ -49,16 +51,16 @@ def _image():
                     phes, phn = struct.unpack_from('<HH', d, 0x36)
                     for i in range(phn):
                         t, fl, off, va, pa, fsz, msz, al = struct.unpack_from('<IIQQQQQQ', d, phoff + i * phes)
-                        # the one read-only, not executable load segment, exactly where it was when these rules were written
-                        if t == 1 and fl == 4 and 0x7100000000 + va == RO_LO and 0x7100000000 + va + fsz == RO_HI:
-                            img = (RO_LO, d[off:off + fsz])
+                        # the one read-only, not executable load segment, exactly where a version these rules were checked on has it
+                        if t == 1 and fl == 4 and (0x7100000000 + va, 0x7100000000 + va + fsz) in RO_AT:
+                            img = (0x7100000000 + va, d[off:off + fsz])
                 _img = img
     return _img or None
 
 
 def _ro(addr, n):
     img = _image()
-    if not img or addr < RO_LO or addr + n > RO_HI:
+    if not img or addr < img[0] or addr + n > img[0] + len(img[1]):
         return None
     o = addr - img[0]
     return img[1][o:o + n]

@@ -16,7 +16,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, '..', 'lifter'), os.path.join(HERE, '..', 'nro')]
-JEMALLOC = (0x7103915000, 0x7103940000)
 
 
 def main():
@@ -38,7 +37,8 @@ def main():
     cov = [int(x, 16) for x in open(os.path.join(HERE, '..', 'lifter', 'coverage', version + '.txt')) if x.strip() and x[0] != '#']
     os.environ['RECOMP_BIN'] = os.path.dirname(glob.glob(os.path.join(build, 'binaries', version, 'main.elf'))[0])
     import recomp as L
-    hot['main'].update(a - L.BASE for a in cov if JEMALLOC[0] <= a < JEMALLOC[1])
+    import spromo
+    hot['main'].update(a - L.BASE for a in cov if spromo.JEM[0] <= a < spromo.JEM[1])
     hashes = {'main': hashlib.sha256(L.IMG[L.FILE_OFF:L.FILE_OFF + L.TEXT_SIZE]).hexdigest()}
     work, bases = os.path.join(build, 'work'), {'main': (L.BASE, os.path.join(build, 'work', 'gen_eh_o2'))}
     for m in json.load(open(os.path.join(work, 'ro_study', 'nro_map.json'))):
