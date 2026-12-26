@@ -141,16 +141,37 @@ def make_frames(source):
     return output
 
 
+def source_ok(source):
+    """The Ultimate Frame Data GIF is already here, whole (its size and frame count as make_frames wants them)."""
+    try:
+        with Image.open(source) as gif:
+            return gif.size == (687, 463) and gif.n_frames == 18
+    except Exception:  # noqa: BLE001  missing, cut short or not a GIF
+        return False
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--download', action='store_true')
     ap.add_argument('--preview', type=Path)
     a = ap.parse_args()
     source = REPO / 'media/sources/KirbyInhale.gif'
-    if a.download:
+    if a.download and not source_ok(source):  # (0.2.93) a GIF already here is not downloaded again
+        try:
+            data = urlopen(SOURCE_URL, timeout=30).read()
+        except Exception as e:  # noqa: BLE001  (0.2.93) offline / firewall: one line, no traceback in the install log
+            print('Kirby loading animation: not made this time (%s could not be downloaded: %s); the loading screen goes '
+                  'without it and the next update tries again' % (SOURCE_URL.split('/')[2], getattr(e, 'reason', None) or e))
+            return
         source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(urlopen(SOURCE_URL, timeout=30).read())
-    frames = make_frames(source)
+        part = source.with_name(source.name + '.part')
+        part.write_bytes(data)
+        part.replace(source)
+    try:
+        frames = make_frames(source)
+    except (OSError, ValueError) as e:
+        print('Kirby loading animation: not made (%s)' % e)
+        return
     atlas = Image.new('RGBA', (SIZE[0] * COLS, SIZE[1] * (FRAMES // COLS)))
     for i, frame in enumerate(frames):
         atlas.alpha_composite(frame, ((i % COLS) * SIZE[0], (i // COLS) * SIZE[1]))

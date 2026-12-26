@@ -31,6 +31,7 @@ void rbn_set_lockstep(int on); int rbn_loop(void);      /* (hs13) */
 static int g_rbg_noring; static long long g_rbg_noring_matches;
 static int rbg_noring_now(void) { return g_rbg_noring; }
 int r1_ring_rebase(long long frame, Ctx *c);            /* r1_ring.c (hs12) */
+void r1_ring_match_end(void);                          /* r1_ring.c (round 10, SSBU_RB_SHCOW: the shadow given back) */
 void input_mark(const char *what);                      /* nnhid.c: the input sequence can wait for it (@match1on, @match1over, ...) */
 /* (hs12) matches in one session: 0 = between matches, 1 = an online match runs (its base state made), 2 = a match that was
  * not agreed (handshake failed / given up) runs locally (Final Destination, one stock): no ring, and rbg_pad walks player 1 off the stage */
@@ -41,7 +42,7 @@ static int g_rbg_holdbase; static uint64_t g_rbg_holdsig; static uint32_t g_rbg_
 static int rbg_holdbase_on(void) { return g_rbg_holdbase; }
 static void rbg_holdbase_drop(const char *why) {        /* the match did not start: the kept base let go (else the fiber deleter stays stopped: ~1 GB/min) */
     if (!g_rbg_holdbase) return;
-    r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); ls_fight_off(); g_rbg_rebase = 1; g_rbg_holdbase = 0;
+    r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); r1_ring_match_end(); ls_fight_off(); g_rbg_rebase = 1; g_rbg_holdbase = 0;
     LOG("r1: RB NET: the base kept from the entrance hold dropped: %s\n", why);
 }
 /* (R3 net3, runs pe3 / pe4: DESYNC from frame 2) the base state is the first capture of the fight; when it cannot be made at the
@@ -208,10 +209,57 @@ static void rbg_sleep_until(double t, HANDLE ev) {      /* (SSBU_PMCMARK: the pa
     if (g_pmk_on <= 1) { rbg_sleep_until_i(t, ev); return; }
     int sg = g_rgp_seg; pmk_mark(7); rbg_sleep_until_i(t, ev); pmk_mark(sg);
 }
+/* (round 13) THE PACING WAIT'S SPIN. The high-resolution timer of this PC wakes in steps of 0.5 ms: a timer due in d ms returns
+ * 0.2-0.75 ms late (median ~0.5, p99 ~1.0; neon93\r13\timerlat.py). rbg_wait_until_i (default) therefore asks the timer for
+ * left - 1.0 ms, then Sleep(0) down to 0.3 ms left, then spins: ~0.3-0.8 ms of a core per wait. SSBU_RB_PACE_TIMER (default 0 =
+ * as before): 1 = the timer for left - margin, margin = the p90 of this PC's last 64 timer latenesses + 0.05 ms (0.15-1.0 ms;
+ * 1.0 until 16 are known), then a plain spin (no Sleep(0)); 2 = the timer only, no spin (the tick starts as late as the timer
+ * wakes: ~0.5 ms; the present queue counts from the scheduled tick, not from the late start). Wait statistics (SSBU_PACESTAT=1 or
+ * SSBU_RB_PACE_WSTAT=1, measure only): a "PACEWAIT" line every 300 ticks. */
+static int g_pw_mode = -1, g_pw_stat = -1, g_pw_nl, g_pw_li, g_pw_nlat; static float g_pw_lat[64]; static double g_pw_margin = 1.0;
+static long long g_pw_waits, g_pw_tw, g_pw_s0, g_pw_late01, g_pw_ticks, g_pw_last_i = -1; static double g_pw_spin_ms, g_pw_s0_ms, g_pw_sched_late, g_pw_sched_max, g_pw_tlat_sum;
+static ULONG64 g_pw_cyc_wait, g_pw_cyc_tick0; static double g_pw_t0;
+static void pw_opts(void) {
+    if (g_pw_mode >= 0) return;
+    const char *e = getenv("SSBU_RB_PACE_TIMER"); g_pw_mode = e && e[0] ? atoi(e) : 1; if (g_pw_mode < 0 || g_pw_mode > 2) g_pw_mode = 0;
+    e = getenv("SSBU_RB_PACE_WSTAT"); g_pw_stat = e ? atoi(e) != 0 : (getenv("SSBU_PACESTAT") && atoi(getenv("SSBU_PACESTAT")) != 0);
+    if (g_pw_mode) LOG("r1: RB NET pacing wait: SSBU_RB_PACE_TIMER=%d (%s)\n", g_pw_mode, g_pw_mode == 1 ? "timer up to an adaptive margin, then a spin" : "timer only, no spin");
+}
+static void pw_note_lat(double lat) {      /* one timer lateness (woke - asked), ms */
+    g_pw_tw++; g_pw_tlat_sum += lat; g_pw_lat[g_pw_li] = (float)lat; g_pw_li = (g_pw_li + 1) & 63; if (g_pw_nlat < 64) g_pw_nlat++;
+    if (g_pw_mode == 1 && g_pw_nlat >= 16 && (g_pw_tw & 15) == 0) {
+        float s[64]; int n = g_pw_nlat; memcpy(s, g_pw_lat, sizeof(float) * (size_t)n);
+        for (int a = 1; a < n; a++) { float v = s[a]; int b = a - 1; while (b >= 0 && s[b] > v) { s[b + 1] = s[b]; b--; } s[b + 1] = v; }
+        double m = s[(n * 9) / 10] + 0.05; g_pw_margin = m < 0.15 ? 0.15 : m > 1.0 ? 1.0 : m;
+    }
+}
+static void pw_timer(double left_ms, HANDLE ev) {      /* the timer for left_ms (and the receive event); notes the lateness when the timer woke it */
+    double t0 = now_ms(); LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(left_ms * 10000.0); SetWaitableTimer(g_rbg_timer, &due, 0, NULL, NULL, FALSE);
+    HANDLE hs[2] = { g_rbg_timer, ev }; DWORD r = WaitForMultipleObjects(ev ? 2 : 1, hs, FALSE, 100);
+    if (r == WAIT_OBJECT_0) pw_note_lat(now_ms() - t0 - left_ms);
+}
+/* (round 13) at each go: the tick's place against its schedule; a PACEWAIT line every 300 ticks */
+static void pw_go(long long i, double go, double sched) {
+    if (g_pw_stat <= 0) return;
+    ULONG64 cy = 0; QueryThreadCycleTime(GetCurrentThread(), &cy);
+    if (sched > 0) { double l = go - sched; g_pw_sched_late += l; if (l > g_pw_sched_max) g_pw_sched_max = l; if (l > 0.1) g_pw_late01++; }
+    if (g_pw_ticks == 0) { g_pw_cyc_tick0 = cy; g_pw_t0 = go; g_pw_last_i = i; }
+    if (++g_pw_ticks > 300) {
+        long long n = g_pw_ticks - 1; float s[64]; int k = g_pw_nlat; memcpy(s, g_pw_lat, sizeof(float) * (size_t)k);
+        for (int a = 1; a < k; a++) { float v = s[a]; int b = a - 1; while (b >= 0 && s[b] > v) { s[b + 1] = s[b]; b--; } s[b + 1] = v; }
+        if (g_pw_nl++ < 4000) LOG("r1: RB PACEWAIT frame %lld (from %lld): %lld ticks in %.1f ms: main %.3f Mcyc/tick, of them in the pacing wait %.3f; spin %.3f ms/tick (Sleep(0) part %.3f), waits %lld, timer wakes %lld (lateness mean %.3f, last 64: med %.3f p90 %.3f max %.3f ms), margin %.2f; tick start vs schedule mean %.3f max %.3f ms, %lld over 0.1 ms; mode %d\n",
+            i, g_pw_last_i, n, go - g_pw_t0, (double)(cy - g_pw_cyc_tick0) / 1e6 / n, (double)g_pw_cyc_wait / 1e6 / n, g_pw_spin_ms / n, g_pw_s0_ms / n, g_pw_waits, g_pw_tw,
+            g_pw_tw ? g_pw_tlat_sum / g_pw_tw : 0.0, k ? s[k / 2] : 0.0f, k ? s[(k * 9) / 10] : 0.0f, k ? s[k - 1] : 0.0f, g_pw_margin, g_pw_sched_late / n, g_pw_sched_max, g_pw_late01, g_pw_mode);
+        g_pw_ticks = 1; g_pw_cyc_tick0 = cy; g_pw_t0 = go; g_pw_last_i = i; g_pw_cyc_wait = 0; g_pw_spin_ms = g_pw_s0_ms = 0; g_pw_waits = g_pw_tw = g_pw_late01 = 0; g_pw_tlat_sum = g_pw_sched_late = g_pw_sched_max = 0;
+    }
+}
 static void rbg_sleep_until_i(double t, HANDLE ev) {      /* (phase 3 v2) sleep on the timer (and the receive event), no spin */
+    pw_opts();
     double left = t - now_ms();
     if (left <= 0.05) return;
     if (!g_rbg_timer) { Sleep(0); return; }
+    if (g_pw_stat > 0 || g_pw_mode) { ULONG64 c0 = 0, c1 = 0; if (g_pw_stat > 0) QueryThreadCycleTime(GetCurrentThread(), &c0);
+        pw_timer(left, ev); if (g_pw_stat > 0) { QueryThreadCycleTime(GetCurrentThread(), &c1); g_pw_cyc_wait += c1 - c0; } return; }
     LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(left * 10000.0); SetWaitableTimer(g_rbg_timer, &due, 0, NULL, NULL, FALSE);
     HANDLE hs[2] = { g_rbg_timer, ev }; WaitForMultipleObjects(ev ? 2 : 1, hs, FALSE, 100);
 }
@@ -257,6 +305,28 @@ static void rbg_wait_until(double t) {                  /* (SSBU_PMCMARK: the pa
     int sg = g_rgp_seg; pmk_mark(7); rbg_wait_until_i(t); pmk_mark(sg);
 }
 static void rbg_wait_until_i(double t) {                  /* a high-resolution timer for the long part, a spin for the last 0.3 ms */
+    pw_opts();
+    if (g_pw_stat > 0 || g_pw_mode) {                      /* (round 13) the same wait, measured; or SSBU_RB_PACE_TIMER 1 / 2 */
+        ULONG64 c0 = 0, c1 = 0; if (g_pw_stat > 0) QueryThreadCycleTime(GetCurrentThread(), &c0);
+        double s0 = -1, sp = -1; g_pw_waits++;
+        for (;;) {
+            double now = now_ms(), left = t - now;
+            if (left <= 0) break;
+            if (g_pw_mode == 0) {
+                if (left > 1.3 && g_rbg_timer) { pw_timer(left - 1.0, NULL); continue; }
+                if (left > 0.3) { if (s0 < 0) s0 = now; Sleep(0); continue; }
+                if (sp < 0) sp = now; YieldProcessor(); continue;
+            }
+            double m = g_pw_mode == 2 ? 0.0 : g_pw_margin;
+            if (g_rbg_timer && left > m + 0.05) { pw_timer(left - m, NULL); if (g_pw_mode == 2) break; continue; }
+            if (g_pw_mode == 2) break;
+            if (sp < 0) sp = now; YieldProcessor();
+        }
+        double end = now_ms();
+        if (s0 >= 0) { g_pw_s0_ms += (sp >= 0 ? sp : end) - s0; g_pw_spin_ms += end - s0; } else if (sp >= 0) g_pw_spin_ms += end - sp;
+        if (g_pw_stat > 0) { QueryThreadCycleTime(GetCurrentThread(), &c1); g_pw_cyc_wait += c1 - c0; }
+        return;
+    }
     for (;;) {
         double now = now_ms(), left = t - now;
         if (left <= 0) return;
@@ -575,6 +645,58 @@ static void rbg_skipf_init(void) {
  * re-run passes, rollback tick -0.7 ms, normal tick -0.35 ms (alternated). Off with fewer than 4 cores, or SSBU_RB_PIN=0; given back at the end of the match.
  * SSBU_RB_PIN=main,copy,workers,dispatch,other: hex masks (test). */
 static int g_rbg_pinned; static unsigned long long g_rbg_pm[5]; static unsigned long long g_rbg_main_core;
+/* (round 16) SSBU_RB_PIN_SOFT (default 0 = as before: main hard-pinned to ONE logical CPU). With that hard mask any other program's thread of
+ * main's priority or higher that runs on the same CPU (an encoder, another game, the second game of a pair on one PC: round 15) takes main's
+ * time and Windows may not move main elsewhere. The other threads keep today's masks in every mode.
+ *   =1 main's hard mask is its whole physical core (both logical CPUs on SMT);
+ *   =2 main has no hard mask (the process mask): the same CPU is its IDEAL processor (Windows keeps it there while it is free, moves it when not);
+ *   =3 main on a CPU set of that one CPU (SetThreadSelectedCpuSets) instead of a hard mask;
+ *   =4 as 2 but main's hard mask is its L3 (its core + the copy helpers' cores): it may move, but not off its caches' CCX;
+ *   =5 as 1 for main, and NO hard mask for any other thread (copy helpers, task workers, render dispatch, the rest: the process mask; the
+ *      copy helpers' L3 switch SSBU_RB_COPYCCX and the task workers' move SSBU_RB_TWMOVE off). Round 16: under a load on every CPU the hard
+ *      masks of those threads made the rollback tick 20-24 ms, with no placement at all 8.8.
+ * With a mode on, a line every 600 safe points says on which CPUs main ran.
+ * Round 16 (Ryzen 5 3600, BF bench, rollback tick ms / rollback-segment frames > 17.5 ms; neon93\r16): no load: hard 6.67 / 6.54, =1 6.56 / 6.68,
+ * =2 8.48 (main wanders over all CPUs), =3 6.55, =5 8.65. One busy thread at main's priority on main's CPU: hard 7.48 / 351 frames (normal match
+ * tick 3.7 -> 7.4), =1 7.05 / 31 (main moves to its SMT sibling), =2 8.17 / 34, =3 7.32 / 322 (a CPU set is as hard as the mask), =5 7.40.
+ * Ten busy threads (all CPUs): hard 21.9, =1 24.6, =3 23.0, =4 20.0, =5 8.7 (SSBU_RB_PIN=0: 8.8). Candidate for the default: =1. */
+static int g_rbg_soft = -1; static unsigned long long g_rbg_l3; static long long g_rbg_cpu_n[64]; static DWORD g_rbg_ideal_old = (DWORD)-1;
+static int rbg_adapt_on(void);                          /* (round 17, SSBU_RB_PIN_ADAPT, below rbg_pin) */
+static int rbg_soft_mode(void) { if (g_rbg_soft < 0) { const char *e = getenv("SSBU_RB_PIN_SOFT"); g_rbg_soft = e ? atoi(e) : rbg_adapt_on() ? 1 : 0; if (g_rbg_soft < 0 || g_rbg_soft > 5) g_rbg_soft = 0; } return g_rbg_soft; }
+static void rbg_pin_apply(unsigned long long mm, unsigned long long mc, unsigned long long mw, unsigned long long md, unsigned long long mo);
+static void rbg_soft_main(unsigned long long mm) {      /* main's placement for SSBU_RB_PIN_SOFT 1-5 (after rbg_pin_apply gave it the hard one-CPU mask) */
+    int cpu = 0; while (cpu < 63 && !(mm >> cpu & 1)) cpu++;
+    DWORD_PTR pa = 0, sa = 0; GetProcessAffinityMask(GetCurrentProcess(), &pa, &sa);
+    HANDLE me = GetCurrentThread(); int md = g_rbg_soft; unsigned long long hm = pa;
+    if (md == 1 || md == 5) hm = g_rbg_main_core && (g_rbg_main_core & mm) ? g_rbg_main_core : mm;
+    if (md == 5) { g_rg_copy_ccx = 0; g_rbg_pm[1] = g_rbg_pm[2] = g_rbg_pm[3] = g_rbg_pm[4] = pa; rbg_pin_apply(0, pa, pa, pa, pa); }      /* the others: no hard mask */
+    else if (md == 4) hm = g_rbg_l3 && (g_rbg_l3 & mm) ? g_rbg_l3 : pa;
+    SetThreadAffinityMask(me, (DWORD_PTR)hm);
+    if (md == 2 || md == 4) { PROCESSOR_NUMBER pn = {0}; pn.Group = 0; pn.Number = (BYTE)cpu; PROCESSOR_NUMBER old = {0}; if (SetThreadIdealProcessorEx(me, &pn, &old)) g_rbg_ideal_old = old.Number; }
+    if (md == 3) {
+        ULONG len = 0, id = 0; int found = 0; GetSystemCpuSetInformation(NULL, 0, &len, GetCurrentProcess(), 0);
+        uint8_t *buf = len ? malloc(len) : NULL;
+        if (buf && GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)buf, len, &len, GetCurrentProcess(), 0))
+            for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len; ) { PSYSTEM_CPU_SET_INFORMATION s = (PSYSTEM_CPU_SET_INFORMATION)(buf + at); if (!s->Size) break;
+                if (s->Type == CpuSetInformation && s->CpuSet.Group == 0 && s->CpuSet.LogicalProcessorIndex == cpu) { id = s->CpuSet.Id; found = 1; } at += s->Size; }
+        free(buf);
+        if (!found || !SetThreadSelectedCpuSets(me, &id, 1)) { SetThreadAffinityMask(me, (DWORD_PTR)mm); hm = mm; LOG("r1: RB NET: SSBU_RB_PIN_SOFT=3: no CPU set for CPU %d, main hard-pinned as by default\n", cpu); }
+    }
+    memset(g_rbg_cpu_n, 0, sizeof g_rbg_cpu_n);
+    LOG("r1: RB NET: SSBU_RB_PIN_SOFT=%d: main's hard mask %llx%s, CPU %d %s\n", md, hm, md == 3 ? " + CPU set" : "", cpu,
+        md == 1 ? "(its whole core)" : md == 5 ? "(its whole core; no other thread placed)" : md == 3 ? "(its only CPU set)" : "(its ideal processor)");
+}
+void rbg_soft_report(int every) {                      /* main's CPUs at the safe points since the last report (every <every> of them; 0 = now), then counted again */
+    long long t = 0; for (int k = 0; k < 64; k++) t += g_rbg_cpu_n[k];
+    if (!t || (every && t < every)) return;
+    char b[512]; int at = 0; for (int k = 0; k < 64 && at < 480; k++) if (g_rbg_cpu_n[k]) at += snprintf(b + at, sizeof b - at, " cpu%d %.1f%%", k, 100.0 * g_rbg_cpu_n[k] / t);
+    LOG("r1: RB NET: SSBU_RB_PIN_SOFT=%d: main's ticks by CPU (%lld):%s\n", g_rbg_soft, t, b); memset(g_rbg_cpu_n, 0, sizeof g_rbg_cpu_n);
+}
+static void rbg_soft_unpin(void) {                      /* the match is over: main's CPUs, and its ideal processor / CPU set given back */
+    rbg_soft_report(0);
+    if (g_rbg_soft == 3) SetThreadSelectedCpuSets(GetCurrentThread(), NULL, 0);
+    if (g_rbg_ideal_old != (DWORD)-1) { PROCESSOR_NUMBER pn = {0}; pn.Number = (BYTE)g_rbg_ideal_old; SetThreadIdealProcessorEx(GetCurrentThread(), &pn, NULL); g_rbg_ideal_old = (DWORD)-1; }
+}
 static int rbg_pin_topology(unsigned long long m[5]) {
     DWORD len = 0; GetLogicalProcessorInformationEx(RelationAll, NULL, &len);
     uint8_t *buf = malloc(len); if (!buf || !GetLogicalProcessorInformationEx(RelationAll, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) { free(buf); return 0; }
@@ -587,6 +709,7 @@ static int rbg_pin_topology(unsigned long long m[5]) {
     free(buf);
     if (nc < 4) return 0;
     if (!l3) for (int i = 0; i < nc; i++) l3 |= core[i];
+    g_rbg_l3 = l3;                                      /* (round 16, SSBU_RB_PIN_SOFT=4) */
     int in = 0, lastc = -1; unsigned long long all = 0, rest = 0;
     for (int i = 0; i < nc; i++) { all |= core[i]; if ((core[i] & l3) == core[i]) { in++; lastc = i; } }
     if (in < 3) return 0;
@@ -634,7 +757,7 @@ static void rbg_tw_mask(unsigned long long mk) {
 static void rbg_tw_move(int out) {
     if (g_rbg_twm < 0) { const char *e = getenv("SSBU_RB_TWMOVE"); g_rbg_twm = 1;      /* (default on from round 14) */
         if (e && *e) { unsigned long long v = strtoull(e, NULL, 16); g_rbg_twm = v != 0; g_rbg_twm_mask = v > 1 ? v : 0; } }
-    if (!g_rbg_twm || !g_rbg_pinned || !g_rbg_pm[2]) return;
+    if (!g_rbg_twm || !g_rbg_pinned || !g_rbg_pm[2] || g_rbg_soft == 5) return;      /* (round 16) SSBU_RB_PIN_SOFT=5: the workers not moved */
     unsigned long long other = g_rbg_twm_mask ? g_rbg_twm_mask : g_rg_cm_other;
     if (!other) return;
     if (out && !g_rbg_tw_moved) { rbg_tw_mask(other); g_rbg_tw_moved = 1; g_rbg_twm_n++; }
@@ -651,13 +774,139 @@ static void rbg_pin(int on) {
          * the rest, on the copy helpers' 4 logical CPUs (2 cores) */
         {   const char *t = getenv("SSBU_RB_PIN_TW"); if (t && *t) { unsigned long long tw = strtoull(t, NULL, 16); if (tw) m[2] = tw; } }
         rbg_pin_apply(m[0], m[1], m[2], m[3], m[4]); g_rbg_pinned = 1;
+        if (rbg_soft_mode() && m[0]) rbg_soft_main(m[0]);      /* (round 16) SSBU_RB_PIN_SOFT */
         if (g_lb_avoid_on) g_lb_avoid = g_rbg_main_core ? g_rbg_main_core : m[0];      /* (feat/rb-start) the lazy base's copy threads keep off main's core */
         LOG("r1: RB NET: threads placed: main %llx, copy helpers %llx, task workers %llx, render dispatch %llx, others %llx\n", m[0], m[1], m[2], m[3], m[4]);
     } else if (g_rbg_pinned) {
         g_rg_copy_ccx = 0; g_rbg_tw_moved = 0; g_lb_avoid = 0;
+        if (g_rbg_soft > 0) rbg_soft_unpin();          /* (round 16) */
         DWORD_PTR pa = 0, sa = 0; GetProcessAffinityMask(GetCurrentProcess(), &pa, &sa); g_rbg_pinned = 0;
         rbg_pin_apply(pa, pa, pa, pa, pa);
     }
+}
+/* (round 17) SSBU_RB_PIN_ADAPT (default 0 = off, placement as rbg_pin decides for the whole match). =1: while the PC is calm the placement of
+ * SSBU_RB_PIN_SOFT=1 (main on its whole core, the other threads as by default; an explicit SSBU_RB_PIN_SOFT still wins); every 250 ms, at
+ * the safe point, the CPU time OTHER programs used (GetSystemTimes minus this process's GetProcessTimes, as a share of all logical CPUs).
+ * Two samples in a row at or over HI (default 25 %: 3 CPUs of 12), or one at or over twice HI: every hard mask is dropped (rbg_pin(0): all
+ * threads on the process mask, as SSBU_RB_PIN=0). Back to the placement only after CALM s (default 4) with every sample under LO (default
+ * 12 %); a drop again within 30 s of coming back doubles the calm time needed (at most 64 s), 30 s placed without a drop sets it back.
+ * Quick to drop, slow to come back: under a load on every CPU any placement made the rollback tick 20-24 ms and no placement 8.8 (round 16),
+ * while a wrong drop on a calm PC only costs the placement's gain; a load that comes and goes every few seconds keeps it dropped. Only where threads run changes, never what they compute (the copy helpers' L3 switch and
+ * main's copy share follow g_rg_copy_ccx as with SSBU_RB_PIN=0). Tuning (test): SSBU_RB_PIN_ADAPT_HI / _LO (percent), _CALM (s).
+ * Measured on the Ryzen 5 3600: OPTIMIZZAZIONE_GIOCO_1912.md round 17. */
+static int g_rbg_adapt = -1, g_rbg_ad_active, g_rbg_ad_drop, g_rbg_ad_hot, g_rbg_ad_ncpu;
+static double g_rbg_ad_hi = 0.25, g_rbg_ad_lo = 0.12, g_rbg_ad_calm_s = 4.0, g_rbg_ad_calm_k = 1, g_rbg_ad_t_back, g_rbg_ad_t, g_rbg_ad_t_drop, g_rbg_ad_calm_t, g_rbg_ad_drop_ms, g_rbg_ad_max, g_rbg_ad_sum;
+static unsigned long long g_rbg_ad_sys, g_rbg_ad_proc; static long long g_rbg_ad_n, g_rbg_ad_ndrop, g_rbg_ad_nback;
+static int rbg_adapt_on(void) {
+    if (g_rbg_adapt < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT"); g_rbg_adapt = e && e[0] ? atoi(e) : 2; if (g_rbg_adapt < 0) g_rbg_adapt = 0;
+        if (g_rbg_adapt == 2) g_rbg_ad_hi = 0.40;       /* (round 18) =2: 40 % (2 busy threads or a BELOW_NORMAL encoder on 4 still gain from the placement) */
+        if ((e = getenv("SSBU_RB_PIN_ADAPT_HI")) && atof(e) > 0) g_rbg_ad_hi = atof(e) / 100.0;
+        if ((e = getenv("SSBU_RB_PIN_ADAPT_LO")) && atof(e) > 0) g_rbg_ad_lo = atof(e) / 100.0;
+        if ((e = getenv("SSBU_RB_PIN_ADAPT_CALM")) && atof(e) > 0) g_rbg_ad_calm_s = atof(e); }
+    return g_rbg_adapt;
+}
+static unsigned long long rbg_ft(FILETIME f) { return (unsigned long long)f.dwHighDateTime << 32 | f.dwLowDateTime; }
+static int g_rbg_ad_log = -1; static unsigned long long g_rbg_ad_su, g_rbg_ad_pu;      /* (round 18) user times (=2), SSBU_RB_PIN_ADAPT_LOG (test) */
+static int rbg_adapt_sample(double *frac) {             /* other programs' share of all logical CPUs since the last sample; 0 = no number yet */
+    FILETIME si, sk, su, pc, pe, pk, pu;
+    if (!GetSystemTimes(&si, &sk, &su) || !GetProcessTimes(GetCurrentProcess(), &pc, &pe, &pk, &pu)) return 0;
+    unsigned long long sys = rbg_ft(sk) + rbg_ft(su) - rbg_ft(si), pr = rbg_ft(pk) + rbg_ft(pu); double t = now_ms();      /* (kernel time includes idle) */
+    int ok = g_rbg_ad_t > 0 && t > g_rbg_ad_t + 1.0;
+    if (ok) { double o = ((double)(long long)(sys - g_rbg_ad_sys) - (double)(long long)(pr - g_rbg_ad_proc)) / 1e4 / (t - g_rbg_ad_t) / g_rbg_ad_ncpu;
+        if (g_rbg_adapt == 2)                           /* (round 18) =2: other programs' USER time only (their kernel share was the noisy part) */
+            o = ((double)(long long)(rbg_ft(su) - g_rbg_ad_su) - (double)(long long)(rbg_ft(pu) - g_rbg_ad_pu)) / 1e4 / (t - g_rbg_ad_t) / g_rbg_ad_ncpu;
+        *frac = o < 0 ? 0 : o > 1 ? 1 : o;
+        if (g_rbg_ad_log > 0) {                         /* (round 18, TEST) SSBU_RB_PIN_ADAPT_LOG=1: every sample, other programs' user / kernel share and our own */
+            unsigned long long su2 = rbg_ft(su), pu2 = rbg_ft(pu); double w = 1e4 * (t - g_rbg_ad_t) * g_rbg_ad_ncpu;
+            double oa = ((double)(long long)(sys - g_rbg_ad_sys) - (double)(long long)(pr - g_rbg_ad_proc)) / w, ou = ((double)(long long)(su2 - g_rbg_ad_su) - (double)(long long)(pu2 - g_rbg_ad_pu)) / w;
+            LOG("r1: RB NET: SSBU_RB_PIN_ADAPT sample: other %.1f%% (user %.1f%%, kernel %.1f%%), this game %.1f%% of the %d CPUs, %.0f ms\n", 100 * oa,
+                100 * ou, 100 * (oa - ou), 100 * (double)(long long)(pr - g_rbg_ad_proc) / w, g_rbg_ad_ncpu, t - g_rbg_ad_t); }
+    }
+    if (g_rbg_ad_log < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT_LOG"); g_rbg_ad_log = e && atoi(e) > 0; }
+    g_rbg_ad_su = rbg_ft(su); g_rbg_ad_pu = rbg_ft(pu);
+    g_rbg_ad_sys = sys; g_rbg_ad_proc = pr; g_rbg_ad_t = t; return ok;
+}
+static void rbg_adapt_ncpu(void) {                      /* the CPUs the share is counted on */
+    g_rbg_ad_ncpu = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (g_rbg_ad_ncpu < 1) g_rbg_ad_ncpu = 1;
+}
+/* (round 18) SSBU_RB_PIN_ADAPT=2: the same samples, decided on their means. Round 18 logs (SSBU_RB_PIN_ADAPT_LOG): one 250 ms sample is
+ * noisy (no load: median 1.6 %, p90 14 %, up to 49 %; 2 busy threads, ~17 %: 42 of 182 samples >= 25 %, up to 55 %), so =1 dropped the
+ * placement under 2 threads, where it still gains ~2 ms of rollback tick. =2: dropped when the mean of the last 4 samples (1 s) is at or
+ * over HI (default 40 % with =2), or the mean of the last 2 (0.5 s) at or over twice HI; the calm time counts while the 1 s mean stays
+ * under LO. And =2 counts other programs' USER time only: their kernel time (p90 14 % under a load, up to 63 % in one sample) was most
+ * of the noise, their user time is steady (no load ~1 %, 2 threads ~17 %, the encoder ~32 %). Bench (rollback tick, hard placement against none): 2 busy threads 6.62 / 8.92 ms, 4 BELOW_NORMAL threads (~35 %) 7.10 / 8.85,
+ * 5 busy threads (~45 %) 8.70 with 32 frames > 20 ms / 8.55 with 4, 10 threads 22 / 8.7. */
+static double g_rbg_ad_w[4]; static int g_rbg_ad_wn, g_rbg_ad_wi;
+static void rbg_ad_push(double f) { g_rbg_ad_w[g_rbg_ad_wi] = f; g_rbg_ad_wi = (g_rbg_ad_wi + 1) & 3; if (g_rbg_ad_wn < 4) g_rbg_ad_wn++; }
+static double rbg_ad_mean(int k) { if (g_rbg_ad_wn < k) return -1; double m = 0; for (int j = 1; j <= k; j++) m += g_rbg_ad_w[(g_rbg_ad_wi - j) & 3]; return m / k; }
+static int rbg_ad_busy(double f) {                       /* drop now? (=1: g_rbg_ad_hot already counts this sample) */
+    if (g_rbg_adapt == 2) return rbg_ad_mean(4) >= g_rbg_ad_hi || rbg_ad_mean(2) >= 2 * g_rbg_ad_hi;
+    return g_rbg_ad_hot >= 2 || f >= 2 * g_rbg_ad_hi;
+}
+static int rbg_ad_calm(double f) { if (g_rbg_adapt == 2 && g_rbg_ad_wn >= 4) return rbg_ad_mean(4) < g_rbg_ad_lo; return f < g_rbg_ad_lo; }
+/* (round 18) SSBU_RB_PIN_ADAPT_PRE (default on with SSBU_RB_PIN_ADAPT; =0 as round 17): the same 250 ms samples already at the safe points
+ * before the match's base (the entrance, rbg_entrance), so a match that starts on a busy PC starts without the placement: at the base, the
+ * last sample (if under 1 s old) counts as the first of the match (two at or over HI in a row, or one at or over twice HI: dropped at
+ * once). Round 17: the first ~0.5 s of a match under a load stayed placed (frames over 33 ms). */
+static int g_rbg_ad_pre = -1, g_rbg_ad_pre_hot; static double g_rbg_ad_pre_t, g_rbg_ad_pre_f; static long long g_rbg_ad_pre_n;
+static void rbg_adapt_pre(void) {
+    if (g_rbg_in_match || g_rbg_ad_active || !rbg_adapt_on()) return;
+    if (g_rbg_ad_pre < 0) { const char *e = getenv("SSBU_RB_PIN_ADAPT_PRE"); g_rbg_ad_pre = !(e && e[0] == '0'); }
+    double t = now_ms(), f = 0;
+    if (!g_rbg_ad_pre || (g_rbg_ad_t > 0 && t - g_rbg_ad_t < 250.0)) return;
+    if (!g_rbg_ad_ncpu) rbg_adapt_ncpu();
+    if (g_rbg_ad_t > 0 && t - g_rbg_ad_t > 2000.0) { g_rbg_ad_t = 0; g_rbg_ad_pre_hot = 0; g_rbg_ad_wn = 0; }      /* (no safe point for a while, e.g. loading: a new baseline) */
+    if (!rbg_adapt_sample(&f)) return;
+    g_rbg_ad_pre_hot = f >= g_rbg_ad_hi ? g_rbg_ad_pre_hot + 1 : 0; g_rbg_ad_pre_f = f; g_rbg_ad_pre_t = t; g_rbg_ad_pre_n++; rbg_ad_push(f);
+}
+static void rbg_adapt_begin(void) {                     /* the match's placement was just made (rbg_pin(1)) */
+    g_rbg_ad_active = 0;
+    if (!rbg_adapt_on() || !g_rbg_pinned) return;
+    rbg_adapt_ncpu();
+    int pre = g_rbg_ad_pre > 0 && g_rbg_ad_pre_n > 0 && g_rbg_ad_t > 0 && now_ms() - g_rbg_ad_pre_t <= 1000.0, hot = pre ? g_rbg_ad_pre_hot : 0;
+    g_rbg_ad_active = 1; g_rbg_ad_drop = 0; g_rbg_ad_hot = hot; g_rbg_ad_calm_k = 1; g_rbg_ad_t_back = 0; g_rbg_ad_calm_t = 0; g_rbg_ad_drop_ms = 0; g_rbg_ad_max = 0; g_rbg_ad_sum = 0;
+    g_rbg_ad_n = g_rbg_ad_ndrop = g_rbg_ad_nback = 0;
+    if (!pre) { double f; g_rbg_ad_t = 0; g_rbg_ad_wn = 0; rbg_adapt_sample(&f); }      /* (with a fresh pre-match sample its time is the baseline) */
+    LOG("r1: RB NET: SSBU_RB_PIN_ADAPT=%d: placement dropped when other programs use >= %.0f%% of the %d CPUs (%s; %s >= %.0f%%), back after %.1f s under %.0f%% (doubled after a quick drop)\n",
+        g_rbg_adapt, g_rbg_ad_hi * 100, g_rbg_ad_ncpu, g_rbg_adapt == 2 ? "mean of 4 samples of 250 ms" : "2 samples of 250 ms", g_rbg_adapt == 2 ? "mean of 2" : "one",
+        g_rbg_ad_hi * 200, g_rbg_ad_calm_s, g_rbg_ad_lo * 100);
+    if (g_rbg_ad_pre > 0) LOG("r1: RB NET: SSBU_RB_PIN_ADAPT_PRE: %lld samples before the match, the last %s: other programs %.0f%%, %d hot in a row\n",
+        g_rbg_ad_pre_n, pre ? "used" : "too old (not used)", g_rbg_ad_pre_f * 100, g_rbg_ad_pre_hot);
+    g_rbg_ad_pre_n = 0; g_rbg_ad_pre_hot = 0;
+    if (pre && rbg_ad_busy(g_rbg_ad_pre_f)) {
+        g_rbg_ad_n = 1; g_rbg_ad_sum = g_rbg_ad_max = g_rbg_ad_pre_f;
+        rbg_pin(0); g_rbg_ad_drop = 1; g_rbg_ad_t_drop = now_ms(); g_rbg_ad_calm_t = 0; g_rbg_ad_ndrop++;
+        LOG("r1: RB NET: SSBU_RB_PIN_ADAPT: other programs use %.0f%% of the CPUs before the match: it starts without thread placement (back after %.0f s calm)\n", g_rbg_ad_pre_f * 100, g_rbg_ad_calm_s);
+    }
+}
+static void rbg_adapt_step(void) {                      /* at every safe point of the match (rbg_step_body) */
+    double t = now_ms(), f = 0;
+    if (t - g_rbg_ad_t < 250.0 || !rbg_adapt_sample(&f)) return;
+    g_rbg_ad_n++; g_rbg_ad_sum += f; if (f > g_rbg_ad_max) g_rbg_ad_max = f; rbg_ad_push(f);
+    if (!g_rbg_ad_drop) {
+        g_rbg_ad_hot = f >= g_rbg_ad_hi ? g_rbg_ad_hot + 1 : 0;
+        if (g_rbg_ad_t_back && t - g_rbg_ad_t_back >= 30000.0) { g_rbg_ad_calm_k = 1; g_rbg_ad_t_back = 0; }      /* placed 30 s without a drop: the base calm time again */
+        if (rbg_ad_busy(f)) {
+            if (g_rbg_ad_t_back && g_rbg_ad_calm_k < 16) g_rbg_ad_calm_k *= 2;      /* dropped again soon after coming back: wait longer next time */
+            rbg_pin(0); g_rbg_ad_drop = 1; g_rbg_ad_t_drop = t; g_rbg_ad_calm_t = 0; g_rbg_ad_ndrop++;
+            LOG("r1: RB NET: SSBU_RB_PIN_ADAPT: other programs use %.0f%% of the CPUs: thread placement dropped (%lld; back after %.0f s calm)\n", f * 100, g_rbg_ad_ndrop, g_rbg_ad_calm_s * g_rbg_ad_calm_k); }
+    } else {
+        if (!rbg_ad_calm(f)) g_rbg_ad_calm_t = 0;
+        else if (!g_rbg_ad_calm_t) g_rbg_ad_calm_t = t;
+        else if (t - g_rbg_ad_calm_t >= g_rbg_ad_calm_s * g_rbg_ad_calm_k * 1000.0) {
+            g_rbg_ad_drop = 0; g_rbg_ad_hot = 0; g_rbg_ad_drop_ms += t - g_rbg_ad_t_drop; g_rbg_ad_nback++; g_rbg_ad_t_back = t; rbg_pin(1);
+            LOG("r1: RB NET: SSBU_RB_PIN_ADAPT: other programs at %.0f%% for %.1f s: threads placed again (%lld)\n", f * 100, (t - g_rbg_ad_calm_t) / 1000.0, g_rbg_ad_nback);
+            if (!g_rbg_pinned) g_rbg_ad_active = 0;     /* (placement refused now: nothing more to adapt) */
+        }
+    }
+}
+static void rbg_adapt_end(void) {                       /* the match is over (before rbg_pin(0)) */
+    if (!g_rbg_ad_active) return;
+    if (g_rbg_ad_drop) g_rbg_ad_drop_ms += now_ms() - g_rbg_ad_t_drop;
+    LOG("r1: RB NET report: SSBU_RB_PIN_ADAPT: %lld samples, other programs mean %.1f%% max %.1f%% of the CPUs; placement dropped %lld times, placed again %lld, %.1f s without placement\n",
+        g_rbg_ad_n, g_rbg_ad_n ? 100.0 * g_rbg_ad_sum / g_rbg_ad_n : 0.0, 100.0 * g_rbg_ad_max, g_rbg_ad_ndrop, g_rbg_ad_nback, g_rbg_ad_drop_ms / 1000.0);
+    g_rbg_ad_active = 0; g_rbg_ad_drop = 0;
 }
 /* (Battle Arena) a Squad Strike (Tag Team) match: when a fighter is KO'd the game loads the next fighter of the squad (files on
  * ResLoadingThread / ResInflateThread, its module on L2CDynamicModuleManager, jobs on the task workers). Its fighter entry's loading state
@@ -759,6 +1008,8 @@ static void rbg_step_body(Ctx *c) {
     rbg_herolog("S", i);
     rbg_fd_note(g_ra_phase == 2 ? "safe point after a re-run pass" : "safe point after a real pass", i);
     g_rbg_refused_tick = 0;
+    if (g_rbg_soft > 0 && g_rbg_pinned) { void rbg_soft_report(int every); g_rbg_cpu_n[GetCurrentProcessorNumber() & 63]++; rbg_soft_report(600); }      /* (round 16, SSBU_RB_PIN_SOFT) main's CPU at each safe point */
+    if (g_rbg_ad_active) rbg_adapt_step();               /* (round 17, SSBU_RB_PIN_ADAPT) */
     if (g_rbg_defcap >= 0 && g_rbg_defcap != i) { g_rbg_defcap = -1; g_rbg_dc_drop++; }      /* (rb-8ms, RECAP=7) never made (no wait came): dropped */
     if (g_rbg_wdfix < 0) { const char *e = getenv("SSBU_RB_NET_WDFIX"); g_rbg_wdfix = !e || atoi(e) != 0; e = getenv("SSBU_RB_NET_DETAIL"); g_rbg_detail = e && atoi(e) > 0;
         e = getenv("SSBU_RB_NET_RECAP"); g_rbg_recap = e ? atoi(e) : 7;      /* (rb-8ms: 7, the last re-run pass captured in the wait; =3 at once as before) */ e = getenv("SSBU_RB_NET_KEEP"); g_rbg_keep = e ? atoi(e) : 2; }
@@ -784,7 +1035,7 @@ static void rbg_step_body(Ctx *c) {
                      * minute in fights. The ring emptied now, as at the end of a rollback match (the newest values, the shadow and the marks
                      * stay: the rebase works as from the second match on). SSBU_RB_PREWARM_DROP=0: kept, as before. */
                     static int pd = -1; if (pd < 0) { const char *e = getenv("SSBU_RB_PREWARM_DROP"); pd = !(e && e[0] == '0'); }
-                    if (pd) { r1_ring_let_go(); r1_ring_release(); LOG("r1: RB NET: the waiting stage's base state dropped from the ring (SSBU_RB_PREWARM_DROP): the ring is ready, empty until the match's rebase\n"); } }
+                    if (pd) { r1_ring_let_go(); r1_ring_release(); r1_ring_match_end(); LOG("r1: RB NET: the waiting stage's base state dropped from the ring (SSBU_RB_PREWARM_DROP): the ring is ready, empty until the match's rebase\n"); } }
                 else LOG("r1: RB NET: the ring's first full save at the waiting stage was not made (%s): it will be made at the match\n", g_rg_nomem ? "not enough memory" : "not now");
                 if (g_rbg_wdfix) g_ra_wd_pause = 1;
             }
@@ -847,6 +1098,7 @@ static void rbg_step_body(Ctx *c) {
             LOG("r1: RB NET: base state: melee mode (match block + 0) %u%s%s\n", mm, rbg_squad_active() ? " (a squad match)" : "", mm ? " - NOT the local versus mode the rollback expects" : ""); }
         if (i > 0) LOG("r1: RB NET: the base state was made %lld passes after the first safe point with the fight on (fight frame %lld): it is frame %lld, as on the other game (net3)\n", i, g_rbg_ff_first, i);
         rbg_pin(1);
+        rbg_adapt_begin();                              /* (round 17, SSBU_RB_PIN_ADAPT) */
         rbn_start(i);
         rbn_pass_hash(0);                               /* (hs12) the checksum of frame 1 starts here (run tw8: frame-line lines from before the base, a different number on the two games, made frame 1 of match 2 differ) */
         { char mk[24]; snprintf(mk, sizeof mk, "match%don", rbn_match_number()); input_mark(mk); }
@@ -898,7 +1150,7 @@ static void rbg_step_body(Ctx *c) {
         if (g_rbg_noring && rbn_loop()) {               /* (hs13) loop test: the bot's pads start at frame 1 (on a network frames 1..delay are empty on both sides) */
             double tw = now_ms(); while (rbn_confirmed() < 1 && now_ms() - tw < 5000) { rbn_drain(i); rbg_wait_until(now_ms() + 0.5); }
         }
-        g_rbg_tick0 = now_ms(); g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now(); rbg_pace_reset();
+        g_rbg_tick0 = now_ms(); g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now(); rbg_pace_reset(); g_pw_ticks = 0;
         return;
     }
     if (g_rbg_in_match == 1 && g_ra_phase != 2 && g_rgs_left <= 0 && rbn_prep_peer_left() && g_rbg_real < 600) {      /* (0.2.83) the other game's prep check failed after this one's passed */
@@ -1065,7 +1317,12 @@ static void rbg_step_body(Ctx *c) {
             if (now - ts >= 2000 && now - last_log >= 2000) { last_log = now; char st[200]; rbn_status(st, sizeof st);
                 LOG("r1: RB NET: waiting for the other player at frame %lld for %.0f ms: %s\n", i, now - ts, st); }
         }
-        rbg_wait_until(now_ms() + 0.5);
+        /* (round 15) with SSBU_RB_PACE_TIMER=1 the 0.5 ms wait above was a plain spin (no Sleep(0)): with both games' main threads placed
+         * on the same logical CPU (rbg_pin, two games on one PC) and this one at a higher dynamic priority (12 against 10-11), the other
+         * game's main stayed READY with no CPU for 15 s and its pads never came (neon93\r15: pairsnap r15_m3a). Here the wait sleeps on
+         * the timer or the receive event: no CPU while the other game is awaited. */
+        if (g_pw_mode == 1 && g_rbg_timer) rbg_sleep_until(now_ms() + 0.5, rbn_rx_event());
+        else rbg_wait_until(now_ms() + 0.5);
     }
     if (stalled) { g_rbg_stall_ms += now_ms() - ts; g_gl_stall += now_ms() - ts; }
     r1_ring_let_go();
@@ -1158,6 +1415,7 @@ static void rbg_step_body(Ctx *c) {
     g_rbg_go_sched = g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : go;      /* (0.2.38) the present queue counts from the tick's place on the match clock */
     if (g_rbg_last_go > 0 && g_rbg_ng < RBG_NT) g_rbg_gap[g_rbg_ng++] = (float)(go - g_rbg_last_go);
     rbg_pace_go(g_rbg_last_go > 0 ? go - g_rbg_last_go : 0, pace_extra, g_rbg_real);
+    pw_opts(); pw_go(i, go, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : -1.0);      /* (round 13) PACEWAIT lines (SSBU_PACESTAT / SSBU_RB_PACE_WSTAT) */
     g_rbg_last_go = go; g_rbg_tick0 = go; g_rbg_tick_k = 0; g_rbg_tick_go = 0; g_rbg_cyc_go = rgs_cyc_now();
     rbg_pace_spin();
     if (g_rbg_gocheck < 0) { const char *e = getenv("SSBU_RB_NET_GOCHECK"); g_rbg_gocheck = !e || atoi(e) != 0; e = getenv("SSBU_RB_NET_TEST_GOLATE"); g_rbg_golate = e ? atoi(e) : 0; }
@@ -1296,9 +1554,9 @@ static void rbg_fight_off(void) {
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */
     if (g_rbg_in_match == 1) { void room_mastery_fight_end(long long real_frames); room_mastery_fight_end(g_rbg_real); }      /* (0.2.58) a room match's RESULT (mastery points, room_mastery.c) */
     if (g_rbg_in_match == 1 && !g_rbg_pg) { void rbn_quit_notice_arm(void); rbn_quit_notice_arm(); }      /* (10/12, SSBU_QUIT_NOTICE / SSBU_QUIT_NOERR, rb_net.c) the other game gone after this end: a notice, no game error */
-    if (g_rbg_in_match == 1) { rbg_report(); rbg_telemetry(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1; }
+    if (g_rbg_in_match == 1) { rbg_report(); rbg_telemetry(); r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); r1_ring_match_end(); g_rbg_rebase = 1; }
     else if (g_rbg_in_match == 2 && g_rbg_prep_abort) {      /* (0.2.83) the match the prep check stopped: its base let go, the Online records back */
-        r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); g_rbg_rebase = 1;
+        r1_ring_let_go(); if (g_rg_ready) r1_ring_release(); r1_ring_match_end(); g_rbg_rebase = 1;
         { void nnhid_vib_match_end(void); nnhid_vib_match_end(); }
         { void dm_room_restore(void); dm_room_restore(); }
         LOG("r1: RB NET: the match the prep check stopped is over after %.1f s (player 1 walked off; not played, not counted)\n", (now_ms() - g_rbg_quit_t0) / 1000.0);
@@ -1310,6 +1568,7 @@ static void rbg_fight_off(void) {
     if (g_rbg_in_match == 1) { void dm_room_restore(void); dm_room_restore(); }      /* (0.2.17) a room's match: the room's mode and panel states back (debug_mode.c); not at the end of the waiting-stage fight, which comes after the match's set-up (0.2.16 gave them back before the match) */
     if (g_rg_nomem == 1) g_rg_nomem = 0;                /* (hs13) nothing was kept: the next match tries the ring again */
     g_rbg_noring = 0;
+    rbg_adapt_end();                                    /* (round 17) */
     rbg_pin(0);
     LOG("r1: RB NET: match %d over: ring emptied, session reset for the next match\n", rbn_match_number());
     { char mk[24]; snprintf(mk, sizeof mk, "match%dover", g_rbg_in_match == 1 ? rbn_match_number() : 0); if (g_rbg_in_match == 1) input_mark(mk); else input_mark("localmatchover"); }
@@ -1366,6 +1625,7 @@ static void rbg_pregap(void) {
 }
 static void rbg_entrance(Ctx *c) {
     rbg_pregap();
+    rbg_adapt_pre();                                    /* (round 18, SSBU_RB_PIN_ADAPT_PRE) */
     int rbn_gh_on(void); void rbn_gh_announce(void); int rbn_gh_hold(int ring); int rbn_gh_poll(void); long long rbn_gh_peer_silent_ms(void); int rbn_gh_peer_passed(void); int rbn_gh_peer_at(void);
     uint64_t rbn_match_seed(void); uint32_t rbn_match_id(void); int rbn_fight_pending(void); int r1_ring_prebase(Ctx *c); void go_trace_mark(int kind);
     if (g_rbg_holdbase && !g_rbg_in_match && !rbn_started() && (!rbn_fight_pending() || rbn_match_cancelled())) rbg_holdbase_drop("the fight did not start");      /* (M121.3) */

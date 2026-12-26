@@ -28,7 +28,7 @@ namespace Arena
         {
             InitializeComponent();
             SendLogsSwitch();      // (0.2.73) SSBU_ARENA_SEND_LOGS=0 hides the Send logs buttons (MainWindow.Logs.cs)
-            VersionText.Text = "v" + Updater.Current.ToString(3); HomeNewsVersion.Text = Updater.Current.ToString(3);      // (0.2.11) the release in use, in the status bar after the online state
+            VersionText.Text = "v" + Updater.Label; HomeNewsVersion.Text = Updater.Current.ToString(3);      // (0.2.11) the release in use, in the status bar after the online state
             // (0.2.18) opens at the design size (DesignW x DesignH under the title bar: the page is not scaled, its text is sharp) when
             // the screen has room, else at 88 % of the work area in the same shape
             {   var wa = SystemParameters.WorkArea; double dw = DesignW, dh = DesignH + 36, k = Math.Min(1.0, Math.Min(wa.Width * 0.88 / dw, wa.Height * 0.88 / dh));
@@ -879,7 +879,7 @@ namespace Arena
             }
             Updater.CleanUp();
             try { System.IO.File.Delete(System.IO.Path.Combine(Core.Repo ?? System.IO.Path.GetDirectoryName(Updater.ExePath), Core.Repo != null ? @"build\launcher_update.log" : "launcher_update.log")); } catch { }
-            Updater.Log("launcher " + Updater.Current + ", repo " + (Core.Repo ?? "(not installed)") + ", build " + Core.Build + (Updater.DevCopy ? ", git checkout" : ""));
+            Updater.Log("launcher " + Updater.Label + ", repo " + (Core.Repo ?? "(not installed)") + ", build " + Core.Build + (Updater.DevCopy ? ", git checkout" : ""));
             // (fix/setup-0278, SSBU_ARENA_CFG_GUARD) the settings folder could not be made (a file named "config" there): said, no crash
             if (Core.CfgProblem != null)
             {
@@ -1007,6 +1007,8 @@ namespace Arena
             PrepPct.Text = (int)(f * 100) + "%";
             SetPrepBar(f);
             if (ev == "step" && v.TryGetValue("state", out var s2) && s2 == "start") PrepDetail.Text = UpdateStepName(id);
+            var files = UpdateProgress.Detail(ev, id, v);      // (0.2.93) "Rebuilding the game: N / M files" in a long compile
+            if (files != null) PrepDetail.Text = files;
         }
 
         internal static string UpdateStepName(string id)
@@ -1226,7 +1228,7 @@ namespace Arena
                 PlayButton.IsEnabled = true;
                 if (t.IsFaulted) Updater.Log("PLAY: online pass not received: " + LogReport.Mask(t.Exception.GetBaseException().Message));      // (0.2.89) for Send logs
                 else Updater.Log("PLAY: online pass " + (string.IsNullOrEmpty(t.Result) ? "none (not signed in, nothing handed over)" : own ? "received from the Arena server" : "handed over by " + Handoff.From));
-                if (t.IsFaulted) { SetState(); Show("Online", "Could not get your online pass: " + t.Exception.GetBaseException().Message, null, ("Play offline", () => { Core.Online = false; OnlineBox.IsChecked = false; SaveQuiet(); RefreshOnline(); StartGame(); }, false), ("OK", null, true)); return; }
+                if (t.IsFaulted) { SetState(); Show("Online", PcClock.With("Could not get your online pass: " + t.Exception.GetBaseException().Message), null, ("Play offline", () => { Core.Online = false; OnlineBox.IsChecked = false; SaveQuiet(); RefreshOnline(); StartGame(); }, false), ("OK", null, true)); return; }
                 Core.Ticket = t.Result;
                 SetState();
                 StartGame();

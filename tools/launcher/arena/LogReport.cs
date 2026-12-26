@@ -143,7 +143,7 @@ namespace Arena
             var sb = new StringBuilder();
             sb.Append("SSBU Arena logs (" + kind + ")\n");
             sb.Append("sent:      " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss") + " UTC (local time " + DateTime.Now.ToString("HH:mm") + ")\n");
-            try { sb.Append("launcher:  " + Updater.Current.ToString(3) + (Updater.Installed ? ", installed commit " + (Updater.InstalledCommit() ?? "?") : ", not installed yet") + "\n"); } catch { }
+            try { sb.Append("launcher:  " + Updater.Label + (Updater.Installed ? ", installed commit " + (Updater.InstalledCommit() ?? "?") : ", not installed yet") + "\n"); } catch { }
             sb.Append("windows:   " + Environment.OSVersion.Version + (Environment.Is64BitOperatingSystem ? " 64-bit" : " 32-bit") + ", " + Environment.ProcessorCount + " threads, culture " + System.Globalization.CultureInfo.CurrentCulture.Name + "\n");
             try
             {
@@ -211,7 +211,7 @@ namespace Arena
                     { "product", "arena" }, { "kind", kind }, { "text", text },
                     { "note", string.IsNullOrWhiteSpace(note) ? null : Mask(note.Trim()).Substring(0, Math.Min(500, Mask(note.Trim()).Length)) },
                     { "exception", string.IsNullOrEmpty(exception) ? null : Mask(FirstLine(exception)) },
-                    { "version", Updater.Current.ToString(3) },
+                    { "version", Updater.Label },
                     { "commit", SafeCommit() },
                     { "windows", Environment.OSVersion.Version.ToString() },
                 };

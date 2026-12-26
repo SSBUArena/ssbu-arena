@@ -45,6 +45,20 @@ namespace Arena
         static Updater() { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
 
         public static Version Current => Assembly.GetExecutingAssembly().GetName().Version;
+        /// <summary>(test 0.2.94) the version as shown and logged: the assembly's informational version ("0.2.94-test1" for a test
+        /// build), else Current as x.y.z. Comparisons (updates, protocol) keep using Current.</summary>
+        public static string Label => label ?? (label = FindLabel());
+        static string label;
+        static string FindLabel()
+        {
+            try
+            {
+                string v = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                if (!string.IsNullOrEmpty(v)) { int p = v.IndexOf('+'); return p > 0 ? v.Substring(0, p) : v; }
+            }
+            catch { }
+            return Current.ToString(3);
+        }
         /// <summary>this exe. (fix/install-launcher-errors) Process.MainModule opens the process for reading its modules, which some
         /// security programs refuse ("Win32Exception: Access is denied" at the start, 0.2.74): the assembly's own path then</summary>
         public static string ExePath => exePath ?? (exePath = FindExePath());
@@ -75,7 +89,11 @@ namespace Arena
             }
             using (var rs = rq.GetResponse())
             using (var s = rs.GetResponseStream())
-            using (var m = new MemoryStream()) { s.CopyTo(m); return m.ToArray(); }
+            using (var m = new MemoryStream())
+            {
+                if (rs is HttpWebResponse hr) PcClock.NoteHttpDate(hr.Headers["Date"]);      // (0.2.93) how far this PC's clock is
+                s.CopyTo(m); return m.ToArray();
+            }
         }
 
         static string Api => (Environment.GetEnvironmentVariable("SSBU_ARENA_API") ?? "https://api.github.com").TrimEnd('/');
@@ -161,6 +179,7 @@ namespace Arena
                 rq.UserAgent = "ssbu-arena-launcher/" + Current;
                 using (var rs = (HttpWebResponse)rq.GetResponse())
                 {
+                    PcClock.NoteHttpDate(rs.Headers["Date"]);      // (0.2.93)
                     string loc = rs.Headers["Location"];
                     if ((int)rs.StatusCode < 300 || (int)rs.StatusCode >= 400 || string.IsNullOrEmpty(loc))
                         throw new WebException("github.com's releases/latest did not redirect (HTTP " + (int)rs.StatusCode + ")");

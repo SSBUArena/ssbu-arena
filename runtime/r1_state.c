@@ -635,6 +635,33 @@ static void fls_index_find(void) {
 
 
 static uint8_t *g_fpool; static size_t g_fpool_used, g_fpool_cap = 256u << 20;
+/* (round 19, memory) SSBU_RB_FPOOL_LAZY=1 (default 0 = malloc of the whole 256 MB as before): the full save's fiber pool is only reserved and
+ * committed 1 MB at a time as the bump below reaches it (a save uses ~20 KB of it): -256 MB of private commit, nothing else changes (a
+ * commit refused = the pool full: the fiber is not kept, as when the 256 MB run out). */
+static int g_fpool_lazy = -1; static size_t g_fpool_com;
+static int fpool_lazy_on(void) { if (g_fpool_lazy < 0) { const char *e = getenv("SSBU_RB_FPOOL_LAZY"); g_fpool_lazy = e && e[0] ? e[0] == '1' : 1; } return g_fpool_lazy; }
+static int fpool_room(size_t need) {                 /* 1 = [0, need) of the pool may be written */
+    if (need > g_fpool_cap) return 0;
+    if (!fpool_lazy_on() || need <= g_fpool_com) return 1;
+    size_t to = (need + (1u << 20) - 1) & ~(size_t)((1u << 20) - 1); if (to > g_fpool_cap) to = g_fpool_cap;
+    if (!VirtualAlloc(g_fpool + g_fpool_com, to - g_fpool_com, MEM_COMMIT, PAGE_READWRITE)) return 0;
+    g_fpool_com = to; return 1;
+}
+/* (round 20, memory) SSBU_RB_ELIST_LAZY=1 (default 0 = realloc of the whole list as before): the full save's page list g_e (65 536 entries of
+ * an address + a 4 KB copy = 256.5 MB, the 257 MB private block "committed, never touched" of round 19, found with an ETW VirtualAlloc
+ * stack: save() -> realloc) is only reserved, and committed 1 MB at a time when an entry is written. In a rollback match only the first
+ * save's async-page note writes it (at most 40 entries); the whole list is used by the test cycle's restore() / verify() (SSBU_R1 test
+ * runs). -256 MB of private commit. Commits happen with VirtualAlloc (no heap lock), so also while threads are held. */
+static int g_elist_lazy = -1; static size_t g_ecom;      /* entries [0, g_ecom) committed */
+static int elist_lazy_on(void) { if (g_elist_lazy < 0) { const char *e = getenv("SSBU_RB_ELIST_LAZY"); g_elist_lazy = e && e[0] ? e[0] == '1' : 1; } return g_elist_lazy; }
+static int elist_room(size_t n) {                    /* 1 = entries [0, n) of g_e may be written */
+    if (n > g_ecap) return 0;
+    if (!elist_lazy_on() || n <= g_ecom) return 1;
+    size_t per = (1u << 20) / sizeof *g_e, to = (n + per - 1) / per * per; if (to > g_ecap) to = g_ecap;
+    uintptr_t lo = (uintptr_t)(g_e + g_ecom) & ~(uintptr_t)(PG - 1), hi = (uintptr_t)(g_e + to);
+    if (!VirtualAlloc((void *)lo, hi - lo, MEM_COMMIT, PAGE_READWRITE)) return 0;
+    g_ecom = to; return 1;
+}
 static size_t g_fib_bytes;
 static int fib_switched_away(Ctx *c) { return !c->in_import || strstr(c->in_import, "SwitchToFiber") != NULL; }
 static int fib_host(void *fiber, uint64_t *rsp, uint64_t *base) {
@@ -653,6 +680,28 @@ static uint8_t *live_teb_addr(HANDLE h); static uint8_t *live_teb_addr_k(HANDLE 
 int guest_thread_info(int i, Ctx **c, const char **name, HANDLE *h);
 DWORD guest_thread_tid(int i, HANDLE h);          /* (round 9) os_threads.c: GetThreadId(h) without the system call (SSBU_TIDCACHE) */
 static int g_live_cache = -1; static long long g_live_cached, g_live_asked;
+/* (round 23) a thread not held here can end while this scan runs (it was not finished when guest_thread_info gave its handle), and then
+ * its TEB is freed: the cached TEB address faults (HOST EXCEPTION at live_rsps_tt + 0x237 reading TEB + 0x20, main thread at the capture
+ * of a fight's start after a stage change, perf_1812 run r22_k_off1; that TEB was no thread's in the minidump). The read is guarded:
+ * such a thread runs no fiber (FiberData 0) and its cached TEB is dropped. No system call (the r1_ring.c scan uses ReadProcessMemory;
+ * this one runs at every hold). SSBU_R1_TEBGUARD=0: the unguarded read (the old way, test). */
+static long long g_teb_faults; static int g_teb_guard = -1;
+static void teb_cache_drop(HANDLE h);
+/* the load in a function of its own: clang's __try covers the CALLS inside it, not a faulting load written inline (tested with this
+ * compiler: an inline read of a freed page is not caught, the same read in a noinline function is) */
+__declspec(noinline) static uint64_t teb_read_raw(const volatile uint64_t *a) { return *a; }
+static uint64_t teb_fiberdata(uint8_t *t, HANDLE h) {
+    if (g_teb_guard < 0) { const char *e = getenv("SSBU_R1_TEBGUARD"); g_teb_guard = e && e[0] ? atoi(e) : 1; }
+    if (!g_teb_guard) return *(volatile uint64_t *)(t + 0x20);
+    if (g_teb_guard == 2) {                      /* (TEST ONLY) the first read goes to a page just released: the guard must catch it */
+        static int once; if (!once) { once = 1; uint8_t *p = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (p && VirtualFree(p, 0, MEM_RELEASE)) t = p; }
+    }
+    uint64_t v = 0; int bad = 0;
+    __try { v = teb_read_raw((const volatile uint64_t *)(t + 0x20)); }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { v = 0; bad = 1; }
+    if (bad) { teb_cache_drop(h); if (++g_teb_faults <= 8) LOG("r1: live threads: a thread's TEB %p is gone (the thread ended during the scan): read guarded, taken as running no fiber (%lld so far)\n", (void *)t, g_teb_faults); }
+    return v;
+}
 TT_DEFV(live_rsps, (void), (), 6)
 static void live_rsps_tt(void) {
     if (g_live_cache < 0) { const char *e = getenv("SSBU_R1_LIVECACHE"); g_live_cache = !(e && e[0] == '0'); }      /* (hs16) =0: every thread asked again (the old way) */
@@ -666,7 +715,7 @@ static void live_rsps_tt(void) {
         int got = 0;
         if (g_live_cache) for (int j = 0; j < g_nth; j++) if (g_th[j].h == h) { if (g_th[j].held && g_th[j].cok) { x.Rsp = g_th[j].rsp; x.Rip = g_th[j].rip; got = 1; g_live_cached++; } break; }
         if (!got) { got = GetThreadContext(h, &x) != 0; g_live_asked++; }
-        if (got) { uint8_t *t = live_teb_addr_k(h, tid, 1); g_live_rsp[g_nlive] = x.Rsp; g_live_rip[g_nlive] = x.Rip; g_live_nm[g_nlive] = nm ? nm : "?"; g_live_h[g_nlive] = h; g_live_fib[g_nlive] = t ? *(volatile uint64_t *)(t + 0x20) : 0; g_nlive++; }
+        if (got) { uint8_t *t = live_teb_addr_k(h, tid, 1); g_live_rsp[g_nlive] = x.Rsp; g_live_rip[g_nlive] = x.Rip; g_live_nm[g_nlive] = nm ? nm : "?"; g_live_h[g_nlive] = h; g_live_fib[g_nlive] = t ? teb_fiberdata(t, h) : 0; g_nlive++; }
     }
 }
 static void live_teb(HANDLE h, uint64_t *fd, uint64_t *sb, uint64_t *sl) {     /* (diagnosis) that thread's TEB: FiberData, StackBase, StackLimit */
@@ -680,6 +729,7 @@ static void live_teb(HANDLE h, uint64_t *fd, uint64_t *sb, uint64_t *sl) {     /
 }
 static struct { HANDLE h; DWORD tid; uint8_t *teb; } g_teb_cache[512]; static int g_nteb;
 static uint8_t *live_teb_addr(HANDLE h) { return live_teb_addr_k(h, 0, 0); }
+static void teb_cache_drop(HANDLE h) { for (int i = 0; i < g_nteb; ) if (g_teb_cache[i].h == h) g_teb_cache[i] = g_teb_cache[--g_nteb]; else i++; }
 /* (round 9) tid: the thread's id when the caller knows it (guest_thread_tid), 0 = asked; alive: the handle came from guest_thread_info
  * just now (a run not finished: its thread has not ended), so the "ended?" question (a system call per thread) is not asked when the
  * TEB is cached. SSBU_TIDCACHE=0: asked as before. */
@@ -729,7 +779,7 @@ static void fib_cb(uint64_t key, Ctx *c, uint64_t stack, uint64_t size, void *fi
     uint64_t rsp, base;
     if (!tid && fib_host(fiber, &rsp, &base)) {
         size_t n = (size_t)(base - rsp) + 64;
-        if (g_fpool_used + n <= g_fpool_cap) {
+        if (g_fpool_used + n <= g_fpool_cap && fpool_room(g_fpool_used + n)) {
             f->stk = g_fpool + g_fpool_used; g_fpool_used += (n + 63) & ~(size_t)63;
             f->rsp = rsp - 64; f->n = n; memcpy(f->stk, (void *)(uintptr_t)f->rsp, n);
             memcpy(f->blk, fiber, FIB_BLOCK); f->susp = 1; g_fib_bytes += n + FIB_BLOCK + sizeof(Ctx);
@@ -1007,7 +1057,12 @@ static void save(Ctx *c) {
             r->async = calloc(r->n / PG, 1);
             if (!r->s || !r->dirty || !r->async) { bad = 1; LOG("r1: FULL SAVE NOT MADE: allocation of %.1f MB for range %d of %d FAILED%s\n", r->n / 1048576.0, i, g_nr, rb_test_nomem() == 2 ? " (TEST: SSBU_RB_NET_TEST_NOMEM=2)" : ""); }
         }
-        if (!bad && !g_fpool) { g_fpool = malloc(g_fpool_cap); if (!g_fpool) { bad = 1; LOG("r1: FULL SAVE NOT MADE: fiber pool allocation FAILED\n"); } }
+        if (!bad && !g_fpool) { g_fpool = fpool_lazy_on() ? VirtualAlloc(NULL, g_fpool_cap, MEM_RESERVE, PAGE_READWRITE) : malloc(g_fpool_cap); g_fpool_com = 0; if (!g_fpool) { bad = 1; LOG("r1: FULL SAVE NOT MADE: fiber pool allocation FAILED\n"); } rt_memtag("rb_fiber_pool", g_fpool, g_fpool_cap); }
+        if (!bad && elist_lazy_on() && !g_e) {          /* (round 20) SSBU_RB_ELIST_LAZY: reserved; the async-page note's entries committed now (before the hold) */
+            g_e = VirtualAlloc(NULL, 65536 * sizeof *g_e, MEM_RESERVE, PAGE_READWRITE); g_ecom = 0;
+            if (g_e) { g_ecap = 65536; rt_memtag("rb_save_page_list", g_e, 65536 * sizeof *g_e); }
+            if (!g_e || !elist_room(64)) { bad = 1; LOG("r1: FULL SAVE NOT MADE: list allocation FAILED\n"); }
+        }
         if (!bad && g_ecap < 65536) { void *ne = realloc(g_e, 65536 * sizeof *g_e); if (ne) { g_e = ne; g_ecap = 65536; } else { bad = 1; LOG("r1: FULL SAVE NOT MADE: list allocation FAILED\n"); } }   /* no allocation while threads are held */
         if (!bad) {                                      /* (0.2.11) the copy threads' job list and the compare results, before the hold */
             size_t np = 0; for (int i = 0; i < g_nr; i++) np += g_r[i].n / PG;
@@ -1043,7 +1098,7 @@ static void save(Ctx *c) {
                     if (g_save_diff[q++]) {
                         r->async[p] = 1; np++; if (g_audio_free) async_add(r->a + p * PG);
                         memcpy(r->s + p * PG, r->a + p * PG, PG);
-                        if (g_cycle == 0 && shown < 40) g_e[shown++].a = r->a + p * PG;
+                        if (g_cycle == 0 && shown < 40 && elist_room((size_t)shown + 1)) g_e[shown++].a = r->a + p * PG;
                     }
             }
         }
@@ -1132,7 +1187,7 @@ static void restore(Ctx *c) {
             uint8_t *a = r->a + p * PG, *s = r->s + p * PG;
             if (r->async && r->async[p]) continue;
             if (memcmp(a, s, PG)) {
-                if (g_ne >= g_ecap) continue;          /* (65,536 pages = 256 MB: not reached) */
+                if (g_ne >= g_ecap || !elist_room(g_ne + 1)) continue;          /* (65,536 pages = 256 MB: not reached); (round 20) SSBU_RB_ELIST_LAZY: committed as written */
                 g_e[g_ne].a = a; memcpy(g_e[g_ne].d, a, PG); g_ne++;
                 memcpy(a, s, PG);
                 r->dirty[p] = 1; hit++;
@@ -1513,6 +1568,14 @@ static int pf_wanted(void) {
     if (g_pf_on < 0) { const char *e = getenv("SSBU_RB_PREFILL"); g_pf_on = e ? atoi(e) : 1; }
     return g_pf_on;
 }
+/* (round 10, memory: 19/12) SSBU_RB_SHCOW=1 (default 0 = as before): THE SHADOW ONLY FOR THE PAGES THE MATCH WRITES. The lazy base
+ * (r1_ring.c lb_start) leaves every page of the windows read-only and pending, but no copy thread brings the shadow up to date behind
+ * the game: a page is copied into the shadow only when it is first written (lb_veh, or r1_wrote / commit hooks for the kernel's writes:
+ * lb_open), for the whole match. Its shadow value is the same one the copy threads would have taken (a pending page has not been written
+ * since the base). The shadow is committed page group by page group at those first writes (not by the rebase / the prefill: the
+ * prefill only touches the ring's pool), and decommitted whole at the match's end (r1_ring_match_end / the next base: lb_cow_end).
+ * Before: the shadow was a full copy of the guest memory (~1.9 GB resident in a rollback match, committed for the rest of the run). */
+static int shcow_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_SHCOW"); on = e && e[0] ? atoi(e) > 0 : 1; } return on; }
 static uint8_t *pf_window(size_t *n) {                     /* window 1 as mark_setup picks it */
     size_t big = 0; uint8_t *base = NULL;
     for (int i = 0; i < g_nheap; i++) {
@@ -1536,6 +1599,7 @@ static void pf_sweep(void) {
         g_pf_pool_com = c;
     }
     MEMORY_BASIC_INFORMATION m;
+    if (shcow_on()) { g_pf_ms += now_ms() - t0; g_pf_sweeps++; return; }      /* (round 10, SSBU_RB_SHCOW) the shadow is not prefilled: only the pages written get a frame */
     for (uint8_t *p = g_pf_base; p < g_pf_base + g_pf_n && !g_pf_stop && VirtualQuery(p, &m, sizeof m); p = (uint8_t *)m.BaseAddress + m.RegionSize) {
         if (m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE) continue;
         uint8_t *a = (uint8_t *)m.BaseAddress, *e = a + m.RegionSize; if (e > g_pf_base + g_pf_n) e = g_pf_base + g_pf_n;
@@ -1588,10 +1652,10 @@ void r1_prefill_kick(int why) {
     if (!g_pf_sh) {
         g_pf_sh = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_NOACCESS); g_pf_c = calloc(n >> 12, 1); g_pf_tp = calloc(n >> 12, 1);
         if (!g_pf_sh || !g_pf_c || !g_pf_tp) { if (g_pf_sh) VirtualFree(g_pf_sh, 0, MEM_RELEASE); free(g_pf_c); free(g_pf_tp); g_pf_sh = g_pf_c = g_pf_tp = NULL; return; }
-        g_pf_base = b; g_pf_n = n;
+        g_pf_base = b; g_pf_n = n; rt_memtag("rb_prefill_shadow_w1", g_pf_sh, n);
     }
     if (g_pf_pool_mb < 0) { const char *e = getenv("SSBU_RB_PREFILL_POOL"); g_pf_pool_mb = e ? atoi(e) : 64; if (g_pf_pool_mb > 1024) g_pf_pool_mb = 1024; }
-    if (g_pf_pool_mb > 0 && !g_pf_pool) { g_pf_pool = VirtualAlloc(NULL, (size_t)(1u << 20) * PG, MEM_RESERVE, PAGE_READWRITE);      /* (r1_ring.c RG_POOL_MAX pages, as rg_vres) */ g_pf_pool_com = 0; }
+    if (g_pf_pool_mb > 0 && !g_pf_pool) { g_pf_pool = VirtualAlloc(NULL, (size_t)(1u << 20) * PG, MEM_RESERVE, PAGE_READWRITE);      /* (r1_ring.c RG_POOL_MAX pages, as rg_vres) */ g_pf_pool_com = 0; rt_memtag("rb_prefill_pool", g_pf_pool, (size_t)(1u << 20) * PG); }
     if (!g_pf_go) {
         g_pf_go = CreateSemaphoreA(NULL, 0, 4, NULL);
         HANDLE t = g_pf_go ? CreateThread(NULL, 0, pf_thread, NULL, 0, NULL) : NULL;
@@ -1639,7 +1703,7 @@ static int mark_setup(void) {
     for (int i = 0; i < g_nheap; i++) LOG("r1: MARK: reservation >= 16 GB at %p%s\n", (void *)g_heap_base[i], g_heap_base[i] == base ? " (window 1)" : g_heap_base[i] == g_ar ? " (malloc arena)" : " (NOT a window: its pages are extras)");
     if (!pf_adopt(g_win1, g_wn1)) { g_sh1 = VirtualAlloc(NULL, g_wn1, MEM_RESERVE, PAGE_NOACCESS); g_sh1c = calloc(g_wn1 >> 12, 1); }      /* (feat/rb-start) the prefilled shadow, or a new reservation */
     g_dc = calloc(g_wn1 >> 12, 1); g_ns1 = calloc(g_wn1 >> 12, 1); g_ns2 = calloc(WN2 >> 12, 1);
-    g_sh2 = VirtualAlloc(NULL, WN2, MEM_RESERVE, PAGE_NOACCESS); g_sh2c = calloc(WN2 >> 12, 1);
+    g_sh2 = VirtualAlloc(NULL, WN2, MEM_RESERVE, PAGE_NOACCESS); g_sh2c = calloc(WN2 >> 12, 1); rt_memtag("rb_shadow_w1", g_sh1, g_wn1); rt_memtag("rb_shadow_w2", g_sh2, WN2);
     if (!g_sh1 || !g_sh1c || !g_dc || !g_ns1 || !g_ns2 || !g_sh2 || !g_sh2c) { LOG("r1: MARK setup: allocation of the shadow / its maps FAILED: marks OFF\n"); mark_undo(); return 0; }
     hs_exclude_all();
     g_nx = 0; g_xbytes = 0;
@@ -3847,6 +3911,7 @@ void r1_register_heap(void) {
     g_ar = VirtualAlloc(NULL, AR_SIZE, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);      /* (Arena perf) write watch: an extra of the ring (r1_ring.c rgx_each) */
     if (!g_ar) g_ar = VirtualAlloc(NULL, AR_SIZE, MEM_RESERVE, PAGE_NOACCESS);
     if (!g_ar || !VirtualAlloc(g_ar, 1u << 20, MEM_COMMIT, PAGE_READWRITE)) { g_ar = NULL; LOG("r1: guest heap reservation FAILED\n"); return; }
+    rt_memtag("guest_malloc_arena", g_ar, AR_SIZE);
     ARH->bump = 4096; ARH->committed = 1u << 20;
     static const ImportDef defs[] = {
         {"malloc", r_malloc}, {"free", r_free}, {"calloc", r_calloc}, {"realloc", r_realloc},

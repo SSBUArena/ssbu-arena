@@ -144,7 +144,7 @@ namespace Arena
                 string path = LogPath;
                 var sb = new StringBuilder();
                 sb.Append("=== ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append("  launcher ");
-                try { sb.Append(Updater.Current.ToString(3)); } catch { sb.Append('?'); }
+                try { sb.Append(Updater.Label); } catch { sb.Append('?'); }
                 sb.Append("  ").Append(thread).Append("  where: ").Append(Where ?? "-").Append("\r\n");
                 sb.Append(ex?.ToString() ?? "(no exception)").Append("\r\n");
                 for (var inner = ex?.InnerException; inner != null; inner = inner.InnerException)

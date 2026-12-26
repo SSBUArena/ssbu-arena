@@ -45,7 +45,7 @@ namespace Arena
             lock (gate)
             {
                 if (!On || info == null) throw new Exception("No online pass was handed over by OpenSmash Ultimate: sign in to SSBU Arena.");
-                if (!info.Usable(Now, 60)) throw new Exception("The online pass handed over by OpenSmash Ultimate has expired: start Ranked from OpenSmash again, or sign in to SSBU Arena.");
+                if (!info.Usable(Now, 60)) throw new Exception(PcClock.With("The online pass handed over by OpenSmash Ultimate has expired: start Ranked from OpenSmash again, or sign in to SSBU Arena."));      // (0.2.93) + a wrong clock
                 return ticket;
             }
         }
@@ -56,7 +56,7 @@ namespace Arena
         {
             if (!On) return false;
             var ti = TicketInfo.Parse(t, out string why);
-            if (ti != null && !ti.Usable(Now)) { why = "expired or issued in the future"; ti = null; }
+            if (ti != null && !ti.Usable(Now)) { PcClock.NoteTicket(ti, Now); why = "expired or issued in the future" + (PcClock.Hint() != null ? "; this PC's clock is off by " + PcClock.Skew + " s" : ""); ti = null; }
             if (ti == null) { Updater.Log("hand-over: an online pass from the " + from + " was not taken (" + why + ")"); return false; }
             lock (gate)
             {

@@ -302,6 +302,7 @@ typedef struct { VkDeviceMemory mem; uint64_t size; void *map; uint32_t type; in
 static VBlock *g_blk[2048];
 static int g_nblk;
 static LONG64 g_mem_total, g_mem_leak;
+void rt_memtag(const char *owner, const void *p, unsigned long long n);      /* (round 19) hostrt.c, SSBU_MEMTAG=1 */
 static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
     VMem m = {-1, 0, 0, NULL, NULL};
     uint32_t type = 32;
@@ -335,6 +336,9 @@ static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
         VkResult r = vkAllocateMemory(V.device, &ai, NULL, &k->mem);
         if (r != VK_SUCCESS) vkd_fail("vkAllocateMemory of %llu MB (type %u): %s; %lld MB allocated so far", (unsigned long long)(k->size >> 20), type, vk_result_name(r), (long long)(g_mem_total >> 20));
         if (D.mp.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) VKC(vkMapMemory(V.device, k->mem, 0, VK_WHOLE_SIZE, 0, &k->map));
+        {   char tg[64]; uint32_t pf = D.mp.memoryTypes[type].propertyFlags;      /* (round 19) SSBU_MEMTAG: a host-visible block by its mapping; a device-only one by its size alone */
+            snprintf(tg, sizeof tg, "vk_block_%s%s_t%u_c%d", (pf & 1) ? "dev" : "", (pf & 2) ? "host" : "", type, k->cls);
+            rt_memtag(tg, k->map ? k->map : (void *)(uintptr_t)1, k->size); }
         k->nfree = 1; k->fr[0].off = 0; k->fr[0].size = k->size;
         g_blk[b] = k; if (b == g_nblk) g_nblk++;
         g_mem_total += (LONG64)k->size;
@@ -563,10 +567,16 @@ static void cmd_wait_all(void) { cmd_submit(NULL, NULL); for (int i = 0; i < NSL
 static void cb_ring_wrap(void);
 /* (rb-8ms, SSBU_RB_LOADSNAP, nvn_gl.c) guest reads / writes of a replayed submission that a load made stale */
 void nvn_snap_copy(void *dst, uint64_t addr, uint64_t n); const void *nvn_snap_ptr(uint64_t addr, uint64_t n, void **tmp); void nvn_snap_wrote(uint64_t addr, uint64_t n);
+static LONG64 g_ring_wrap_ticks;                      /* (round 12) QPC ticks the render thread waited at the stream ring's wraps */
+static double ring_wait_ms(void) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (double)g_ring_wrap_ticks * 1000.0 / (double)f.QuadPart; }
 static uint64_t ring_raw(const void *p, uint64_t n) {
     R.ring_pos = (R.ring_pos + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
     if (n > R.ring_size / 4) vkd_fail("a range of %llu bytes does not fit the stream ring (%llu MB)", (unsigned long long)n, (unsigned long long)(R.ring_size >> 20));
-    if (R.ring_pos + n > R.ring_size) { cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.gen++; R.ring_wraps++; }     /* everything that reads the ring has finished */
+    if (R.ring_pos + n > R.ring_size) {
+        LARGE_INTEGER w0, w1; QueryPerformanceCounter(&w0);
+        cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.gen++; R.ring_wraps++;     /* everything that reads the ring has finished */
+        QueryPerformanceCounter(&w1); g_ring_wrap_ticks += w1.QuadPart - w0.QuadPart;      /* (round 12) the render thread's wait at a wrap, in the totals line */
+    }
     uint64_t off = R.ring_pos;
     if (p) memcpy((uint8_t *)R.ring_mem.map + off, p, (size_t)n);
     R.ring_pos += n;
@@ -2896,6 +2906,7 @@ static void compute_dispatch(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
 }
 static void compute_pipe_make(VStage *v) {         /* any thread */
+    stage_mod_get(v);                              /* (round 20) SSBU_VK_MOD_DROP: the module is there while the pipeline is made */
     {
         VkDescriptorSetLayoutBinding b0[40], b1[64];
         int n0 = 0, n1 = 0;
@@ -2919,6 +2930,7 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
     }
+    stage_mod_put(v);
 }
 static void ld_dispatch(const Prog *p, VStage *v, const BufRef *bufs);      /* (amd-black) nvn_vk_lumdiag.c */
 static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uint32_t gy, uint32_t gz) {
@@ -4625,7 +4637,7 @@ swap: ;
     g_tm[4] += tp[5] - t_present;
     nvn_front_frame_end(R.frame_draws, R.frame_skipped, R.frame_clears);
     tp[6] = tk();
-    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches;
+    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches; mem_trim_frame(g_in_fight); mod_drop_frame(g_in_fight);      /* (round 19) SSBU_MEM_TRIM, (round 20) SSBU_VK_MOD_DROP */
       { static int idle; if (g_in_fight) idle = 0; else if (++idle >= 10 && g_bgc_on > 0) bgc_reset(); }      /* SSBU_VK_BGCOMPUTE: between matches */ if (g_in_fight) { g_fight_last = frame; if (g_prep_state == 1) g_prep_fight_frames++; } }      /* a frame with compute dispatches (skinning): fighters are on screen */
     {   /* session 9: per-frame record for the "nvn_vk_gpu_fight:" line */
         static LONG64 t_prev;
@@ -4729,9 +4741,10 @@ swap: ;
         memcpy(last, g_tm, sizeof last); last_sets = R.sets; last_flush = R.flushes; last_reused = R.sets_reused; last_disp = R.dispatches;
     }
     if (frame % 600 == 0)
-        printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps, %lld feedback passes, %lld MB device memory\n",
+        printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps (%.1f ms waited, ring %llu MB), %lld feedback passes, %lld MB device memory\n",
                (long long)frame, (long long)R.images, (long long)R.images_live, (long long)R.views, (long long)R.uploads, (long long)(R.upload_bytes >> 20), (long long)R.modules, (long long)R.pipelines, (long long)R.sets,
-               (long long)R.flushes, (long long)R.ring_wraps, (long long)R.feedback, (long long)(g_mem_total >> 20));
+               (long long)R.flushes, (long long)R.ring_wraps, ring_wait_ms(), (unsigned long long)(R.ring_size >> 20), (long long)R.feedback, (long long)(g_mem_total >> 20));
+    if (frame % 3000 == 0) { char w[40]; snprintf(w, sizeof w, "at frame %lld", (long long)frame); mod_drop_report(w); }      /* (round 20) SSBU_VK_MOD_DROP */
     if (frame % 600 == 0 && R.dispatches) {
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         printf("nvn_vk: compute at frame %lld: %lld dispatches, %lld KB copied back to guest memory, draws using a vertex buffer written by compute in the same batch: %lld, copy-backs forced inside a batch: %lld, waits for the GPU before a copy-back: %lld (%.1f ms in all), %lld buffers made; words the guest wrote into a range pending copy-back: %lld (also written by compute: %lld)\n",
@@ -4965,6 +4978,7 @@ static void vkd_init(void) {
         VKC(vkCreateFence(V.device, &fi, NULL, &R.slot[i].fence));
     }
     R.ring_size = 256ull << 20;
+    { const char *e = getenv("SSBU_VK_RING_MB"); if (e && atoi(e) >= 64 && atoi(e) <= 1024) R.ring_size = (uint64_t)atoi(e) << 20; }      /* (round 11 / 12) test: the stream ring's size (default 256 MB): fewer wraps = fewer waits for the GPU */
     R.ring = vbuf_new(R.ring_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &R.ring_mem);      /* TRANSFER_DST: cb_assemble */
     R.zero = vbuf_new(65536 + 64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &R.zero_mem);
     memset(R.zero_mem.map, 0, 65536 + 64);

@@ -246,6 +246,7 @@ static void mo_bind(HMODULE m) {
         if (!g_mo_s[i].w || !g_mo_s[i].idx) { LOG("r1: SSBU_RB_MEMO: no memory: off\n"); g_mo_mode = 0; return; }
         for (size_t k = 0; k < ((size_t)1 << MO_HB); k++) g_mo_s[i].idx[k].fr = -1;
     }
+    { void rt_memtag(const char *, const void *, unsigned long long); for (int i = 0; i < MO_SLOTS; i++) rt_memtag("rb_memo_arena", g_mo_s[i].w, MO_ARENA_W * 8); }
     g_mo_ck = (uint64_t *)VirtualAlloc(NULL, MO_ARENA_W * 8, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); g_mo_un = (uint64_t *)malloc(MO_UNDO_W * 8); g_mo_uix = (size_t *)malloc(MO_UNDO_W / 2 * sizeof(size_t));
     if (!g_mo_ck || !g_mo_un || !g_mo_uix) { g_mo_mode = 0; return; }
     g_mo_on = on; *pacc = mo_acc; MemoryBarrier(); *pent = mo_ent;
