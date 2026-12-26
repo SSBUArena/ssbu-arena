@@ -2230,7 +2230,7 @@ static LONG CALLBACK rg_load_fault(EXCEPTION_POINTERS *ep) {
     if (!g_rg_loading || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ep->ExceptionRecord->NumberParameters < 2)
         return EXCEPTION_CONTINUE_SEARCH;
     { ULONG_PTR rw = ep->ExceptionRecord->ExceptionInformation[0];
-      if (g_rg_loading == 2 ? rw != 0 : (rw != 1 && !(rw == 0 && g_cph))) return EXCEPTION_CONTINUE_SEARCH; }      /* (rb-ms) LOADHASH reads the page first: a read too */
+      if (g_rg_loading == 2 ? rw != 0 : rw > 1) return EXCEPTION_CONTINUE_SEARCH; }      /* (rb-ms) a load reads the page first too: its hash (LOADHASH), LOADSNAP's copy */
     uint8_t *a = (uint8_t *)(uintptr_t)(ep->ExceptionRecord->ExceptionInformation[1] & ~(uintptr_t)(PG - 1));
     int in1 = g_win1 && a >= g_win1 && a < g_win1 + g_wn1, in2 = (uintptr_t)a >= WIN2 && (uintptr_t)a < WIN2 + WN2;
     if (!in1 && !in2) return EXCEPTION_CONTINUE_SEARCH;
