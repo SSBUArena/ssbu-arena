@@ -1542,16 +1542,16 @@ def step_dlc(cx):
         rows = shared_dlc_rows(cx)          # (fix/shared-install) the add-on contents OpenSmash Ultimate was given
     if not rows:
         return 'skip', 'no DLC package named (give --dlc, or put them next to the game); nothing is unlocked'
-    old = {}
+    old, off = {}, {}
     try:
         for line in open(out, encoding='utf-8'):
-            m = re.match(r'\s*(0x[0-9a-fA-F]+|\d+)\s*(?:#\s*(.*))?$', line)
+            m = re.match(r'\s*(#off )?\s*(0x[0-9a-fA-F]+|\d+)\s*(?:#\s*(.*))?$', line)
             if m:
-                old[int(m.group(1), 0)] = (m.group(2) or '').strip()
+                (off if m.group(1) else old)[int(m.group(2), 0)] = (m.group(3) or '').strip()
     except OSError:
         pass
     merged = dict(old)
-    merged.update(rows)
+    merged.update((i, label) for i, label in rows.items() if i not in off)      # "#off 0x005": turned off by the player in the game's F1 menu, stays off
     msg = '%d add-on contents listed (they unlock their content)' % len(merged)
     if merged == old:
         return 'skip', msg + '; %s is already up to date' % out
@@ -1560,8 +1560,8 @@ def step_dlc(cx):
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, 'w', encoding='utf-8') as f:
         f.write('# add-on contents owned (index = add-on content id - application id - 0x1000); written by scripts/install.py\n')
-        for index in sorted(merged):
-            f.write('0x%03x   # %s\n' % (index, merged[index]))
+        for index in sorted(set(merged) | set(off)):
+            f.write('0x%03x   # %s\n' % (index, merged[index]) if index in merged else '#off 0x%03x   # %s\n' % (index, off[index]))
     say('   the data of the DLC fighters is part of the game update; the game does not read the DLC packages, only this list')
     return 'done', msg
 

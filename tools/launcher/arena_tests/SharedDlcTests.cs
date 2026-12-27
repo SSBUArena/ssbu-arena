@@ -31,6 +31,10 @@ namespace Arena.Tests
             play();
             Check(File.ReadAllLines(f).Length == 5, "a second start adds nothing");
 
+            var off = File.ReadAllLines(f).Select(l => l.StartsWith("0x003") ? "#off " + l : l == "2" ? "  #off 2" : l).ToArray();      // as the F1 menu writes it
+            File.WriteAllLines(f, off); before = File.ReadAllBytes(f); play();
+            Check(File.ReadAllBytes(f).SequenceEqual(before) && off.Count(l => l.Contains("#off ")) == 2, "two entries turned off in the F1 menu: they stay off, dlc.txt unchanged");
+
             Environment.SetEnvironmentVariable("SSBU_SHARED_DLC", "0");
             File.Delete(f); play();
             Check(!File.Exists(f), "SSBU_SHARED_DLC=0: off");

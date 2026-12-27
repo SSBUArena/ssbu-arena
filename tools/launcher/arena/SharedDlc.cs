@@ -45,7 +45,7 @@ namespace Arena
                 if (i > 0 && i < 0x1000) there.Add((int)i);
             }
             var lines = File.Exists(dlcFile) ? File.ReadAllLines(dlcFile).ToList() : new List<string>();
-            there.ExceptWith(lines.Select(Index));
+            there.ExceptWith(lines.Select(l => Index(Regex.Replace(l, @"^[ \t]*#off ", ""))));      // "#off 0x005": turned off by the player in the game's F1 menu (runtime/menu.cpp dlc_save), so it stays off
             if (there.Count == 0) return 0;
             if (lines.Count == 0) lines.Add("# add-on contents owned (index = add-on content id - application id - 0x1000)");
             foreach (int i in there) lines.Add(string.Format("0x{0:x3}   # from OpenSmash Ultimate ({1:X16})", i, First + i));
