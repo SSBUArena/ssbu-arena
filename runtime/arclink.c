@@ -391,7 +391,11 @@ static uint64_t arcl_pread_x(uint64_t off, void *buf, uint64_t size, int guest) 
                     void r1_wrote(uint64_t, uint64_t); void r1_read_retry_note(void);
                     r1_wrote((uint64_t)(uintptr_t)((char *)buf + done + got_all), chunk); r1_read_retry_note();
                     memset(&ov, 0, sizeof ov); ov.Offset = (DWORD)sp; ov.OffsetHigh = (DWORD)(sp >> 32);
-                    if (ReadFile(g_arcl.src[r->src], (char *)buf + done + got_all, chunk, &g, &ov) && g) { arcl_decrypt(r->src, sp, (uint8_t *)buf + done + got_all, g); got_all += g; continue; }
+                    if (ReadFile(g_arcl.src[r->src], (char *)buf + done + got_all, chunk, &g, &ov) && g) {
+                        arcl_decrypt(r->src, sp, (uint8_t *)buf + done + got_all, g);
+                        if (g_arcl.ncrypt) r1_wrote((uint64_t)(uintptr_t)((char *)buf + done + got_all), g);      /* (as below: a save in between kept the encrypted bytes) */
+                        got_all += g; continue;
+                    }
                 }
                 return done + got_all;
             }
