@@ -1538,7 +1538,7 @@ def step_dlc(cx):
     themselves are never opened or read by the runtime (checked in runtime/nnmisc.c: nothing in nnfs.c touches add-on data)."""
     out = os.environ.get('SSBU_DLC_LIST') or os.path.join(BUILD, 'config', 'dlc.txt')
     rows = dlc_rows(cx.dlc)
-    if not rows and os.environ.get('SSBU_SHARED_DLC', '1') != '0':
+    if not rows and os.environ.get('SSBU_SHARED_DLC', '1') != '0' and not os.path.exists(os.path.join(os.path.dirname(out), 'dlc_off.txt')):      # (dlc_off.txt: "Clear DLC" in the launcher)
         rows = shared_dlc_rows(cx)          # (fix/shared-install) the add-on contents OpenSmash Ultimate was given
     if not rows:
         return 'skip', 'no DLC package named (give --dlc, or put them next to the game); nothing is unlocked'

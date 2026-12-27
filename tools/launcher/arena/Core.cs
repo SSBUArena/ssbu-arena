@@ -1111,10 +1111,16 @@ namespace Arena
             var outl = new List<string> { "# add-on contents owned; written by the launcher from the file names of the player's own DLC dumps" };
             foreach (var kv in rows) outl.Add(string.Format("0x{0:x3}   # {1}", kv.Key, kv.Value));
             File.WriteAllLines(DlcFile, outl, Encoding.ASCII);
+            if (File.Exists(SharedDlc.OffMark(DlcFile))) File.Delete(SharedDlc.OffMark(DlcFile));
             return rows.Count;
         }
 
-        public static void ClearDlc() { if (File.Exists(DlcFile)) File.Delete(DlcFile); }
+        public static void ClearDlc()
+        {
+            Directory.CreateDirectory(Cfg);
+            File.WriteAllText(SharedDlc.OffMark(DlcFile), "Clear DLC was pressed: OpenSmash Ultimate's list is not read until a DLC folder is chosen again.\r\n");
+            if (File.Exists(DlcFile)) File.Delete(DlcFile);
+        }
 
         // ---------------------------------------------------------------- the game
         /// <summary>no preparation marker yet (the game writes one per GPU, driver and translator version): the shaders
@@ -1336,6 +1342,7 @@ namespace Arena
             Directory.CreateDirectory(Saves);
             Directory.CreateDirectory(Path.Combine(Build, "cache"));
             PrepareSave();
+            SharedDlc.BeforePlay(DlcFile, Arena.SharedData.LinkedFrom(), Updater.Log);      // DLC given to OpenSmash Ultimate after the setup
             if (Account.SignedIn) WriteProfileIcon(Account.Me.Avatar);      // (0.2.37) after PrepareSave: (make-save) on a first start the save MakeSave had the game make is there now
             else if (LaunchAvatar != null && !WriteProfileIcon(LaunchAvatar)) Updater.Log("PLAY: the profile icon " + LaunchAvatar + " was not written (no such icon or no save yet)");      // (os-protocol-v2)
             var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")) { WorkingDirectory = Work, UseShellExecute = false, CreateNoWindow = true };
