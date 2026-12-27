@@ -3927,8 +3927,11 @@ void r1_wrote_more(uint64_t a, uint64_t n) {
 /* (27/12) the compute results copied back into game memory (nvn_vk_draw.c cb_land, cb_keep_back_). Their marks stood behind #ifdef R1_MARK, which the
  * exe's own sources are never built with: no build ever marked them, so a load leaves the newest results in memory. Marked (before the copy: a page
  * still read-only is opened; and after it: a capture in between takes the first mark away) a load puts the older results back, and the re-run
- * passes do not kick the renderer: what the GPU carries on from its last result (particles) may step back. SSBU_RB_MARKCB=1: marked; default off,
- * as every build so far, until that has been looked at. */
+ * passes do not kick the renderer: what the GPU carries on from its last result (particles) may step back. Also, when a result lands depends on the
+ * GPU, so the pages can differ between two PCs at the same frame.
+ * Decided 27/12: OFF, as every build so far; SSBU_RB_MARKCB=1 marks them (for the page audit). What off leaves open: the game's effects code
+ * (f_71000a6760, 13.0.5) reads the results of one shader (three buffers of particles, 0x1a00 apart), so after a load it sees the newest ones, not
+ * those of the frame loaded. No fight logic was seen reading them in a 720-frame audit, and a pair of 8,997 frames with rollback stayed identical. */
 void r1_wrote_cb(uint64_t a, uint64_t n) {
     static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_MARKCB"); on = e && atoi(e) > 0; }
     if (on) r1_wrote(a, n);
