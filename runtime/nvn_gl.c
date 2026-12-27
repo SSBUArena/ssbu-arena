@@ -2209,6 +2209,8 @@ static SRWLOCK g_list_lock = SRWLOCK_INIT;
  * state can put the recordings in progress back as they were at the save (the commands recorded so far are host data:
  * without this a speculative pass's commands would stay in the buffer and be submitted again by the real pass, or the
  * commands recorded before the save would be gone after the speculative pass ended the buffer). */
+/* A finalized record is never freed (cmd_finalize), only taken off this list: a restore to before the finalize brings the game's
+ * handle to it back, and puts the record back in its place here. */
 static CmdBuf *g_all_cb[512]; static int g_all_cb_n; static SRWLOCK g_all_cb_lock = SRWLOCK_INIT;
 static CmdBuf *cb_new(uint64_t g) {
     CmdBuf *cb = hnew(g, K_CMD, sizeof(CmdBuf));
@@ -2239,17 +2241,22 @@ size_t nvn_r1_cb_save(void) {                      /* the guest threads are held
     return bytes;
 }
 void nvn_r1_cb_restore(void) {
-    AcquireSRWLockShared(&g_all_cb_lock);
+    AcquireSRWLockExclusive(&g_all_cb_lock);
     for (int i = 0; i < g_ncbs; i++) {
         CbSave *s = &g_cbs[i]; CmdBuf *cb = s->cb;
-        if (!cb || g_all_cb[i] != cb) continue;           /* finalized meanwhile */
+        if (!cb) continue;
+        if (g_all_cb[i] != cb) {                           /* finalized since the save: alive again. What took its place moves to a free one */
+            CmdBuf *o = g_all_cb[i];
+            g_all_cb[i] = cb;
+            for (int j = 0; o && j < 512; j++) if (!g_all_cb[j]) { g_all_cb[j] = o; if (j >= g_all_cb_n) g_all_cb_n = j + 1; o = NULL; }
+        }
         uint8_t *d = cb->data; size_t cap = cb->cap;       /* (the saved record's buffer may belong to a list now: never reused) */
         *cb = s->copy;
         if (s->copy.len && cap < s->copy.len) { cap = s->copy.len + 65536; d = realloc(d, cap); }
         if (s->copy.len) memcpy(d, s->data, s->copy.len);
         cb->data = d; cb->cap = cap;
     }
-    ReleaseSRWLockShared(&g_all_cb_lock);
+    ReleaseSRWLockExclusive(&g_all_cb_lock);
 }
 static CmdBuf *cb_get(uint64_t g) {
     CmdBuf *cb = hobj(g, K_CMD);
@@ -4604,7 +4611,7 @@ static void vstream_divisor(Ctx *c) { wr32(A0 + 4, (uint32_t)A1); }
 
 /* ---- command buffers: recording */
 static void cmd_initialize(Ctx *c) { cb_new(A0); RET(1); }
-static void cmd_finalize(Ctx *c) { CmdBuf *cb = hobj(A0, K_CMD); if (cb) { cb_forget(cb); free(cb->data); free(cb); wr32(A0 + 8, 0); } }
+static void cmd_finalize(Ctx *c) { CmdBuf *cb = hobj(A0, K_CMD); if (cb) { cb_forget(cb); free(cb->data); cb->data = NULL; cb->len = cb->cap = 0; wr32(A0 + 8, 0); } }   /* the small record stays: a rollback to before this brings the handle back */
 static void cmd_add_command_memory(Ctx *c) { CmdBuf *cb = cb_get(A0); cb->cmd_size = A3; cb->cmd_used = 0; }       /* (cmdbuf, pool, offset, size): a new block replaces the current one */
 static void cmd_add_control_memory(Ctx *c) { CmdBuf *cb = cb_get(A0); cb->ctrl_size = A2; cb->ctrl_used = 0; }     /* (cmdbuf, memory, size) */
 static void cmd_get_command_size(Ctx *c) { RET(cb_get(A0)->cmd_size); }
@@ -5233,7 +5240,7 @@ static void event_signal_at(uint64_t a, int mode, uint32_t value) {
     if (!a) return;
     if (mode == 1) InterlockedExchangeAdd((volatile LONG *)P(a), (LONG)value); else InterlockedExchange((volatile LONG *)P(a), (LONG)value);
 }
-static void ev_signal(Ctx *c) { event_signal_at(rd64(A0 + 16), (int)A1, (uint32_t)A2); }      /* (event, mode, value) */
+static void ev_signal(Ctx *c) { uint64_t a = rd64(A0 + 16); if (a) nv_own(a, 4); event_signal_at(a, (int)A1, (uint32_t)A2); }      /* (event, mode, value) */
 
 /* ---- queue. NVNqueueBuilder (0x40): +0 queue memory, +8 its size, +0x10 command, +0x18 compute, +0x20 control memory size,
  * +0x28 command flush threshold, +0x30 flags, +0x34 priority. NVNqueue: +0 host record. */
@@ -5263,7 +5270,7 @@ static void queue_initialize(Ctx *c) {                  /* (queue, builder) */
     q->flags = (int)rd32(A1 + 0x30); q->priority = (int)rd32(A1 + 0x34);
     RET(1);
 }
-static void queue_finalize(Ctx *c) { gl_barrier(); QueueObj *q = hobj(A0, K_QUEUE); if (q) { wr32(A0 + 8, 0); free(q); } nvn_label_drop(A0); }
+static void queue_finalize(Ctx *c) { gl_barrier(); QueueObj *q = hobj(A0, K_QUEUE); if (q) wr32(A0 + 8, 0); nvn_label_drop(A0); }   /* the small record stays, as a command buffer's */
 static void queue_total_cmd(Ctx *c) { QueueObj *q = hobj(A0, K_QUEUE); RET(q ? q->cmd_used : 0); }
 static void queue_total_control(Ctx *c) { QueueObj *q = hobj(A0, K_QUEUE); RET(q ? q->control_used : 0); }
 static void queue_total_compute(Ctx *c) { QueueObj *q = hobj(A0, K_QUEUE); RET(q ? q->compute_used : 0); }
