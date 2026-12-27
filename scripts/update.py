@@ -54,7 +54,7 @@ WEB = os.environ.get('SSBU_ARENA_WEB', 'https://github.com').rstrip('/')
 # changed path prefix -> the earliest setup.py step that has to run again (the list is in STEPS order of setup.py)
 STEPS = ['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'rollback', 'check']
 REBUILD_RULES = [
-    ('tools/extract/', 'convert'), ('tools/lifter/', 'tables'), ('tools/nro/', 'nro'), ('tools/audit/', 'check'),
+    ('tools/extract/', 'convert'), ('tools/lifter/', 'tables'), ('tools/occ/', 'lift'), ('tools/nro/', 'nro'), ('tools/audit/', 'check'),
     ('fighter_sdk/', 'nro'), ('mods/', 'nro'), ('tests/', 'check'), ('runtime/', 'compile'),
 ]
 NO_REBUILD = ('docs/', 'media/', 'scripts/', 'readme', 'building.md', 'contributing.md', 'license', 'install ssbu.bat',

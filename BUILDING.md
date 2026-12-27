@@ -83,7 +83,8 @@ the game libraries this way while still building the exe with MSVC.
 
 On Windows the functions that run seldom are compiled by our own compiler (`tools/occ`), which takes the compile step from
 about 19 minutes to under 3; clang gets the others (`tools/occ/hot/<game version>.txt`). `RECOMP_OCC=0` in the environment:
-the whole game by clang. The two builds are different game code and do not play together online.
+the whole game by clang; such a build is other game code and does not play online with the default one. 13.0.2 has no list:
+clang makes all of it, and it plays with the others.
 
 Making the package (maintainers; needs the MSVC Build Tools and the tools of the table below, no dump):
 `python scripts/make_release.py [--opus <opus.dll>]`. It builds the exe with `tools/lifter/build.py host` (linked against

@@ -92,7 +92,8 @@ OCC_SETTINGS = ('RECOMP_OCC_LIST', 'RECOMP_OCC_COUNT', 'RECOMP_OCC_REFUSE')
 
 
 # what our compiler does not stand for (occ_build.py flags()): with one of these in the environment the default is off
-OCC_NOT_WITH = ('RECOMP_NF_FNS', 'RECOMP_PATCHES', 'RECOMP_EXTRA_RESUME', 'RECOMP_NRO_COVERAGE')
+OCC_NOT_WITH = ('RECOMP_NF_FNS', 'RECOMP_PATCHES', 'RECOMP_EXTRA_RESUME', 'RECOMP_NRO_COVERAGE', 'RECOMP_NEON_CHECK')
+OCC_NOT_WITHOUT = ('RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', 'RECOMP_LANES', 'RECOMP_FAST_FMAF')     # (on by themselves; =0)
 
 
 def occ_on(cx):
@@ -101,7 +102,7 @@ def occ_on(cx):
     v = os.environ.get('RECOMP_OCC', '')
     if v:
         return v != '0'
-    return not getattr(getattr(cx, 'a', None), 'no_inline', False) and not any(os.environ.get(k, '') not in ('', '0') for k in OCC_NOT_WITH)
+    return not any(os.environ.get(k, '') not in ('', '0') for k in OCC_NOT_WITH) and not any(os.environ.get(k) in ('', '0') for k in OCC_NOT_WITHOUT)
 
 
 def occ_jobs(cx):
@@ -1150,9 +1151,10 @@ def step_sdk(cx):
 
 def inline_flag(cx):
     """RECOMP_INLINE for the game's compile (tools/lifter/build_opt.py): the guest load / store / flag / NEON helpers inlined
-    into the lifted code, the main thread about 25-30 % faster; --no-inline turns it off. Objects compiled before keep
+    into the lifted code, the main thread about 25-30 % faster; --no-inline turns it off (not with our own compiler, whose build
+    is the shorter one: a build without it is other game code and would meet nobody online). Objects compiled before keep
     what they were compiled with until they are compiled again."""
-    return '0' if getattr(cx.a, 'no_inline', False) else '1'
+    return '0' if getattr(cx.a, 'no_inline', False) and not occ_on(cx) else '1'
 
 
 def build_env(cx):
@@ -1746,7 +1748,7 @@ def main():
     ap.add_argument('--from', dest='from_step', help='repeat this step and all after it')
     ap.add_argument('--rollback', action='store_true', help='not needed any more (kept so older command lines still work): online '
                     'rollback (F1 > Experimental > Rollback netcode) runs on the normal build')
-    ap.add_argument('--no-inline', action='store_true', help='compile the game without the inlined helpers (RECOMP_INLINE): a '
+    ap.add_argument('--no-inline', action='store_true', help='only on Linux and macOS, on Windows with RECOMP_OCC=0: compile the game without the inlined helpers (RECOMP_INLINE): a '
                     'shorter compile on a weak PC, a slower game (the main thread about 25-30 %% slower)')
     ap.add_argument('--full-check', action='store_true', help='the check step also runs the lifter\'s differential test against '
                     'Unicorn (minutes on a fast PC, up to an hour on a weak one; it tests the translator, the same everywhere)')
@@ -1760,6 +1762,8 @@ def main():
     cx = Ctx(a)
     if not cx.posix:                                        # (every step's programs read the same answer)
         os.environ['RECOMP_OCC'] = '1' if occ_on(cx) else '0'
+        if a.no_inline and occ_on(cx):
+            say('--no-inline: not needed any more: the build is a short one without it; the option is ignored (RECOMP_OCC=0 in the environment: it counts)')
     ldn_changed = bool(a.ldn_online) and (a.ldn_online == 'on') != bool(cx.state.get('ldn_online'))
     if ldn_changed:
         cx.state['ldn_online'] = a.ldn_online == 'on'

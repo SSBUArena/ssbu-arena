@@ -117,7 +117,8 @@ def dll_settings(env=None):
     if neon:
         text += '|neon:' + ','.join(neon)
     # RECOMP_OCC=1 (scripts/setup.py's default on Windows): most of the DLL is made by our own compiler (tools/occ): what makes that code, and the list of the
-    # functions that stay with clang, are part of the settings: such a DLL and one without it are never paired.
+    # functions that stay with clang, are part of the settings: such a DLL and one built with RECOMP_OCC=0 are never paired. (A game version
+    # without a list, 13.0.2, is clang's whole and has the default's settings: it is paired with the others, as before.)
     if on('RECOMP_OCC', ''):
         text += '|occ:' + occ_build().code_text(env=env)
     return hashlib.sha256(text.encode()).hexdigest()[:4]
