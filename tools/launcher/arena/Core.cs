@@ -239,7 +239,8 @@ namespace Arena
             var L = ReadIni(LauncherIni);
             var O = ReadIni(OnlineIni);
             string defSaves = Portable ? Path.Combine(Path.GetDirectoryName(Build), "saves") : Path.Combine(Build, "saves");
-            Saves = Get(L, "saves") ?? defSaves;
+            Saves = Paths.Repair(Get(L, "saves"), defSaves);      // (0.2.92 and older wrote the file as ASCII: accents lost)
+            if (Get(L, "saves") != null && Saves != Get(L, "saves")) Updater.Log("save folder: launcher.ini had lost the accents of " + Get(L, "saves") + ", now " + Saves);
             Nickname = Get(O, "nickname") ?? Get(L, "nickname") ?? "";
             Online = Get(L, "online_choice") == "1" ? Get(L, "online") != "off" : true;      // (0.2.8) on by default; a choice made since is kept
             // (server region) "server" of 0.2.50 and older is not read any more (it only ever held the Europe lobby): the region is
@@ -364,7 +365,7 @@ namespace Arena
             lines.InsertRange(i, new[] { "; shader_wait = auto | hold | skip      (Vulkan)",
                 ";   auto: skip where the GPU draws with whole pipelines (AMD, or a driver without pipeline libraries: a missing pipeline",
                 ";   costs 0.1 to 1 s there), hold where pipeline libraries are in use (a missing one costs well under a frame)." });
-            SharedFile.WriteAllLines(GfxIni, lines, Encoding.ASCII);
+            SharedFile.WriteAllLines(GfxIni, lines, SharedFile.Ini);
         }
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetPhysicallyInstalledSystemMemory(out long kb);
@@ -444,7 +445,7 @@ namespace Arena
                 "replay_local = " + (RecLocal ? "on" : "off"), "gc_switch = " + (GcSwitch ? "on" : "off"),
                 MyNameTag != "" ? "my_name_tag = " + MyNameTag : "# my_name_tag = <entry>:<name hash>   (Settings > Controls: the name tag player 1 plays with)",
                 SharedData != "" ? "shared_data = " + SharedData : "# shared_data = on | off   (OpenSmash Ultimate's game files instead of a copy of Arena's own; asked once)",
-                SharedOldCopy != "" ? "shared_old_copy = " + SharedOldCopy : "# shared_old_copy = keep   (Arena's old copy in build\\dump is kept: not asked again)" }, Encoding.ASCII);
+                SharedOldCopy != "" ? "shared_old_copy = " + SharedOldCopy : "# shared_old_copy = keep   (Arena's old copy in build\\dump is kept: not asked again)" }, SharedFile.Ini);
             var gfx = GfxValues();
             var gfxNew = gfx.Where(kv => kv.Key == "latency" || !gfxSeen.TryGetValue(kv.Key, out var v) || v != kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value);
             SetIniValues(GfxIni, null, gfxNew);
@@ -739,7 +740,7 @@ namespace Arena
                 if (!seen) { outl.Add(""); outl.Add("[" + section + "]"); }
                 foreach (var kv in left) outl.Add(kv.Key + " = " + kv.Value);
             }
-            SharedFile.WriteAllLines(path, outl, Encoding.ASCII);
+            SharedFile.WriteAllLines(path, outl, SharedFile.Ini);
         }
 
         // the account id from the name: the same name always gives the same id (two players must use two names)

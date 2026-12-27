@@ -17,6 +17,11 @@ namespace Arena
     {
         internal static int Tries = 10, WaitMs = 100;      // about a second in all
 
+        /// <summary>how the launcher writes the game's ini files: UTF-8 without a byte-order mark (what ReadAllLines reads, and the same bytes
+        /// as before for plain text). They were written as ASCII: every letter with an accent became "?", also in the paths of launcher.ini
+        /// (Paths.Repair) and in the device names of controllers.ini</summary>
+        public static readonly Encoding Ini = new UTF8Encoding(false);
+
         static bool Busy(IOException e) => !(e is FileNotFoundException) && !(e is DirectoryNotFoundException);
 
         /// <summary>File.ReadAllLines (UTF-8, byte-order mark detected), shared with any writer, a few tries while the file is locked</summary>
