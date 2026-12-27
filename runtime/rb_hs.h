@@ -9,7 +9,7 @@
 typedef struct {
     uint64_t chara[2];             /* ui_chara id of player 1 (the host's own choice) and player 2 (the joiner's own choice) */
     uint8_t colour[2];
-    uint8_t has_layout[2];         /* 1: layout[i] = that player's control layout as its own game resolved it */
+    uint8_t has_layout[2];         /* bit 0: layout[i] = that player's control layout as its own game resolved it; bit 1: its controller is a GameCube one (always 0 from Arena 0.2.94 and older) */
     uint16_t layout[2][11];        /* (panel state + 0x54 .. 0x69 / the name-tag profile + 0xc .. 0x21) */
     uint8_t stage[0x20];           /* the stage choice entry (ui_stage id, form, flag word, second id): each game sends its own; (hs14) the proposal carries one of the two, drawn with the seed */
     uint8_t hazards, rule_kind, stock, pad0;

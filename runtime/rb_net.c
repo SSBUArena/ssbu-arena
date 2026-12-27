@@ -554,7 +554,7 @@ static uint64_t hs_new_seed(void) {
 }
 static void hs_print(const char *what, const RbhMatch *m) {
     printf("[rbnet] handshake: %s: player 1 ui_chara %016llx colour %d controls %s, player 2 ui_chara %016llx colour %d controls %s; stage entry %016llx form %u flags %x second %016llx; hazards %d, items %u, rule kind %d, stocks %d; seed %016llx\n", what,
-           (unsigned long long)m->chara[0], m->colour[0], m->has_layout[0] ? "own layout" : "none", (unsigned long long)m->chara[1], m->colour[1], m->has_layout[1] ? "own layout" : "none",
+           (unsigned long long)m->chara[0], m->colour[0], m->has_layout[0] & 1 ? "own layout" : "none", (unsigned long long)m->chara[1], m->colour[1], m->has_layout[1] & 1 ? "own layout" : "none",
            (unsigned long long)*(const uint64_t *)m->stage, *(const uint32_t *)(m->stage + 8), *(const uint32_t *)(m->stage + 12), (unsigned long long)*(const uint64_t *)(m->stage + 16),
            m->hazards, m->items, m->rule_kind, m->stock, (unsigned long long)m->seed);
     fflush(stdout);

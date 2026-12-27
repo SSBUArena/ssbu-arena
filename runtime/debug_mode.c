@@ -761,14 +761,17 @@ static uint8_t g_lwr_ctl[2][LWR_CTL + 2];      /* + LWR_CTL: the option byte; + 
 /* (0.2.83, rb_net.c prep check) the game's Online match (A3): 1 = this game got the other player's name and controls (LAYOUT) at
  * player 2's record; 0 = not (each game built player 2's colour, controls, controller kind and match block + 0x500 from what it had) */
 int dm_prep_layout_ok(void) { return !g_hs_onlrb || g_lwr_ctl_ok; }
+static int own_pad_gc(void) {      /* this game's player's controller is a GameCube one */
+    int nnhid_native_gc0(void); const char *tgc = getenv("SSBU_RB_NET_TEST_GC");      /* (TEST ONLY) =1: this game's player's controller taken as a GameCube one */
+    return nnhid_native_gc0() || (tgc && tgc[0] == '1');
+}
 static void lwr_own_controls(uint64_t st, uint8_t out[LWR_CTL + 2]) {
     uint32_t prof = rd32(st + 0x214), slot = rd32(st + 0x210);
     uint64_t p = rd8(st + 0x450) && rd32(st + 0x78) == 0 ? prof_ptr(prof) : GA(0x7105313518ULL);
     int mine = mytag() > 0 && rd32(st + 0x78) == 0 && mytag_none_picked(st) && prof_ptr((uint32_t)mytag()) != GA(0x7105313518ULL);      /* (0.2.78) */
     if (mine) { p = prof_ptr((uint32_t)mytag()); printf("[mytag] online match: this game's player has no name tag picked (profile %d): its controls from my name tag, entry %d, sent to the other game\n", (int)prof, mytag()); fflush(stdout); }
     for (int k = 0; k < LWR_CTL; k++) out[k] = rd8(p + 0x24 + (uint64_t)k);
-    int nnhid_native_gc0(void); const char *tgc = getenv("SSBU_RB_NET_TEST_GC");      /* (TEST ONLY) =1: this game's player's controller taken as a GameCube one */
-    int gc = nnhid_native_gc0() || (tgc && tgc[0] == '1');
+    int gc = own_pad_gc();
     uint8_t opt = 0;
     if ((rd8(st + 0x450) || mine) && rd32(st + 0x78) == 0) {
         uint64_t ctl = GA(0x7105338830ULL), h = sr64(GA(0x71053388b0ULL));
@@ -840,7 +843,7 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
     if (idx == 0) {
         RbhMatch me; memset(&me, 0, sizeof me);
         uint32_t cur = rd32(GA(0x7105309968ULL)); uint64_t sel = GA(0x71053097c0ULL) + 0x20ull * (cur < 3 ? cur : 0);
-        me.chara[0] = rd64(st + 0x88); me.colour[0] = rd8(st + 0x90); me.has_layout[0] = (uint8_t)hs_layout(st, me.layout[0]);
+        me.chara[0] = rd64(st + 0x88); me.colour[0] = rd8(st + 0x90); me.has_layout[0] = (uint8_t)(hs_layout(st, me.layout[0]) | own_pad_gc() << 1);
         safe_read(sel, me.stage, sizeof me.stage);
         me.hazards = rd8(GA(0x7105309985ULL)); me.items = rd32(MELEE_INFO + 0x54); me.rule_kind = rd8(st + 5); me.stock = rd8(st + 0xa);
         {   int comp_quickplay(void); g_hs_quick = comp_quickplay(); }
@@ -868,6 +871,16 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
             if (g_hs_m.rule_kind == 1) g_hs_m.stock = 1;
         }
         if (g_hs_ok && !g_hs_local && g_hs_quick && !g_hs_lwr) { g_hs_m.rule_kind = QUICK_RULE_KIND; g_hs_m.stock = QUICK_STOCKS; g_hs_m.items = 0; g_hs_m.hazards = 0; }
+        /* the classic match (a lobby without the game server, or a direct one): port i in player i's own controller kind on both PCs, as in a room.
+         * Each game showed player 1's port in the kind of its own controller: a GameCube one against a Pro one read the same buttons in two
+         * layouts, DESYNC at the fight's first frames. SSBU_RB_NET_KINDS=0: as before (TEST: on both games) */
+        if (g_hs_ok && !g_hs_local && !g_hs_lwr) {
+            void nnhid_lwr_styles(int on, int gc0, int gc1); void nnhid_match_log(void); const char *e = getenv("SSBU_RB_NET_KINDS");
+            int gc0 = g_hs_m.has_layout[0] >> 1 & 1, gc1 = g_hs_m.has_layout[1] >> 1 & 1;
+            if (!(e && e[0] == '0')) nnhid_lwr_styles(1, gc0, gc1);
+            printf("[rbnet] handshake: controller kinds: player 1 %s, player 2 %s (this game's player: %s)%s\n", gc0 ? "GameCube" : "Pro", gc1 ? "GameCube" : "Pro", me.has_layout[0] >> 1 ? "GameCube" : "Pro", e && e[0] == '0' ? ": NOT used, SSBU_RB_NET_KINDS=0" : "");
+            nnhid_match_log(); fflush(stdout);
+        }
         if (g_hs_ok && !g_hs_local) {
             if (!g_hs_lwr) {                              /* (R3 lwr: a room's match: the stage, hazards and items are the room's, the same on both PCs) */
             for (int k = 0; k < 0x20; k++) wr8(sel + (uint64_t)k, g_hs_m.stage[k]);
@@ -946,10 +959,10 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
             }
             if (g_hs_onlrb && idx == 1 && local == 1) { void rbn_online_own(uint64_t chara, uint8_t colour, uint32_t hdr); rbn_online_own(rd64(st + 0x88), rd8(st + 0x90), rd32(MELEE_INFO + 0x500)); }
             if (idx == local) lwr_own_controls(st, g_lwr_ctl[idx]);      /* (before the state is changed below: its own profile and controller) */
-            if (idx == 0) { if (local == 0) has = hs_layout(st, lay); else { has = g_hs_m.has_layout[0]; memcpy(lay, g_hs_m.layout[0], sizeof lay); } }
+            if (idx == 0) { if (local == 0) has = hs_layout(st, lay); else { has = g_hs_m.has_layout[0] & 1; memcpy(lay, g_hs_m.layout[0], sizeof lay); } }
             else {
                 uint16_t own[11], other[11]; int own_has, other_has = 0;
-                if (local == 1) own_has = hs_layout(st, own); else { own_has = g_hs_m.has_layout[0]; memcpy(own, g_hs_m.layout[0], sizeof own); }
+                if (local == 1) own_has = hs_layout(st, own); else { own_has = g_hs_m.has_layout[0] & 1; memcpy(own, g_hs_m.layout[0], sizeof own); }
                 int got = rbn_room_layout(own, own_has, g_lwr_ctl[local], other, &other_has, g_lwr_ctl[1 - local]);
                 if (g_hs_onlrb) {                         /* (online-mm A3) player 2's colour: its own game's pick, the next one on a clash with player 1 */
                     void rbn_online_peer(uint64_t *chara, uint8_t *colour, uint32_t *hdr); uint64_t pc = 0; uint8_t pcol = 0; uint32_t phdr = 0; rbn_online_peer(&pc, &pcol, &phdr);
@@ -1016,7 +1029,7 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
         printf("[rbnet] handshake: player %d had no panel on this game's select screen: made from player 1's panel state with the %s fighter\n", idx + 1, g_hs_local ? "local" : "agreed"); fflush(stdout);
     }
     wr64(st + 0x88, g_hs_m.chara[idx]); wr8(st + 0x90, g_hs_m.colour[idx]); wr32(st + 0x78, 0);
-    if (g_hs_m.has_layout[idx]) { wr8(st + 0x454, 1); for (int k = 0; k < 11; k++) wr16(st + 0x54 + 2ull * k, g_hs_m.layout[idx][k]); }
+    if (g_hs_m.has_layout[idx] & 1) { wr8(st + 0x454, 1); for (int k = 0; k < 11; k++) wr16(st + 0x54 + 2ull * k, g_hs_m.layout[idx][k]); }
     else { wr8(st + 0x454, 0); wr8(st + 0x455, 0); wr32(st + 0x214, 0xffffffffu); }
     if (g_hs_quick && !g_hs_local) { wr8(st + 5, QUICK_RULE_KIND); wr8(st + 0xa, QUICK_STOCKS); }      /* (Arena quick match) the locked rules in both players' states */
     if (rd8(st + 5) == g_hs_m.rule_kind) { if (g_hs_m.rule_kind == 1) wr8(st + 0xa, g_hs_m.stock); }
