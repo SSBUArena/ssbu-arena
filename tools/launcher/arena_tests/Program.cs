@@ -64,6 +64,7 @@ namespace Arena.Tests
                 UpdateProgressTests(); // (0.2.93) UpdateProgressTests.cs
                 SharedFileTests();     // (0.2.93) SharedFileTests.cs
                 SharedDlcTests();      // SharedDlcTests.cs
+                GameUpdateTests();      // GameUpdateTests.cs
                 PcClockTests();        // (0.2.93) PcClockTests.cs
                 Capture();
                 Placement();

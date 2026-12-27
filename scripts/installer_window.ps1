@@ -263,7 +263,7 @@ function Add-Field([string]$key, [string]$label, [string]$kind, [string]$hint) {
         $b1 = New-Button 'Browse...' 80
         $tIn.Controls.Add($b1, 2, $r); $tIn.SetColumnSpan($b1, 2)
         $entry.Buttons = @($b1)
-        $b1.Add_Click({ Browse-File 'update' 'Update 13.0.4 or 13.0.5 (.nsp, .nsz)' 'Switch update|*.nsp;*.nsz|All files|*.*' })
+        $b1.Add_Click({ Browse-File 'update' 'Update 13.0.5 (.nsp, .nsz)' 'Switch update|*.nsp;*.nsz|All files|*.*' })
     } elseif ($kind -eq 'keys') {
         $b1 = New-Button 'Browse...' 80
         $tIn.Controls.Add($b1, 2, $r); $tIn.SetColumnSpan($b1, 2)
@@ -285,7 +285,7 @@ function Add-Field([string]$key, [string]$label, [string]$kind, [string]$hint) {
     $box.Add_TextChanged({ if (-not $script:suppressStatus) { Update-FieldStatus } })
 }
 Add-Field 'base' 'Base game' 'base' 'Your game: .xci / .nsp / .nsz / .nca, or a folder you already extracted (with exefs\ and romfs\). Looking...'
-Add-Field 'update' 'Update' 'update' '13.0.4 or 13.0.5 (.nsp / .nsz). Looking...'
+Add-Field 'update' 'Update' 'update' '13.0.5 (.nsp / .nsz). Looking...'
 Add-Field 'prodkeys' 'prod.keys' 'keys' 'Your console keys: needed to read package files. Looking...'
 Add-Field 'firmware' 'Firmware (optional)' 'fw' 'Only the fonts change. With your firmware: the console''s own fonts, Chinese / Japanese / Korean text included. Without: open-source fonts (same game, Latin text looks a little different, Asian characters missing). Looking...'
 
@@ -535,7 +535,7 @@ function Update-FieldStatus {
     } else { Set-FieldStatus 'base' 'This path does not exist.' $cFail }
 
     $v = $script:F['update'].Box.Text.Trim().Trim('"')
-    if (-not $v) { Set-FieldStatus 'update' 'Needed for the game version the port is built for (13.0.4 or 13.0.5), unless the base is an extracted dump of it.' $cWarn }
+    if (-not $v) { Set-FieldStatus 'update' 'Needed for the game version the port is built for (13.0.5), unless the base is an extracted dump of it.' $cWarn }
     elseif (Is-File $v) {
         $it = if ($fd) { Find-Item $fd.updates $v } else { $null }
         if ($it) { Set-FieldStatus 'update' (Strip-Desc $it) $(if ($it.supported -eq $false) { $cFail } else { $cOk }) }
@@ -942,7 +942,7 @@ function Start-Job([string]$kind, [bool]$dry) {
         $isDump = Is-Dir $b
         $miss = @()
         if (-not $isDump) {
-            if (-not $script:F['update'].Box.Text.Trim()) { $miss += 'the update (13.0.4 or 13.0.5)' }
+            if (-not $script:F['update'].Box.Text.Trim()) { $miss += 'the update (13.0.5)' }
             if (-not $script:F['prodkeys'].Box.Text.Trim()) { $miss += 'prod.keys' }
         }
         if ($miss.Count -gt 0 -and -not $dry) {

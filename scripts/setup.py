@@ -50,6 +50,7 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'scripts'))
 import build_location  # noqa: E402  (the install location chosen in the installer window)
+import game_move  # noqa: E402  (which game versions are taken: only 13.0.5)
 STEPS =['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'rollback', 'check']
 # The game builds this port handles, told apart by the size of main's code (the first segment of the converted dump).
 # 13.0.4 is the reference build: the game addresses written in the runtime are 13.0.4 addresses, and GA() (runtime/hostrt.c)
@@ -218,7 +219,7 @@ class Ctx:
         self.build = os.path.abspath(a.build or (os.path.join(REPO, 'build-linux') if self.linux else
                                                  os.path.join(REPO, 'build-macos') if self.mac else build_location.get()))
         self.work = os.path.join(self.build, 'work')
-        self.logs = os.path.join(self.build, 'logs')
+        self.logs = os.path.abspath(a.logs) if getattr(a, 'logs', None) else os.path.join(self.build, 'logs')
         self.state_file = os.path.join(self.build, 'state.json')
         self.state = {}
         if os.path.exists(self.state_file):
@@ -1055,9 +1056,12 @@ def step_convert(cx):
         if 'MISMATCH' in out or not known:
             raise Fail('%s is not a build this port knows (code size %#x, or a segment hash mismatch): it handles Super Smash Bros. '
                        'Ultimate %s (update applied). Your dump is from another version: usually an older update (13.0.1 or '
-                       'before, or 13.0.3) or the base game without its update. Fix: give the installer the base game AND the 13.0.2 '
-                       '(v1835008), 13.0.4 (v1966080) or 13.0.5 update file instead of this dump folder, or dump again with that update installed'
-                       % (name, got, ' and '.join(sorted(GAME_BUILDS.values()))))
+                       'before, or 13.0.3) or the base game without its update. Fix: give the installer the base game AND the 13.0.5 '
+                       '(v2031616) update file instead of this dump folder, or dump again with that update installed'
+                       % (name, got, game_move.WANTED))
+        if name == 'main' and game_move.refused(known):
+            raise Fail("the dump is the game's update %s: from this version on SSBU Arena runs only the game's last update, 13.0.5. Fix: "
+                       'give the installer the base game AND the 13.0.5 (v2031616) update file, or dump again with that update installed' % known)
         if name == 'main':
             version = known
         say('  %s -> %s.elf   code %.1f MB, segment hashes ok' % (name, name, got / 1048576.0))
@@ -1745,6 +1749,7 @@ def main():
     ap.add_argument('--runtime-any-tree', action='store_true', help='use a runtime package made from another version of the sources')
     ap.add_argument('--nocrt', action='store_true', help='build the game libraries with LLVM alone (the exe is still built here)')
     ap.add_argument('--redo', help='repeat this step')
+    ap.add_argument('--logs', help='folder of the step logs (default: <build folder>/logs)')
     ap.add_argument('--from', dest='from_step', help='repeat this step and all after it')
     ap.add_argument('--rollback', action='store_true', help='not needed any more (kept so older command lines still work): online '
                     'rollback (F1 > Experimental > Rollback netcode) runs on the normal build')

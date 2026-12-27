@@ -6,7 +6,7 @@ is replaced) and the menu's GIF download is never made (urlopen is replaced).
 Checks: step_build passes the precheck's RAM rule (cx.jobs) to setup.py as --jobs on Windows when the player gave none, and the
 player's own --jobs when given. tools/ui/loading_inhale.py --download: offline it prints one line (no traceback) and writes
 nothing; with the GIF already there it does not download it again and still makes the atlas. check_given_update says what an
-update's version number means ("v1310720, an older update than 13.0.2") and names 13.0.5; tools/extract/dump_folder.py says a
+update's version number means ("v1310720, an older update than 13.0.5") and names 13.0.5; tools/extract/dump_folder.py says a
 program NCA with no ExeFS as install.py's "NOT THE GAME" line, not as an AssertionError.
 """
 import contextlib
@@ -121,10 +121,10 @@ if loading_inhale:
 
 # ---------------------------------------------------------------------------------------------- readable install messages
 print('update_age: %r' % install.update_age(1310720))
-check('update age: v1310720 (index 20) is older than 13.0.2', install.update_age(1310720) == ', an older update than 13.0.2')
+check('update age: v1310720 (index 20) is older than 13.0.5', install.update_age(1310720) == ', an older update than 13.0.5')
 check('update age: v1900544 is 13.0.3', install.update_age(1900544) == ', that is 13.0.3')
-check('update age: 13.0.2 / 13.0.4 / 13.0.5 / junk: nothing added',
-      [install.update_age(v) for v in (1835008, 1966080, 2031616, None, 'x', 5)] == [''] * 6)
+check('update age: 13.0.2 and 13.0.4 by name, 13.0.5 and junk: nothing added',
+      [install.update_age(v) for v in (1835008, 1966080, 2031616, None, 'x', 5)] == [', that is 13.0.2', ', that is 13.0.4', '', '', '', ''])
 with tempfile.TemporaryDirectory() as d:
     import find_inputs
     base = os.path.join(d, 'Super Smash Bros Ultimate [01006A800016E000][v0].nsp')
@@ -143,8 +143,8 @@ with tempfile.TemporaryDirectory() as d:
             return e
     e = stop(old)
     print('message: %s | %s' % (e and e.msg, e and e.hint))
-    check('old update: stops, the number explained', e is not None and 'v1310720, an older update than 13.0.2' in e.msg)
-    check('old update: the hint names 13.0.5 first', e is not None and e.hint.startswith("Choose the game's last update, 13.0.5"))
+    check('old update: stops, the number explained', e is not None and 'v1310720, an older update than 13.0.5' in e.msg)
+    check('old update: the hint names 13.0.5 first', e is not None and e.hint.startswith('Choose the update 13.0.5'))
     e = stop(u3)
     check('13.0.3 by name: no "that is 13.0.3" added', e is not None and 'version 13.0.3 (' in e.msg and 'that is' not in e.msg)
 

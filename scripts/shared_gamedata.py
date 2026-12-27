@@ -55,6 +55,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import game_move  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, 'tools', 'nro'))
 import arc_file  # noqa: E402
 
@@ -127,7 +129,7 @@ DAMAGED_HINT = ('Dump the game again in OpenSmash Ultimate (or check and repair 
 UNCONFIRMED_HINT = ("In OpenSmash Ultimate, set up its game files again from the game's original release (1.0.0) with the 13.0.5 "
                     'update file next to it, or from a dump that already has 13.0.5 merged in: then OpenSmash confirms every block and '
                     'SSBU Arena uses its game data as it is. The same game file as before gives the same blocks again. Or give SSBU '
-                    "Arena your own game files (the game's original release, the update 13.0.2, 13.0.4 or 13.0.5 and prod.keys).")
+                    "Arena your own game files (the game's original release, the update 13.0.5 and prod.keys).")
 
 
 def unverified_listing(root, max_lines=80):
@@ -571,6 +573,8 @@ def _check(root):
     version = GAME_BUILDS.get(nso_text_size(os.path.join(exefs, 'main')))
     if not version:
         raise NotUsable('its game build is not one Arena handles (%s)' % ', '.join(sorted(GAME_BUILDS.values())))
+    if game_move.refused(version):
+        raise NotUsable('its game is update %s, Arena needs %s' % (version, game_move.WANTED))
     why = main_not_vanilla(os.path.join(exefs, 'main'), version)
     if why:
         raise NotUsable(why)

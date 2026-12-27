@@ -5,7 +5,7 @@ files, compilers or a build: only made-up text and empty files in a temporary fo
 
 Checks: scripts/install.py error_line takes an exception's own line out of a Python traceback (not "~~~~^^^^"); explain
 recognises Windows' refusals (Smart App Control's WinError 4551 in English and Spanish, a full disk, a file in use) and leaves
-other text alone; check_given_update stops on the base game given as the update and on update 13.0.3, and lets 13.0.4 and
+other text alone; check_given_update stops on the base game given as the update and on updates 13.0.3 and 13.0.4, and lets
 an update whose version is not in its name pass; tools/lifter/build.py drop_damaged_objects removes the objects lld-link
 and link.exe call damaged (and nothing else) and says so with install.py's DAMAGED_MARK.
 """
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as d:
             return s.msg
     check('given update: the base game itself', 'base game' in stops(base))
     check('given update: 13.0.3 stops', '13.0.3' in stops(u3))
-    check('given update: 13.0.4 passes', stops(u4) == '')
+    check('given update: 13.0.4 stops', '13.0.4' in stops(u4))
     check('given update: no version in the name passes', stops(unk) == '')
 
     import build

@@ -17,7 +17,7 @@ also written to build\\install_state.json; scripts/setup.py keeps its own build\
  2. precheck  scripts/precheck.py: Windows, CPU, RAM, disk, Vulkan, codecs, build tools.
  3. packages  Python packages (requirements.txt) through pip (no --user inside the private deps\\python).
  4. inputs    scripts/find_inputs.py looks for what you did not give: prod.keys (emulator folders), firmware, the base game,
-              its update 13.0.2 / 13.0.4 / 13.0.5 and DLC next to it. A prod.keys outside ~/.switch is not copied: the tools get its
+              its update 13.0.5 and DLC next to it. A prod.keys outside ~/.switch is not copied: the tools get its
               path in SSBU_PROD_KEYS. Key values are never printed.
  5. dump      build\\dump from base + update (tools/extract/dump_folder.py; .nsz and .nca are read by romfs_extract.py), or the
               dump folder you have. DLC paths are recorded in install_state.json.
@@ -27,7 +27,8 @@ also written to build\\install_state.json; scripts/setup.py keeps its own build\
  7. dlc       build\\config\\dlc.txt from the DLC file names (the runtime unlocks that content; names only).
  7. media     libopus (music) into deps\\opus; FFmpeg (the movies where Windows cannot play WebM) into deps\\ffmpeg, both
               SHA-256 checked; the Store codecs for the movies are checked (links printed when missing).
- 8. build     scripts/setup.py: deps stage convert modules tables lift sdk compile nro link check.
+ 8. build     (an install made from 13.0.2 / 13.0.4 stays as it is until the new game is ready: scripts/game_move.py)
+              scripts/setup.py: deps stage convert modules tables lift sdk compile nro link check.
  9. shortcuts "SSBU native" on the desktop and in the Start menu, "SSBU native - Installer" in the Start menu (scripts/shortcuts.py).
 10. unblock   Unblock-File over tools, scripts and the built exe / dlls (cheap, idempotent).
 
@@ -64,6 +65,7 @@ REPO = os.path.dirname(HERE)
 DEPS = os.path.join(REPO, 'deps')
 sys.path.insert(0, HERE)        # the python.org embeddable package does not put the script's folder on sys.path
 import build_location  # noqa: E402
+import game_move  # noqa: E402  (only 13.0.5: an install made from 13.0.2 / 13.0.4 is moved to it)
 # The install location: the build folder (dump, work, logs, saves, the .nsz decompression cache). --build-dir, else the one
 # remembered in build_location.txt (the installer window's "Install location"), else <repo>\build. set_build() changes it.
 BUILD = build_location.get()
@@ -74,6 +76,23 @@ def set_build(path):
     global BUILD, STATE_FILE
     BUILD = os.path.abspath(path)
     STATE_FILE = os.path.join(BUILD, 'install_state.json')
+
+
+def work_build():
+    """the folder setup.py builds in: BUILD, or <BUILD>\\next while the game there was made from 13.0.2 / 13.0.4 (it stays as it is
+    until the new one is ready: scripts/game_move.py)"""
+    return game_move.next_dir(BUILD) if game_move.old_install(BUILD) else BUILD
+
+
+OLD_GAME_ACTION = 'game_update_1305'
+NEED_1305 = 'the update 13.0.5 (your own .nsp / .nsz file, its name usually has [v2031616])'
+
+
+def old_game_stop(version, what='this SSBU Arena was made'):
+    return Stop("%s from the game's update %s: from this version on SSBU Arena runs only the game's last update, 13.0.5" % (what, version),
+                'Open SSBU Arena: it asks for %s, or starts from the game files of OpenSmash Ultimate. The game you have now stays as '
+                'it is until the new one is ready; your saves and settings stay.' % NEED_1305,
+                OLD_GAME_ACTION, {'installed': version, 'needed': game_move.WANTED})
 
 
 # the MSVC Build Tools through winget: --passive shows Microsoft's own progress window (--quiet showed nothing at all and
@@ -253,7 +272,7 @@ def ask_files(a):
     else:
         pk = [('Switch packages', '*.nsp *.xci *.nsz *.nca'), ('All files', '*.*')]
         a.base = filedialog.askopenfilename(title='The BASE game (v0): .nsp, .xci or .nsz', filetypes=pk) or None
-        a.update = filedialog.askopenfilename(title='The UPDATE 13.0.2, 13.0.4 or 13.0.5: .nsp or .nsz', filetypes=pk) or None
+        a.update = filedialog.askopenfilename(title='The UPDATE 13.0.5: .nsp or .nsz', filetypes=pk) or None
         if not a.keys and not os.path.exists(os.path.join(os.path.expanduser('~'), '.switch', 'prod.keys')):
             a.keys = filedialog.askopenfilename(title='Your prod.keys', filetypes=[('keys', '*.keys'), ('All files', '*.*')]) or None
     root.destroy()
@@ -342,7 +361,7 @@ def recorded_dump():
         pass
     for d in found:
         try:
-            if d and dump_ok(d):
+            if d and usable_dump(d):
                 return d
         except Exception:                   # a check of an old record must never stop the installer
             pass
@@ -458,8 +477,18 @@ def step_precheck(cx):
             cx.blockers.append(sources_stop(miss).msg)
             return 'dry', 'would stop: ' + sources_stop(miss).msg
         raise sources_stop(miss)
-    dump = cx.a.dump or (os.path.join(BUILD, 'dump') if dump_ok(os.path.join(BUILD, 'dump')) else None)
-    if not dump and precheck.update_disk_rule():
+    was = game_move.old_install(BUILD)
+    own = usable_dump(os.path.join(BUILD, 'dump'))
+    if was and not (own or cx.a.dump or cx.a.base or cx.a.update or shared_source(cx.a)[0]):
+        # an update (or a repair) of an install made from 13.0.2 / 13.0.4, without the files of 13.0.5: nothing is begun
+        if not cx.a.dry_run:
+            raise old_game_stop(was)
+        cx.blockers.append(old_game_stop(was).msg)
+        return 'dry', 'would stop: ' + old_game_stop(was).msg
+    if was:
+        say('   the game there was made from %s: the new one is built beside it, it takes its place when it is ready' % was)
+    dump = cx.a.dump or own
+    if not dump and not was and precheck.update_disk_rule():
         dump = recorded_dump()              # (0.2.65, SSBU_UPDATE_DISK_CHECK) the game files the install already reads
     if not dump:
         root, _ = shared_source(cx.a)
@@ -595,7 +624,7 @@ def step_shared(cx):
             late_start(cx, out)
     cx.dump = out
     try:                                 # a build made from another game version: built again from the conversion on
-        with open(os.path.join(BUILD, 'state.json'), encoding='utf-8') as f:
+        with open(os.path.join(work_build(), 'state.json'), encoding='utf-8') as f:
             was = json.load(f).get('game_version')
         if was and was != rec.get('version'):
             cx.setup_args += ['--from', 'convert']
@@ -603,7 +632,7 @@ def step_shared(cx):
     except (OSError, ValueError):
         pass
     own = os.path.join(BUILD, 'dump')
-    if dump_ok(own):
+    if usable_dump(own):
         say('   note: the installer\'s own copy of the game data, %s (about 17 GB), is not used any more while the data is '
             'shared; it is kept (delete it to free the space, or run the installer with --shared-data off to go back to it)' % own)
     return 'game data shared with OpenSmash Ultimate (%s, %s): %s' % (root, rec.get('version'), out)
@@ -668,7 +697,7 @@ def late_join(cx):
     try:
         with open(os.path.join(BUILD, SHARED_LATE_FAILED), 'w', encoding='utf-8') as f:
             f.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), err))
-        p = os.path.join(BUILD, 'state.json')
+        p = os.path.join(work_build(), 'state.json')
         with open(p, encoding='utf-8') as f:
             state = json.load(f)
         for s in SETUP_STEPS[SETUP_STEPS.index('convert'):]:
@@ -708,6 +737,11 @@ def arc_complete(path):
 
 def dump_ok(d):
     return all(os.path.isdir(os.path.join(d, s)) for s in ('exefs', 'romfs')) and arc_complete(os.path.join(d, 'romfs', 'data.arc'))
+
+
+def usable_dump(d):
+    """d when it is a whole dump and not of a game version refused now, else None"""
+    return d if dump_ok(d) and not game_move.refused(dump_game_build(d)) else None
 
 
 # (fix/arc-integrity-0278) SSBU_ARC_FULLHASH (default 1; 0 = as 0.2.77: header and tables only): a plain data.arc of the dump the
@@ -849,9 +883,13 @@ def step_inputs(cx):
         for sub in ('exefs', 'romfs'):
             if not os.path.isdir(os.path.join(a.dump, sub)):
                 raise Stop('the dump folder %s has no %s\\ inside' % (a.dump, sub), 'Choose the folder that holds exefs\\ and romfs\\.')
+        given = dump_game_build(a.dump)
+        if game_move.refused(given):
+            raise Stop("the dump folder %s holds the game's update %s: SSBU Arena runs only the game's last update, 13.0.5" % (a.dump, given),
+                       'Dump the game again with the update 13.0.5 installed, or choose your base game and %s instead of this folder.' % NEED_1305)
         cx.dump = a.dump
         notes.append('dump folder given with --dump: %s' % a.dump)
-    elif dump_ok(ready) and (not (a.base or a.update) or dump_made_from(ready) in (None, made_from_key(a.base, a.update))):
+    elif usable_dump(ready) and (not (a.base or a.update) or dump_made_from(ready) in (None, made_from_key(a.base, a.update))):
         # 2026-10-20: the window always passes the game files it found, so "already there" never applied and every Resume
         # unpacked the game again; now a complete dump is kept when it was made from the same files (or has no record yet)
         cx.dump = ready
@@ -915,7 +953,7 @@ def step_inputs(cx):
             if pick:
                 upd, why_u = pick['path'], 'game %s, the newest found%s' % (pick['build'], ' next to the base game' if near else '')
         keys = a.keys or best.get('prod_keys')
-        for what, v in (('the base game (.xci / .nsp / .nsz)', base), ('the update 13.0.2, 13.0.4 or 13.0.5', upd), ('prod.keys', keys)):
+        for what, v in (('the base game (.xci / .nsp / .nsz)', base), ("the game's update 13.0.5", upd), ('prod.keys', keys)):
             if not v:
                 cx.blockers.append('missing: ' + what)
         if base:
@@ -951,8 +989,8 @@ def step_inputs(cx):
         # (fix/install-launcher-errors) the blockers already say "missing: ..." (0.2.74 wrote "missing: missing: the update")
         what = '; '.join(b if b.startswith('missing: ') else 'missing: ' + b for b in cx.blockers)
         if a.no_gui:
-            hint = ('Choose them on the setup page (File or Folder next to each), then press Install again. The update 13.0.2, 13.0.4 or '
-                    '13.0.5 is its own .nsp / .nsz file, not the base game.')
+            hint = ('Choose them on the setup page (File or Folder next to each), then press Install again. The update 13.0.5 is its '
+                    'own .nsp / .nsz file (its name usually has [v2031616]), not the base game.')
             if shared_why:
                 hint += (" OpenSmash Ultimate's game files can be used instead of a copy once OpenSmash's own installer has checked "
                          'them all (repair its game files in OpenSmash, then Install again here).')
@@ -985,16 +1023,15 @@ def check_given_update(upd, base, r):
             hit = None
     if same or (hit and hit.get('kind') == 'base'):
         raise Stop('the file chosen as the update is the base game itself (%s)' % os.path.basename(upd),
-                   'Choose the update 13.0.2, 13.0.4 or 13.0.5: a separate .nsp / .nsz file (its name usually has [v1835008], '
-                   '[v1966080] or [v2031616], or 13.0.x), then press Install again.')
+                   'Choose the update 13.0.5: a separate .nsp / .nsz file (its name usually has [v2031616] or 13.0.5), then press '
+                   'Install again.')
     name = os.path.basename(upd)
-    other = re.search(r'(?<![\d.])(13\.0\.[0136-9]|1[0-2]\.\d\.\d|[1-9]\.\d\.\d)(?![\d.])', name)
+    other = re.search(r'(?<![\d.])(13\.0\.[0-46-9]|1[0-2]\.\d\.\d|[1-9]\.\d\.\d)(?!\d|\.\d)', name)
     if hit and hit.get('kind') == 'update' and not hit.get('build') and (hit.get('version') is not None or other):
         ver = other.group(1) if other else 'v%s' % hit.get('version')
         ver += '' if other else update_age(hit.get('version'))
-        raise Stop('the update you chose is version %s (%s): SSBU Arena runs only the updates 13.0.2, 13.0.4 and 13.0.5' % (ver, name),
-                   'Choose the game\'s last update, 13.0.5 (its file name usually has [v2031616]); 13.0.2 [v1835008] and 13.0.4 '
-                   '[v1966080] work too. Then press Install again.')
+        raise Stop("the update you chose is version %s (%s): SSBU Arena runs only the game's last update, 13.0.5" % (ver, name),
+                   'Choose the update 13.0.5 (its file name usually has [v2031616]), then press Install again.')
 
 
 def update_age(version):
@@ -1006,10 +1043,10 @@ def update_age(version):
         return ''
     if rest or n <= 0:
         return ''
-    if n < 28:
-        return ', an older update than 13.0.2'
-    if n == 29:
-        return ', that is 13.0.3'
+    if n in (28, 29, 30):
+        return ', that is 13.0.%d' % (n - 26)
+    if n < 31:
+        return ', an older update than 13.0.5'
     if n > 31:
         return ', a newer update than 13.0.5'
     return ''
@@ -1113,6 +1150,13 @@ def step_dump(cx):
     if os.path.isdir(out) and not dump_ok(out):
         os.replace(out, out + '.old_%d' % int(time.time()))      # an unfinished dump of an older run: kept aside, not deleted
     rebuilt = False
+    old = dump_game_build(out) if os.path.isdir(out) else None
+    if game_move.refused(old):
+        # the old game still reads it: set aside, deleted when the new game is ready (game_move.finish)
+        try:
+            say('   the unpacked game %s is set aside until the new one is ready: %s' % (old, game_move.dump_aside(BUILD, old)))
+        except OSError as e:
+            raise Stop('the unpacked game %s cannot be set aside (%s)' % (out, e), 'Close the game and the programs that use that folder, then press Resume.')
     if os.path.isdir(out) and dump_ok(out):
         # a complete dump made from OTHER game files (the player chose another update, e.g. 13.0.5 -> 13.0.4): the installer
         # made it, the new one replaces it, and the build is made again from the conversion on (a tester's switch to 13.0.4
@@ -1332,7 +1376,7 @@ def unstable_stop(detail):
 
 def probe_runtime(dump, runtime, extra):
     """setup.py --only deps with the package (it unpacks and checks it in <build>\\runtime) -> (exit code, failure message)."""
-    probe = [sys.executable, os.path.join(HERE, 'setup.py'), '--only', 'deps', '--build', BUILD, '--dump', dump, '--runtime', runtime] + extra
+    probe = [sys.executable, os.path.join(HERE, 'setup.py'), '--only', 'deps', '--build', work_build(), '--logs', os.path.join(BUILD, 'logs'), '--dump', dump, '--runtime', runtime] + extra
     r = subprocess.run(probe, capture_output=True, text=True, errors='replace')
     return r.returncode, probe_failure(r.stdout) or (r.stdout + r.stderr).strip()[-300:]
 
@@ -1427,7 +1471,7 @@ def tools_args(dump, runtime=None, extra=(), why=''):
         extra = ['--imgui', fetch('imgui')]
     except (Exception, SystemExit) as e:        # fetch() exits on a bad hash; only the menu is lost
         say('   WARNING: Dear ImGui not available (%s): the settings menu (F1) is left out of the build' % e)
-    if subprocess.run([sys.executable, os.path.join(HERE, 'setup.py'), '--only', 'deps', '--build', BUILD, '--dump', dump],
+    if subprocess.run([sys.executable, os.path.join(HERE, 'setup.py'), '--only', 'deps', '--build', work_build(), '--logs', os.path.join(BUILD, 'logs'), '--dump', dump],
                       capture_output=True).returncode == 0:
         say('   all found where setup.py looks')
         return extra
@@ -1570,10 +1614,11 @@ def step_dlc(cx):
 def step_build(cx, P):
     """setup.py, its "[k/11] name ..." lines forwarded as step events with the ids of setup.py's steps."""
     a, st = cx.a, cx.st
+    moving = game_move.old_install(BUILD)
     if a.dry_run:
         done = {}
         try:
-            with open(os.path.join(BUILD, 'state.json')) as f:
+            with open(os.path.join(work_build(), 'state.json')) as f:
                 done = json.load(f).get('done', {})
         except (OSError, ValueError):
             pass
@@ -1584,7 +1629,12 @@ def step_build(cx, P):
             else:
                 P.end(s, 'dry', 'would run scripts/setup.py step %s' % s)
         return
-    cmd = [sys.executable, os.path.join(HERE, 'setup.py'), '--build', BUILD, '--dump', cx.dump] + cx.setup_args
+    if moving:                                   # (cleanup level A chosen for this install: for the new game too)
+        pol = os.path.join(BUILD, 'work', 'gen_cleanup.txt')
+        if os.path.isfile(pol):
+            os.makedirs(os.path.join(work_build(), 'work'), exist_ok=True)
+            shutil.copy2(pol, os.path.join(work_build(), 'work', 'gen_cleanup.txt'))
+    cmd = [sys.executable, os.path.join(HERE, 'setup.py'), '--build', work_build(), '--logs', os.path.join(BUILD, 'logs'), '--dump', cx.dump] + cx.setup_args
     if getattr(a, 'no_inline', False):
         cmd += ['--no-inline']
     if a.jobs:
@@ -1618,7 +1668,7 @@ def step_build(cx, P):
                 P.end(cur['id'], 'done')
             cur['id'] = s
             P.start(s)
-            if s == 'compile':
+            if s == 'compile' and not moving:    # (the old game's menu files stay until the new one is there)
                 menu_start_early(cx)             # (os-light-fast) the menu step's work beside the compile
         elif rest.startswith(': ok'):
             P.t0.setdefault(s, time.time())
@@ -1708,6 +1758,22 @@ def step_build(cx, P):
     if cur['id']:
         P.end(cur['id'], 'done')
     late_join(cx)                                # (os-light-fast) the whole read of the shared data.arc, beside the build
+    if moving:
+        game_move.ready(BUILD)
+        take_new_game()
+
+
+def take_new_game():
+    """the game built beside the old one takes its place (scripts/game_move.py)"""
+    for left in range(4, -1, -1):
+        try:
+            game_move.finish(BUILD, say)
+            return
+        except OSError as e:
+            if not left:
+                raise Stop('the new game is ready, but the old one cannot be replaced (%s)' % e,
+                           'Close the game and the programs that use its folder, then press Resume: only this last step is left.')
+            time.sleep(1)                        # (an antivirus reading the new files lets them go after a moment)
 
 
 # ------------------------------------------------------------------------------------------------------ 8b. menu
@@ -1885,7 +1951,11 @@ def make_plan(cx):
     a = cx.a
     ids = ['update', 'precheck', 'packages', 'inputs', 'dump', 'tools', 'media', 'dlc']
     if not a.prepare_only:
-        ids += SETUP_STEPS + ['menu', 'files']
+        if game_move.old_install(BUILD):         # (main: the DLC list after the build)
+            ids.remove('dlc')
+            ids += SETUP_STEPS + ['dlc', 'menu', 'files']
+        else:
+            ids += SETUP_STEPS + ['menu', 'files']
         if not a.no_shortcuts:
             ids.append('shortcuts')
         ids.append('unblock')
@@ -1894,7 +1964,7 @@ def make_plan(cx):
         e = EST[s]
         if s in ('compile', 'nro'):
             e = int(e * 12.0 / cx.jobs)
-        if s == 'dump' and (a.dump or dump_ok(os.path.join(BUILD, 'dump'))):
+        if s == 'dump' and (a.dump or usable_dump(os.path.join(BUILD, 'dump'))):
             e = 5
         if s == 'update' and a.no_self_update:
             e = 0
@@ -1908,7 +1978,7 @@ def parse(argv):
     ap.add_argument('--progress-json', action='store_true', help='also print "##ssbu {json}" progress lines')
     ap.add_argument('--dry-run', action='store_true', help='say what each step would do ("would ..."), change nothing')
     ap.add_argument('--base', help='the base game: .xci / .nsp / .nsz / .nca, or a folder holding it')
-    ap.add_argument('--update', help='the update 13.0.2, 13.0.4 or 13.0.5: .nsp / .nsz / .nca, or a folder holding it')
+    ap.add_argument('--update', help='the update 13.0.5: .nsp / .nsz / .nca, or a folder holding it')
     ap.add_argument('--dlc', action='append', default=[], help='a DLC package (repeatable); its add-on id is read from the file name and listed in build/config/dlc.txt')
     ap.add_argument('--keys', help='your prod.keys (used where it is, never copied)')
     ap.add_argument('--dump', help='a dump folder you already have (exefs\\ and romfs\\ inside)')
@@ -1972,6 +2042,8 @@ def main(argv=None):
     st = State(a.dry_run)
     cx = Ctx(a, st)
     try:
+        if game_move.half_done(BUILD) and not a.dry_run:
+            take_new_game()                      # (the PC went off while the new game took the old one's place)
         if not a.reexec:
             P.emit(ev='plan', steps=make_plan(cx))
             run_step(cx, P, 'update', step_update)
@@ -1984,13 +2056,17 @@ def main(argv=None):
         run_step(cx, P, 'dump', step_dump)
         run_step(cx, P, 'tools', step_tools)
         run_step(cx, P, 'media', step_media)
-        run_step(cx, P, 'dlc', step_dlc)
+        moving = game_move.old_install(BUILD) and not a.prepare_only
+        if not moving:                           # (the old game's own DLC list stays with it until the new one is there)
+            run_step(cx, P, 'dlc', step_dlc)
         if a.prepare_only:
             say('prepared: the build itself is not started (--prepare-only)')
             P.emit(ev='done', ok=not cx.blockers, msg='prepared; the build is not started (--prepare-only)')
             return 0
         say('== Build the game')
         step_build(cx, P)
+        if moving:
+            run_step(cx, P, 'dlc', step_dlc)
         run_step(cx, P, 'menu', step_menu)
         run_step(cx, P, 'files', step_files)
         if not a.no_shortcuts:

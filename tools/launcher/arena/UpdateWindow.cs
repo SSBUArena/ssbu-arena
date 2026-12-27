@@ -118,6 +118,13 @@ namespace Arena
 
         void GameCheck()
         {
+            if (Core.OldGame is string old)      // made from 13.0.2 / 13.0.4: no update without the player's 13.0.5 files; the launcher asks for them
+            {
+                Updater.Log("game update not started: " + GameUpdate.Short(old));
+                Say("The game's update " + GameUpdate.Wanted + " is needed", "SSBU Arena " + Updater.Current.ToString(3));
+                Later(500, OpenLauncher);
+                return;
+            }
             if (!Updater.GameOutdated(Release)) { Progress(1); pct.Text = ""; Say("Up to date", "SSBU Arena " + Updater.Current.ToString(3)); Later(500, OpenLauncher); return; }
             if (Core.GameExeInUse()) { GameLeft = true; OpenLauncher(); return; }      // the launcher says "close the game to update" (fix/0281: probes too: the exe is in use)
             UpdateGame();

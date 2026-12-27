@@ -217,6 +217,7 @@ namespace Arena
         public static string GameBehind()
         {
             if (Core.Repo == null || DevCopy || Environment.GetEnvironmentVariable("SSBU_ARENA_OLD_GAME_CHECK") == "0") return null;
+            if (Core.OldGame is string old) return GameUpdate.Short(old);
             if (File.Exists(UpdatePending)) return "the update of the game to " + Current.ToString(3) + " has not ended";
             return SourcesBehind() ? "the game is still " + SourcesVersion() + ", the launcher is " + Current.ToString(3) : null;
         }

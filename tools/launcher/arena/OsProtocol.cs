@@ -36,7 +36,7 @@ namespace Arena
         GameRunning = 4,             // the game of this install is running: its files cannot be replaced
         OpenSmashNotFound = 10,      // the folder is not an OpenSmash Ultimate install, or its game data is not set up
         GameFilesInvalid = 11,       // OpenSmash's game data cannot be shared (modded, encrypted, incomplete, wrong bytes)
-        GameVersionUnsupported = 12, // its game update is not one SSBU Arena handles (13.0.2, 13.0.4, 13.0.5)
+        GameVersionUnsupported = 12, // its game update is not the one SSBU Arena handles (13.0.5)
         DiskSpace = 13,
         InstallDirInvalid = 14,
         OpenSmashDataDamaged = 15,   // (fix/0281) OpenSmash's game data is damaged (data.arc not the build's own; its own list of blocks it

@@ -24,10 +24,14 @@ import struct
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import game_move  # noqa: E402
+
 APP_ID = 0x01006A800016E000                 # Super Smash Bros. Ultimate (base)
 UPDATE_ID = 0x01006A800016E800              # its update
 # update version number -> game build (docs/VERSIONS.md: 13.0.2 = v1835008, 13.0.4 = v1966080, 13.0.5 = v2031616)
 BUILDS = {1835008: '13.0.2', 1966080: '13.0.4', 2031616: '13.0.5'}
+BUILDS = {n: b for n, b in BUILDS.items() if not game_move.refused(b)}      # only the last update is taken now
 BUILD_ORDER = ['13.0.5', '13.0.4', '13.0.2']          # newest first
 GAME_EXT = ('.xci', '.nsp', '.nsz', '.xcz', '.nca')
 HUGE = 4 << 30                              # an .xci/.nsp this big and called Smash is a game even if its name has no id
@@ -314,6 +318,7 @@ def classify_game_file(path):
         m2 = re.search(r'(?<!\d)130([245])(?!\d)', name)                   # e.g. update_1305.nsp
         if build is None and m2:
             build = '13.0.' + m2.group(1)
+        build = build if build in BUILDS.values() else None
     ext = os.path.splitext(low)[1]
     size = _size(path)
     item = {'kind': kind, 'path': path, 'title_id': '%016X' % tid, 'version': version, 'build': build, 'format': ext[1:],
@@ -333,6 +338,15 @@ def classify_game_file(path):
     return item
 
 
+def dump_build(exefs):
+    """the game build of a dump's main ('13.0.5'), None when unknown"""
+    try:
+        import shared_gamedata as sg
+        return sg.GAME_BUILDS.get(sg.nso_text_size(os.path.join(exefs, 'main')))
+    except Exception:                                       # noqa: BLE001  (an unreadable main: the setup says it)
+        return None
+
+
 def dump_at(d):
     """A dump folder in the form scripts/setup.py --dump wants: exefs\\ (main, rtld, sdk, subsdk0, main.npdm) and romfs\\."""
     ex, rom = os.path.join(d, 'exefs'), os.path.join(d, 'romfs')
@@ -342,7 +356,10 @@ def dump_at(d):
         has_arc = _isfile(os.path.join(rom, 'data.arc')) or _isfile(os.path.join(rom, 'data.arcl'))   # (data.arcl: shared game data)
         fonts = _isdir(os.path.join(d, 'sysdata', 'fonts'))
         problems = (['exefs lacks ' + ', '.join(missing)] if missing else []) + ([] if has_arc else ['romfs\\data.arc missing'])
-        return {'kind': 'dump', 'path': d, 'complete': not problems, 'problems': problems, 'fonts': fonts,
+        build = dump_build(ex)
+        if game_move.refused(build):
+            problems.append('game %s, only 13.0.5 is taken' % build)
+        return {'kind': 'dump', 'path': d, 'build': build, 'complete': not problems, 'problems': problems, 'fonts': fonts,
                 'use': 'python scripts/setup.py --dump "%s"' % d,
                 'desc': 'extracted dump (exefs + romfs%s) in %s%s' % (', sysdata\\fonts' if fonts else '', d,
                                                                      (' - incomplete: ' + '; '.join(problems)) if problems else '')}
@@ -480,7 +497,7 @@ def pick_best(keys, firmware, base, updates, dlc, dumps):
         if 'base' not in best:
             miss.append('the base game')
         if 'update' not in best:
-            miss.append('an update 13.0.2, 13.0.4 or 13.0.5')
+            miss.append('the update 13.0.5')
         best['plan'] = 'missing: ' + ', '.join(miss)
     if 'firmware' not in best and 'dump' in best and not any(d.get('fonts') for d in dumps):
         best['firmware_note'] = 'no firmware or fonts found: the game stops at start without the system fonts'
@@ -518,7 +535,7 @@ def scan(extra=()):
     result['best'] = pick_best(keys, firmware, base, updates, dlc, dumps)
     unsupported = [u for u in updates if not u['build']]
     if unsupported:
-        result['notes'].append('%d update(s) of a version this port does not run (only 13.0.2 = v1835008, 13.0.4 = v1966080 and 13.0.5 = v2031616)'
+        result['notes'].append('%d update(s) of a version this port does not run (only 13.0.5 = v2031616)'
                                % len(unsupported))
     if any(g['needs_zstandard'] for g in games):
         result['notes'].append('.nsz/.xcz files need: pip install zstandard pycryptodome (tools/extract/nsz_to_nsp.py)')
@@ -540,7 +557,7 @@ def summary(r):
     section('Keys:', r['keys'], 'no prod.keys (put it in %USERPROFILE%\\.switch\\prod.keys, dump it from your own console)')
     section('Firmware / system fonts:', r['firmware'], 'none (a firmware folder of .nca files, or its sysdata\\fonts)')
     section('Base game:', r['base'], 'none')
-    section('Updates:', r['updates'], 'none (13.0.2, 13.0.4 or 13.0.5 needed)')
+    section('Updates:', r['updates'], 'none (13.0.5 needed)')
     lines.append('  DLC: %d package(s)%s' % (len(r['dlc']), ' (not needed to run: they only unlock their content, '
                                             'tools/audit/dlc_list.py writes config\\dlc.txt)' if r['dlc'] else ''))
     section('Extracted dumps:', r['dumps'], 'none')

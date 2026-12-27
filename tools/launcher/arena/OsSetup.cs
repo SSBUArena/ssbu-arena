@@ -197,7 +197,7 @@ namespace Arena
             if (!SharedData.IsOpenSmash(os)) return Fail(o, a, OsCode.OpenSmashNotFound, os + " is not an OpenSmash Ultimate install (no tools\\install_windowsmash.ps1 and dump\\modules)");
             if (!File.Exists(Path.Combine(os, @"dump\exefs\main"))) return Fail(o, a, OsCode.OpenSmashNotFound, "OpenSmash Ultimate's game files are not set up yet (dump\\exefs\\main is missing): finish OpenSmash's own setup first");
             string ver = SharedData.Version(os);
-            if (ver == null) return Fail(o, a, OsCode.GameVersionUnsupported, "OpenSmash Ultimate's game update is not one SSBU Arena handles (13.0.2, 13.0.4, 13.0.5)");
+            if (ver == null || GameUpdate.Refused(ver)) return Fail(o, a, OsCode.GameVersionUnsupported, "OpenSmash Ultimate's game update is not the one SSBU Arena handles (13.0.5)");
             string mod = Path.Combine(os, @"dump\modules");
             if (!File.Exists(Path.Combine(mod, "romfs_vanilla.cfg")) && !File.Exists(Path.Combine(mod, "romfs.cfg")))
                 return Fail(o, a, OsCode.OpenSmashNotFound, "OpenSmash Ultimate's game data is not set up yet (dump\\modules\\romfs.cfg is missing): finish OpenSmash's own setup first");
@@ -344,6 +344,8 @@ namespace Arena
         static int Install(OsArgs a, OsOut o, string os, string root, string build, string work, Release r, bool fresh)
         {
             bool built = File.Exists(Path.Combine(work, "ssbu_native.exe")) && File.Exists(Path.Combine(build, "state.json"));
+            string oldGame = Core.OldGame;      // made from 13.0.2 / 13.0.4: a whole new build beside it, from OpenSmash's files
+            if (oldGame != null) { built = false; Info(o, GameUpdate.Short(oldGame) + ": it is built again from OpenSmash Ultimate's game files; the old one stays until the new one is ready"); }
             bool removed = File.Exists(Path.Combine(work, "gen_removed.json"));
             double need = OsDisk.NeedGb(built, removed, Environment.GetEnvironmentVariable("SSBU_ARENA_OS_NEED_GB"));
             double free;
@@ -386,7 +388,7 @@ namespace Arena
             catch (Exception e) { return Fail(o, a, OsCode.ToolsFailed, e.Message); }
 
             // 4d. OpenSmash's game data, the check install.py makes again before it links (an install with its own copy keeps it)
-            bool own = File.Exists(Path.Combine(build, @"dump\romfs\data.arc"));
+            bool own = File.Exists(Path.Combine(build, @"dump\romfs\data.arc")) && oldGame == null && !GameUpdate.Refused(SharedData.Version(build));
             if (!own)
             {
                 Phase(o, "check", 8, "Checking OpenSmash Ultimate's game data");

@@ -22,7 +22,7 @@ namespace Arena
         /// <summary>at start (Loaded): a stale link made again; an install that does not share yet asked once; the old copy offered</summary>
         void SharedAtStart()
         {
-            if (Core.Repo == null || !File.Exists(Core.Exe)) return;
+            if (Core.Repo == null || !File.Exists(Core.Exe) || Core.OldGame != null) return;      // (an old game: ShowOldGame asks)
             bool tool = Environment.GetCommandLineArgs().Any(x => x == "--replay" || x == "--page");      // (a tool's launcher: the link only, no question)
             if (SharedData.InUse)
             {
@@ -55,6 +55,7 @@ namespace Arena
         void SharedSetup(string folder)
         {
             if (game != null || prep != null || updating != null || setupRunning) { Show("Shared game files", "Close the game first.", null, ("OK", null, true)); return; }
+            if (Core.OldGame != null) { StartSetup(false); return; }      // the sources first, then the files page: OpenSmash's are chosen there
             setupPy = Installer.Python;
             if (setupPy == null) { Show("Shared game files", "The setup's Python is missing: use Run the setup again.", null, ("OK", null, true)); return; }
             choice = new SetupChoice { Location = Core.Build, Shared = folder ?? "auto" };

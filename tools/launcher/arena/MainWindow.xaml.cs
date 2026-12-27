@@ -719,6 +719,7 @@ namespace Arena
             if (!SaveQuiet()) return;
             if (Core.GameRunning()) { Show("Already running", "The game is already open.", null, ("OK", null, true)); return; }
             if (SharedEnsure(() => Play_Click(sender, e), true)) return;      // (shared game data) OpenSmash changed its files: linked again first
+            if (Core.Online && Core.HasOnline && Core.OldGame != null) { ShowOldGame(true); return; }
             var bad = Core.CheckOnline();
             if (bad.Count > 0) { Show("Online settings", null, bad, ("Open settings", () => OpenSettings(SecOnline), true), ("Cancel", null, false)); return; }
             if (checks == null) { Status("Still checking the game files...", "busy"); return; }
@@ -874,6 +875,7 @@ namespace Arena
             if (UpdateWindow.Checked)      // (0.2.12) the update window made the check and the updates: only what it left (the game was running)
             {
                 release = UpdateWindow.Release;
+                if (Core.OldGame != null) { ShowOldGame(false); return; }
                 if (release != null && UpdateWindow.GameLeft && Updater.GameOutdated(release) && System.IO.File.Exists(Core.Exe)) UpdateGame();
                 return;
             }
@@ -889,6 +891,7 @@ namespace Arena
             if (Updater.Off)
             {
                 Updater.Log("SSBU_ARENA_UPDATE=off");
+                if (Core.Repo != null && Core.OldGame != null) { ShowOldGame(false); return; }
                 // an install whose game is not built yet gets its setup screen without the release check too
                 if (Core.Repo != null && !Updater.DevCopy && !System.IO.File.Exists(Core.Exe)) StartSetup(false);
                 return;
@@ -915,6 +918,8 @@ namespace Arena
                 if (release == null && Updater.LastCheckError != null && !Updater.DevCopy) Status("Could not check for updates: " + Updater.LastCheckError, "warn");      // (OpenSmash #480)
                 // installed but not finished (the setup was stopped or failed): its screen again, it goes on from where it was
                 if (!Updater.DevCopy && !System.IO.File.Exists(Core.Exe)) { StartSetup(false); return; }
+                // (a new launcher first: it is the one that knows how to move the game)
+                if (Core.OldGame != null && (release == null || Updater.DevCopy || !Updater.LauncherOutdated(release))) { ShowOldGame(false); return; }
                 // (online-mm 15/11) no update to run: is the game DLL the one this exe expects? (an update runs its own build)
                 if (release == null || Updater.DevCopy || (!Updater.LauncherOutdated(release) && !Updater.GameOutdated(release))) CheckGameCode(null);
                 if (release == null || Updater.DevCopy) return;
@@ -979,6 +984,7 @@ namespace Arena
                 if (updating == null && game == null && prep == null) Status("Close the game to update SSBU Arena to " + release.Version, "warn");
                 return;
             }
+            if (Core.OldGame != null) { ShowOldGame(false); return; }
             Updater.Log("game update: scripts\\install.py (log: build\\update_last.log)");
             ShowBusy("UPDATING", "Downloading " + release.Tag + "...", "SSBU Arena " + release.Version + ": the game starts as soon as it is done.");
             Status("Updating SSBU Arena to " + release.Version, "busy");

@@ -120,9 +120,15 @@ namespace Arena
         /// <summary>the game update of an OpenSmash install (its exefs main), or null when Arena does not handle it</summary>
         public static string Version(string dir)
         {
+            try { return DumpVersion(Path.Combine(dir, "dump")); } catch { return null; }
+        }
+
+        /// <summary>the game build of a dump folder (exefs\main's code size), null when unknown</summary>
+        public static string DumpVersion(string dump)
+        {
             try
             {
-                using (var f = File.OpenRead(Path.Combine(dir, @"dump\exefs\main")))
+                using (var f = File.OpenRead(Path.Combine(dump, @"exefs\main")))
                 {
                     var h = new byte[0x20];
                     if (f.Read(h, 0, 0x20) != 0x20 || Encoding.ASCII.GetString(h, 0, 4) != "NSO0") return null;

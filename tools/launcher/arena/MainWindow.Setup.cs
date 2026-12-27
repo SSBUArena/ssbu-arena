@@ -37,6 +37,30 @@ namespace Arena
         readonly Queue<string> setupLog = new Queue<string>();
 
         /// <summary>the setup screen; download: the release's sources first (the launcher was downloaded alone)</summary>
+        /// <summary>the game here was made from 13.0.2 / 13.0.4 (GameUpdate.cs): what is needed, and the ways to go on. Nothing is
+        /// changed before INSTALL, and then the old game stays until the new one is ready. online: PLAY was pressed with online on</summary>
+        void ShowOldGame(bool online)
+        {
+            string old = Core.OldGame;
+            if (old == null) return;
+            Updater.Log("old game: " + GameUpdate.Short(old) + (online ? " (PLAY online)" : ""));
+            Status("The game's update " + GameUpdate.Wanted + " is needed to play online", "warn");
+            Task.Run(() => SharedData.Candidate()).ContinueWith(t =>
+            {
+                bool os = !t.IsFaulted && t.Result != null && !GameUpdate.Refused(t.Result.Item2);
+                Action<bool> go = shared =>
+                {
+                    if (Core.GameRunning()) { Show("Setup", "Close the game first.", null, ("OK", null, true)); return; }
+                    if (os) { Core.SharedData = shared ? "on" : "off"; SaveQuiet(); }
+                    StartSetup(false);
+                };
+                var later = online ? ("Play offline", (Action)(() => { Core.Online = false; OnlineBox.IsChecked = false; SaveQuiet(); RefreshOnline(); Play_Click(null, null); }), false)
+                                   : ("Not now", (Action)null, false);
+                if (os) Show(GameUpdate.Title, GameUpdate.Text(old, true), null, ("Use OpenSmash's files", () => go(true), true), ("Choose my files", () => go(false), false), later);
+                else Show(GameUpdate.Title, GameUpdate.Text(old, false), null, ("Choose my files", () => go(false), true), later);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
         void StartSetup(bool download)
         {
             // (fix/install-launcher-errors) the setup without SSBU Arena's files beside the exe (Settings > Run the setup again after
@@ -66,8 +90,9 @@ namespace Arena
             SetupReportBox.Visibility = Visibility.Collapsed;
             SetupOverlay.Visibility = Visibility.Visible;
             SetupStageOn(1);
-            SetupIntro.Text = "SSBU Arena runs your own copy of Super Smash Bros. Ultimate (13.0.2, 13.0.4 or 13.0.5) natively on this PC. " +
-                              "Nothing of the game is downloaded: the setup builds it from your files, here. About 25 GB of space; it takes a while once.";
+            SetupIntro.Text = "SSBU Arena runs your own copy of Super Smash Bros. Ultimate (update 13.0.5) natively on this PC. " +
+                              "Nothing of the game is downloaded: the setup builds it from your files, here. About 25 GB of space; it takes a while once." +
+                              (Core.OldGame is string was ? " The game made from update " + was + " stays until the new one is ready." : "");
             SetupBusy.Visibility = Visibility.Visible; SetupFiles.Visibility = Visibility.Collapsed; SetupRun.Visibility = Visibility.Collapsed;
             SetupFooter.Visibility = Visibility.Collapsed; SetupBusyButtons.Visibility = Visibility.Collapsed;
             SetupBusyTitle.Text = download ? "DOWNLOADING SSBU ARENA" : "PREPARING THE TOOLS";
@@ -112,7 +137,7 @@ namespace Arena
                 string py = Installer.PrepareTools(say);
                 // (fix/install-launcher-errors) an install whose game was never built still has the sources it was first unpacked with
                 // (0.2.49's install.py did not know --shared-data): brought to the release before the scan
-                if (!download && rel != null && !Updater.DevCopy && Updater.GameOutdated(rel) && !File.Exists(Core.Exe))
+                if (!download && rel != null && !Updater.DevCopy && Updater.GameOutdated(rel) && (!File.Exists(Core.Exe) || Core.OldGame != null))
                 {
                     Dispatcher.Invoke(() => { SetupBusyTitle.Text = "UPDATING SSBU ARENA"; SetupBusyDetail.Text = "SSBU Arena's files to " + rel.Version + " before the setup..."; });
                     int uc = Installer.UpdateSources(py, say);
@@ -354,6 +379,8 @@ namespace Arena
                 return loc;
             }
             if (game == "") { FieldState(SetupGameMark, SetupGameText, "bad", "Choose your game: its .xci / .nsp / .nsz file, or a dump folder (exefs and romfs)."); ok = false; }
+            else if (dump && GameUpdate.Refused(SharedData.DumpVersion(game)))
+            { FieldState(SetupGameMark, SetupGameText, "bad", "This dump is game update " + SharedData.DumpVersion(game) + ": SSBU Arena needs a dump with " + GameUpdate.Wanted + ", or your game package and its update " + GameUpdate.Wanted + "."); ok = false; }
             else if (dump) FieldState(SetupGameMark, SetupGameText, "ok", "A decrypted dump: no prod.keys and no update needed.");
             else if (File.Exists(game)) FieldState(SetupGameMark, SetupGameText, "ok", "Your game package" + (string.Equals(game, found?.Base, StringComparison.OrdinalIgnoreCase) ? " (found on this PC)." : "."));
             else if (Directory.Exists(game)) FieldState(SetupGameMark, SetupGameText, "warn", "A folder without exefs and romfs: the setup looks inside it for the game package.");
@@ -362,9 +389,10 @@ namespace Arena
             SetupPackageFields.Visibility = dump ? Visibility.Collapsed : Visibility.Visible;
             if (!dump)
             {
-                if (upd == "") { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "Needed: your game's update 13.0.2, 13.0.4 or 13.0.5 (.nsp / .nsz)."); ok = false; }
+                if (upd == "") { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "Needed: your game's update 13.0.5 (.nsp / .nsz, its name usually has [v2031616])."); ok = false; }
                 // (fix/install-launcher-errors) the base game chosen as its own update: install.py stopped after unpacking it ("not an update")
-                else if (string.Equals(upd, game, StringComparison.OrdinalIgnoreCase)) { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "This is the base game, not its update: choose the update 13.0.2, 13.0.4 or 13.0.5 (a separate .nsp / .nsz, usually with [v1966080] or similar in its name)."); ok = false; }
+                else if (string.Equals(upd, game, StringComparison.OrdinalIgnoreCase)) { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "This is the base game, not its update: choose the update 13.0.5 (a separate .nsp / .nsz, usually with [v1966080] or similar in its name)."); ok = false; }
+                else if (File.Exists(upd) && GameUpdate.FileProblem(upd) is string old) { FieldState(SetupUpdateMark, SetupUpdateText, "bad", old); ok = false; }
                 else if (File.Exists(upd) || Directory.Exists(upd))
                     FieldState(SetupUpdateMark, SetupUpdateText, "ok", string.Equals(upd, found?.Update, StringComparison.OrdinalIgnoreCase) && found?.Build != null ? "Update " + found.Build + " (found on this PC)." : "Your update.");
                 else { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "Not found."); ok = false; }
@@ -445,7 +473,7 @@ namespace Arena
 
         void SetupGameFile_Click(object sender, RoutedEventArgs e) { var f = PickFile("Your Super Smash Bros. Ultimate (base game)", "Game (*.xci;*.nsp;*.nsz;*.xcz)|*.xci;*.nsp;*.nsz;*.xcz|All files|*.*"); if (f != null) SetupGame.Text = f; }
         void SetupGameFolder_Click(object sender, RoutedEventArgs e) { var f = PickFolder("A dump of your game decrypted on the console (exefs and romfs inside), or a folder with your game package"); if (f != null) SetupGame.Text = f; }
-        void SetupUpdateFile_Click(object sender, RoutedEventArgs e) { var f = PickFile("Your game's update 13.0.2, 13.0.4 or 13.0.5", "Update (*.nsp;*.nsz)|*.nsp;*.nsz|All files|*.*"); if (f != null) SetupUpdate.Text = f; }
+        void SetupUpdateFile_Click(object sender, RoutedEventArgs e) { var f = PickFile("Your game's update 13.0.5", "Update (*.nsp;*.nsz)|*.nsp;*.nsz|All files|*.*"); if (f != null) SetupUpdate.Text = f; }
         void SetupKeysFile_Click(object sender, RoutedEventArgs e) { var f = PickFile("Your prod.keys (dumped from your Switch)", "Keys (*.keys)|*.keys|All files|*.*"); if (f != null) SetupKeys.Text = f; }
         void SetupFirmware_Click(object sender, RoutedEventArgs e) { var f = PickFolder("Your firmware dump (a folder of .nca files), or the extracted system fonts"); if (f != null) SetupFirmware.Text = f; }
         void SetupLocation_Click(object sender, RoutedEventArgs e) { var f = PickFolder("Where the game is unpacked and built (about 25 GB)"); if (f != null) SetupLocation.Text = Path.Combine(f, "SSBU Arena"); }

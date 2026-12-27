@@ -157,6 +157,10 @@ def update_disk_rule():
 
 def built_install(build_dir):
     """(0.2.65) the install location already holds a built game (an update, a repair): the setup's state.json and the exe"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import game_move
+    if build_dir and game_move.old_install(build_dir):      # made from 13.0.2 / 13.0.4: a whole new build is made beside it
+        return False
     return bool(build_dir) and os.path.isfile(os.path.join(build_dir, 'state.json')) and \
         os.path.isfile(os.path.join(build_dir, 'work', 'ssbu_native.exe'))
 

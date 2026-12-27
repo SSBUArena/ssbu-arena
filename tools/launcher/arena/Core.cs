@@ -161,6 +161,21 @@ namespace Arena
         public static bool RollbackBlocked1305 => GameVersion() == "13.0.5" && Environment.GetEnvironmentVariable("SSBU_R1_1305") == "0";      // (2026-11-09) on by default again: hostrt.c
         public const string Rollback1305Text = "Online matches with rollback are not supported on game update 13.0.5 yet.";
 
+        /// <summary>the version of a game that is there and was made from an update not taken any more (GameUpdate.cs), else null</summary>
+        public static string OldGame
+        {
+            get
+            {
+                try
+                {
+                    if (!File.Exists(Exe)) return null;
+                    string v = GameUpdate.FromState(File.ReadAllText(Path.Combine(Build, "state.json")));
+                    return GameUpdate.Refused(v) ? v : null;
+                }
+                catch { return null; }
+            }
+        }
+
         internal static string GameVersion()
         {
             try
