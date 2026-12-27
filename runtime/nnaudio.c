@@ -32,8 +32,9 @@
  *              SSBU_AUDIO_LOG=1         print the statistics every second instead of every 10 s
  *              SSBU_AUDIO_MUTE=1        no host device (clock-driven)
  *              SSBU_AUDIO_TONE=1        add a quiet 440 Hz test tone to the first second (checks the host path)
- *              SSBU_AUDIO_QUIET=1       (round 12, default off) while nothing can be heard (no host device, or host volume 0:
- *                                       the test copies) the game's reverb effect 0x71039964f0 is not run (see audio_quiet_install)
+ *              SSBU_AUDIO_QUIET=0       (round 12, default on) while nothing can be heard (no host device, or host volume 0:
+ *                                       the test copies) the game's reverb effect is not run (see audio_quiet_install); =0 always
+ *                                       runs it: for times that are to hold for a player with sound
  *              SSBU_OPUS_DLL=<file>     libopus DLL for the Opus decoder (default libopus-0.dll, then MSYS2's)
  *
  * HardwareOpusDecoder: the game only imports the constructor; everything else goes through the object's
