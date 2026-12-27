@@ -1346,7 +1346,7 @@ def step_link(cx):
         with open(os.path.join(cx.runtime_dir, 'manifest.json')) as f:
             files = json.load(f)['files']
         for name in files:
-            if name.lower().endswith(('.exe', '.dll')) or name == 'pipes_seed.bin':      # (amd-fixes) the seed pipeline list (nvn_vk_m4.c) beside the exe
+            if name.lower().endswith(('.exe', '.dll')) or name in ('pipes_seed.bin', 'prog_skip.bin'):      # (amd-fixes) the seed pipeline list (nvn_vk_m4.c) beside the exe
                 shutil.copy2(os.path.join(cx.runtime_dir, name), os.path.join(cx.work, name))
                 if sha256_file(os.path.join(cx.work, name)) != files[name]['sha256']:
                     raise Fail('%s does not match the runtime package after copying' % name)
@@ -1381,6 +1381,7 @@ def step_link(cx):
     seed = os.path.join(REPO, 'tools', 'vk', 'pipes_seed.bin')      # (amd-fixes) a source build: the repository's seed pipeline list, when it has one
     if os.path.isfile(seed):
         shutil.copy2(seed, os.path.join(cx.work, 'pipes_seed.bin'))
+    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out
     say('  %s %.1f MB, SDL3.dll, ssbu_glslang.dll, %s%s beside it' % (EXE, os.path.getsize(exe) / 1048576.0, game_lib(cx),
                                                                                          ', ' + name if opus else ''))
     install_launcher(cx)

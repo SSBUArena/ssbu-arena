@@ -186,6 +186,43 @@ static uint64_t hb_fin(uint64_t h, int stage) {
     return fnv(h, &ver, 4);
 }
 static uint64_t ssrc_hb(const SSrc *o) { return hb_fin(ssrc_hpre(o), o->stage); }
+/* (all shaders, 28/12) THE PROGRAMS ARENA NEVER USES: prog_skip.bin beside the exe (tools/vk/prog_skip.bin), the ssrc_hpre of
+ * every program that lies only in files Arena never opens: other stages, assists, Pokemon, bosses, enemies, World of Light. The
+ * preparation leaves them out, at the install and at every start; a draw that needs one all the same makes it, as any other.
+ * Hashes only, no game content. SSBU_VK_SKIP=0: every program is prepared. */
+#define SKIP_MAGIC 0x504B5341u                     /* "ASKP" */
+static uint64_t *g_xprog;
+static int g_xprog_n;
+static uint32_t g_xprog_id;                         /* part of the preparation's marker */
+static LONG64 g_xprog_left;                         /* the variations and programs left out (prep_main's thread) */
+static void xprog_load(void) {
+    const char *e = getenv("SSBU_VK_SKIP");
+    if (e && !atoi(e)) { printf("nvn_vk_xprog: SSBU_VK_SKIP=0: every program of the game's data is prepared\n"); return; }
+    char path[MAX_PATH + 32]; GetModuleFileNameA(NULL, path, MAX_PATH);
+    char *sl = strrchr(path, '\\'); strcpy(sl ? sl + 1 : path, "prog_skip.bin");
+    FILE *fp = fopen(path, "rb");
+    uint32_t h[4];
+    if (!fp) { printf("nvn_vk_xprog: no %s: every program of the game's data is prepared\n", path); return; }
+    if (fread(h, 1, 16, fp) == 16 && h[0] == SKIP_MAGIC && h[1] == 1 && h[2] && h[2] < 1000000) {
+        uint64_t *v = malloc((size_t)h[2] * 8);
+        int ok = v && fread(v, 8, h[2], fp) == h[2];
+        for (uint32_t i = 1; ok && i < h[2]; i++) if (v[i] <= v[i - 1]) ok = 0;
+        if (ok) { uint64_t id = fnv(0xcbf29ce484222325ULL, v, (size_t)h[2] * 8); g_xprog = v; g_xprog_n = (int)h[2]; g_xprog_id = (uint32_t)(id ^ id >> 32); } else free(v);
+    }
+    fclose(fp);
+    printf(g_xprog ? "nvn_vk_xprog: %d programs that only content outside Arena uses are left out of the preparation (SSBU_VK_SKIP=0: none)\n" : "nvn_vk_xprog: prog_skip.bin is not a list of this version (%d): every program is prepared\n", g_xprog_n);
+}
+static struct { const void *code, *cdata; int in; } g_xprog_seen[1024];      /* one container's variations share their programs: each is hashed once */
+static int xprog_has(const SSrc *o) {               /* prep_main's thread only; g_xprog_seen is cleared for every buffer */
+    if (!g_xprog) return 0;
+    unsigned at = ((unsigned)((uintptr_t)o->code >> 4) * 2654435761u) >> 22;      /* 32 bits: 0..1023 */
+    if (g_xprog_seen[at].code == o->code && g_xprog_seen[at].cdata == o->cdata) return g_xprog_seen[at].in;
+    uint64_t h = ssrc_hpre(o);
+    int a = 0, b = g_xprog_n;
+    while (a < b) { int m = (a + b) / 2; if (g_xprog[m] < h) a = m + 1; else b = m; }
+    g_xprog_seen[at].code = o->code; g_xprog_seen[at].cdata = o->cdata;
+    return g_xprog_seen[at].in = a < g_xprog_n && g_xprog[a] == h;
+}
 #include "nvn_vk_pack.inc"                         /* (0.2.21) the small files joined into one */
 /* (round 19, memory) SSBU_MEM_TRIM=1 (default 0 = nothing): 2 s into every fight a thread at the lowest priority takes the pages of the
  * two read-only file views, shaders_v1.pack (~1.2 GB in the working set after the load: the SPIR-V the stages were made from) and the
@@ -1578,7 +1615,14 @@ static void job_prog(Job *j) {
         if (how == 1) InterlockedIncrement64(&g_w_stages);
         if (!g_offline && c->ok && !c->images && c->nsmp <= 32) compute_pipe_ensure(c);
     }
-    if (!j->has[0]) return;
+    if (!j->has[0]) {
+        if (j->prep && j->has[1]) {                /* (all shaders) a fragment program of a material shader file (nush_walk) */
+            VStage *f = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), zero, 0, &how);
+            if (how == 1) InterlockedIncrement64(&g_w_stages);
+            if (f->ok) { variants_known(&j->src[1], f->hb); if (D.has_gpl && !g_offline && gpl_sep() && stage_fits_universal(f)) { int lh; stagelib_ensure(f, 0, &lh); } }
+        }
+        return;
+    }
     uint64_t hv = ssrc_hb(&j->src[0]);
     VStage *vs = stage_ensure(&j->src[0], hv, zero, 0, &how), *fs = NULL;
     if (how == 1) InterlockedIncrement64(&g_w_stages);
@@ -1779,6 +1823,14 @@ static void job_prep(Job *j) {
         VStage *c = stage_ensure(&j->src[2], ssrc_hb(&j->src[2]), zero, 0, &how);
         if (c->ok && !c->images && c->nsmp <= 32) compute_pipe_ensure(c);
     }
+    if (j->sshade == 0x4853554E) {                 /* (all shaders) a program of a material shader file (nush_walk): its partner is not known here */
+        int s = j->has[0] ? 0 : 1;
+        if (!j->has[s]) return;
+        prep_stage(&j->src[s], 0, 0);
+        if (!s && D.has_gpl) prep_stage(&j->src[0], 0, 1);
+        prep_seed_variants(&j->src[s]);
+        return;
+    }
     if (!j->has[0]) return;
     PrepSt vs = prep_stage(&j->src[0], 0, !j->has[1]), fs;
     memset(&fs, 0, sizeof fs);
@@ -1815,6 +1867,7 @@ typedef struct { uint32_t magic, version, pkey_size, flags; } SeedHdr;
 typedef struct { uint64_t hp; uint32_t key[4], fo; int32_t stage; } SeedStage;
 typedef struct { uint32_t compute, has_fs; SeedStage vs, fs; PKey k; } SeedRec;
 static PipeRec *g_seed_pr;                          /* the seed as records of this device (kept for seed_after_prep) */
+static uint32_t g_seed_id;                          /* (all shaders) the list's own hash: part of the preparation's marker, a new list is prepared */
 static int g_seed_n, g_seed_on, g_seed_late;        /* late: (amd-start-hold) not merged into the start-up prewarm (seed_late_mode) */
 static SeedStage *g_seed_var;                       /* the variants it names with a key or forced outputs, sorted by hp (prep_seed_variants) */
 static int g_seed_nvar;
@@ -1866,6 +1919,10 @@ static uint64_t seed_vh(SeedStage *st, int snorm_here) {      /* the variant has
  *                          background work of the preparation queue (half the workers, below normal priority, paused near a
  *                          fight); a draw that needs one first makes it itself, as any pipeline
  *                       2  as 1, but a prepared start does not make them ahead at all (each at its first draw)
+ *                       3  (all shaders, 27/12; the default) as 1, but a PREPARED start with shader_load = start makes them
+ *                          before the game's first frame, behind LOADING SHADERS, on every worker: from the kept binaries.
+ *                          The list now holds every pipeline OpenSmash knows (tools/vk/seed_from_opensmash.py), so nothing
+ *                          is left to make in a match
  * Without the preparation (SSBU_VK_PREP=0, SSBU_VK_HANDOVER=0) nothing else would make them: merged as before. */
 static int prep_planned(void) {                     /* prep_start's decision (on && g_m4_on), before it runs */
     const char *e = getenv("SSBU_VK_PREP");
@@ -1875,8 +1932,8 @@ static int prep_planned(void) {                     /* prep_start's decision (on
 }
 static int seed_late_mode(void) {
     const char *e = getenv("SSBU_VK_SEED_LATE");
-    int m = e && e[0] ? atoi(e) : 1;
-    return m < 0 || m > 2 ? 1 : m;
+    int m = e && e[0] ? atoi(e) : 3;
+    return m < 0 || m > 3 ? 3 : m;
 }
 /* prewarm_start, before the workers: the seed's entries as pipes.bin records of this device, appended to g_pw_rec; the
  * caller sorts and removes the duplicates. */
@@ -1906,6 +1963,7 @@ static void seed_load(void) {
     SeedRec *in = n > 0 ? malloc((size_t)n * sizeof *in) : NULL;
     if (!in || fread(in, sizeof *in, (size_t)n, fp) != (size_t)n) { fclose(fp); free(in); printf("nvn_vk_seed: %s could not be read\n", path); return; }
     fclose(fp);
+    { uint64_t id = fnv(0xcbf29ce484222325ULL, in, (size_t)n * sizeof *in); g_seed_id = (uint32_t)(id ^ id >> 32); }
     g_seed_pr = malloc((size_t)n * sizeof *g_seed_pr);
     g_seed_var = malloc((size_t)n * 2 * sizeof *g_seed_var);
     if (!g_seed_pr || !g_seed_var) { free(in); free(g_seed_pr); free(g_seed_var); g_seed_pr = NULL; g_seed_var = NULL; return; }
@@ -1936,7 +1994,7 @@ static void seed_load(void) {
             printf("nvn_vk_seed: %s: %d pipelines of the shipped list (%d depth formats mapped to this GPU's, %d stage variants with a key or forced outputs for the preparation; SNORM decode %s here, %s in the list), "
                    "NOT in the start-up prewarm: made after the preparation on a first run, %s on a prepared start (SSBU_VK_SEED_LATE=%d; 0 = merged into the prewarm as before); SSBU_VK_SEED=0 turns the list off\n",
                    path, g_seed_n, nd24, g_seed_nvar, snorm ? "on" : "off", (h.flags & SEED_F_SNORM) ? "on" : "OFF (an AMD GPU needs it: some vertex variants will not match)",
-                   late == 2 ? "not made ahead (each at its first draw)" : "in the background after the start's shader loading", late);
+                   late == 2 ? "not made ahead (each at its first draw)" : late == 3 ? "before the game's first frame" : "in the background after the start's shader loading", late);
             return;
         }
     }
@@ -1964,6 +2022,8 @@ static void prep_seed_variants(const SSrc *src) {
 }
 /* A worker (job kind 9): one entry of the seed, after the preparation wrote the stage records */
 static LONG64 g_seed_t0, g_seed_t1, g_seed_done, g_seed_late_t0;
+static volatile LONG g_seed_queued;                 /* (all shaders) the list's jobs are in the queue: until then the progress counts them as still to come (hold_progress) */
+static int g_prep_loadall, g_prep_marked;           /* below, with the preparation */
 static void seed_job_done(void) {                   /* (amd-start-hold) the end of the background pass of a prepared start, in the log */
     if (InterlockedIncrement64(&g_seed_done) != (LONG64)g_seed_n || !g_seed_late_t0) return;
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
@@ -1993,8 +2053,30 @@ static void seed_job(int idx) {
  * pipelines as background jobs of the preparation queue, behind everything else. pw_stage's table of loads is freed by
  * prewarm_wait (the render thread's first batch): not before that. */
 static volatile LONG g_pw_freed;
+/* (all shaders) prep_main of a prepared start with shader_load = start, while the game is held: every pipeline of the list. 1 = done */
+static int seed_hold_load(void) {
+    if (!g_seed_on || g_seed_late != 3 || !g_seed_n || !g_prep_loadall || g_m4_quit) return 0;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    LONG64 t0 = tk();
+    while (!g_pw_freed && !g_m4_quit) Sleep(5);     /* the pipelines of earlier runs first: the render thread's first batch waits for them */
+    if (g_m4_quit) return 0;
+    LONG64 t1 = tk();
+    g_prep_urgent = 1;
+    EnterCriticalSection(&g_sh_lock);
+    for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = 9; j->cont = i; j->prep = 2; job_push_prep(j); }
+    g_seed_queued = 1;
+    WakeAllConditionVariable(&g_jq_cv);
+    while (g_pq_done < g_pq_queued && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 200);
+    LeaveCriticalSection(&g_sh_lock);
+    printf("nvn_vk_seed: every pipeline of the list is in memory before the game's first frame: %lld made, %lld were there already, %lld without their stage records; %.1f s (after %.1f s for the pipelines of earlier runs)\n",
+           (long long)g_seed_made, (long long)g_seed_had, (long long)g_seed_missing, (double)(tk() - t1) / (double)fq.QuadPart, (double)(t1 - t0) / (double)fq.QuadPart);
+    pbin_report("after the list");
+    fflush(stdout);
+    return 1;
+}
 static void seed_late_queue(void) {
     if (!g_seed_on || !g_seed_late || !g_seed_n || g_m4_quit) return;
+    if (g_seed_queued) return;
     if (g_seed_late == 2) { printf("nvn_vk_seed: SSBU_VK_SEED_LATE=2: the %d pipelines of the list are not made ahead on this prepared start (each at its first draw)\n", g_seed_n); fflush(stdout); return; }
     while (!g_pw_freed && !g_m4_quit) Sleep(20);
     if (g_m4_quit) return;
@@ -2015,6 +2097,7 @@ static void seed_after_prep(void) {
     g_seed_t0 = tk();
     EnterCriticalSection(&g_sh_lock);
     for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = 9; j->cont = i; j->prep = 2; job_push_prep(j); }
+    g_seed_queued = 1;
     LeaveCriticalSection(&g_sh_lock);
     prep_line("the shipped list's pipelines queued");
 }
@@ -2822,6 +2905,7 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
         for (int i = 0; i < 3 && t; i++) { uint64_t v = g64(t + (uint64_t)i * 8); if (v < 0x40) voff[i] = v; }
         for (int i = 0; i < 6; i++) { uint64_t v = g64(GA(0x7104470aa8ull) + (uint64_t)i * 8); if (v && v < 0x70) soff[i] = v; }
     }
+    if (tag == -1 || tag == -2) memset(g_xprog_seen, 0, sizeof g_xprog_seen);
     for (int v = 0; v < nvar; v++) {
         SSrc s[3];
         int has[3] = {0, 0, 0}, bad = 0;
@@ -2855,6 +2939,11 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
             }
         }
         if (bad || (!has[0] && !has[2])) continue;
+        if (tag == -1 || tag == -2) {              /* one program of the list is enough: the variation is in no file Arena opens, its other programs come with their own */
+            int skip = 0;
+            for (int i = 0; i < 3; i++) if (has[i] && xprog_has(&s[i])) skip = 1;
+            if (skip) { g_xprog_left++; continue; }
+        }
         if (tag == -3) {                           /* session 10: the index only (which code belongs to which container file) */
             uint64_t hk[3] = {0, 0, 0};
             for (int i = 0; i < 3; i++) if (has[i]) { hk[i] = ssrc_hb(&s[i]); if (i < 2 && (!g_pix_lo || (uint64_t)(uintptr_t)s[i].code < g_pix_lo)) g_pix_lo = (uint64_t)(uintptr_t)s[i].code; }
@@ -2877,6 +2966,34 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
         (*njobs)++;
     }
     return nvar;
+}
+/* (all shaders) a .nush file of the store (nvn_vk_store.c vks_nush_in): one preparation job a program. Returns the number of programs. */
+#define NUSH_MAGIC 0x4853554Eu
+static int nush_walk(const uint8_t *buf, size_t n, int tag, int *njobs) {
+    int np = 0;
+    *njobs = 0;
+    memset(g_xprog_seen, 0, sizeof g_xprog_seen);
+    for (size_t p = 0; p + 16 <= n;) {
+        uint32_t h[4];
+        memcpy(h, buf + p, 16);
+        size_t cl = ((size_t)h[1] + 15) & ~(size_t)15, dl = ((size_t)h[2] + 15) & ~(size_t)15;
+        if (h[0] != NUSH_MAGIC || h[1] < 0x760 || p + 16 + cl + dl > n) return np ? np : -1;
+        SSrc one;
+        int k = cont_stage((uint64_t)(uintptr_t)(buf + p + 16), (uint64_t)(uintptr_t)(buf + p + 16 + cl), &one);
+        p += 16 + cl + dl; np++;
+        if (k < 0) continue;
+        if (xprog_has(&one)) { g_xprog_left++; continue; }
+        Job *j = calloc(1, sizeof *j + (size_t)one.code_len + one.cdata_size + 16);
+        uint8_t *d = j->data;
+        one.serial = -np;
+        j->prep = -tag; j->sshade = (int)NUSH_MAGIC;
+        job_copy_src(j, &d, k, &one);
+        EnterCriticalSection(&g_sh_lock);
+        job_push_prep(j);
+        LeaveCriticalSection(&g_sh_lock);
+        (*njobs)++;
+    }
+    return np;
 }
 /* GUEST thread, nvnProgramSetShaders (front end), once per stage handed over: `control` = the guest address of its control
  * section. A container not met before is scanned whole. */
@@ -3055,10 +3172,17 @@ static int prepfile_cmp(const void *a, const void *b) { const PrepFile *x = a, *
  * counted container FILES read (0.2.66 on an AMD RX 6750 XT: "1 of 521" = 0 % for minutes while part 1 ran) and the LOADING
  * SHADERS screen jobs only; the title and the screen now move with every job done. */
 static int hold_count_on(void) { static int on = -1; if (on < 0) on = !(getenv("SSBU_VK_HOLD_COUNT") && !atoi(getenv("SSBU_VK_HOLD_COUNT"))); return on; }
+static void seed_progress(LONG64 *done, LONG64 *total) {      /* (all shaders) what the list adds to the jobs counted by the queue */
+    if (!g_seed_on || !g_seed_n || (g_prep_marked && (g_seed_late != 3 || !g_prep_loadall))) return;
+    LONG64 w = g_prep_marked ? 1 : 6;
+    if (g_seed_queued) { *done += g_seed_done * (w - 1); *total += (LONG64)g_seed_n * (w - 1); } else *total += (LONG64)g_seed_n * w;
+}
 static void hold_progress(LONG64 *done, LONG64 *total) {
     LONG64 dn = g_pq_done, qd = g_pq_queued, left = g_prep_nfiles - g_prep_read;
     if (g_prep_state == 2 || g_prep_state == 3) { dn = qd; left = 0; }      /* over: what is queued later (the seed's background pass) is not waited for */
+    int over = g_prep_state == 2 || g_prep_state == 3;
     *done = dn; *total = qd + (left > 0 ? left : 0) * 90;
+    if (!over) seed_progress(done, total);
     if (hold_count_on() && g_pw_n > 0) { LONG nx = g_pw_next; *done += nx < g_pw_n ? nx : g_pw_n; *total += g_pw_n; }
     if (*done > *total) *done = *total;
 }
@@ -3103,11 +3227,13 @@ static int prep_list(const char *dir) {
     char pat[300];
     WIN32_FIND_DATAA fd;
     g_prep_nfiles = 0;
-    snprintf(pat, sizeof pat, "%s/*.bnsh", dir);
+    for (int kind = 0; kind < 2; kind++) {         /* the containers, the material shader files' programs */
+    snprintf(pat, sizeof pat, kind ? "%s/*.nush" : "%s/*.bnsh", dir);
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do { if (g_prep_nfiles < 1024 && strlen(fd.cFileName) < 40) { strcpy(g_prep_file[g_prep_nfiles].name, fd.cFileName); g_prep_file[g_prep_nfiles++].size = fd.nFileSizeLow; } } while (FindNextFileA(h, &fd));
         FindClose(h);
+    }
     }
     return g_prep_nfiles;
 }
@@ -3133,6 +3259,7 @@ static DWORD WINAPI prep_main(void *arg) {
         if (GetFileAttributesA(arc) == INVALID_FILE_ATTRIBUTES) arc[strlen(arc) - 1] = 'l';   /* the linked archive (arclink.c): its map's stamp */
         if (arc[strlen(arc) - 1] == 'l') { if (!arcl_stamp(rom && rom[0] ? rom : "..\\romfs", stamp, sizeof stamp)) stamp[0] = 0; }
         else if (GetFileAttributesExA(arc, GetFileExInfoStandard, &fa)) snprintf(stamp, sizeof stamp, "data.arc size %llu time %08lx%08lx\n", (unsigned long long)(((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow), (unsigned long)fa.ftLastWriteTime.dwHighDateTime, (unsigned long)fa.ftLastWriteTime.dwLowDateTime);
+        if (stamp[0] && vks_nush_on()) { size_t sl = strcspn(stamp, "\r\n"); snprintf(stamp + sl, sizeof stamp - sl, " +materials\n"); }      /* (all shaders) the store's own version */
         snprintf(spath, sizeof spath, "%s/store_source.txt", dir);
         FILE *sf = fopen(spath, "rb");
         char was[96] = "";
@@ -3225,6 +3352,9 @@ static DWORD WINAPI prep_main(void *arg) {
         if (buf && fread(buf, 1, n, fp) == n && g32((uint64_t)(uintptr_t)buf) == 0x48534E42u) {
             int nj = 0, nv = cont_walk((uint64_t)(uintptr_t)buf, (uint64_t)n, i < g_prep_keep ? -1 : -2, &nj, 0);
             if (nv < 0) g_prep_bad++; else g_prep_vars += nv;
+        } else if (buf && g32((uint64_t)(uintptr_t)buf) == NUSH_MAGIC) {      /* (all shaders) read whole by the test above */
+            int nj = 0, nv = nush_walk(buf, n, i < g_prep_keep ? -1 : -2, &nj);
+            if (nv < 0) g_prep_bad++; else g_prep_vars += nv;
         }
         free(raw);                                  /* the jobs hold their own copy of the code */
         fclose(fp);
@@ -3274,6 +3404,8 @@ static DWORD WINAPI prep_main(void *arg) {
     g_prep_t1 = tk();
     printf("nvn_vk_prep: into the cache only: %lld stage variants (%lld read from a record of an earlier run, the others translated now), %lld stage libraries compiled and released, %lld met again in a later variation, %lld left to the game's own path (already handed over); worker time: %.0f s stages, %.0f s libraries; at most %d workers at a time (%d in a fight)\n",
            (long long)g_prep_stages, (long long)g_prep_fromrec, (long long)g_prep_libs, (long long)g_prep_dup, (long long)g_prep_had, (double)g_prep_tr_tk / (double)fq.QuadPart, (double)g_prep_lib_tk / (double)fq.QuadPart, g_prep_cap, g_prep_fight_cap);
+    if (g_xprog) printf("nvn_vk_xprog: %lld variations and programs of content outside Arena left out\n", (long long)g_xprog_left);
+    if (whole && g_prep_marked && seed_hold_load()) g_seed_late = 2;      /* (all shaders) nothing left for the background pass */
     if (g_prep_loadall) g_prep_urgent = 0;
     if (whole && g_prep_marked) { g_prep_state = 2; vkp_after_load(); prep_line(g_prep_loadall ? "FINISHED: every container of the game's data is in memory (shader_load = start)" : "FINISHED (the containers kept in memory; the rest was prepared by an earlier run)"); seed_late_queue(); }
     else if (whole) {
@@ -3338,6 +3470,7 @@ static DWORD WINAPI prep_only_progress(void *arg) {
     while (!g_m4_quit) {
         int st = g_prep_state;
         LONG64 dn = g_pq_done, qd = g_pq_queued, left = g_prep_nfiles - g_prep_read;
+        seed_progress(&dn, &qd);
         double el = (double)(tk() - t0) / (double)fq.QuadPart, f;
         int data = st == 5 || !g_prep_nfiles;
         if (data) f = 0.10 * (double)g_store_pct / 100.0;
@@ -3381,6 +3514,12 @@ static void prep_start(void) {
     char kv[16] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, kv, RS_ON ? 1 : 0, D.has_gpl && gpl_sep() ? "lib" : D.has_vids ? "nolib" : "novi" /* a pass without libraries (SSBU_VK_PREP=1, run s10n0) must not make a later run with libraries skip theirs */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    if (vks_nush_on()) {                           /* (all shaders) the material shader files and the list are part of what the marker says is done */
+        size_t ml = strlen(g_prep_marker) - 4;
+        if (g_seed_on) snprintf(g_prep_marker + ml, sizeof g_prep_marker - ml, "_m_l%08x.txt", g_seed_id); else snprintf(g_prep_marker + ml, sizeof g_prep_marker - ml, "_m.txt");
+    }
+    xprog_load();
+    if (g_xprog) { size_t ml = strlen(g_prep_marker) - 4; snprintf(g_prep_marker + ml, sizeof g_prep_marker - ml, "_x%08x.txt", g_xprog_id); }
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         /* 2026-10-16, the owner's order ("all of them during the white screen at the start, with a small loading screen"):
          * graphics.ini shader_load = start (default; SSBU_VK_LOAD_AT_START=0/1 wins, SSBU_VK_PREP_KEEP=<n> too): EVERY

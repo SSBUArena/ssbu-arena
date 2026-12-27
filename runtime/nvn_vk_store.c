@@ -14,7 +14,13 @@
  * pair, opaque pointer, largest window), with host malloc / free as its allocator, so no call reaches the game's heap from
  * our threads; the decoder itself is pure (tables in the image's read-only data). One guest register context and one guest
  * stack per helper thread.
- * While a build is under way the folder holds "store_building.txt"; a start that finds it builds again. */
+ * While a build is under way the folder holds "store_building.txt"; a start that finds it builds again.
+ *
+ * (all shaders, 27/12) The programs of fighters, stages and items are not in BNSH containers but in the material shader
+ * files ("HBSS", *.nushdb: 41 files, about 7,700 programs) and a few in the executable: each a control section (0x98761234)
+ * with its code right behind it. They go into the store too, a file of theirs each: <fnv64>.nush = records {'NUSH', control
+ * bytes, code bytes, 0}, control, code (nvn_vk_m4.c nush_walk). Until then nothing prepared them: each was translated and
+ * its pipelines were made the first time the game drew with it. SSBU_VK_NUSH=0: left out, as before. */
 #include "hostrt.h"
 
 #define VKS_DCTX_SIZE 0x271f0u
@@ -31,7 +37,7 @@ static struct {
     int arcl;                           /* data.arcl (arclink.c, shared game data): no mapping, the bytes are read through the link */
     uint64_t total;
     volatile LONG64 next_slice, frames, opened, wanted, hits, dup, raw, bad, bytes_out, bytes_dec, scanned;
-    volatile LONG ncont;
+    volatile LONG ncont, nnush, nnushp;
     uint64_t fn_alloc, fn_free;
     CRITICAL_SECTION lock;
     uint64_t seen[8192];
@@ -70,6 +76,44 @@ static void vks_keep(const uint8_t *blob, uint32_t size, int raw) {
     InterlockedExchangeAdd64(&VKS.bytes_out, size);
     if (raw) InterlockedIncrement64(&VKS.raw);
 }
+static int vks_nush_on(void) { static int on = -1; if (on < 0) on = !(getenv("SSBU_VK_NUSH") && !atoi(getenv("SSBU_VK_NUSH"))); return on; }
+#define VKS_HBSS 0x53534248u                       /* a .nushdb file */
+static void vks_nush_in(const uint8_t *buf, size_t len) {
+    if (!vks_nush_on()) return;
+    size_t cap = 0, n = 0; uint8_t *out = NULL; int np = 0;
+    for (size_t pos = 0; pos + 0x760 < len;) {
+        const uint8_t *q = memchr(buf + pos, 0x34, len - pos - 0x760);
+        uint32_t m, w[9];
+        if (!q) break;
+        pos = (size_t)(q - buf) + 1;
+        memcpy(&m, q, 4);
+        if (m != 0x98761234u) continue;
+        memcpy(w, q + 0x6f0, sizeof w);            /* control bytes, -, code bytes, constants' bytes, constants' place, .., stage (+0x714) */
+        memcpy(&w[8], q + 0x714, 4);
+        size_t at = (size_t)(q - buf), head = w[8] == 5 ? 0 : 0x30, dl;
+        if (w[0] < 0x760 || w[0] > 0x10000 || !w[2] || w[2] > (4u << 20) || w[3] > (4u << 20) || w[4] > (8u << 20)) continue;
+        dl = head + w[2];
+        if (w[3] && w[4] && (size_t)w[4] + w[3] > dl) dl = (size_t)w[4] + w[3];
+        if (at + w[0] + dl > len) continue;
+        if (head) { memcpy(&m, q + w[0], 4); if (m != 0x12345678u) continue; }
+        size_t rl = 16 + (((size_t)w[0] + 15) & ~(size_t)15) + ((dl + 15) & ~(size_t)15);
+        if (n + rl > cap) { size_t nc = cap ? cap * 2 : 1u << 20; while (nc < n + rl) nc *= 2; uint8_t *nb = realloc(out, nc); if (!nb) { InterlockedIncrement(&VKS.fail); break; } out = nb; cap = nc; }
+        uint32_t h[4] = {0x4853554Eu, w[0], (uint32_t)dl, 0};
+        memset(out + n, 0, rl);
+        memcpy(out + n, h, 16); memcpy(out + n + 16, q, w[0]); memcpy(out + n + 16 + (((size_t)w[0] + 15) & ~(size_t)15), q + w[0], dl);
+        n += rl; np++;
+        pos = at + w[0];
+    }
+    if (np) {
+        char path[400];
+        snprintf(path, sizeof path, "%s/%016llx.nush", VKS.dir, (unsigned long long)(fnv(0xcbf29ce484222325ULL, out, n) ^ ((uint64_t)n << 40)));
+        FILE *f = fopen(path, "wb");
+        if (!f || fwrite(out, 1, n, f) != n) InterlockedIncrement(&VKS.fail);
+        if (f) fclose(f);
+        InterlockedIncrement(&VKS.nnush); InterlockedExchangeAdd(&VKS.nnushp, np); InterlockedExchangeAdd64(&VKS.bytes_out, (LONG64)n);
+    }
+    free(out);
+}
 static void vks_containers_in(const uint8_t *buf, size_t len) {
     size_t pos = 0;
     while (pos + 0x20 <= len) {
@@ -100,7 +144,7 @@ static uint64_t vks_frame(Ctx *c, const uint8_t *src, uint64_t avail, const uint
     InterlockedIncrement64(&VKS.opened);
     uint32_t m;
     memcpy(&m, head, 4);
-    if (m != 0x4E464645u /* EFFN */ && m != 0x42584656u /* VFXB */ && m != 0x48534E42u /* BNSH */ && m != 0x43524153u /* SARC */) { vks_dctx_free(c, d); return 0; }
+    if (m != 0x4E464645u /* EFFN */ && m != 0x42584656u /* VFXB */ && m != 0x48534E42u /* BNSH */ && m != 0x43524153u /* SARC */ && !(m == VKS_HBSS && vks_nush_on())) { vks_dctx_free(c, d); return 0; }
     InterlockedIncrement64(&VKS.wanted);
     /* whole: the same stream goes on, into a buffer that grows; the input is now the far view (the whole frame) */
     size_t cap = 4u << 20, n = (size_t)out[2];
@@ -120,7 +164,7 @@ static uint64_t vks_frame(Ctx *c, const uint8_t *src, uint64_t avail, const uint
         if (out[2] == 0 && in[2] == before && ++calls > 4) { ok = 0; break; }       /* no progress: the archive ends inside the frame */
         if (in[2] >= in[1] && ret != 0 && out[2] == 0) { ok = 0; break; }
     }
-    if (buf && n >= 0x60) { InterlockedExchangeAdd64(&VKS.bytes_dec, (LONG64)n); vks_containers_in(buf, n); }     /* like the Python tool: what was decoded is searched even when the frame broke */
+    if (buf && n >= 0x60) { InterlockedExchangeAdd64(&VKS.bytes_dec, (LONG64)n); if (m == VKS_HBSS) vks_nush_in(buf, n); else vks_containers_in(buf, n); }     /* like the Python tool: what was decoded is searched even when the frame broke */
     if (ok) used = in[2];
     free(buf);
     vks_dctx_free(c, d);
@@ -190,7 +234,7 @@ static DWORD WINAPI vks_thread(void *arg) {
                         if (ret >= 0xffffffffffffff89ULL) InterlockedIncrement64(&VKS.bad);
                         else {
                             InterlockedIncrement64(&VKS.opened);
-                            if (out[2] >= 4) { memcpy(&m, head, 4); want = m == 0x4E464645u || m == 0x42584656u || m == 0x48534E42u || m == 0x43524153u; }
+                            if (out[2] >= 4) { memcpy(&m, head, 4); want = m == 0x4E464645u || m == 0x42584656u || m == 0x48534E42u || m == 0x43524153u || (m == VKS_HBSS && vks_nush_on()); }
                         }
                         vks_dctx_free(c, d);
                     }
@@ -304,12 +348,13 @@ static int vks_build(const char *dir) {
         if (ef) {
             _fseeki64(ef, 0, SEEK_END); long long en = _ftelli64(ef); _fseeki64(ef, 0, SEEK_SET);
             uint8_t *eb = en > 0x60 && en < (1ll << 30) ? malloc((size_t)en) : NULL;
-            if (eb && fread(eb, 1, (size_t)en, ef) == (size_t)en) vks_containers_in(eb, (size_t)en);
+            if (eb && fread(eb, 1, (size_t)en, ef) == (size_t)en) { vks_containers_in(eb, (size_t)en); vks_nush_in(eb, (size_t)en); }
             free(eb);
             fclose(ef);
         }
         printf("nvn_vk_store: %d container(s) built into the executable %s%s\n", (int)(VKS.ncont - before), elf, ef ? "" : " (the file cannot be opened)");
     }
+    printf("nvn_vk_store: %d material shader files with %d programs (the executable's own among them)\n", (int)VKS.nnush, (int)VKS.nnushp);
     g_store_pct = 100;
     int whole = !g_m4_quit && !VKS.fail && (uint64_t)VKS.scanned == VKS.total;
     printf("nvn_vk_store: data.arc read in %.1f s (frame %lld): %lld zstd frames (%lld not decodable), %lld effect / container / layout files decoded whole (%lld MB), %d distinct containers (%lld of them stored uncompressed, %lld repeats), %.1f MB written to %s%s\n",
