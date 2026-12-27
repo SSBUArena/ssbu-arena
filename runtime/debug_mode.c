@@ -781,6 +781,11 @@ static void lwr_own_controls(uint64_t st, uint8_t out[LWR_CTL + 2]) {
     }
     out[LWR_CTL] = opt;
     out[LWR_CTL + 1] = (uint8_t)gc;
+    {   void nnhid_match_log(void); char t[LWR_CTL * 2 + 1];
+        for (int k = 0; k < LWR_CTL; k++) snprintf(t + 2 * k, 3, "%02x", out[k]);
+        printf("[pads] match start: this game's player: name tag %d%s, its %s layout sent (option byte %u), layout bytes %s\n", mine ? mytag() : rd8(st + 0x450) ? (int)prof : -1,
+               mine ? " (my name tag)" : rd8(st + 0x450) ? "" : " (none: the game's default controls)", gc ? "GameCube" : "Pro", opt, t);
+        nnhid_match_log(); fflush(stdout); }
     {   const char *e = getenv("SSBU_RB_NET_TEST_CTL");    /* (TEST ONLY) =<0x2b bytes in hex>: this game's own player's controls, as if its profile held them */
         if (e && strlen(e) >= 2 * LWR_CTL) { for (int k = 0; k < LWR_CTL; k++) { unsigned v = 0; sscanf(e + 2 * k, "%2x", &v); out[k] = (uint8_t)v; }
             printf("[rbnet] room match: TEST: this game's player's controls from SSBU_RB_NET_TEST_CTL\n"); fflush(stdout); } }

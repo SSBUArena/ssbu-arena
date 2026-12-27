@@ -895,7 +895,7 @@ static void hid_SetSupportedNpadIdType(Ctx *c) {            /* (const NpadIdType
     for (int i = 0; i < n; i++) g_supported_ids[i] = rd32(A0 + (uint64_t)i * 4);
     g_supported_id_count = n;
 }
-/* The style a connected controller is shown in: the adapter's GameCube controllers as NpadStyleGc when the game asked for that
+/* The style a connected controller is shown in: GameCube controllers (the adapter's and others, nnpad_sdl.c gc_like) as NpadStyleGc when the game asked for that
  * style (and controllers.ini gamecube_style is native, the default), every other controller as a Pro Controller. */
 /* (R3 lwr) a Local Wireless room rollback match: ports 1 / 2 are shown in the kind (GameCube or Pro) of each player's OWN
  * controller on its own PC (sent in the room handshake, debug_mode.c), so both PCs pick the same control set of each player */
@@ -905,6 +905,7 @@ void nnhid_lwr_styles(int on, int gc0, int gc1) { g_lwr_gc[0] = gc0; g_lwr_gc[1]
  * used last (the one that chose the fighter), not port 1's: a GameCube pad on player 2 behind an Xbox pad on player 1 was sent as
  * Pro, so both games gave it the name tag's Pro Controller layout. Read once per handshake, so both games keep the same kind. */
 int nnhid_native_gc0(void) { int s = pad_any_on() ? g_any_src : 0; return sdl_on() && nnpad_is_gc(s) && nnpad_gc_native() && (g_supported_styles & STYLE_GC); }
+void nnhid_match_log(void) { int s = pad_any_on() ? g_any_src : 0; if (sdl_on()) nnpad_match_log(s, s == g_keyboard_player); }      /* (debug_mode.c lwr_own_controls) */
 static uint32_t npad_style(uint32_t id) {
     if (!player_connected(id)) return 0;
     if (g_lwr_style_on && id < 2) return g_lwr_gc[id] && (g_supported_styles & STYLE_GC) ? STYLE_GC : STYLE_FULLKEY;
@@ -1180,7 +1181,7 @@ static int gc_handle_check(Ctx *c, uint32_t handle, const char *what) {      /* 
     uint32_t style = handle & 0xff, id = (handle >> 8) & 0xff, dev = (handle >> 16) & 0xff;
     if (!((style >= 3 && style <= 8) || style == 13 || style == 32 || style == 33) || !(id < 8 || id == 0x10 || id == 0x20) || dev > 2)
         guest_trap(what, c->x[30] - 4);
-    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (sdl_on() && nnpad_is_gc((int)id)));      /* a mounted device: a controller of the GameCube adapter (or the self-test's) */
+    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (sdl_on() && nnpad_is_gc((int)id)));      /* a mounted device: a GameCube controller (or the self-test's) */
 }
 static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationDeviceHandle &, const VibrationGcErmCommand &) */
     uint32_t handle = rd32(A0), id = (handle >> 8) & 0xff;
@@ -1195,7 +1196,7 @@ static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationD
     if (id < 8) vib_map_track(vib_map_active());
     if (port < 0) return;
     int slot = g_source[port];
-    if (sdl_on() && nnpad_is_gc(port)) {                     /* the adapter's rumble motor: Start = on, Stop / StopHard = off */
+    if (sdl_on() && nnpad_is_gc(port)) {                     /* the controller's rumble motor: Start = on, Stop / StopHard = off */
         float v = command == 1 && devices_live() ? 1.0f : 0.0f;
         nnpad_rumble(port, v, v);
         return;

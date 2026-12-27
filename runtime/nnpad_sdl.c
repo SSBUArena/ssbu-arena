@@ -43,7 +43,7 @@ typedef struct {
 typedef struct {
     int used, ignored;
     SDL_JoystickID id; SDL_Gamepad *gp; SDL_Joystick *js;
-    int slot, wireless, dropped, nbtn, naxes, nhats, gtype, has_accel, has_gyro, virt, gca;      /* gca: a port of the GameCube adapter (nnpad_gca.c) */
+    int slot, wireless, dropped, nbtn, naxes, nhats, gtype, has_accel, has_gyro, virt, gca, gcn;      /* gca: a port of the GameCube adapter (nnpad_gca.c); gcn: another GameCube controller (gc_like) */
     char guid[40], name[80];
     Uint16 rl, rh; ULONGLONG rsent;
 } Dev;
@@ -149,7 +149,8 @@ static const char *const g_default_ini =
 "rumble = on\r\n"
 "rumble_strength = 1.0\r\n"
 "; GameCube controllers on the GameCube adapter (Nintendo WUP-028, Mayflash in Switch mode; needs the adapter's WinUSB driver,\r\n"
-"; see nnpad_gca.c): native = the game sees real GameCube controllers (as on the console); pro = the game sees Pro Controllers.\r\n"
+"; see nnpad_gca.c), and every other GameCube controller (an adapter in PC mode too): native = the game sees GameCube controllers\r\n"
+"; (as on the console), with the name tag's GameCube layout; pro = the game sees Pro Controllers.\r\n"
 "gamecube_style = native\r\n"
 "; Devices that must never be used (GUIDs from --pad-test; e.g. a keyboard receiver that presents itself as a joystick). One line per device:\r\n"
 "; ignore = 03000000efbe00006d04000000000000\r\n"
@@ -364,6 +365,14 @@ static int dev_type(const Dev *d) {
     }
     return 4;
 }
+/* A GameCube controller of any make, not only our own adapter's ports (as OpenSmash Ultimate, runtime/hle_pad.c dev_is_gamecube): an adapter in
+ * PC mode, a pad SDL knows as one or a name that says so. The game gets it as a GameCube controller, so the name tag's GameCube layout is
+ * the one used, in online matches too. gamecube_style = pro, or SSBU_PAD_GC_ANY=0: as a Pro Controller, as until 0.2.94. */
+static int gc_like(const Dev *d) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_PAD_GC_ANY"); on = !(e && e[0] == '0'); }
+    return d->gca || (d->gcn && on && !g_cfg.gc_pro);
+}
 static const DevCfg *type_cfg(const Dev *d) { return &g_cfg.type[dev_type(d)]; }
 /* every setting: the device's own [device GUID] section, else its [type ...] profile, else [general] / the built-in default */
 static float eff_f(const Dev *d, size_t off, float def) {
@@ -382,7 +391,7 @@ static float eff_f(const Dev *d, size_t off, float def) {
 static int eff_layout(const Dev *d) {
     const DevCfg *c = dev_cfg(d), *t = type_cfg(d);
     int l = c && c->layout >= 0 ? c->layout : t->layout >= 0 ? t->layout : g_cfg.def.layout;
-    if (l == 2) l = d->gtype == SDL_GAMEPAD_TYPE_GAMECUBE;
+    if (l == 2) l = d->gtype == SDL_GAMEPAD_TYPE_GAMECUBE || gc_like(d);
     return l;
 }
 static int eff_rumble(const Dev *d) { const DevCfg *c = dev_cfg(d), *t = type_cfg(d); return c && c->rumble >= 0 ? c->rumble : t->rumble >= 0 ? t->rumble : g_cfg.def.rumble; }
@@ -448,6 +457,8 @@ static void dev_add(SDL_JoystickID id) {
     if (d->gp) {
         d->gtype = SDL_GetGamepadType(d->gp);
         if (d->gca) d->gtype = SDL_GAMEPAD_TYPE_GAMECUBE;
+        d->gcn = !d->gca && d->gtype == SDL_GAMEPAD_TYPE_GAMECUBE;
+        for (const char *s = d->name; *s && !d->gca; s++) if (!_strnicmp(s, "gamecube", 8)) d->gcn = 1;
         d->has_accel = SDL_GamepadHasSensor(d->gp, SDL_SENSOR_ACCEL); d->has_gyro = SDL_GamepadHasSensor(d->gp, SDL_SENSOR_GYRO);
         if (d->has_accel) SDL_SetGamepadSensorEnabled(d->gp, SDL_SENSOR_ACCEL, true);
         if (d->has_gyro) SDL_SetGamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO, true);
@@ -509,6 +520,21 @@ static void check_config(int force) {             /* lock held */
     if (memcmp(before, g_cfg.pguid, sizeof before) || memcmp(bn, g_cfg.pnone, sizeof bn)) reassign_all();
 }
 
+/* (TEST ONLY) SSBU_PAD_TEST_FAKE=gca|pc|pro: a made-up pad that nobody moves, as our adapter's port 1, as an adapter in PC mode or as a Pro
+ * Controller: what an online match does with the kind of its player's pad can be seen on a PC without that pad. */
+static void fake_pad(void) {
+    const char *e = getenv("SSBU_PAD_TEST_FAKE");
+    if (!e || !e[0]) return;
+    int gca = !strcmp(e, "gca"), pc = !strcmp(e, "pc");
+    SDL_VirtualJoystickDesc d; SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    d.vendor_id = pc ? 0x0079 : 0x057E; d.product_id = pc ? 0x1844 : gca ? 0x0337 : 0x2009;
+    d.name = pc ? "Made-up GameCube adapter in PC mode" : gca ? "GameCube Controller (port 1)" : "Made-up Pro Controller";
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+    SDL_Joystick *j = id ? SDL_OpenJoystick(id) : NULL;
+    if (j) { SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768); }
+    say("nn::pad: TEST: made-up pad \"%s\"%s\n", d.name, j ? "" : ": not made");
+}
 int nnpad_init(void) {
     lock();
     if (g_inited) { unlock(); return g_sdl_ok; }
@@ -521,6 +547,7 @@ int nnpad_init(void) {
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     g_sdl_ok = 1;
+    fake_pad();
     if (!g_only_virtual) gca_start();                    /* the GameCube adapter over WinUSB (nnpad_gca.c); its ports come in as virtual gamepads */
     poll_devices();
     say("nn::pad: SDL %d.%d.%d ready (no video); %s\n", SDL_GetVersion() / 1000000, SDL_GetVersion() / 1000 % 1000, SDL_GetVersion() % 1000, g_cfg.path);
@@ -569,6 +596,16 @@ static int def_map(const Dev *d, int labels, int b, Src *o) {          /* the bu
                 target = l == SDL_GAMEPAD_BUTTON_LABEL_A ? 0 : l == SDL_GAMEPAD_BUTTON_LABEL_B ? 1 : l == SDL_GAMEPAD_BUTTON_LABEL_X ? 2 : l == SDL_GAMEPAD_BUTTON_LABEL_Y ? 3 : pos[i];
             }
             if (target == b) o[n++] = mk(SK_BTN, face[i], 0);
+        }
+        if (!d->gca && gc_like(d) && b >= 6 && b <= 9) {      /* (hle_pad.c dev_configure) L / R: the triggers and the clicks at their bottoms; Z: the console's ZR; no ZL */
+            if (b == 6 || b == 7) {
+                o[n++] = mk(SK_AXP, b == 6 ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
+                o[n++] = mk(SK_BTN, b == 6 ? SDL_GAMEPAD_BUTTON_MISC3 : SDL_GAMEPAD_BUTTON_MISC4, 0);
+            } else if (b == 9) {
+                o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 0);
+                o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 0);
+            }
+            return n;
         }
         switch (b) {
         case 4: o[n++] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_LEFT_STICK, 0); break;
@@ -646,6 +683,11 @@ unsigned nnpad_menu_keys(void) {                      /* bit 0: a Home / Guide b
     unlock();
     return r;
 }
+static int gc_trigger(const Dev *d, int b) {      /* the analog L (6) / R (7) of a GameCube controller: the furthest pulled of the controls it is mapped to, a button counts as fully pulled */
+    Src s[4]; int n = prof_map(d, b, s, NULL); float m = 0;
+    for (int k = 0; k < n; k++) { if (menu_owns(d, s[k])) continue; float x = src_val(d, s[k]); if (x > m) m = x; }
+    return (int)((m > 1 ? 1 : m) * 32767.0f + 0.5f);
+}
 static void dev_state(const Dev *d, NnPadState *o) {      /* lock held */
     float dz = EFF(d, dz), outer = EFF(d, outer), trig = EFF(d, trig);
     float v[4];
@@ -696,6 +738,7 @@ static void dev_state(const Dev *d, NnPadState *o) {      /* lock held */
         *px = (int)(x * k * 32767.0f + (x * k >= 0 ? 0.5f : -0.5f)); *py = (int)(y * k * 32767.0f + (y * k >= 0 ? 0.5f : -0.5f));
     }
     sensors(d, o);
+    if (!d->gca && gc_like(d)) { o->gc = 1; o->trig_l = gc_trigger(d, 6); o->trig_r = gc_trigger(d, 7); }
     if (d->gca) {
         o->gc = 1;
         o->trig_l = (int)(src_val(d, mk(SK_AXP, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0)) * 32767.0f + 0.5f);
@@ -708,11 +751,32 @@ int nnpad_is_gc(int player) {
     if (!g_sdl_ok || player < 0 || player > 7) return 0;
     lock();
     Dev *d = dev_of(player);
-    r = d && d->gca;
+    r = d && gc_like(d);
     unlock();
     return r;
 }
 int nnpad_gc_native(void) { return !g_cfg.gc_pro; }
+/* One line for each controller at the start of an online match, for a report of "not my controls": which one the player plays with, what
+ * the game takes it for, and what of controllers.ini applies to it. */
+void nnpad_match_log(int player, int keyboard) {
+    int seen = 0;
+    if (!g_sdl_ok) return;
+    lock();
+    for (int i = 0; i < MAXDEV; i++) {
+        const Dev *d = &g_dev[i];
+        if (!d->used || d->ignored || !d->js) continue;
+        const DevCfg *c = dev_cfg(d), *t = type_cfg(d);
+        char inv[4][32];
+        for (int k = 0; k < 4; k++) snprintf(inv[k], sizeof inv[k], "%s %s (%d%d%d)", g_stk[k], stick_inv(d, k) ? "on" : "off", g_cfg.def.inv[k] > 0, t->inv[k] > 0, c && c->inv[k] > 0);
+        int own = 0; for (int b = 0; b < 24; b++) own += prof_set(d, b);
+        if (d->slot == player) seen = 1;
+        say("[pads] match start: %s \"%s\" %04x:%04x, player %d's place, %s, given to the game as a %s controller, letters by %s, %d own bindings, own section %s; stick inversion (general, type, own section): %s, %s, %s, %s\n",
+            d->slot == player ? "this game's player plays with" : "also connected:", d->name, SDL_GetJoystickVendor(d->js), SDL_GetJoystickProduct(d->js), d->slot + 1,
+            d->gp ? type_name(d->gtype) : "joystick without mapping", gc_like(d) && !g_cfg.gc_pro ? "GameCube" : "Pro", eff_layout(d) ? "label" : "position", own, c ? "yes" : "no", inv[0], inv[1], inv[2], inv[3]);
+    }
+    unlock();
+    if (!seen) say("[pads] match start: this game's player plays with %s (player %d's place)\n", keyboard ? "the keyboard" : "no controller known here", player + 1);
+}
 
 int nnpad_present(int player) {
     int r = 0;
@@ -1177,6 +1241,63 @@ int nnpad_selftest(const NnHidHooks *h) {
         SDL_DetachVirtualJoystick(gid);
         settle();
         check(!nnpad_is_gc(2) && h->style(2) == 0, "GameCube adapter: unplugged port: player 3 is gone");
+    }
+
+    /* ---- the other GameCube controllers (gc_like): an adapter in PC mode, one known by its name only; a real Pro Controller beside them */
+    for (int w = 0; w < 3; w++) {
+        static const struct { Uint16 v, p; const char *name; int gc; } k[3] = {{0x0079, 0x1844, "Selftest PC mode port", 1}, {0x1209, 0x0901, "Selftest Wired GameCube Controller", 1}, {0x057E, 0x2009, "Selftest Pro Controller", 0}};
+        static const struct { int sdl; uint64_t gc, pro; } b[] = {
+            {SDL_GAMEPAD_BUTTON_START, 1 << 10, 1 << 10}, {SDL_GAMEPAD_BUTTON_DPAD_UP, 1 << 13, 1 << 13},
+            {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 1 << 9, 1 << 7}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 1 << 9, 1 << 6}, {SDL_GAMEPAD_BUTTON_MISC3, 1 << 6, 0}, {SDL_GAMEPAD_BUTTON_MISC4, 1 << 7, 0}};
+        SDL_VirtualJoystickDesc d; uint32_t trig[2], a; uint64_t gb; char what[200]; int p = -1, ok = 1;
+        SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.vendor_id = k[w].v; d.product_id = k[w].p; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        d.name = k[w].name; d.userdata = (void *)(intptr_t)14; d.Rumble = vj_rumble;
+        SDL_JoystickID gid = SDL_AttachVirtualJoystick(&d); settle();
+        SDL_Joystick *gj = SDL_OpenJoystick(gid); vj_clear(gj, SDL_GAMEPAD_BUTTON_COUNT, 6); settle();
+        const Dev *dv = NULL; for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].id == gid) { dv = &g_dev[i]; p = dv->slot; }
+        if (!dv || p < 0) { check(0, k[w].name); continue; }
+        printf("    \"%s\": %s, player %d\n", dv->name, type_name(dv->gtype), p + 1);
+        for (int mode = 0; mode < 2; mode++) {          /* native, then gamecube_style = pro */
+            int gc = k[w].gc && !mode;
+            if (mode) { Sleep(1100); write_text(path, "[general]\r\ngamecube_style = pro\r\n"); Sleep(1100); nnpad_poll(1); }
+            #define GET() do { if (gc) h->gc_state((uint32_t)p, &gb, trig, &a); else { h->state((uint32_t)p, &gb, st, &a); trig[0] = trig[1] = 0; } } while (0)
+            ok = h->style((uint32_t)p) == (gc ? 0x20u : 1u) && nnpad_is_gc(p) == gc;
+            GET(); ok = ok && gb == 0 && a == 3 && !trig[0] && !trig[1];
+            for (size_t i = 0; i < sizeof b / sizeof b[0]; i++) {
+                SDL_SetJoystickVirtualButton(gj, b[i].sdl, true); settle(); GET();
+                if (gb != (gc ? b[i].gc : b[i].pro)) { ok = 0; printf("    SDL button %d gives %llx\n", b[i].sdl, (unsigned long long)gb); }
+                SDL_SetJoystickVirtualButton(gj, b[i].sdl, false);
+            }
+            SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767); SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -26000); settle(); GET();
+            if (gb != (gc ? 1u << 6 : 1u << 8) || (gc && !(near_((int)trig[0], 32767, 2) && near_((int)trig[1], 3384, 300)))) { ok = 0; printf("    triggers: %llx %u %u\n", (unsigned long long)gb, trig[0], trig[1]); }
+            SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768); settle();
+            snprintf(what, sizeof what, "%s, gamecube_style = %s: a %s controller; %s", k[w].name, mode ? "pro" : "native", gc ? "GameCube" : "Pro",
+                     gc ? "L / R = triggers (analog) and clicks, Z = ZR, no ZL" : "L / R = shoulders, ZL / ZR = triggers");
+            check(ok, what);
+            if (gc) {
+                static const int face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH}; int by = 1;
+                for (int f = 0; f < 4; f++) {
+                    SDL_GamepadButtonLabel l = SDL_GetGamepadButtonLabel(dv->gp, (SDL_GamepadButton)face[f]);
+                    int want = l == SDL_GAMEPAD_BUTTON_LABEL_A ? 0 : l == SDL_GAMEPAD_BUTTON_LABEL_B ? 1 : l == SDL_GAMEPAD_BUTTON_LABEL_X ? 2 : l == SDL_GAMEPAD_BUTTON_LABEL_Y ? 3 : -1;
+                    SDL_SetJoystickVirtualButton(gj, face[f], true); settle(); GET(); SDL_SetJoystickVirtualButton(gj, face[f], false);
+                    printf("    SDL face %d has the letter %d and gives %llx\n", face[f], want, (unsigned long long)gb);
+                    by = by && want >= 0 && gb == 1ull << want && (f || !want);
+                }
+                check(by, "  A B X Y go by their letters, A at the bottom");
+                h->gc_erm((uint32_t)p, 1); int on = g_vj[14].lo == 65535; h->gc_erm((uint32_t)p, 0);
+                check(on && !g_vj[14].lo, "  the motor starts and stops");
+                Sleep(1100); write_text(path, w ? "[type generic]\r\nmap.ZR = lefttrigger\r\nmap.L = leftshoulder\r\n" : "[type gamecube]\r\nmap.ZR = lefttrigger\r\nmap.L = leftshoulder\r\n"); Sleep(1100); nnpad_poll(1);
+                SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767); settle(); GET(); int m = gb == 1u << 9 && !trig[0];
+                SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true); settle(); GET();
+                m = m && gb == 1u << 6 && trig[0] == 32767; SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false); settle();
+                check(m, "  the player's own bindings of its kind win, the analog L goes with them");
+            }
+            #undef GET
+        }
+        nnpad_match_log(p, 0);
+        Sleep(1100); write_text(path, "[general]\r\n"); Sleep(1100); nnpad_poll(1);
+        SDL_CloseJoystick(gj); SDL_DetachVirtualJoystick(gid); settle();
     }
 
     /* ---- buttons, positional layout */

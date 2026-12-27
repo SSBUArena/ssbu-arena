@@ -17,8 +17,9 @@ typedef struct {
 } NnPadState;
 
 int  nnpad_init(void);                           /* SDL up (no video, no window); 0 = failed. Also loads controllers.ini. */
-int  nnpad_is_gc(int player);                    /* the device of this player slot is a GameCube controller (from the adapter) */
+int  nnpad_is_gc(int player);                    /* the device of this player slot is a GameCube controller (from the adapter, or any other one: nnpad_sdl.c gc_like) */
 int  nnpad_gc_native(void);                      /* controllers.ini gamecube_style: 1 = native GameCube style (default), 0 = as a Pro Controller */
+void nnpad_match_log(int player, int keyboard);  /* the controllers, one log line each, at the start of an online match */
 void nnpad_poll(int force);                      /* hot-plug, config reload; cheap when called often (at most once per ms) */
 int  nnpad_present(int player);                  /* a device is assigned to this player slot */
 int  nnpad_get(int player, NnPadState *out);     /* 0 = none */
