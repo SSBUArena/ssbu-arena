@@ -1994,6 +1994,39 @@ static void net_end_hook(Ctx *c, void *user) {
         (unsigned)(c->x[1] & 0xff), (unsigned long long)c->x[30], rd8(o + 0x62), rd8(o + 0x63), rd8(o + 0x5e), rd8(o + 0x5f), rd8(o + 0x39), rd16(o + 0x48), rd16(o + 0x4c), rd16(o + 2), rd16(o + 4), g_onl_fight, rbn_now()); fflush(stdout); }
     g_orig_net_end(c);
 }
+/* "GET READY" FOR EVER (players of 0.2.9x, issue #49: "Get Ready" at the start of a ranked match, nothing works, only closing the
+ * game). The waiting stage's state 0x7101566f30 waits for one byte of the game's session manager M (+0x26a62: the job that waits for
+ * every station of the match is done) and looks at nothing else. That job (0x71016a2280, a function object at M + 0x40, its pointer at
+ * M + 0x60) takes itself off when the session has failed meanwhile (the error's level M + 0x26aa0 is 2 or more) and leaves the byte at
+ * 0: nobody sets it any more. SSBU_GETREADY_FIX (default 1): the byte still 0 with no job there for a second: the byte is set here with no
+ * station in the result word (+0x26a34), as the job itself does when it finds the session gone (0x71016a2378), and the game goes on
+ * from there by itself. =0: as before. SSBU_TEST_GETREADY (TEST only, default off): cut:<ms> = this game's traffic with the other
+ * station is dropped for so long from the state's first frame, quit = this game closes there, log = only the lines. */
+static ImportFn g_orig_getready;
+static void getready_hook(Ctx *c, void *user) {
+    (void)user;
+    static ULONGLONG t0, last, stuck; static int said_done = -1, said_job = -1, said_lvl = -1, n, fixed; static const char *test; static int fix = -1;
+    if (fix < 0) { const char *e = getenv("SSBU_GETREADY_FIX"); fix = !(e && e[0] == '0'); test = getenv("SSBU_TEST_GETREADY"); }
+    uint64_t g = rd64(GA(0x71052c3c58ULL)), h = g ? rd64(g + 8) : 0, m = h ? rd64(h + 0x88) : 0;
+    ULONGLONG now = GetTickCount64();
+    if (m) {
+        int done = rd8(m + 0x26a62), job = rd64(m + 0x60) != 0, lvl = rd8(m + 0x26aa0);
+        if (!last || now - last > 2000) { t0 = now; stuck = 0; fixed = 0; said_done = said_job = said_lvl = -1; n++;
+            if (test && !strncmp(test, "cut:", 4)) { void net_game_cut(uint32_t ip, int ms); printf("[online] TEST: Get Ready: the traffic cut for %d ms (SSBU_TEST_GETREADY)\n", atoi(test + 4)); net_game_cut(0xFFFFFFFFu, atoi(test + 4)); }
+            if (test && !strcmp(test, "quit")) { printf("[online] TEST: Get Ready: this game closes itself (SSBU_TEST_GETREADY)\n"); fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); } }
+        last = now;
+        if (test && (done != said_done || job != said_job || lvl != said_lvl)) {
+            printf("[online] Get Ready #%d, %.2f s: done %d, job %d, error level %d, result %x, state of the session %d\n", n, (now - t0) / 1000.0, done, job, lvl, rd32(m + 0x26a34), (int)rd32(m + 0x269c0)); fflush(stdout);
+            said_done = done; said_job = job; said_lvl = lvl; }
+        if (!done && !job) {
+            if (!stuck) stuck = now;
+            else if (fix && !fixed && now - stuck >= 1000) { fixed = 1;
+                printf("[online] Get Ready: the game's wait for the other players ended without an answer (error level %d): told the game that nobody came, it goes on by itself (SSBU_GETREADY_FIX)\n", lvl); fflush(stdout);
+                wr32(m + 0x26a34, 0); wr32(m + 0x26a38, 0); wr8(m + 0x26a62, 1); }
+        } else stuck = 0;
+    }
+    g_orig_getready(c);
+}
 /* (10/12, SSBU_QUIT_NOERR, rb_net.c rbn_quit_drop_error) 0x710167ebf0 (error queue, w1 code, w2, w3): the game queues a network
  * error for its "connection error" dialog (a deque of 0x1c-byte entries; the same code + type is queued once). Its fight netcode
  * queues one when the other station is gone: the station handler 0x71016cf4dc (-0x3dd, return addresses 0x71016cfdac /
@@ -2200,6 +2233,7 @@ static void bacss_init(void) {
         if (online_rb_on()) printf("[online] A3: hook on the controls object's queue pop 0x7101754990: id %d\n", hook_install(GA(0x7101754990ULL), ctl_pop_hook, NULL, &g_orig_ctl_pop));
         if (online_rb_on()) printf("[online] A3: hooks on the game's fight netcode 0x71016d5ff0 / 0x71016d78d0: ids %d %d\n", hook_install(GA(0x71016d5ff0ULL), net_pre_hook, NULL, &g_orig_net_upd[0]), hook_install(GA(0x71016d78d0ULL), net_upd_hook, NULL, &g_orig_net_upd[1]));
         if (online_rb_on()) printf("[online] A3: hook on the game's fight netcode's end 0x71016ce960: id %d\n", hook_install(GA(0x71016ce960ULL), net_end_hook, NULL, &g_orig_net_end));
+        { int online_nex_on(void); if (online_nex_on()) printf("[online] hook on the waiting stage's Get Ready 0x7101566f30: id %d (SSBU_GETREADY_FIX)\n", hook_install(GA(0x7101566f30ULL), getready_hook, NULL, &g_orig_getready)); }
         { int online_nex_on(void); if (online_nex_on()) printf("[online] hook on the result handler's reward 0x7101518820: id %d\n", hook_install(GA(0x7101518820ULL), reward_hook, NULL, &g_orig_reward)); }
         { int online_nex_on(void); void online_elo_hooks(void); if (online_nex_on()) online_elo_hooks(); }
         { int online_nex_on(void); void online_mastery_hooks(void); if (online_nex_on()) online_mastery_hooks(); } }      /* (22/11) online_mastery.c: the Online select's mastery card */      /* (0.2.53, online_elo.c) phase 2: the game's own panel shows the elo */
