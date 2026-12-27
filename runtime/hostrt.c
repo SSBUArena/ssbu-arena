@@ -1620,6 +1620,10 @@ static void diag_modules(FILE *f) {
 
 /* The crash report also goes to <exe name>_crash.txt next to the exe (appended; SSBU_REPORT_DIR: there), as the freeze
  * watchdog does with _freeze.txt: a game started without --log loses its console output when it exits. */
+void nvn_vk_crash_note(const char *module);         /* nvn_vk_skip.inc: the pipeline the graphics driver's compiler crashed on is left out from the next start */
+void nvn_vk_report_compiles(void (*line)(const char *text));
+static FILE *g_crash_f;
+static void crash_line(const char *text) { fputs(text, g_crash_f); }
 static void crash_file_report(EXCEPTION_POINTERS *ep) {
     char path[2 * MAX_PATH];
     if (!diag_report_path(path, sizeof path, "_crash.txt")) return;
@@ -1643,6 +1647,7 @@ static void crash_file_report(EXCEPTION_POINTERS *ep) {
     fprintf(f, "host registers: rax %016llx rbx %016llx rcx %016llx rdx %016llx\n                rsi %016llx rdi %016llx rbp %016llx rsp %016llx\n"
                "                r8  %016llx r9  %016llx r10 %016llx r11 %016llx\n                r12 %016llx r13 %016llx r14 %016llx r15 %016llx\n",
             cx->Rax, cx->Rbx, cx->Rcx, cx->Rdx, cx->Rsi, cx->Rdi, cx->Rbp, cx->Rsp, cx->R8, cx->R9, cx->R10, cx->R11, cx->R12, cx->R13, cx->R14, cx->R15);
+    g_crash_f = f; nvn_vk_report_compiles(crash_line);
     MEMORY_BASIC_INFORMATION mbi;       /* a stack overflow leaves rsp on a guard page: reading it would fault again */
     if (VirtualQuery((void *)(uintptr_t)(cx->Rsp - 0x40), &mbi, sizeof mbi) && mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
         fprintf(f, "host stack from rsp-0x40:\n");
@@ -1710,6 +1715,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
         char mname[MAX_PATH] = "?";
         if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)er->ExceptionAddress, &mod) && mod)
             GetModuleFileNameA(mod, mname, MAX_PATH);
+        nvn_vk_crash_note(base_name(mname));
         printf("\nHOST EXCEPTION 0x%08lx at host address %p (%s + 0x%llx)\n", er->ExceptionCode, er->ExceptionAddress, base_name(mname),
                mod ? (unsigned long long)((uintptr_t)er->ExceptionAddress - (uintptr_t)mod) : 0ull);
     }

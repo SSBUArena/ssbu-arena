@@ -2874,6 +2874,7 @@ static void compute_dispatch(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (v->images) { nvn_vk_missing("a compute program that uses images (nvnCommandBufferBindImage)"); return; }
     if (v->nsmp > 32) { nvn_vk_missing("a compute program with more than 32 samplers"); return; }
     if (!gx || !gy || !gz) return;
+    if (vk_left_out(v->h, 0, 0)) return;           /* nvn_vk_skip.inc */
     int bge = -1;
     if (g_bgc_on < 0) bgc_on();
     if (g_bgc_on > 0 && v->ssbo_w) {               /* SSBU_VK_BGCOMPUTE: a learned dispatch is left out; else its buffers are followed */
@@ -2909,6 +2910,7 @@ static void compute_dispatch(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
 }
 static void compute_pipe_make(VStage *v) {         /* any thread */
+    if (vk_left_out(v->h, 0, 0)) return;           /* v->cp stays NULL: its dispatches are left out (compute_dispatch) */
     stage_mod_get(v);                              /* (round 20) SSBU_VK_MOD_DROP: the module is there while the pipeline is made */
     {
         VkDescriptorSetLayoutBinding b0[40], b1[64];
@@ -2928,7 +2930,9 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = v->mod; ci.stage.pName = "main"; ci.layout = v->cl;
         VkPipeline cp = NULL;
+        making_begin("compute program", v->h, v->h, 0);
         VkResult r = pw_compute(&ci, &cp);         /* PR #33: vkCreateComputePipelines (g_pcache), measured with SSBU_VK_PREWARM_PROFILE=1 */
+        making_end();
         if (r != VK_SUCCESS) vkd_fail("vkCreateComputePipelines (compute stage %u): %s", v->id, vk_result_name(r));
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
@@ -3085,6 +3089,7 @@ static int draw_prepare(unsigned prim) {
     if (vs) { uint32_t need = fs ? fs->in_attr & ~(vs->out_attr & ~vs->fo) : 0; if (need != vs->fo) vs = vstage_get(R.prog[0], 0, key0, need); }
     if (g_skip_flag) { g_skip_flag = 0; if (!vs || (!depth_only && !fs)) return 0; }      /* shader_wait = skip: the draw is left out (counted in vstage_get) */
     if (!vs || (!depth_only && !fs)) { nvn_vk_missing("a draw whose vertex or fragment stage could not be translated or compiled (the log names the stage)"); return 0; }
+    if (vk_left_out(vs->h, fs ? fs->h : 0, 1)) return 0;      /* the driver's compiler crashed on it before (nvn_vk_skip.inc) */
     if (D.has_ckpt || g_ld_cap) { g_dvs = vs; g_dfs = fs; }    /* PR #32: for the device loss report's draw markers; (amd-black) lumdiag's capture frames */
 
     /* 1. textures (may upload, change layouts, end the pass) */

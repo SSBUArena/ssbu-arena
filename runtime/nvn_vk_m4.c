@@ -149,6 +149,7 @@ static const char *vkc_dir(void) {
 }
 static const char *vkc_file(const char *name) { static char p[4][260]; static LONG i; char *b = p[InterlockedIncrement(&i) & 3]; snprintf(b, 260, "%s/%s", vkc_dir(), name); return b; }
 #include "nvn_vk_pbin.inc"                         /* (perf-1201) SSBU_VK_PBIN: pipelines from the driver's kept binaries (VK_KHR_pipeline_binary) */
+#include "nvn_vk_skip.inc"                         /* what the driver is compiling (crash reports), the pipelines left out (vulkan_skip_auto.txt), compile_thread */
 static void compute_pipe_make(VStage *v);
 static uint64_t g_spv_unused;
 static int g_offline;                              /* --prepare-shaders: stages are translated and written to ..\cache\vk, no Vulkan device exists */
@@ -702,6 +703,7 @@ static PairLib *pairlib_ensure(VStage *vs, VStage *fs, int samples, int sshade, 
     LeaveCriticalSection(&g_sh_lock);
     if (!mine) { if (*how == 2) { InterlockedIncrement64(&g_gpl_wait); InterlockedAdd64(&g_gpl_wait_tk, tk() - t0); } return l; }
     *how = 1;
+    if (vk_left_out(vs->h, fs ? fs->h : 0, 1)) { EnterCriticalSection(&g_sh_lock); l->state = 2; WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock); return l; }      /* (no draw asks for it: draw_prepare) */
     VkDescriptorSetLayoutBinding b0[80], b1[140];
     layout_bindings(vs, 0, b0, &l->nb[0], b1, &l->nb[1]);
     if (fs) layout_bindings(fs, 1, b0, &l->nb[0], b1, &l->nb[1]);
@@ -740,7 +742,9 @@ static PairLib *pairlib_ensure(VStage *vs, VStage *fs, int samples, int sshade, 
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &gl; gi.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT; gi.stageCount = fs ? 2 : 1; gi.pStages = st; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pDynamicState = &dy; gi.layout = l->layout;
+    making_begin("pair library", vk_pair_id(vs->h, fs ? fs->h : 0), vs->h, fs ? fs->h : 0);
     VkResult r = pw_graphics(g_pcache, &gi, &l->lib);
+    making_end();
     if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines, pair library (vertex stage %u, fragment stage %u): %s", vs->id, fs ? fs->id : 0, vk_result_name(r));
     LONG64 dt = tk() - t0;
     EnterCriticalSection(&g_sh_lock);
@@ -859,6 +863,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     LeaveCriticalSection(&g_sh_lock);
     if (!mine) { if (*how == 2) { InterlockedIncrement64(&g_gpl_wait); InterlockedAdd64(&g_gpl_wait_tk, tk() - t0); } return *lib; }
     *how = 1;
+    if (vk_left_out(v->h, 0, 0)) { EnterCriticalSection(&g_sh_lock); *state = 2; WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock); return VK_NULL_HANDLE; }
     int isfs = v->stage == 1;
     VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     st.stage = isfs ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT; st.module = v->mod; st.pName = "main";
@@ -885,6 +890,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     FbRec fb_all = {0, 0}, fb_st = {0, 0};
     FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb_all, 1, &fb_st};
     ri.pNext = &fbi;
+    making_begin(isfs ? "fragment stage library" : "vertex stage library", v->h, isfs ? 0 : v->h, isfs ? v->h : 0);
     VkResult r = pw_graphics(g_pcache, &gi, lib);
     /* (2026-10-21, tester: AMD RX 6750 XT, VK_ERROR_INITIALIZATION_FAILED during the first-run preparation) tried again, then
      * without the pipeline cache; if the driver still refuses, the next start uses whole pipelines (no stage libraries):
@@ -895,6 +901,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
         Sleep(50 << t);
         r = pw_graphics(t == 2 ? VK_NULL_HANDLE : g_pcache, &gi, lib);
     }
+    making_end();
     if (r != VK_SUCCESS) {
         /* (0.2.8) a refusal in one run only is not the driver's last word (a VK_ERROR_UNKNOWN once in a preparation on the
          * owner's NVIDIA card, every other run fine): the first one is noted, the next start tries the libraries again,
@@ -954,7 +961,10 @@ static void gpl_optimise(Pipe *p) {                /* a worker */
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &pli; gi.layout = g_ulayout; gi.flags = VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT;
     LONG64 t_dirty = tk();
-    if (pw_graphics(g_pcache, &gi, &opt) != VK_SUCCESS || !opt) return;
+    making_begin("pipeline (optimised link)", vk_pair_id(p->vs->h, p->fs ? p->fs->h : 0), p->vs->h, p->fs ? p->fs->h : 0);
+    VkResult ro = pw_graphics(g_pcache, &gi, &opt);
+    making_end();
+    if (ro != VK_SUCCESS || !opt) return;
     pc_dirty_time(t_dirty);
     p->p_fast = InterlockedExchangePointer((void *volatile *)&p->p, opt);
     InterlockedIncrement64(&g_gpl_opt_n); InterlockedAdd64(&g_gpl_opt_tk, tk() - t0);
@@ -963,6 +973,7 @@ static void gpl_optimise(Pipe *p) {                /* a worker */
  * the driver), then marks it made. Returns the milliseconds it took. */
 static double pipe_build0(Pipe *p);
 static double pipe_build(Pipe *p) {                /* (round 20) SSBU_VK_MOD_DROP: the stages' modules are there while it is made */
+    if (vk_left_out(p->vs->h, p->fs ? p->fs->h : 0, 1)) { EnterCriticalSection(&g_sh_lock); p->state = 2; WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock); return 0; }      /* p->p stays NULL: its draws are left out (draw_prepare) */
     if (!mod_drop_on()) return pipe_build0(p);
     stage_mod_get(p->vs); stage_mod_get(p->fs);
     double ms = pipe_build0(p);
@@ -989,7 +1000,9 @@ static double pipe_build0(Pipe *p) {
         FbRec fb_all = {0, 0};
         FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb_all, 0, NULL};
         pli.pNext = &fbi;
+        making_begin("pipeline (link)", vk_pair_id(vs->h, fs ? fs->h : 0), vs->h, fs ? fs->h : 0);
         VkResult r = pw_graphics(g_pcache, &gi, &p->p);
+        making_end();
         if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines, link of stage libraries (vertex stage %u, fragment stage %u, %d colour targets, depth format %d): %s", k->vs, k->fs, k->ncolor, k->dfmt, vk_result_name(r));
         LONG64 dt = tk() - t1;
         fb_note(1, &fb_all, dt);
@@ -1014,7 +1027,9 @@ static double pipe_build0(Pipe *p) {
         pli.libraryCount = 3; pli.pLibraries = libs;
         VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         gi.pNext = &pli; gi.layout = l->layout;
+        making_begin("pipeline (link)", vk_pair_id(vs->h, fs ? fs->h : 0), vs->h, fs ? fs->h : 0);
         VkResult r = pw_graphics(g_pcache, &gi, &p->p);
+        making_end();
         if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines, link of libraries (vertex stage %u, fragment stage %u, %d colour targets, depth format %d): %s", k->vs, k->fs, k->ncolor, k->dfmt, vk_result_name(r));
         LONG64 dt = tk() - t1;
         p->layout = l->layout; p->dl[0] = l->dl[0]; p->dl[1] = l->dl[1]; p->nb[0] = l->nb[0]; p->nb[1] = l->nb[1]; p->push0 = l->push0; p->libbed = 1; p->lib_how = (uint8_t)how;
@@ -1094,7 +1109,9 @@ static double pipe_build0(Pipe *p) {
     gi.pNext = &ri; gi.stageCount = fs ? 2 : 1; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout; NVK_VI_PIPE(k, dyn, &gi)
     LONG64 t_whole = tk();
+    making_begin("pipeline", vk_pair_id(vs->h, fs ? fs->h : 0), vs->h, fs ? fs->h : 0);
     VkResult r = pw_graphics(g_pcache, &gi, &p->p);
+    making_end();
     if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines (vertex stage %u, fragment stage %u, %d colour targets, depth format %d): %s", k->vs, k->fs, k->ncolor, k->dfmt, vk_result_name(r));
     {   /* (amd-start-hold) TEST ONLY, SSBU_VK_TEST_PIPE_MS=<ms>: every whole pipeline costs that much more (a Sleep on the thread
          * that makes it), to see on a fast GPU what a start does where one costs ~180 ms (an AMD RX 6750 XT whose pipeline cache
@@ -2262,7 +2279,7 @@ static int pw_order_start(void) {                  /* 1 = the read-ahead thread 
     CloseHandle(t);
     return 1;
 }
-static void pw_workers_start(void) { for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 0, pw_main, (void *)(uintptr_t)i, 0, NULL); }
+static void pw_workers_start(void) { for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = compile_thread(pw_main, (void *)(uintptr_t)i); }
 static void cache_wipe_stale(void);                /* SSBU_PREPARE_ONLY: the records of an older shader version (below prep_start) */
 static void prewarm_start(void) {
     if (getenv("SSBU_PREPARE_ONLY") && atoi(getenv("SSBU_PREPARE_ONLY"))) cache_wipe_stale();
@@ -3388,7 +3405,7 @@ static void prep_start(void) {
         TerminateProcess(GetCurrentProcess(), g_prep_marked && on && g_m4_on ? 0 : 3);
     }
     if (!on || !g_m4_on) return;
-    g_prep_thread = CreateThread(NULL, 0, prep_main, NULL, 0, NULL);
+    g_prep_thread = compile_thread(prep_main, NULL);
     if (g_prep_only && !g_prep_marked) CloseHandle(CreateThread(NULL, 0, prep_only_progress, NULL, 0, NULL));
 }
 /* SSBU Arena, SSBU_PREPARE_ONLY (the launcher's preparation): when no marker of THIS shader version (MX_VK_VERSION and
