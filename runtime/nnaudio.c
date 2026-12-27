@@ -245,7 +245,7 @@ static void audio_InitializeAudioOutParameter(Ctx *c) {   /* (AudioOutParameter 
     wr16(A0 + 6, 0);
 }
 
-/* (round 12) SSBU_AUDIO_QUIET=1, default off. The thread "nus3::audio update" costs ~1.3-1.5 ms of CPU per frame even when the host
+/* (round 12) SSBU_AUDIO_QUIET, default on (27/12), =0 off. The thread "nus3::audio update" costs ~1.3-1.5 ms of CPU per frame even when the host
  * volume is 0 (every test copy): the game mixes 512 frames per buffer whatever the volume. 36 % of it is one function, 0x71039964f0: a
  * stereo reverb of the Freeverb kind (8 comb + 4 all-pass filters per channel, scalar floats sample by sample), called through the
  * effect chain's virtual table (blr) from the mixer 0x7103987890 with (effect, in L, in R, out L, out R, frames, stride); it writes only
@@ -256,7 +256,7 @@ static void audio_InitializeAudioOutParameter(Ctx *c) {   /* (AudioOutParameter 
  * what they held (silence anyway). Voices, positions, buffer order and the release event are the same as before: only the reverb's own
  * memory and the (inaudible) samples differ. When the volume comes back the reverb runs again from the state it was left in (its tail
  * starts from there: a fraction of a second). Never with SSBU_WAV (it wants the real samples; SSBU_AUDIO_HASH hashes what is handed over,
- * so a muted run with both shows the skip). Installed on 13.0.4
+ * so a muted run with both shows the skip). Installed on 13.0.4 and 13.0.5 (0x7103996aa0 there, +0x5b0: all 353 words the same)
  * only, and only if the function's first 8 words are the ones read off the 13.0.4 main.elf. Counts in audio_report. */
 static int audio_silent(void) { return !g_wave || g_host_percent == 0; }
 static void audio_reverb_hook(Ctx *c, void *user) {
@@ -270,14 +270,15 @@ static void audio_quiet_install(void) {
     if (done) return;
     done = 1;
     const char *e = getenv("SSBU_AUDIO_QUIET");
-    if (!e || atoi(e) != 1) return;
+    if (e && e[0] && atoi(e) != 1) return;
     if (getenv("SSBU_WAV")) { printf("nn::audio: SSBU_AUDIO_QUIET ignored (SSBU_WAV wants the real samples)\n"); return; }
     static const uint32_t words[8] = {0x39409408u, 0x34000928u, 0xbd401c01u, 0x1e2c1003u, 0x1e2e1002u, 0x1e230824u, 0x1e213841u, 0xbd400c00u};
-    uint64_t a = GUEST_BASE + 0x39964f0ull;
-    if (g_game_build != GAME_13_0_4 || memcmp((const void *)(uintptr_t)a, words, sizeof words)) { printf("nn::audio: SSBU_AUDIO_QUIET: not the 13.0.4 reverb at %llx: off\n", (unsigned long long)a); return; }
+    int is5 = g_game_build == GAME_13_0_5;
+    uint64_t a = is5 ? GUEST_BASE + 0x3996aa0ull : GUEST_BASE + 0x39964f0ull;
+    if ((g_game_build != GAME_13_0_4 && !is5) || memcmp((const void *)(uintptr_t)a, words, sizeof words)) { printf("nn::audio: SSBU_AUDIO_QUIET: not the reverb of 13.0.4 / 13.0.5 at %llx: off\n", (unsigned long long)a); return; }
     int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);      /* fighter_sdk\hook_host.c */
     if (!hook_install(a, audio_reverb_hook, NULL, &g_reverb_orig)) { printf("nn::audio: SSBU_AUDIO_QUIET: hook FAILED: off\n"); return; }
-    printf("nn::audio: SSBU_AUDIO_QUIET: the reverb 0x71039964f0 is skipped while nothing can be heard (host volume 0 / no device)\n");
+    printf("nn::audio: SSBU_AUDIO_QUIET: the reverb 0x%llx is skipped while nothing can be heard (host volume 0 / no device)\n", (unsigned long long)a);
 }
 
 static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::SystemEvent *, const AudioOutParameter &) -> Result */
