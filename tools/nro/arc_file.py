@@ -22,9 +22,11 @@ installer is run again (the other product changed or removed its files).
     open_arc(path)   path names data.arc; returns a binary file object for whichever form is there
     arc_exists(path) True when one of the forms is there
 """
+import bisect
 import io
 import os
 import struct
+import zlib
 
 ARCL_MAGIC = b'SSBUARCL'
 ARCK_MAGIC = b'SSBUARCK'       # with encrypted sources (an Arena from before this form refuses it, instead of reading encrypted bytes)
@@ -41,46 +43,54 @@ def file_stamp(path):
     return st.st_size, st.st_mtime_ns // 100 + 116444736000000000
 
 
-def _same(a, b):
-    f = lambda p: p.replace('/', '\\').lower()
-    return f(a) == f(b)
-
-
 def crypt_regions(crypt, sources):
-    """romfs.crypt's lines for `sources` (paths; one source may have several names): [[(from, to, nca, key, counter)] of each source].
-    As OpenSmash's runtime reads it: a line for another file is not looked at, the same line twice counts once, two different
+    """romfs.crypt's lines for `sources` (paths; one source may have several names): [[(from, to, nca, key, counter)] of each source,
+    in order]. As OpenSmash's runtime reads it: its first line says how many lines there are and their CRC-32 (tools/nca.py crypt_sum;
+    not there before 0.6.4), a line for another file is not looked at, nor a sample, the same line twice counts once, two different
     lines for the same bytes are an error."""
-    out = [[] for _ in sources]
+    names = {}
+    for i, s in enumerate(sources):
+        for n in ([s] if isinstance(s, str) else s):
+            names.setdefault(n.replace('/', '\\').lower(), set()).add(i)
+    out = [set() for _ in sources]
     with open(crypt, encoding='utf-8-sig') as f:
-        for line in f:
-            p = line.rstrip('\r\n').split('\t')
-            if len(p) != 6:
-                continue
-            for i, names in enumerate(sources):
-                if not any(_same(p[0], n) for n in ([names] if isinstance(names, str) else names)):
-                    continue
-                r = (int(p[1]), int(p[2]), int(p[3]), bytes.fromhex(p[4]), bytes.fromhex(p[5]))
-                if len(r[3]) != 16 or len(r[4]) != 8 or not r[2] <= r[0] < r[1]:
-                    raise ValueError('%s: a line cannot be read' % crypt)
-                if r in out[i]:
-                    continue
-                if any(q[0] < r[1] and r[0] < q[1] for q in out[i]):
-                    raise ValueError('%s has two different lines for the same part of a file' % crypt)
-                out[i].append(r)
+        lines = [l for l in f.read().split('\n') if l]
+    if lines and lines[0].startswith('#romfs.crypt'):
+        head = lines.pop(0).split('\t')
+        if head[1:] != [str(len(lines)), '%08x' % zlib.crc32(''.join(l.split('\t', 1)[-1] + '\n' for l in lines).encode('utf-8'))]:
+            raise ValueError('%s is damaged (cut short or changed): set the game\'s data up again in OpenSmash' % crypt)
+    for line in lines:
+        p = line.split('\t')
+        if len(p) != 6:
+            continue
+        for i in names.get(p[0].replace('/', '\\').lower(), ()):
+            r = (int(p[1]), int(p[2]), int(p[3]), bytes.fromhex(p[4]), bytes.fromhex(p[5]))
+            if len(r[3]) != 16 or len(r[4]) != 8 or not r[2] <= r[0] < r[1]:
+                raise ValueError('%s: a line cannot be read' % crypt)
+            out[i].add(r)
+    out = [sorted(v) for v in out]
+    if any(a[1] > b[0] for v in out for a, b in zip(v, v[1:])):
+        raise ValueError('%s has two different lines for the same part of a file' % crypt)
     return out
 
 
 def decrypt(regions, off, data):
     """data = the bytes of a source from off on: those inside its encrypted regions decrypted"""
-    for lo, hi, nca, key, ctr in regions:
+    k = max(0, bisect.bisect_left(regions, (off + 1,)) - 1)
+    out = None
+    while k < len(regions) and regions[k][0] < off + len(data):
+        lo, hi, nca, key, ctr = regions[k]
+        k += 1
         a, b = max(off, lo), min(off + len(data), hi)
         if a < b:
             from Crypto.Cipher import AES
+            if out is None:
+                out = bytearray(data)
             pos = a - nca
             c = AES.new(key, AES.MODE_CTR, nonce=ctr, initial_value=pos >> 4)
             c.decrypt(bytes(pos & 15))
-            data = data[:a - off] + c.decrypt(data[a - off:b - off]) + data[b - off:]
-    return data
+            out[a - off:b - off] = c.decrypt(data[a - off:b - off])
+    return data if out is None else bytes(out)
 
 
 def write_arcl(path, size, sources, ranges, crypt=None):
@@ -176,7 +186,6 @@ class ArclFile(io.RawIOBase):
         return self.pos
 
     def pread(self, off, size):
-        import bisect
         size = max(0, min(size, self.size - off))
         out = bytearray()
         k = bisect.bisect_right(self.starts, off) - 1

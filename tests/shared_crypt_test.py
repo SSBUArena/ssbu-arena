@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(REPO, 'scripts'), os.path.join(REPO, 'tools', 'nro')]
@@ -117,13 +118,45 @@ def main():
             subprocess.run([sys.argv[1], '-O2', '-w', '-I', os.path.join(REPO, 'runtime'), src, '-o', exe], check=True)
             write(os.path.join(base, 'list.txt'), ''.join('%d %d\n' % r for r in reads).encode())
 
-        def c_reads():
+        def c_reads(**env):
             out = os.path.join(base, 'out.bin')
-            r = subprocess.run([exe, d, os.path.join(base, 'list.txt'), out], capture_output=True, text=True)
+            r = subprocess.run([exe, d, os.path.join(base, 'list.txt'), out], capture_output=True, text=True, env=dict(os.environ, **env))
             return (open(out, 'rb').read() if r.returncode == 0 else None), r.stdout.strip()
         if exe:
             got, said = c_reads()
             check('data.arcl read by the runtime: %s' % said, got == b''.join(want[o:o + n] for o, n in reads))
+
+            got, said = c_reads(SSBU_ROM_AES='0')
+            check('  the same without the AES instructions: %s' % said[:90], got == b''.join(want[o:o + n] for o, n in reads) and 'without them' in said)
+
+        def headed(*lines):
+            b = ''.join(lines)
+            return ('#romfs.crypt\t%d\t%08x\n' % (b.count('\n'), zlib.crc32(''.join(l.split('\t', 1)[1] + '\n' for l in b.splitlines()).encode()))) + b
+
+        # as an update read in place: thousands of lines with keys and counters of their own, a header, a sample
+        cuts = sorted(rnd.sample(range(lo // 16 + 1, hi // 16), 3000))
+        cuts = [lo] + [c * 16 for c in cuts] + [hi]
+        many, body = [], bytearray(plain)
+        for a, b in zip(cuts, cuts[1:]):
+            k, t = rnd.randbytes(16), rnd.randbytes(8)
+            if rnd.random() < 0.1:
+                continue                                  # (a part that is not encrypted)
+            body[a:b] = arc_file.decrypt([(a, b, nca, k, t)], a, bytes(body[a:b]))
+            many.append('%s\t%d\t%d\t%d\t%s\t%s\n' % (game, a, b, nca, k.hex(), t.hex()))
+        first = open(game, 'rb').read()
+        write(game, bytes(body))
+        sample = '%s\t=\t100\t50\t0badcafe\n' % game
+        rnd.shuffle(many)
+        write(crypt, headed(sample, *many, other, many[0]).encode())
+        arc_file.write_arcl(arcl, size, [game, upd], ranges, crypt)
+        f = arc_file.ArclFile(arcl)
+        check('%d lines, a header, a sample: read by Python' % len(many), f.read() == want and all(f.pread(o, n) == want[o:o + n] for o, n in reads))
+        f.close()
+        if exe:
+            for env in ({}, {'SSBU_ROM_AES': '0'}):
+                got, said = c_reads(**env)
+                check('  by the runtime %s' % env, got == b''.join(want[o:o + n] for o, n in reads))
+        write(game, first)
 
         def refused(what, body):
             write(crypt, body)
@@ -140,6 +173,9 @@ def main():
             check('%s: refused by every reader. %s' % (what, said), ok)
         refused('romfs.crypt without this game', other.encode())
         refused('two different lines for the same part', (line + line.replace(KEY.hex(), 'ab' * 16)).encode())
+        refused('one line lost under its header', headed(line, other).replace(other, '').encode())
+        refused('one line changed under its header', headed(line, other).replace(KEY.hex(), 'ab' * 16).encode())
+        write(crypt, (line + line.replace(KEY.hex(), 'ab' * 16)).encode())
         try:
             sg.RomImage(os.path.join(base, 'os')).close()
             check('two different lines: the installer refuses', False)
