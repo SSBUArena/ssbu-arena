@@ -1121,6 +1121,7 @@ def cold_seal(unit, grp, parts):
     have = set(os.path.basename(p)[:-4] + '.c' for p in parts)          # c_XXXX_b.c -> c_XXXX.c
     rec = {'files': grp, 'parts': [n for n in grp if n in have], 'key': cold_key(grp)}
     p = os.path.join(build.OBJ + '_big', unit + '_b.parts')
+    os.makedirs(os.path.dirname(p), exist_ok=True)          # (a new build whose first finished group has no -O0 code: no unit made the folder yet)
     with open(p + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(rec, f)
     os.replace(p + '.tmp', p)

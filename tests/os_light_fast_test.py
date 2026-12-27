@@ -95,6 +95,14 @@ def test_cold_units():
             tu_prepare.prepare(os.path.join(gen, n), tu, build_opt.SPLIT_LINES, build_opt.cold, True, {})
             write(os.path.join(obj, n[:-2] + '.obj'), 'o')
         build_opt._prepared_now.update(grp)           # (compile_one_main: this run's parts)
+        # (27/12/2026, a light install with our own compiler) the first finished group has no -O0 code: no folder for the units yet
+        try:
+            r = build_opt.cold_unit('g_c_0001', ['c_0001.c'], [])
+            check('new build, first a group with no -O0 code: its record is written', not r[0] and build_opt.cold_record('g_c_0001')['parts'] == [])
+            os.remove(os.path.join(big, 'g_c_0001_b.parts'))
+            os.rmdir(big)
+        except FileNotFoundError as e:
+            check('new build, first a group with no -O0 code: %s' % e, False)
         r = build_opt.cold_unit(unit, grp, [])
         check('first build: the -O0 unit compiled with the 2 parts', r[0] and compiled == [('g_c_0000_b.c', 2, True)])
         rec = build_opt.cold_record(unit)
