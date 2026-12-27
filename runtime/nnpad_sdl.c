@@ -354,7 +354,7 @@ static void cfg_load(int first) {                 /* lock held */
 static const DevCfg *dev_cfg(const Dev *d) { for (int i = 0; i < g_cfg.ndev; i++) if (!_stricmp(g_cfg.dev[i].guid, d->guid)) return &g_cfg.dev[i]; return NULL; }
 /* U1: what kind of controller a device is, for the [type ...] profiles: Xbox, PlayStation, Switch (Pro, Joy-Con), GameCube,
  * any other pad SDL has a mapping for, a joystick without a mapping (its sources are its own numbers) */
-static int dev_type(const Dev *d) {
+static int pad_kind(const Dev *d) {      /* as SDL knows it */
     if (!d->gp) return 5;
     switch (d->gtype) {
     case SDL_GAMEPAD_TYPE_XBOX360: case SDL_GAMEPAD_TYPE_XBOXONE: return 0;
@@ -373,13 +373,27 @@ static int gc_like(const Dev *d) {
     if (on < 0) { const char *e = getenv("SSBU_PAD_GC_ANY"); on = !(e && e[0] == '0'); }
     return d->gca || (d->gcn && on && !g_cfg.gc_pro);
 }
+static int dev_type(const Dev *d) { return d->gp && gc_like(d) ? 3 : pad_kind(d); }
 static const DevCfg *type_cfg(const Dev *d) { return &g_cfg.type[dev_type(d)]; }
+/* A pad that is a GameCube controller by its name only (SDL: a Switch or an unnamed kind) had its settings in [type switch] or [type
+ * generic]: they still count, after [type gamecube]. Not the lines that say what the launcher writes there at every save without
+ * anybody choosing it (tools/launcher/arena/Core.cs DefaultButtons, for all kinds but GameCube): they are an Xbox pad's places, and
+ * with them Z would be the shield. NULL: no such second section. */
+static const DevCfg *kind_cfg(const Dev *d) { int k = pad_kind(d); return k != dev_type(d) ? &g_cfg.type[k] : NULL; }
+static int launcher_line(const DevCfg *c, int b) {
+    static const char *const def[12] = {"east", "south", "north", "west", "leftstick", "rightstick", "leftshoulder", "rightshoulder", "lefttrigger", "righttrigger", "start", "back"};      /* g_kbn's order */
+    char t[16]; Src s;
+    if (b >= 12 || c->nmap[b] != 1) return 0;
+    snprintf(t, sizeof t, "%s", def[b]);
+    return src_parse(t, &s) && s.kind == c->map[b][0].kind && s.idx == c->map[b][0].idx && s.raw == c->map[b][0].raw;
+}
 /* every setting: the device's own [device GUID] section, else its [type ...] profile, else [general] / the built-in default */
 static float eff_f(const Dev *d, size_t off, float def) {
     const DevCfg *c = dev_cfg(d), *t = type_cfg(d);
     float v = c ? *(const float *)((const char *)c + off) : -1.0f;
     (void)def;
     if (v < 0) v = *(const float *)((const char *)t + off);
+    if (v < 0 && kind_cfg(d)) v = *(const float *)((const char *)kind_cfg(d) + off);
     if (v < 0 && d->gca && gca_switch()) {      /* the adapter's pads, nothing set by the user: the console has no dead or outer zone and presses the shield from 47 of 150 counts (nnpad_gca.c); kept out of the profile so it is never written to the ini */
         if (off == offsetof(DevCfg, dz)) return 0.0f;
         if (off == offsetof(DevCfg, outer)) return 1.0f;
@@ -389,12 +403,12 @@ static float eff_f(const Dev *d, size_t off, float def) {
 }
 #define EFF(d, field) eff_f(d, offsetof(DevCfg, field), 0)
 static int eff_layout(const Dev *d) {
-    const DevCfg *c = dev_cfg(d), *t = type_cfg(d);
-    int l = c && c->layout >= 0 ? c->layout : t->layout >= 0 ? t->layout : g_cfg.def.layout;
+    const DevCfg *c = dev_cfg(d), *t = type_cfg(d), *k = kind_cfg(d);
+    int l = c && c->layout >= 0 ? c->layout : t->layout >= 0 ? t->layout : k && k->layout >= 0 ? k->layout : g_cfg.def.layout;
     if (l == 2) l = d->gtype == SDL_GAMEPAD_TYPE_GAMECUBE || gc_like(d);
     return l;
 }
-static int eff_rumble(const Dev *d) { const DevCfg *c = dev_cfg(d), *t = type_cfg(d); return c && c->rumble >= 0 ? c->rumble : t->rumble >= 0 ? t->rumble : g_cfg.def.rumble; }
+static int eff_rumble(const Dev *d) { const DevCfg *c = dev_cfg(d), *t = type_cfg(d), *k = kind_cfg(d); return c && c->rumble >= 0 ? c->rumble : t->rumble >= 0 ? t->rumble : k && k->rumble >= 0 ? k->rumble : g_cfg.def.rumble; }
 
 static int slot_usable(int p, const char *guid) {            /* configured reservations */
     if (g_cfg.pnone[p]) return 0;
@@ -631,24 +645,26 @@ static int def_map(const Dev *d, int labels, int b, Src *o) {          /* the bu
     }
 }
 static int stick_src(const Dev *d, int i, Src *s) {
-    const DevCfg *c = dev_cfg(d), *t = type_cfg(d);
+    const DevCfg *c = dev_cfg(d), *t = type_cfg(d), *k = kind_cfg(d);
     if (c && c->has_axis[i]) { *s = c->axis[i]; return 1; }
     if (t->has_axis[i]) { *s = t->axis[i]; return 1; }
+    if (k && k->has_axis[i]) { *s = k->axis[i]; return 1; }
     *s = d->gp ? mk(SK_AXF, i, 0) : mk(SK_AXF, i, 1);
     if (!d->gp && i >= 2 && d->naxes >= 6) *s = mk(SK_AXF, i == 2 ? 2 : 3, 1);
     return d->gp || d->naxes > i;
 }
-static int stick_inv(const Dev *d, int i) { const DevCfg *c = dev_cfg(d), *t = type_cfg(d); int v = c && (c->has_axis[i] || c->inv[i]) ? c->inv[i] : t->inv[i]; return v ^ (g_cfg.def.inv[i] > 0); }      /* (0.2.31) [general] invert on top */
+static int stick_inv(const Dev *d, int i) { const DevCfg *c = dev_cfg(d), *t = type_cfg(d), *k = kind_cfg(d); if (k && !t->has_axis[i] && !t->inv[i]) t = k; int v = c && (c->has_axis[i] || c->inv[i]) ? c->inv[i] : t->inv[i]; return v ^ (g_cfg.def.inv[i] > 0); }      /* (0.2.31) [general] invert on top */
 /* U1: the sources of a target (0..15 Pro button, 16..23 stick direction): device section, type profile, built-in default.
  * *from = 2 device, 1 type profile, 0 built-in. A stick direction has no built-in source: the stick's axis drives it. */
 static int prof_map(const Dev *d, int b, Src *s, int *from) {
-    const DevCfg *c = dev_cfg(d), *t = type_cfg(d);
+    const DevCfg *c = dev_cfg(d), *t = type_cfg(d), *k = kind_cfg(d);
     if (c && c->nmap[b] >= 0) { memcpy(s, c->map[b], sizeof(Src) * 4); if (from) *from = 2; return c->nmap[b]; }
     if (t->nmap[b] >= 0) { memcpy(s, t->map[b], sizeof(Src) * 4); if (from) *from = 1; return t->nmap[b]; }
+    if (k && k->nmap[b] >= 0 && !launcher_line(k, b)) { memcpy(s, k->map[b], sizeof(Src) * 4); if (from) *from = 1; return k->nmap[b]; }
     if (from) *from = 0;
     return b < 16 ? def_map(d, eff_layout(d), b, s) : 0;
 }
-static int prof_set(const Dev *d, int b) { const DevCfg *c = dev_cfg(d), *t = type_cfg(d); return (c && c->nmap[b] >= 0) || t->nmap[b] >= 0; }
+static int prof_set(const Dev *d, int b) { const DevCfg *c = dev_cfg(d), *t = type_cfg(d), *k = kind_cfg(d); return (c && c->nmap[b] >= 0) || t->nmap[b] >= 0 || (k && k->nmap[b] >= 0 && !launcher_line(k, b)); }
 static void sensors(const Dev *d, NnPadState *o) {
     float a[3], g[3];
     o->accel[2] = -1.0f;
@@ -767,7 +783,7 @@ void nnpad_match_log(int player, int keyboard) {
         if (!d->used || d->ignored || !d->js) continue;
         const DevCfg *c = dev_cfg(d), *t = type_cfg(d);
         char inv[4][32];
-        for (int k = 0; k < 4; k++) snprintf(inv[k], sizeof inv[k], "%s %s (%d%d%d)", g_stk[k], stick_inv(d, k) ? "on" : "off", g_cfg.def.inv[k] > 0, t->inv[k] > 0, c && c->inv[k] > 0);
+        for (int k = 0; k < 4; k++) snprintf(inv[k], sizeof inv[k], "%s %s (%d%d%d)", g_stk[k], stick_inv(d, k) ? "on" : "off", g_cfg.def.inv[k] > 0, t->inv[k] > 0 || (kind_cfg(d) && kind_cfg(d)->inv[k] > 0), c && c->inv[k] > 0);
         int own = 0; for (int b = 0; b < 24; b++) own += prof_set(d, b);
         if (d->slot == player) seen = 1;
         say("[pads] match start: %s \"%s\" %04x:%04x, player %d's place, %s, given to the game as a %s controller, letters by %s, %d own bindings, own section %s; stick inversion (general, type, own section): %s, %s, %s, %s\n",
@@ -1142,6 +1158,21 @@ static void vj_clear(SDL_Joystick *j, int n_btn, int n_ax) { for (int i = 0; i <
 static void write_text(const char *path, const char *text) { FILE *f = fopen(path, "wb"); if (f) { fputs(text, f); fclose(f); } }
 static int near_(int a, int b, int tol) { return abs(a - b) <= tol; }
 
+/* a controllers.ini as the launcher leaves it after a save (Core.cs Save): the four kinds with all 12 buttons, defaults too. SSBU_PAD_SELFTEST_INI
+ * = a folder with files the launcher really wrote (tests/pads_launcher_ini.py) */
+static void selftest_ini(const char *file, char *out, size_t n, const char *zr, const char *l) {
+    static const char *const ty[4] = {"xbox", "playstation", "switch", "generic"};
+    const char *dir = getenv("SSBU_PAD_SELFTEST_INI");
+    size_t o = 0;
+    if (dir && dir[0]) {
+        char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", dir, file);
+        char *t = read_file(p, NULL);
+        snprintf(out, n, "%s", t ? t : ""); printf("    %s: %zu bytes written by the launcher\n", p, strlen(out)); check(t != NULL, "the launcher's file is there"); free(t);
+        return;
+    }
+    for (int i = 0; i < 4; i++) o += (size_t)snprintf(out + o, n - o, "[type %s]\r\nmap.a = east\r\nmap.b = south\r\nmap.x = north\r\nmap.y = west\r\nmap.l = %s\r\nmap.r = rightshoulder\r\nmap.zl = lefttrigger\r\nmap.zr = %s\r\n"
+        "map.plus = start\r\nmap.minus = back\r\nmap.stick_l = leftstick\r\nmap.stick_r = rightstick\r\n\r\n", ty[i], l, zr);
+}
 int nnpad_selftest(const NnHidHooks *h) {
     char path[MAX_PATH], guid0[40];
     SDL_JoystickID id[10];
@@ -1244,8 +1275,11 @@ int nnpad_selftest(const NnHidHooks *h) {
     }
 
     /* ---- the other GameCube controllers (gc_like): an adapter in PC mode, one known by its name only; a real Pro Controller beside them */
-    for (int w = 0; w < 3; w++) {
-        static const struct { Uint16 v, p; const char *name; int gc; } k[3] = {{0x0079, 0x1844, "Selftest PC mode port", 1}, {0x1209, 0x0901, "Selftest Wired GameCube Controller", 1}, {0x057E, 0x2009, "Selftest Pro Controller", 0}};
+    static char ini0[32768], ini1[32768], ini2[32768 + 128];      /* controllers.ini as the launcher writes it: nothing chosen; ZR = left trigger and L = right shoulder chosen on its Controls page; [type gamecube] lines beside those */
+    selftest_ini("default.ini", ini0, sizeof ini0, "righttrigger", "leftshoulder"); selftest_ini("changed.ini", ini1, sizeof ini1, "lefttrigger", "rightshoulder");
+    snprintf(ini2, sizeof ini2, "%s\r\n[type gamecube]\r\nmap.ZR = lefttrigger\r\nmap.L = leftshoulder\r\n", ini1);
+    for (int w = 0; w < 4; w++) {
+        static const struct { Uint16 v, p; const char *name; int gc; } k[4] = {{0x0079, 0x1844, "Selftest PC mode port", 1}, {0x1209, 0x0901, "Selftest Wired GameCube Controller", 1}, {0x057E, 0x2009, "Selftest Pro Controller", 0}, {0x057E, 0x2009, "Selftest GameCube Style Pad for Switch", 1}};
         static const struct { int sdl; uint64_t gc, pro; } b[] = {
             {SDL_GAMEPAD_BUTTON_START, 1 << 10, 1 << 10}, {SDL_GAMEPAD_BUTTON_DPAD_UP, 1 << 13, 1 << 13},
             {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 1 << 9, 1 << 7}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 1 << 9, 1 << 6}, {SDL_GAMEPAD_BUTTON_MISC3, 1 << 6, 0}, {SDL_GAMEPAD_BUTTON_MISC4, 1 << 7, 0}};
@@ -1258,9 +1292,10 @@ int nnpad_selftest(const NnHidHooks *h) {
         const Dev *dv = NULL; for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].id == gid) { dv = &g_dev[i]; p = dv->slot; }
         if (!dv || p < 0) { check(0, k[w].name); continue; }
         printf("    \"%s\": %s, player %d\n", dv->name, type_name(dv->gtype), p + 1);
-        for (int mode = 0; mode < 2; mode++) {          /* native, then gamecube_style = pro */
-            int gc = k[w].gc && !mode;
-            if (mode) { Sleep(1100); write_text(path, "[general]\r\ngamecube_style = pro\r\n"); Sleep(1100); nnpad_poll(1); }
+        for (int mode = 0; mode < 2; mode++) {          /* native, then gamecube_style = pro; the launcher's own lines in the file both times */
+            int gc = k[w].gc && !mode; static char pro[32768 + 64];
+            snprintf(pro, sizeof pro, "%s\r\n[general]\r\ngamecube_style = pro\r\n", ini0);
+            Sleep(1100); write_text(path, mode ? pro : ini0); Sleep(1100); nnpad_poll(1);
             #define GET() do { if (gc) h->gc_state((uint32_t)p, &gb, trig, &a); else { h->state((uint32_t)p, &gb, st, &a); trig[0] = trig[1] = 0; } } while (0)
             ok = h->style((uint32_t)p) == (gc ? 0x20u : 1u) && nnpad_is_gc(p) == gc;
             GET(); ok = ok && gb == 0 && a == 3 && !trig[0] && !trig[1];
@@ -1282,16 +1317,24 @@ int nnpad_selftest(const NnHidHooks *h) {
                     int want = l == SDL_GAMEPAD_BUTTON_LABEL_A ? 0 : l == SDL_GAMEPAD_BUTTON_LABEL_B ? 1 : l == SDL_GAMEPAD_BUTTON_LABEL_X ? 2 : l == SDL_GAMEPAD_BUTTON_LABEL_Y ? 3 : -1;
                     SDL_SetJoystickVirtualButton(gj, face[f], true); settle(); GET(); SDL_SetJoystickVirtualButton(gj, face[f], false);
                     printf("    SDL face %d has the letter %d and gives %llx\n", face[f], want, (unsigned long long)gb);
-                    by = by && want >= 0 && gb == 1ull << want && (f || !want);
+                    by = by && want >= 0 && gb == 1ull << want && (f != (w == 3) || !want);
                 }
-                check(by, "  A B X Y go by their letters, A at the bottom");
+                check(by, w == 3 ? "  A B X Y go by their letters, A on the right as SDL knows a Switch pad" : "  A B X Y go by their letters, A at the bottom");
                 h->gc_erm((uint32_t)p, 1); int on = g_vj[14].lo == 65535; h->gc_erm((uint32_t)p, 0);
                 check(on && !g_vj[14].lo, "  the motor starts and stops");
-                Sleep(1100); write_text(path, w ? "[type generic]\r\nmap.ZR = lefttrigger\r\nmap.L = leftshoulder\r\n" : "[type gamecube]\r\nmap.ZR = lefttrigger\r\nmap.L = leftshoulder\r\n"); Sleep(1100); nnpad_poll(1);
+                if (w) {      /* by name only: what was really chosen in the launcher counts, line by line */
+                    Sleep(1100); write_text(path, ini1); Sleep(1100); nnpad_poll(1);
+                    SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767); settle(); GET(); int n = gb == 1u << 9 && !trig[0];
+                    SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true); settle(); GET();
+                    n = n && gb == 1u << 6 && trig[0] == 32767; SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false); SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767); settle(); GET();
+                    n = n && gb == 1u << 7 && trig[1] == 32767; SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768); settle();
+                    check(n, "  two buttons changed in the launcher: those two count, its untouched lines do not (R = right trigger)");
+                }
+                Sleep(1100); write_text(path, ini2); Sleep(1100); nnpad_poll(1);
                 SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767); settle(); GET(); int m = gb == 1u << 9 && !trig[0];
                 SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true); settle(); GET();
                 m = m && gb == 1u << 6 && trig[0] == 32767; SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false); settle();
-                check(m, "  the player's own bindings of its kind win, the analog L goes with them");
+                check(m, "  the player's own [type gamecube] bindings win over all, the analog L goes with them");
             }
             #undef GET
         }
