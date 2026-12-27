@@ -461,7 +461,7 @@ def compile_game_data(objdir, shim):
     newest_h = max([os.path.getmtime(os.path.join(HERE, h)) for h in os.listdir(HERE) if h.endswith('.h')] + [os.path.getmtime(os.path.abspath(__file__))])
     flags = ['-c', '-O1', '-w', '-fno-strict-aliasing', '-DSDKLIFT_GEN', '-I', HERE, '-I', GEN] + NOCRT_FLAGS + PLAT_FLAGS + os.environ.get('RECOMP_DATA_CFLAGS', '').split()
     jobs, objs = [], []
-    occ = os.environ.get('RECOMP_OCC', '') not in ('', '0')          # (off by default: then sdklift_gen.c is in several files, build_opt.py)
+    occ = os.environ.get('RECOMP_OCC', '') not in ('', '0')          # (scripts/setup.py turns it on: then sdklift_gen.c is in several files, build_opt.py)
     for src in [shim] + [os.path.join(HERE, n) for n in GAME_DATA_SOURCES if not (occ and n == 'sdklift_gen.c')]:
         if not os.path.exists(src):
             print('%s is missing: an earlier step of scripts/setup.py writes it (tables, sdk, modules)' % src)
@@ -485,7 +485,7 @@ def compile_game_data(objdir, shim):
 
 
 def occ_objects(name):
-    """RECOMP_OCC=1 (scripts/setup.py, off by default): the objects our own compiler made of a module (tools/occ/occ_build.py)"""
+    """RECOMP_OCC=1 (scripts/setup.py: its default on Windows): the objects our own compiler made of a module (tools/occ/occ_build.py)"""
     if os.environ.get('RECOMP_OCC', '') in ('', '0'):
         return []
     import game_code

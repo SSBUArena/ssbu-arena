@@ -1,4 +1,4 @@
-"""The game compiled with our own compiler (occ_opt.c), for scripts/setup.py with RECOMP_OCC=1 (off by default; Windows only).
+"""The game compiled with our own compiler (occ_opt.c), for scripts/setup.py with RECOMP_OCC=1 (its default on Windows, the only system).
 
     python occ_build.py lift [jobs]          in the build's work folder, instead of recomp_eh.py, for main and every script module
 

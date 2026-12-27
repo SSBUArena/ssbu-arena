@@ -116,7 +116,7 @@ def dll_settings(env=None):
     neon = neon_parts(env)
     if neon:
         text += '|neon:' + ','.join(neon)
-    # RECOMP_OCC=1 (off by default): most of the DLL is made by our own compiler (tools/occ): what makes that code, and the list of the
+    # RECOMP_OCC=1 (scripts/setup.py's default on Windows): most of the DLL is made by our own compiler (tools/occ): what makes that code, and the list of the
     # functions that stay with clang, are part of the settings: such a DLL and one without it are never paired.
     if on('RECOMP_OCC', ''):
         text += '|occ:' + occ_build().code_text(env=env)

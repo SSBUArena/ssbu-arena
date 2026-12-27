@@ -84,15 +84,24 @@ GEN_REMOVED = 'gen_removed.json'
 GAME_TU = 'obj_r1_tu'
 NRO_OBJ = 'obj_nro_eh_o2r1'
 WOF_OBJ_DIRS = ('obj_r1', 'obj_r1_big', NRO_OBJ)
-# RECOMP_OCC=1 in the environment (a test switch, off by default; Windows): the functions that are rarely run are compiled by our
+# On by default on Windows since 27/12/2026 (RECOMP_OCC=0 in the environment: off, the whole game by clang): the functions that are rarely run are compiled by our
 # own compiler (tools/occ, staged as work\occ only then; its objects in work\<OCC_OBJ>), clang gets the others. The switch is part of
 # the DLL's game code (tools/lifter/game_code.py): a build with it and one without it do not play together.
 OCC_OBJ = 'obj_occ'
 OCC_SETTINGS = ('RECOMP_OCC_LIST', 'RECOMP_OCC_COUNT', 'RECOMP_OCC_REFUSE')
 
 
+# what our compiler does not stand for (occ_build.py flags()): with one of these in the environment the default is off
+OCC_NOT_WITH = ('RECOMP_NF_FNS', 'RECOMP_PATCHES', 'RECOMP_EXTRA_RESUME', 'RECOMP_NRO_COVERAGE')
+
+
 def occ_on(cx):
-    return not getattr(cx, 'posix', False) and os.environ.get('RECOMP_OCC', '') not in ('', '0')     # (make_release.py stages with a bare context)
+    if getattr(cx, 'posix', False):                          # (make_release.py stages with a bare context)
+        return False
+    v = os.environ.get('RECOMP_OCC', '')
+    if v:
+        return v != '0'
+    return not getattr(getattr(cx, 'a', None), 'no_inline', False) and not any(os.environ.get(k, '') not in ('', '0') for k in OCC_NOT_WITH)
 
 
 def occ_jobs(cx):
@@ -115,7 +124,7 @@ def occ_ready(cx):
         if not getattr(cx, 'occ_done', False):
             occ_lift(cx)
     elif os.path.isdir(os.path.join(cx.work, OCC_OBJ)):
-        raise Fail('the last build was made with RECOMP_OCC=1: run again with --from lift')
+        raise Fail('the last build was made with our own compiler (RECOMP_OCC): run again with --from lift')
 
 
 def occ_clear(cx):
@@ -1749,6 +1758,8 @@ def main():
         say(' '.join(STEPS))
         return 0
     cx = Ctx(a)
+    if not cx.posix:                                        # (every step's programs read the same answer)
+        os.environ['RECOMP_OCC'] = '1' if occ_on(cx) else '0'
     ldn_changed = bool(a.ldn_online) and (a.ldn_online == 'on') != bool(cx.state.get('ldn_online'))
     if ldn_changed:
         cx.state['ldn_online'] = a.ldn_online == 'on'

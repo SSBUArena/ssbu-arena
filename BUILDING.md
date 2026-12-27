@@ -81,6 +81,10 @@ functions they call (`memcpy`, `memset`, `sqrt`, `fma`, `floor`, ... and `__chks
 `.def` files in `runtime/nocrt/`; the DLLs are linked by `lld-link` with no C runtime and no entry point. `--nocrt` builds
 the game libraries this way while still building the exe with MSVC.
 
+On Windows the functions that run seldom are compiled by our own compiler (`tools/occ`), which takes the compile step from
+about 19 minutes to under 3; clang gets the others (`tools/occ/hot/<game version>.txt`). `RECOMP_OCC=0` in the environment:
+the whole game by clang. The two builds are different game code and do not play together online.
+
 Making the package (maintainers; needs the MSVC Build Tools and the tools of the table below, no dump):
 `python scripts/make_release.py [--opus <opus.dll>]`. It builds the exe with `tools/lifter/build.py host` (linked against
 `runtime/nocrt/ssbu_game.def`, not against a game DLL), audits the package (only the listed files; the exe's linker map

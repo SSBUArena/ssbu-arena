@@ -752,7 +752,7 @@ _compile_game_data_c9 = build.compile_game_data
 
 
 def compile_sdk_parts(objdir, shim):
-    """RECOMP_OCC=1 (off by default): sdklift_gen.c in several files side by side (tools/occ/occ_sdk.py), each as below."""
+    """RECOMP_OCC=1 (scripts/setup.py: its default on Windows): sdklift_gen.c in several files side by side (tools/occ/occ_sdk.py), each as below."""
     import concurrent.futures
     game_code.occ_build()
     import occ_sdk
