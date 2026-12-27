@@ -756,8 +756,8 @@ def compile_sdk_parts(objdir, shim):
     import concurrent.futures
     game_code.occ_build()
     import occ_sdk
-    if not (PIPE == 'llvm19' and INLINE):
-        raise SystemExit('RECOMP_OCC needs the LLVM 19 pipeline and the inlined helpers (RECOMP_LLVM19, RECOMP_INLINE=1)')
+    if not INLINE:
+        raise SystemExit('RECOMP_OCC needs the inlined helpers (RECOMP_INLINE=1)')
     tu, here = objdir + '_tu', build.HERE
     os.makedirs(tu, exist_ok=True)
     base = ['-w', '-fno-strict-aliasing', '-DSDKLIFT_GEN', '-I', here, '-I', build.GEN] + build.NOCRT_FLAGS + build.PLAT_FLAGS
@@ -771,7 +771,7 @@ def compile_sdk_parts(objdir, shim):
 
     def one(k):
         src, obj = os.path.join(tu, 'sdklift_gen_%d.c' % k), os.path.join(objdir, 'sdklift_gen_%d.obj' % k)
-        want = hashlib.sha256((heads.hexdigest() + repr((base, extra, PIPE_SCOPE)) + parts[k]).encode()).hexdigest()
+        want = hashlib.sha256((heads.hexdigest() + repr((base, extra, PIPE_SCOPE) + (() if PIPE == 'llvm19' else (PIPE,))) + parts[k]).encode()).hexdigest()
         try:
             with open(obj + '.txt') as f:
                 if f.read() == want and os.path.exists(obj):
@@ -780,7 +780,10 @@ def compile_sdk_parts(objdir, shim):
             pass
         with open(src, 'w', encoding='utf-8') as f:
             f.write(parts[k])
-        code, out, _secs, note = compile_pipeline(src, obj, base, True, extra)
+        if PIPE == 'llvm19':
+            code, out, _secs, note = compile_pipeline(src, obj, base, True, extra)
+        else:                                # (no LLVM 19 here, or taken by an antivirus: clang 9 -O1, the same game)
+            code, out, _secs, note = compile_file(src, obj, base, None, extra)
         if code:
             return obj, 'sdklift_gen_%d.c: %s' % (k, (out or '')[-2000:])
         if note:                             # (another compiler had to do it: made again by the next build)
