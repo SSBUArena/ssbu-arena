@@ -31,8 +31,26 @@ static int ends_with_i(const char *s, const char *t) { size_t a = strlen(s), b =
 void r1_wrote(uint64_t a, uint64_t n) { (void)a; (void)n; }
 void r1_read_retry_note(void) {}
 #include "arclink.c"
+/* what the calls before left on the stack: the key, its text or a round key there would go out with a crash report */
+#define DEEP 200000
+__attribute__((noinline)) static void paint(void) { volatile char b[DEEP]; for (int i = 0; i < DEEP; i++) b[i] = 0x5a; }
+__attribute__((noinline)) static int found(const char *what) {
+    volatile char b[DEEP]; static const char hex[] = "0123456789abcdef"; int hits = 0;
+    for (int k = 0; k < 23; k++) {                                       /* 11 round keys, their halves (a register pushed), the text's halves */
+        uint8_t w[16]; int len = 8;
+        if (k < 22) memcpy(w, g_arcl.crypt[0].rk[k / 2] + 8 * (k & 1), 8);
+        else for (int i = 0; i < 4; i++) { w[2 * i] = hex[g_arcl.crypt[0].rk[0][i] >> 4]; w[2 * i + 1] = hex[g_arcl.crypt[0].rk[0][i] & 15]; }
+        for (int i = 0; i + len <= DEEP - 512; i++) { int j = 0; while (j < len && (uint8_t)b[i + j] == w[j]) j++; if (j == len) { hits++; break; } }
+        SecureZeroMemory(w, sizeof w);
+    }
+    if (hits) printf("KEY ON THE STACK after %s: %d of its 23 pieces\n", what, hits);
+    return hits;
+}
 int main(int c, char **v) {                 /* DIR LIST OUT: every "<off> <size>" of LIST read and written to OUT */
-    if (arcl_load(v[1]) != 1) return 3;
+    int left = 0; static char some[70000];
+    paint(); if (arcl_load(v[1]) != 1) return 3; left += found("the load");
+    if (g_arcl.ncrypt) for (uint32_t i = 0; i < g_arcl.n; i++) if (g_arcl.r[i].src == g_arcl.crypt[0].src) { paint(); arcl_pread(g_arcl.r[i].off + 5, some, sizeof some); left += found("a read"); break; }
+    if (!left) printf("no key on the stack\n");
     FILE *l = fopen(v[2], "r"), *o = fopen(v[3], "wb"); unsigned long long a, n;
     while (fscanf(l, "%llu %llu", &a, &n) == 2) { char *b = malloc((size_t)n + 1); uint64_t g = arcl_pread(a, b, n); fwrite(b, 1, (size_t)g, o); free(b); }
     fclose(o); return 0;
@@ -128,6 +146,7 @@ def main():
 
             got, said = c_reads(SSBU_ROM_AES='0')
             check('  the same without the AES instructions: %s' % said[:90], got == b''.join(want[o:o + n] for o, n in reads) and 'without them' in said)
+            check('  no key left on the stack, with the instructions and without', all('no key on the stack' in c_reads(**e)[1] for e in ({}, {'SSBU_ROM_AES': '0'})))
 
         def headed(*lines):
             b = ''.join(lines)

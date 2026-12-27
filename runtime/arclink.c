@@ -47,15 +47,21 @@ static HANDLE arcl_open_utf8(const char *path, DWORD share) {
 /* ---- encrypted sources (romfs.crypt) */
 #include <wmmintrin.h>
 #include <intrin.h>
+/* The game's key is not left on the stack: a crash report holds the words around the stack pointer (hostrt.c). So the readers
+ * below take each round key from where it is kept (rk: at any address, no aligned load) and make no copy of them; a key is
+ * read in there and its round keys are worked out there, in functions of their own (noinline, given rk alone: the compiler
+ * keeps values on the stack by itself, or hands them over there, where no wiping reaches them). (OpenSmash ddfb6b49)
+ * A full memory dump (SSBU_MINIDUMP=full, never by itself) holds g_arcl.crypt and with it the keys: it is not to be sent. */
+static inline uint32_t arcl_word(const uint8_t *p) { uint32_t w; memcpy(&w, p, 4); return w; }
+static inline void arcl_put(uint8_t *p, uint32_t w) { memcpy(p, &w, 4); }
 #define ARCL_AES __attribute__((target("aes,sse4.1")))
 static int arcl_aes_ok(void) { int r[4]; __cpuid(r, 1); return (r[2] >> 25) & 1; }
 ARCL_AES static __m128i arcl_aes_next(__m128i k, __m128i g) {
     k = _mm_xor_si128(k, _mm_slli_si128(k, 4)); k = _mm_xor_si128(k, _mm_slli_si128(k, 4)); k = _mm_xor_si128(k, _mm_slli_si128(k, 4));
     return _mm_xor_si128(k, _mm_shuffle_epi32(g, 0xff));
 }
-ARCL_AES static void arcl_aes_key(const uint8_t *key, uint8_t rk[11][16]) {
-    __m128i k = _mm_loadu_si128((const __m128i *)key);
-    _mm_storeu_si128((__m128i *)rk[0], k);
+ARCL_AES __attribute__((noinline)) static void arcl_aes_key(uint8_t rk[11][16]) {   /* (rk[0]: the key) */
+    __m128i k = _mm_loadu_si128((const __m128i *)rk[0]);
 #define ARCL_STEP(i, rcon) k = arcl_aes_next(k, _mm_aeskeygenassist_si128(k, rcon)); _mm_storeu_si128((__m128i *)rk[i], k);
     ARCL_STEP(1, 0x01) ARCL_STEP(2, 0x02) ARCL_STEP(3, 0x04) ARCL_STEP(4, 0x08) ARCL_STEP(5, 0x10)
     ARCL_STEP(6, 0x20) ARCL_STEP(7, 0x40) ARCL_STEP(8, 0x80) ARCL_STEP(9, 0x1b) ARCL_STEP(10, 0x36)
@@ -63,13 +69,13 @@ ARCL_AES static void arcl_aes_key(const uint8_t *key, uint8_t rk[11][16]) {
 }
 /* p[0..n): the bytes from offset pos on (counted from <nca>), decrypted in place; eight blocks side by side */
 ARCL_AES static void arcl_aes_ctr(const ArclCrypt *c, uint64_t pos, uint8_t *p, uint64_t n) {
-    __m128i rk[11], s[8]; uint64_t hi, block = pos >> 4; uint32_t skip = (uint32_t)(pos & 15);
-    for (int i = 0; i < 11; i++) rk[i] = _mm_loadu_si128((const __m128i *)c->rk[i]);
+#define ARCL_RK(i) _mm_loadu_si128((const __m128i *)c->rk[i])
+    __m128i s[8]; uint64_t hi, block = pos >> 4; uint32_t skip = (uint32_t)(pos & 15);
     memcpy(&hi, c->ctr, 8);
     while (n) {
-        for (int j = 0; j < 8; j++) s[j] = _mm_xor_si128(_mm_set_epi64x((long long)_byteswap_uint64(block + (uint64_t)j), (long long)hi), rk[0]);
-        for (int i = 1; i < 10; i++) for (int j = 0; j < 8; j++) s[j] = _mm_aesenc_si128(s[j], rk[i]);
-        for (int j = 0; j < 8; j++) s[j] = _mm_aesenclast_si128(s[j], rk[10]);
+        for (int j = 0; j < 8; j++) s[j] = _mm_xor_si128(_mm_set_epi64x((long long)_byteswap_uint64(block + (uint64_t)j), (long long)hi), ARCL_RK(0));
+        for (int i = 1; i < 10; i++) for (int j = 0; j < 8; j++) s[j] = _mm_aesenc_si128(s[j], ARCL_RK(i));
+        for (int j = 0; j < 8; j++) s[j] = _mm_aesenclast_si128(s[j], ARCL_RK(10));
         if (!skip && n >= 128) {
             for (int j = 0; j < 8; j++) _mm_storeu_si128((__m128i *)p + j, _mm_xor_si128(_mm_loadu_si128((const __m128i *)p + j), s[j]));
             p += 128; n -= 128; block += 8;
@@ -79,6 +85,7 @@ ARCL_AES static void arcl_aes_ctr(const ArclCrypt *c, uint64_t pos, uint8_t *p, 
         for (uint32_t i = 0; i < m; i++) p[i] ^= ((const uint8_t *)s)[skip + i];
         p += m; n -= m; block += (skip + m) >> 4; skip = (skip + m) & 15;
     }
+#undef ARCL_RK
 }
 /* (OpenSmash 439a99f8, runtime/hle_fs.c) */
 /* The same in plain C, for a processor without the instructions: about 10 times slower (300 MB a second on a Zen 2). A
@@ -102,38 +109,36 @@ static void arcl_aes_plain_tables(void) {
 static uint32_t arcl_aes_sub4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {   /* one byte of each, in its row */
     return arcl_aes_sub[a & 0xFF] | (uint32_t)arcl_aes_sub[b >> 8 & 0xFF] << 8 | (uint32_t)arcl_aes_sub[c >> 16 & 0xFF] << 16 | (uint32_t)arcl_aes_sub[d >> 24] << 24;
 }
-static void arcl_aes_plain_key(const uint8_t *key, uint8_t rk[11][16]) {
-    memcpy(rk[0], key, 16);
+__attribute__((noinline)) static void arcl_aes_plain_key(uint8_t rk[11][16]) {   /* (rk[0]: the key) */
     for (uint32_t i = 1, rcon = 1; i < 11; i++, rcon = rcon << 1 ^ (rcon >> 7) * 0x11B) {
-        uint32_t w[4], t;
-        memcpy(w, rk[i - 1], 16);
-        t = arcl_aes_sub4(w[3], w[3], w[3], w[3]);
-        w[0] ^= (t >> 8 | t << 24) ^ rcon;
-        w[1] ^= w[0]; w[2] ^= w[1]; w[3] ^= w[2];
-        memcpy(rk[i], w, 16);
+        const uint8_t *p = rk[i - 1]; uint8_t *q = rk[i]; uint32_t t = arcl_word(p + 12);
+        t = arcl_aes_sub4(t, t, t, t);
+        arcl_put(q, arcl_word(p) ^ (t >> 8 | t << 24) ^ rcon);
+        for (int j = 4; j < 16; j += 4) arcl_put(q + j, arcl_word(p + j) ^ arcl_word(q + j - 4));
     }
 }
-static inline void arcl_aes_plain_block(uint32_t rk[11][4], uint32_t s[4]) {   /* one block encrypted; s: its four columns */
-    uint32_t a = s[0] ^ rk[0][0], b = s[1] ^ rk[0][1], c = s[2] ^ rk[0][2], d = s[3] ^ rk[0][3];
+static inline void arcl_aes_plain_block(const uint8_t (*rk)[16], uint32_t s[4]) {   /* one block encrypted; s: its four columns */
+#define ARCL_RK(i, column) arcl_word(rk[i] + 4 * (column))
+    uint32_t a = s[0] ^ ARCL_RK(0, 0), b = s[1] ^ ARCL_RK(0, 1), c = s[2] ^ ARCL_RK(0, 2), d = s[3] ^ ARCL_RK(0, 3);
 #define ARCL_AES_COLUMN(w, x, y, z) (arcl_aes_mix[0][(w) & 0xFF] ^ arcl_aes_mix[1][(x) >> 8 & 0xFF] ^ arcl_aes_mix[2][(y) >> 16 & 0xFF] ^ arcl_aes_mix[3][(z) >> 24])
     for (int i = 1; i < 10; i++) {
-        uint32_t a1 = ARCL_AES_COLUMN(a, b, c, d) ^ rk[i][0], b1 = ARCL_AES_COLUMN(b, c, d, a) ^ rk[i][1];
-        uint32_t c1 = ARCL_AES_COLUMN(c, d, a, b) ^ rk[i][2], d1 = ARCL_AES_COLUMN(d, a, b, c) ^ rk[i][3];
+        uint32_t a1 = ARCL_AES_COLUMN(a, b, c, d) ^ ARCL_RK(i, 0), b1 = ARCL_AES_COLUMN(b, c, d, a) ^ ARCL_RK(i, 1);
+        uint32_t c1 = ARCL_AES_COLUMN(c, d, a, b) ^ ARCL_RK(i, 2), d1 = ARCL_AES_COLUMN(d, a, b, c) ^ ARCL_RK(i, 3);
         a = a1; b = b1; c = c1; d = d1;
     }
 #undef ARCL_AES_COLUMN
-    s[0] = arcl_aes_sub4(a, b, c, d) ^ rk[10][0]; s[1] = arcl_aes_sub4(b, c, d, a) ^ rk[10][1];
-    s[2] = arcl_aes_sub4(c, d, a, b) ^ rk[10][2]; s[3] = arcl_aes_sub4(d, a, b, c) ^ rk[10][3];
+    s[0] = arcl_aes_sub4(a, b, c, d) ^ ARCL_RK(10, 0); s[1] = arcl_aes_sub4(b, c, d, a) ^ ARCL_RK(10, 1);
+    s[2] = arcl_aes_sub4(c, d, a, b) ^ ARCL_RK(10, 2); s[3] = arcl_aes_sub4(d, a, b, c) ^ ARCL_RK(10, 3);
+#undef ARCL_RK
 }
 /* p[0..n): the bytes at offset pos of the NCA, decrypted in place (CTR: the same for encrypting). */
 static void arcl_aes_plain_ctr(const ArclCrypt *c, uint64_t pos, uint8_t *p, uint64_t n) {
-    uint32_t rk[11][4], iv[2], ks[4], w[4];
-    memcpy(rk, c->rk, sizeof rk);
+    uint32_t iv[2], ks[4], w[4];
     memcpy(iv, c->ctr, sizeof iv);
     uint32_t skip = (uint32_t)(pos & 15);
     for (uint64_t block = pos >> 4; n; block++) {
         ks[0] = iv[0]; ks[1] = iv[1]; ks[2] = __builtin_bswap32((uint32_t)(block >> 32)); ks[3] = __builtin_bswap32((uint32_t)block);
-        arcl_aes_plain_block(rk, ks);
+        arcl_aes_plain_block((const uint8_t (*)[16])c->rk, ks);
         if (!skip && n >= 16) {
             memcpy(w, p, 16);
             for (int i = 0; i < 4; i++) w[i] ^= ks[i];
@@ -187,7 +192,7 @@ static const char *arcl_crypt_load(HANDLE h, char (*names)[MAX_PATH * 2], uint32
         arcl_aes_plain_tables(); arcl_aes_plain = 1;
         printf("arclink: no AES instructions (the processor's, or turned off): the game's data is decrypted without them, more slowly\n");
     }
-    uint32_t cap = 0, lines = 0, sum = 0, want_lines = 0, want_sum = 0; int headed = 0;
+    uint32_t cap = 0, lines = 0, sum = 0, want_lines = 0, want_sum = 0; int headed = 0; char key[40] = "";
     for (char *l = b, *e; !bad && *l; l = e) {
         e = l + strcspn(l, "\n"); if (*e) *e++ = 0;
         l[strcspn(l, "\r")] = 0;
@@ -202,19 +207,20 @@ static const char *arcl_crypt_load(HANDLE h, char (*names)[MAX_PATH * 2], uint32
         sum = arcl_crc32(arcl_crc32(sum, rest, strlen(rest)), "\n", 1); lines++;
         if (!tab) continue;
         *tab = 0;
-        unsigned long long from, to, nca; char key[40], ctr[24]; uint8_t k[16];
+        unsigned long long from, to, nca; char ctr[24];
         if (sscanf(tab + 1, "%llu\t%llu\t%llu\t%32s\t%16s", &from, &to, &nca, key, ctr) != 5 || strlen(key) != 32 || strlen(ctr) != 16) continue;
         for (uint32_t s = 0; s < n && !bad; s++) {
             if (!arcl_same_path(l, names[s])) continue;
-            ArclCrypt c; memset(&c, 0, sizeof c); c.from = from; c.to = to; c.nca = nca; c.src = s;
-            if (nca > from || from >= to || !arcl_hex(key, k, 16) || !arcl_hex(ctr, c.ctr, 8)) { bad = "has a line that cannot be read"; break; }
-            if (arcl_aes_plain) arcl_aes_plain_key(k, c.rk); else arcl_aes_key(k, c.rk);
             if (g_arcl.ncrypt == cap) {
                 ArclCrypt *v = realloc(g_arcl.crypt, (cap = cap ? cap * 2 : 64) * sizeof *v);
                 if (!v) { bad = "cannot be read (out of memory)"; break; }
                 g_arcl.crypt = v;
             }
-            g_arcl.crypt[g_arcl.ncrypt++] = c;
+            ArclCrypt *c = &g_arcl.crypt[g_arcl.ncrypt];   /* (made where it stays: no key on the stack) */
+            memset(c, 0, sizeof *c); c->from = from; c->to = to; c->nca = nca; c->src = s;
+            if (nca > from || from >= to || !arcl_hex(key, c->rk[0], 16) || !arcl_hex(ctr, c->ctr, 8)) { bad = "has a line that cannot be read"; break; }
+            if (arcl_aes_plain) arcl_aes_plain_key(c->rk); else arcl_aes_key(c->rk);
+            g_arcl.ncrypt++;
         }
     }
     if (!bad && headed && (lines != want_lines || sum != want_sum)) bad = "is damaged (cut short or changed): set the game's data up again in OpenSmash";
@@ -228,7 +234,7 @@ static const char *arcl_crypt_load(HANDLE h, char (*names)[MAX_PATH * 2], uint32
         }
         g_arcl.ncrypt = m;
     }
-    SecureZeroMemory(b, (size_t)z.QuadPart); free(b);
+    SecureZeroMemory(b, (size_t)z.QuadPart); free(b); SecureZeroMemory(key, sizeof key);
     return bad ? bad : g_arcl.ncrypt ? NULL : "names none of the linked files";
 }
 
