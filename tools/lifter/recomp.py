@@ -8,6 +8,7 @@ Usage:
     python recomp.py lift  <out.c> <root_addr>[,<root_addr>...]   lift roots and their callees
     python recomp.py cover                                         whole-binary coverage statistics
 """
+import hashlib
 import os
 import struct
 import sys
@@ -42,6 +43,39 @@ def _layout(img):
 
 
 TEXT_SIZE, RELA, RELASZ, JMPREL, PLTRELSZ, SYMTAB, STRTAB = _layout(IMG)
+CODE_SHA = hashlib.sha256(IMG[FILE_OFF:FILE_OFF + TEXT_SIZE]).hexdigest()   # the game's code as it was dumped: which version it is
+
+# Bugs of the game's own, put right in its code before it is lifted (OpenSmash Ultimate PR #880, tools/recomp.py GAME_FIXES).
+# {sha256 of main's code: {address: (the game's word, ours)}}. Always on; RECOMP_GAME_FIXES=0 for a build without them. They are
+# put into IMG itself, so the lifter and our own compiler (tools/occ) read the same code; who asks for the version takes CODE_SHA.
+#
+# 71003af040 takes an object (a fighter, a weapon, an item) out of the list of a match's objects and clears its own links
+# (previous + 0x28, next + 0x30). A job of every frame (71003ab590) walks that list and holds its lock only to read each next
+# link; while a match loads another thread takes objects out. At an object just taken out the job read an empty next link and
+# locked a mutex in it: access violation reading 0x41. Now the object keeps its next link, which leads back into the list
+# (71003aeef0 sets both when it goes in again), and taking out an object that is out already changes nothing.
+_OBJECT_LIST = {0x71003AF090: (0xB4000069, 0xB4000109),   # cbz x9, 71003af0b0: no previous one = already out
+                0x71003AF0AC: (0xA902FEBF, 0xF90016BF)}   # str xzr, [x21, #0x28]: only the previous link is cleared
+GAME_FIXES = {
+    '458a49789a7218b80d3f332b53ef23ddf1f7de21c1942a61846b988f1db3848e': _OBJECT_LIST,   # 13.0.2
+    '21fe7c35925a32d6c0dd2a6c243f8d78e24b5e54fb28b3097a52e5adc9252c0b': _OBJECT_LIST,   # 13.0.4
+    '1c01b6214895586bc447ef1ed224971694981a7fdf3002845f9e901bec00986d': _OBJECT_LIST,   # 13.0.5
+}
+
+
+def fixed(img, fixes):
+    """img with the words of `fixes` in place; each must find the game's own word there."""
+    out = bytearray(img)
+    for addr, (old, new) in fixes.items():
+        have, = struct.unpack_from('<I', img, FILE_OFF + addr - BASE)
+        if have != old:
+            raise ValueError('game fix %x: the binary has %08x, the fix expects %08x' % (addr, have, old))
+        struct.pack_into('<I', out, FILE_OFF + addr - BASE, new)
+    return bytes(out)
+
+
+if os.environ.get('RECOMP_GAME_FIXES') != '0':
+    IMG = fixed(IMG, GAME_FIXES.get(CODE_SHA, {}))
 
 
 # Instruction patch list (N3, plan\phases\N3_new_kind.md): DEFAULT OFF. A patch replaces one instruction word of the

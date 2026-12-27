@@ -134,8 +134,7 @@ def find(name, entry, sha, hot, gen):
     """The module's functions (an occ_lift.Module) with its tables written, or why the whole module is clang's (a text)."""
     L, env = _lifter(name, entry)
     import occ_lift
-    data = L.IMG[L.FILE_OFF:L.FILE_OFF + L.TEXT_SIZE] if name == 'main' else open(os.path.join(RO, 'nro', os.path.basename(entry['file'])), 'rb').read()
-    if hashlib.sha256(data).hexdigest() != sha:
+    if (L.CODE_SHA if name == 'main' else hashlib.sha256(open(os.path.join(RO, 'nro', os.path.basename(entry['file'])), 'rb').read()).hexdigest()) != sha:
         return 'it is another file than the one of the hot list'
     if name == 'main':
         import recomp_eh
@@ -309,7 +308,7 @@ def lift(jobs):
     hot, count = hot_list(), os.environ.get('RECOMP_OCC_COUNT', '0')
     entries = {'main': None, **{e['name']: e for e in json.load(open(os.path.join(RO, 'nro_map.json')))}}
     common = _digest([os.path.join(HERE, n) for n in TOOLS] + [os.path.join(WORK, n) for n in LIFTERS] +
-                     [os.path.join(WORK, n) for n in game_code.closure(WORK, game_code.DLL_HEADERS)]) + repr((f_main, f_nro, count))
+                     [os.path.join(WORK, n) for n in game_code.closure(WORK, game_code.DLL_HEADERS)]) + repr((f_main, f_nro, count) + (('no game fixes',) if os.environ.get('RECOMP_GAME_FIXES') == '0' else ()))
     main_file = glob.glob(os.path.join(os.environ['RECOMP_BIN'], 'main.elf'))[0]
     refuse = left_list()
     for part in os.environ.get('RECOMP_OCC_REFUSE', '').split(';'):

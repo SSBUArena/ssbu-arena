@@ -121,6 +121,8 @@ def dll_settings(env=None):
     # without a list, 13.0.2, is clang's whole and has the default's settings: it is paired with the others, as before.)
     if on('RECOMP_OCC', ''):
         text += '|occ:' + occ_build().code_text(env=env)
+    if env.get('RECOMP_GAME_FIXES') == '0':      # (recomp.py GAME_FIXES left out: other game code)
+        text += '|no-game-fixes'
     return hashlib.sha256(text.encode()).hexdigest()[:4]
 
 

@@ -39,7 +39,7 @@ def main():
     import recomp as L
     import spromo
     hot['main'].update(a - L.BASE for a in cov if spromo.JEM[0] <= a < spromo.JEM[1])
-    hashes = {'main': hashlib.sha256(L.IMG[L.FILE_OFF:L.FILE_OFF + L.TEXT_SIZE]).hexdigest()}
+    hashes = {'main': L.CODE_SHA}
     work, bases = os.path.join(build, 'work'), {'main': (L.BASE, os.path.join(build, 'work', 'gen_eh_o2'))}
     for m in json.load(open(os.path.join(work, 'ro_study', 'nro_map.json'))):
         hashes[m['name']] = m['sha256']
