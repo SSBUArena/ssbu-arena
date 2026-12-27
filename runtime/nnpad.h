@@ -65,6 +65,7 @@ typedef struct {
     void (*gc_erm)(uint32_t id, uint64_t command);                                        /* SendVibrationGcErmCommand with a GameCube handle */
     void (*rb_any)(int on);                                                               /* (0.2.86) port 1 built as in an online rollback match (SSBU_RB_PAD_ANY) */
     void (*room_after)(int on, int swap);                                                 /* room result screen routing (host: swap=0, joiner: swap=1) */
+    void (*online_after)(int on);                                                         /* an Online match is over: its result screen (SSBU_RB_ONLINE_AFTER) */
 } NnHidHooks;
 int  nnpad_selftest(const NnHidHooks *h);         /* number of failed checks; only virtual devices count while it runs */
 

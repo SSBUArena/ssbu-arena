@@ -1550,6 +1550,25 @@ int nnpad_selftest(const NnHidHooks *h) {
         SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, false); settle();
     }
 
+    /* ---- the result screen of an Online match: every local controller is still this game's player (SSBU_RB_ONLINE_AFTER) */
+    if (h->online_after) {
+        uint64_t b1; int32_t st1[4]; uint32_t a1;
+        for (int i = 0; i < 8; i++) if (js[i]) vj_clear(js[i], SDL_GAMEPAD_BUTTON_COUNT, 6);
+        settle();
+        h->online_after(1); h->state(0, &btn, st, &attr);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle();
+        h->state(0, &btn, st, &attr); h->state(1, &b1, st1, &a1);
+        check(btn == 1 && b1 == 0, "online result: player 4's A is this game's player's (port 1); port 2 gets nothing");
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, true); settle();
+        h->state(0, &btn, st, &attr);
+        check(btn == 1, "online result: player 1's own controller too");
+        SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, false); settle(); h->state(0, &btn, st, &attr);
+        h->online_after(0);
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state(0, &btn, st, &attr);
+        check(btn == 0, "online result over: port 1 is player 1's controller only again");
+        SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, false); settle(); h->state(0, &btn, st, &attr);
+    }
+
     /* ---- remap from the ini, layout labels, hot reload */
     {
         char text[4096], g5[40];

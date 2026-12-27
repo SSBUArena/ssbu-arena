@@ -529,7 +529,8 @@ static int id_supported(uint32_t id) {
     return 0;
 }
 static int g_any_merging, g_any_force;                       /* (0.2.86) port 1 is built from every local source now (SSBU_RB_PAD_ANY, fill_pad); force: the pad self-test */
-static int room_after_on(void);
+static int room_after_on(void), online_after_on(void);
+static volatile LONG64 g_online_after_t0;                    /* an Online match ended at this tick and its result screen is still on (nnhid_online_after) */
 /* Is a controller connected as this npad id? Player 1 always exists in scripted runs (the script is its pad). */
 static int player_connected(uint32_t id) {
     hid_setup();
@@ -564,7 +565,7 @@ static int g_test_pad_slot = -2;
 static int script_id(void) {
     if (g_test_pad_slot == -2) { const char *e = getenv("SSBU_TEST_RB_PAD_SLOT"); int v = e && *e ? atoi(e) - 1 : 0; g_test_pad_slot = v >= 1 && v <= 7 ? v : 0;
         if (g_test_pad_slot) { printf("hid: TEST: in an online rollback match the input sequence is player %d's controller, port 1 holds nothing (SSBU_TEST_RB_PAD_SLOT)\n", g_test_pad_slot + 1); fflush(stdout); } }
-    if (g_test_pad_slot > 0) { int r1_on(void), rbg_pad_synced(int); if ((r1_on() && rbg_pad_synced(0)) || room_after_on()) return g_test_pad_slot; }
+    if (g_test_pad_slot > 0) { int r1_on(void), rbg_pad_synced(int); if ((r1_on() && rbg_pad_synced(0)) || room_after_on() || g_online_after_t0) return g_test_pad_slot; }
     return 0;
 }
 /* Player 1 gets the test scripts (SSBU_PRESS / SSBU_SCRIPT / SSBU_SEQ); the keyboard's player gets the real keys. */
@@ -605,7 +606,21 @@ static void fight_shot_poll(int ticks) {
 static volatile LONG64 g_room_after_t0;
 static int g_room_after_swap, g_room_after_src;
 int nnhid_pad_any_port(void);
+/* (players of 0.2.88 to 0.2.92: "after a ranked match the pad does nothing on the results, I wait for the countdown; the keyboard works")
+ * in an Online match port 1 is built from every local controller (SSBU_RB_PAD_ANY), but the merge ended with the match: a player whose
+ * controller sits in another slot (the second port of a GameCube adapter, the keyboard took player 1) could not answer the result
+ * screen. SSBU_RB_ONLINE_AFTER (default 1): the merge goes on until the fighters are unloaded, as nnhid_room_after for a room. In an
+ * Online match this game's player is port 1 on both PCs, so port 2 gets nothing. 5 minutes at most (the screen's own countdown is
+ * far shorter). Only the local pads change: the match and its rollback are over. =0: as before. */
+static int online_after_en(void) { static int en = -1; if (en < 0) { const char *e = getenv("SSBU_RB_ONLINE_AFTER"); en = !(e && e[0] == '0'); } return en; }
+void nnhid_online_after(int on) {
+    if (!on && !g_online_after_t0) return;
+    InterlockedExchange64(&g_online_after_t0, on ? (LONG64)GetTickCount64() : 0);
+    printf("hid: online match over: this game's player %s\n", !on ? "is player 1's controller again (the result screen is over)" : online_after_en() ? "keeps every local controller for the result screen (SSBU_RB_ONLINE_AFTER)" : "is player 1's controller only (SSBU_RB_ONLINE_AFTER=0)"); fflush(stdout);
+}
+static int online_after_on(void) { LONG64 t = g_online_after_t0; return t && online_after_en() && GetTickCount64() - (ULONGLONG)t < 300000; }
 void nnhid_room_after(int on) {
+    if (!on) nnhid_online_after(0);
     if (!on && !g_room_after_t0) return;
     if (on) { static int sw = -1; if (sw < 0) { const char *e = getenv("SSBU_RB_ROOM_AFTER_SWAP"); sw = !(e && e[0] == '0'); }
               int rbn_local_player(void); g_room_after_swap = sw && rbn_local_player() == 1;
@@ -757,7 +772,7 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
                    fight_shot_poll(nt); if (mark_seen("fight")) l1_ticks += nt;
                    for (int n = nt; n > 0; n--) seq_tick(); }     /* S11: 1 per poll; SSBU_DETERMINISTIC in a fight: per fight frame (fighter_sdk\fighter_host.c) */
     int rbg_pad_synced(int id), r1_ra_phase(void);
-    int merge = id == 0 && !room_after_on() && ((r1_on() && rbg_pad_synced(0)) || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
+    int merge = id == 0 && !room_after_on() && ((r1_on() && rbg_pad_synced(0)) || online_after_on() || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
     if (id == 0 && merge != g_any_merging) { g_any_merging = merge;
         if (merge) { printf("hid: online rollback match: this game's player plays with every local controller and the keyboard; sticks of player %d's (used last) (SSBU_RB_PAD_ANY)\n", g_any_src + 1); fflush(stdout); } }
     if (!player_connected(id)) return;
@@ -1462,7 +1477,7 @@ static void th_gc_erm(uint32_t id, uint64_t command) {
 static void th_rb_any(int on) { g_any_force = on; }
 static void th_room_after(int on, int swap) { nnhid_room_after(on); if (on) g_room_after_swap = swap != 0; }
 int nnhid_pad_selftest(void) {
-    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm, th_rb_any, th_room_after};
+    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm, th_rb_any, th_room_after, nnhid_online_after};
     return nnpad_selftest(&h);
 }
 
