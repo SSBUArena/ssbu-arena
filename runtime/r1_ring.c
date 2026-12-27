@@ -1132,10 +1132,15 @@ static uint32_t ma_id(uint8_t *a) { return g_win1 && a >= g_win1 && a < g_win1 +
  * SSBU_RB_MARK_AUDIT_READ=1 (with WHO): who READS the pages found? From one capture or load to the next each of them is closed (no access); a read or a
  * write in it runs alone, the page is closed again, and the reader is kept with its call chain. A copy routine may read a page in a thousand
  * pieces, so a page is left open after 16 steps (every fourth capture, page by page in turn: 2000): counted as "left open". Open while the threads are
- * held (the ring and the audit read it). What the kernel reads for a caller fails in a closed page: only for tests. */
+ * held (the ring and the audit read it). What the kernel reads for a caller fails in a closed page: only for tests.
+ * (27/12) THE LAST WRITER. A writer that marks its page and then writes has a mark at that moment, and is no "write without a mark"; yet a capture
+ * between the two loses the write. So for a page whose writer is not known the last write that changed it since the capture is kept, marked or not,
+ * and when the next capture finds the page changed without a mark that write is listed ("LAST WRITE BEFORE A MISS"). Such a page is left open
+ * only after 20000 steps. */
 #define MA_CH 14
 typedef struct { int rd, nf, n, ndiff, npg; uint64_t base[MA_CH], rva[MA_CH], gfn; const char *thr; uint32_t pg[24]; int lo, hi; long long f0; } MaSite;
 static MaSite g_ma_s[512]; static int g_ma_ns; static long long g_ma_s_over, g_ma_frame;
+static struct { int nf; uint64_t base[14], rva[14], gfn; const char *thr; } g_ma_lw[1024]; static int g_ma_known[1024], g_ma_unseen[1024];
 static int g_ma_rd; static volatile LONG g_ma_closed; static SRWLOCK g_ma_pl_lock = SRWLOCK_INIT;
 static volatile LONG g_ma_st[1024]; static int g_ma_blind[1024], g_ma_lo[1024], g_ma_hi[1024]; static volatile LONG g_ma_steps; static long long g_ma_closes, g_ma_nolock;
 typedef struct { uint8_t *p; int k, wr; uint64_t rip; } MaPend;
@@ -1171,14 +1176,24 @@ static void ma_print_chain(const uint64_t *base, const uint64_t *rva, int nf) {
     }
     LOG("r1:       %s\n", b);
 }
-static void ma_site(const CONTEXT *c, int rd, uint64_t rip, int k, int off) {
-    uint64_t base[MA_CH], rva[MA_CH]; CONTEXT cc = *c; cc.Rip = rip; int nf = ma_chain(&cc, base, rva, MA_CH);
+static void ma_site_at(int rd, const uint64_t *base, const uint64_t *rva, int nf, const char *thr, uint64_t gfn, int k, int off);
+static void ma_site(const CONTEXT *c, int rd, uint64_t rip, int k, int off) {      /* rd 0 a write without a mark, 1 a read, 2 any write that changed the page: kept as the page's last */
+    uint64_t base[MA_CH] = {0}, rva[MA_CH] = {0}; CONTEXT cc = *c; cc.Rip = rip; int nf = ma_chain(&cc, base, rva, MA_CH);
     Ctx *tc; const char *nm, *thr = "main or host"; HANDLE th; uint64_t gfn = 0;
     for (int i = 0; guest_thread_info(i, &tc, &nm, &th); i++) if (th && GetThreadId(th) == GetCurrentThreadId()) { thr = nm ? nm : "?"; gfn = tc->fn; }
+    if (rd == 2) {
+        AcquireSRWLockExclusive(&g_ma_lock);
+        g_ma_lw[k].nf = nf; memcpy(g_ma_lw[k].base, base, sizeof base); memcpy(g_ma_lw[k].rva, rva, sizeof rva); g_ma_lw[k].thr = thr; g_ma_lw[k].gfn = gfn;
+        ReleaseSRWLockExclusive(&g_ma_lock); return;
+    }
+    if (!rd) g_ma_known[k] = 1;
+    ma_site_at(rd, base, rva, nf, thr, gfn, k, off);
+}
+static void ma_site_at(int rd, const uint64_t *base, const uint64_t *rva, int nf, const char *thr, uint64_t gfn, int k, int off) {
     AcquireSRWLockExclusive(&g_ma_lock);
     int i; for (i = 0; i < g_ma_ns; i++) { MaSite *q = &g_ma_s[i];      /* the same place for the first six frames, but for the place inside the innermost function */
         if (q->rd == rd && q->nf == nf && q->base[0] == base[0] && (q->rva[0] >> 6) == (rva[0] >> 6) && !memcmp(q->rva + 1, rva + 1, sizeof *rva * (size_t)(nf > 6 ? 5 : nf - 1))) break; }
-    if (i == g_ma_ns) { if (i < 512) { MaSite *q = &g_ma_s[g_ma_ns++]; memset(q, 0, sizeof *q); q->rd = rd; q->nf = nf; memcpy(q->base, base, sizeof base); memcpy(q->rva, rva, sizeof rva); q->thr = thr; q->gfn = gfn; q->lo = PG; q->f0 = g_ma_frame; } else g_ma_s_over++; }
+    if (i == g_ma_ns) { if (i < 512) { MaSite *q = &g_ma_s[g_ma_ns++]; memset(q, 0, sizeof *q); q->rd = rd; q->nf = nf; memcpy(q->base, base, sizeof q->base); memcpy(q->rva, rva, sizeof q->rva); q->thr = thr; q->gfn = gfn; q->lo = PG; q->f0 = g_ma_frame; } else g_ma_s_over++; }
     if (i < 512) { MaSite *q = &g_ma_s[i]; q->n++; if (off < q->lo) q->lo = off; if (off > q->hi) q->hi = off; if (off + 32 > g_ma_lo[k] && off <= g_ma_hi[k]) q->ndiff++;
         int p = 0; while (p < q->npg && p < 24 && q->pg[p] != g_ma_ro[k]) p++; if (p == q->npg && p < 24) q->pg[q->npg++] = g_ma_ro[k]; }
     ReleaseSRWLockExclusive(&g_ma_lock);
@@ -1188,10 +1203,10 @@ static LONG CALLBACK ma_veh(EXCEPTION_POINTERS *e) {
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP && t_ma_nq) {
         for (int j = 0; j < t_ma_nq; j++) {
             MaPend *q = &t_ma_q[j]; uint32_t id = ma_id(q->p); int un = !*ma_map(id, 0) && !*ma_map(id, 1);
-            if (q->wr && un && t_ma_old && memcmp(q->p, t_ma_old + j * PG, PG)) ma_site(e->ContextRecord, 0, q->rip, q->k, 0);
+            if (q->wr && t_ma_old && (un || !g_ma_known[q->k]) && memcmp(q->p, t_ma_old + j * PG, PG)) { ma_site(e->ContextRecord, un ? 0 : 2, q->rip, q->k, 0); if (un && !g_ma_lw[q->k].nf) g_ma_lw[q->k].nf = -1; }
             LONG st = InterlockedIncrement(&g_ma_st[q->k]);
             AcquireSRWLockShared(&g_ma_pl_lock);
-            if (g_ma_rd) { if (g_ma_closed) { if (st < ((q->k + g_ma_closes) % 4 ? 16 : 2000)) VirtualProtect(q->p, PG, PAGE_NOACCESS, &old); else g_ma_blind[q->k]++; } }
+            if (g_ma_rd) { if (g_ma_closed) { if (st < (!g_ma_known[q->k] ? 20000 : (q->k + g_ma_closes) % 4 ? 16 : 2000)) VirtualProtect(q->p, PG, PAGE_NOACCESS, &old); else g_ma_blind[q->k]++; } }
             else if (un && InterlockedIncrement(&g_ma_steps) < 200000) VirtualProtect(q->p, PG, PAGE_READONLY, &old);
             ReleaseSRWLockShared(&g_ma_pl_lock);
         }
@@ -1246,15 +1261,15 @@ static void ma_report(void) {                              /* every page, every 
         while (k < g_ma_ro_n && g_ma_ro[k] != g_ma_u[u].id) k++;
         for (int i = 0; i < g_ma_ncb && at < 300; i++) if (g_ma_cb[i].a < a + PG && g_ma_cb[i].a + g_ma_cb[i].n > a)
             at += snprintf(b + at, sizeof b - (size_t)at, "; compute %08x wrote %llx+%llx %d times", g_ma_cb[i].prog, (unsigned long long)g_ma_cb[i].a, (unsigned long long)g_ma_cb[i].n, g_ma_cb[i].c);
-        LOG("r1:   PAGE %llx %s: %d times, bytes %x..%x, left open %d times%s\n", (unsigned long long)a, where((uint8_t *)(uintptr_t)a), g_ma_u[u].n, k < 1024 ? g_ma_lo[k] : 0, k < 1024 ? g_ma_hi[k] : 0, k < 1024 ? g_ma_blind[k] : 0, b);
+        LOG("r1:   PAGE %llx %s: %d times, bytes %x..%x, left open %d times, changed by a write not seen %d times%s\n", (unsigned long long)a, where((uint8_t *)(uintptr_t)a), g_ma_u[u].n, k < 1024 ? g_ma_lo[k] : 0, k < 1024 ? g_ma_hi[k] : 0, k < 1024 ? g_ma_blind[k] : 0, k < 1024 ? g_ma_unseen[k] : 0, b);
     }
     for (int i = 0; i < g_ma_ncb; i++) LOG("r1:   COMPUTE %08x (%u bytes of code, last %u x %u x %u) wrote %llx+%llx %d times\n", g_ma_cb[i].prog, g_ma_cb[i].len, g_ma_cb[i].gx, g_ma_cb[i].gy, g_ma_cb[i].gz, (unsigned long long)g_ma_cb[i].a, (unsigned long long)g_ma_cb[i].n, g_ma_cb[i].c);
-    int cnt[4] = {0};
+    int cnt[6] = {0};
     for (int i = 0; i < g_ma_ns; i++) {
         MaSite *q = &g_ma_s[i]; int g = ma_is_game(q->base[0]), via = 0; for (int f = 1; f < q->nf; f++) via |= ma_is_game(q->base[f]);
         cnt[q->rd * 2 + g]++;
         char b[300]; int at = 0; b[0] = 0; for (int p = 0; p < q->npg && at < 250; p++) at += snprintf(b + at, sizeof b - (size_t)at, " %llx", (unsigned long long)(uintptr_t)rg_addr(q->pg[p]));
-        LOG("r1:   %s %s [%s] f_%llx %d times (%d in the bytes that differ), first at frame %lld, offsets %x..%x, pages%s%s\n", g ? "GAME CODE" : via ? "program, for the game," : "program", q->rd ? "READS" : "WRITES WITHOUT A MARK", q->thr, (unsigned long long)q->gfn, q->n, q->ndiff, q->f0, q->lo, q->hi, b, q->npg >= 24 ? " ..." : "");
+        LOG("r1:   %s %s [%s] f_%llx %d times (%d in the bytes that differ), first at frame %lld, offsets %x..%x, pages%s%s\n", g ? "GAME CODE" : via ? "program, for the game," : "program", q->rd == 2 ? "LAST WRITE BEFORE A MISS" : q->rd ? "READS" : "WRITES WITHOUT A MARK", q->thr, (unsigned long long)q->gfn, q->n, q->ndiff, q->f0, q->lo, q->hi, b, q->npg >= 24 ? " ..." : "");
         ma_print_chain(q->base, q->rva, q->nf);
     }
     LOG("r1: MARK AUDIT PLACES: written by game code %d, by the program %d; read by game code %d, by the program %d; readers looked for %s (closed %lld times, not alone %lld times); %lld places over the table\n", cnt[1], cnt[0], cnt[3], cnt[2], g_ma_rd ? "yes" : "NO", g_ma_closes, g_ma_nolock, g_ma_s_over);
@@ -1353,6 +1368,9 @@ static void ma_run(long long frame) {                      /* threads held, the 
             int k = 0; while (k < g_ma_ro_n && g_ma_ro[k] != id) k++;
             if (k == g_ma_ro_n && k < 1024) { g_ma_ro[k] = id; g_ma_lo[k] = PG; g_ma_hi[k] = -1; MemoryBarrier(); g_ma_ro_n = k + 1; }
             if (k < 1024 && first >= 0) { if (first < g_ma_lo[k]) g_ma_lo[k] = first; if (last > g_ma_hi[k]) g_ma_hi[k] = last; }
+            if (k < 1024 && !g_ma_known[k] && g_ma_u[u].n > 1) {      /* (from the second time on: the page was watched since the capture before) */
+                if (g_ma_lw[k].nf > 0) { ma_site_at(2, g_ma_lw[k].base, g_ma_lw[k].rva, g_ma_lw[k].nf, g_ma_lw[k].thr, g_ma_lw[k].gfn, k, first < 0 ? 0 : first); if (g_ma_u[u].n > 12) g_ma_known[k] = 1; }
+                else if (!g_ma_lw[k].nf) g_ma_unseen[k]++; }
             if (g_ma_u[u].n > 4) continue;
             MEMORY_BASIC_INFORMATION mq; DWORD old; if (k < 1024 && VirtualQuery(a, &mq, sizeof mq) && mq.Protect == PAGE_READWRITE) { pro[npro++] = a; (void)old; }
         }
@@ -1360,14 +1378,15 @@ static void ma_run(long long frame) {                      /* threads held, the 
     dc_copy_lock(0);
     if (g_ma_pl != 0xffffffffu && g_ma_n == 1) { LOG("r1: MARK AUDIT frame %lld: THE PLANTED FAULT WAS NOT FOUND (%s)\n", frame, where(rg_addr(g_ma_pl))); rg_remark(g_ma_pl); g_ma_pl = 0xffffffffu; g_ma_gone++; }
     for (int i = 0; i < npro; i++) { uint32_t id = ma_id(pro[i]); DWORD old; *ma_map(id, 0) = 0; *ma_map(id, 1) = 0; if (!g_ma_rd) VirtualProtect(pro[i], PG, PAGE_READONLY, &old); }      /* (no mark left by the lines above: it must come from the writer) */
+    for (int k = 0; k < g_ma_ro_n; k++) g_ma_lw[k].nf = 0;
     ma_close();
     g_ra_wd_pause = wd; g_ma_runs++; g_ma_ms += now_ms() - t;
     if (g_ma_runs == 1 || g_ma_runs % 100 == 0) {
         LOG("r1: MARK AUDIT: %lld captures, %.0f pages compared each, %.1f ms each: %lld times a page NOT MARKED (%d pages), %lld written during the hold; planted %lld, found %lld, not found %lld; %lld given back meanwhile\n",
             g_ma_runs, (double)g_ma_cmp / (double)g_ma_runs, g_ma_ms / (double)g_ma_runs, g_ma_miss, g_ma_nu, g_ma_late, g_ma_planted, g_ma_found, g_ma_gone, (long long)g_ma_freed);
-        if (g_ma_runs % 250 == 0) ma_report();
         for (int u = 0; u < g_ma_nu && u < 12; u++) if (g_ma_u[u].n > 1) LOG("r1:   %s %d times\n", where(rg_addr(g_ma_u[u].id)), g_ma_u[u].n);
     }
+    if (g_ma_runs % 250 == 0) ma_report();
 }
 /* SSBU_RB_SKIP_WHO=1 (TEST ONLY, default off): a capture skipped because a thread did not reach its wait: where is that thread (all the task workers when a job
  * fiber is the cause)? Its call chain at the end of the wait, added up by place; the list at the end of the match. */
@@ -3755,6 +3774,8 @@ static double rg_pct(const double *v, int n, int p) {
     double r = w[(size_t)n * p / 100 < (size_t)n ? (size_t)n * p / 100 : (size_t)n - 1]; free(w); return r;
 }
 static double rg_mean(const double *v, int n) { double s = 0; for (int i = 0; i < n; i++) s += v[i]; return n ? s / n : 0; }
+/* (TEST ONLY) the lists of the page audit and of the skipped captures, at the end of a match and of a bench run: the process may end with neither a report */
+void r1_ring_lists(void) { if (g_rg_ready) { ma_open(); ma_report(); skw_report(); } }
 static void rgs_report(void) {
     ls_report();                                          /* R4 */
     if (!g_rg_ready) { if (rbg_on()) rbg_report(); return; }      /* (hs14: a match without the ring has its report at the exit too) */

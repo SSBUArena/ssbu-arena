@@ -598,6 +598,16 @@ static int vfmt_get(int nf, int *size, GLenum *type, int *norm, int *integer) {
  * around freely); textures, programs, command buffers, pools and windows keep a pointer to a host struct
  * at +0 and a tag at +8. Host structs of textures and programs are never freed (recorded command lists
  * and pool entries may still name them); they are only marked dead. */
+/* (27/12) what the game's threads write into the game's own NVN objects through these functions is marked for the rollback (r1_state.c
+ * r1_wrote_more), when it changes something: the page audit on 13.0.5 found the effects' vertex states among the pages changed without a mark */
+void r1_wrote_more(uint64_t a, uint64_t n);
+#define NV_WR(b) static inline void nv_wr##b(uint64_t a, uint##b##_t v) { if (rd##b(a) != v) { r1_wrote_more(a, b / 8); wr##b(a, v); } }
+NV_WR(8) NV_WR(32) NV_WR(64)
+#undef NV_WR
+static void *nv_own(uint64_t a, uint64_t n) { r1_wrote_more(a, n); return P(a); }
+#define wr8 nv_wr8
+#define wr32 nv_wr32
+#define wr64 nv_wr64
 static void *hobj(uint64_t g, uint32_t kind) { return g && rd32(g + 8) == kind ? P(rd64(g)) : NULL; }
 static void *hnew(uint64_t g, uint32_t kind, size_t size) {
     void *p = calloc(1, size);
@@ -4342,18 +4352,19 @@ static void smpb_defaults(Ctx *c) {
     SamplerParams p;
     memset(&p, 0, sizeof p);
     p.min = 1; p.mag = 1; p.ws = p.wt = p.wr = 7; p.lodmax = 1000.0f; p.aniso = 1.0f; p.cfunc = 2;
-    memcpy(P(A0), &p, sizeof p);
+    memcpy(nv_own(A0, sizeof p), &p, sizeof p);
 }
 #define SMP ((SamplerParams *)P(A0))
-static void smpb_minmag(Ctx *c) { SMP->min = (uint8_t)A1; SMP->mag = (uint8_t)A2; }
-static void smpb_wrap(Ctx *c) { SMP->ws = (uint8_t)A1; SMP->wt = (uint8_t)A2; SMP->wr = (uint8_t)A3; }
-static void smpb_lodclamp(Ctx *c) { SMP->lodmin = F0; SMP->lodmax = F1; }
-static void smpb_lodbias(Ctx *c) { SMP->bias = F0; }
-static void smpb_compare(Ctx *c) { SMP->cmode = (uint8_t)A1; SMP->cfunc = (uint8_t)A2; }
-static void smpb_border(Ctx *c) { if (A1) memcpy(SMP->border, P(A1), 16); }
-static void smpb_aniso(Ctx *c) { SMP->aniso = F0; }
-static void smpb_reduction(Ctx *c) { SMP->reduction = (uint8_t)A1; }
-static void smp_initialize(Ctx *c) { memcpy(P(A0), P(A1), sizeof(SamplerParams)); RET(1); }
+#define SMPW ((SamplerParams *)nv_own(A0, sizeof(SamplerParams)))      /* to write into it */
+static void smpb_minmag(Ctx *c) { SMPW->min = (uint8_t)A1; SMPW->mag = (uint8_t)A2; }
+static void smpb_wrap(Ctx *c) { SMPW->ws = (uint8_t)A1; SMPW->wt = (uint8_t)A2; SMPW->wr = (uint8_t)A3; }
+static void smpb_lodclamp(Ctx *c) { SMPW->lodmin = F0; SMPW->lodmax = F1; }
+static void smpb_lodbias(Ctx *c) { SMPW->bias = F0; }
+static void smpb_compare(Ctx *c) { SMPW->cmode = (uint8_t)A1; SMPW->cfunc = (uint8_t)A2; }
+static void smpb_border(Ctx *c) { if (A1) memcpy(SMPW->border, P(A1), 16); }
+static void smpb_aniso(Ctx *c) { SMPW->aniso = F0; }
+static void smpb_reduction(Ctx *c) { SMPW->reduction = (uint8_t)A1; }
+static void smp_initialize(Ctx *c) { memcpy(nv_own(A0, sizeof(SamplerParams)), P(A1), sizeof(SamplerParams)); RET(1); }
 static void spool_initialize(Ctx *c) {                 /* (pool, memoryPool, offset, numDescriptors) */
     SamplerPool *sp = hnew(A0, K_SPOOL, sizeof *sp);
     sp->count = (int)A3 > 0 ? (int)A3 : 0; sp->mempool = A1; sp->offset = A2;
@@ -4373,34 +4384,35 @@ static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or
 
 /* ---- textures */
 #define TB ((TexBuilder *)P(A0))
+#define TBW ((TexBuilder *)nv_own(A0, sizeof(TexBuilder)))      /* to write into it */
 static void texb_defaults(Ctx *c) {
     TexBuilder b;
     memset(&b, 0, sizeof b);
     b.target = 1; b.levels = 1;                        /* [sdk 0x427610]: target 1, size 0 x 0 x 0, 1 level, format 0, 0 samples, swizzle 2 3 4 5 */
     b.swz[0] = 2; b.swz[1] = 3; b.swz[2] = 4; b.swz[3] = 5;
-    memcpy(P(A0), &b, sizeof b);
+    memcpy(nv_own(A0, sizeof b), &b, sizeof b);
 }
-static void texb_flags(Ctx *c) { TB->flags = (int)A1; }
-static void texb_target(Ctx *c) { TB->target = (int)A1; }
-static void texb_format(Ctx *c) { TB->format = (int)A1; }
-static void texb_width(Ctx *c) { TB->width = (int)A1; }
-static void texb_height(Ctx *c) { TB->height = (int)A1; }
-static void texb_depth(Ctx *c) { TB->depth = (int)A1; }
-static void texb_size1d(Ctx *c) { TB->width = (int)A1; TB->height = 1; TB->depth = 1; }     /* [sdk 0x4276a0] */
-static void texb_size2d(Ctx *c) { TB->width = (int)A1; TB->height = (int)A2; TB->depth = 1; }     /* [sdk 0x4276b0] */
-static void texb_size3d(Ctx *c) { TB->width = (int)A1; TB->height = (int)A2; TB->depth = (int)A3; }
-static void texb_levels(Ctx *c) { TB->levels = (int)A1; }
-static void texb_samples(Ctx *c) { TB->samples = (int)A1; }
-static void texb_swizzle(Ctx *c) { TB->swz[0] = (uint8_t)A1; TB->swz[1] = (uint8_t)A2; TB->swz[2] = (uint8_t)A3; TB->swz[3] = (uint8_t)A4; }
-static void texb_dsmode(Ctx *c) { TB->dsmode = (int)A1; }
-static void texb_storage(Ctx *c) { TB->pool = A1; TB->offset = A2; }
-static void texb_packaged(Ctx *c) { TB->packaged = A1; }
-static void texb_stride(Ctx *c) { TB->stride = (int64_t)A1; }
+static void texb_flags(Ctx *c) { TBW->flags = (int)A1; }
+static void texb_target(Ctx *c) { TBW->target = (int)A1; }
+static void texb_format(Ctx *c) { TBW->format = (int)A1; }
+static void texb_width(Ctx *c) { TBW->width = (int)A1; }
+static void texb_height(Ctx *c) { TBW->height = (int)A1; }
+static void texb_depth(Ctx *c) { TBW->depth = (int)A1; }
+static void texb_size1d(Ctx *c) { TBW->width = (int)A1; TBW->height = 1; TBW->depth = 1; }     /* [sdk 0x4276a0] */
+static void texb_size2d(Ctx *c) { TBW->width = (int)A1; TBW->height = (int)A2; TBW->depth = 1; }     /* [sdk 0x4276b0] */
+static void texb_size3d(Ctx *c) { TBW->width = (int)A1; TBW->height = (int)A2; TBW->depth = (int)A3; }
+static void texb_levels(Ctx *c) { TBW->levels = (int)A1; }
+static void texb_samples(Ctx *c) { TBW->samples = (int)A1; }
+static void texb_swizzle(Ctx *c) { TBW->swz[0] = (uint8_t)A1; TBW->swz[1] = (uint8_t)A2; TBW->swz[2] = (uint8_t)A3; TBW->swz[3] = (uint8_t)A4; }
+static void texb_dsmode(Ctx *c) { TBW->dsmode = (int)A1; }
+static void texb_storage(Ctx *c) { TBW->pool = A1; TBW->offset = A2; }
+static void texb_packaged(Ctx *c) { TBW->packaged = A1; }
+static void texb_stride(Ctx *c) { TBW->stride = (int64_t)A1; }
 static void texb_layout(Ctx *c) {
     static int nlog;
     if (!A1) return;
-    memcpy(TB->layout, P(A1), 8);
-    TB->has_layout = 1;
+    memcpy(TBW->layout, P(A1), 8);
+    TBW->has_layout = 1;
     Fmt f;
     int hb = fmt_get(TB->format, &f) ? (TB->height + f.bh - 1) / f.bh : TB->height;
     logf_limited(&nlog, 40, "nvn_gl: packaged texture layout %02x %02x %02x %02x %02x %02x %02x %02x for %dx%dx%d format 0x%x target %d levels %d (block height by rule: %d)\n", TB->layout[0], TB->layout[1],
@@ -4484,7 +4496,7 @@ TEXGET(tex_get_dsmode, t->b.dsmode)
  * The texture forms run on the NVNtexture that nvnTextureInitialize [sdk 0x4287d0] would have built from this texture's builder. */
 static void texb_storage_class(Ctx *c) { NvnSdkTexBuilder r; texb_sdk(TB, &r); RET(nvn_sdk_texture_storage_class(c, &r)); }
 static void texb_raw_storage_class(Ctx *c) { NvnSdkTexBuilder r; texb_sdk(TB, &r); RET(nvn_sdk_texture_raw_storage_class(c, &r)); }
-static void texb_sparse_layout(Ctx *c) { uint64_t out = A1; uint32_t v[4]; NvnSdkTexBuilder r; texb_sdk(TB, &r); nvn_sdk_texture_sparse_layout(c, &r, v); if (out) memcpy(P(out), v, 16); }
+static void texb_sparse_layout(Ctx *c) { uint64_t out = A1; uint32_t v[4]; NvnSdkTexBuilder r; texb_sdk(TB, &r); nvn_sdk_texture_sparse_layout(c, &r, v); if (out) memcpy(nv_own(out, 16), v, 16); }
 static int tex_sdk(Ctx *c, NvnSdkTexBuilder *r, const char *fn) {
     Tex *t = hobj(A0, K_TEX);
     if (t && !t->b.glname) { texb_sdk(&t->b, r); return 1; }
@@ -4498,7 +4510,7 @@ static void tex_raw_storage_class(Ctx *c) { NvnSdkTexBuilder r; uint32_t v = 0; 
 /* nvnTextureGetStorageSize [sdk 0x429720] = the 32-bit word +0x78 of the NVNtexture = the SDK layout's size (nvn_sdk.c). Until close5
  * this answered t->storage, the size of this file's own layout, which is not rounded to the GPU page as the SDK's is. */
 static void tex_get_storage_size(Ctx *c) { NvnSdkTexBuilder r; uint32_t v = 0; if (tex_sdk(c, &r, "nvnTextureGetStorageSize")) nvn_sdk_tex_storage_size(c, &r, &v); RET(v); }
-static void tex_sparse_layout(Ctx *c) { uint64_t out = A1; uint32_t v[4] = {0, 0, 0, 0}; NvnSdkTexBuilder r; if (tex_sdk(c, &r, "nvnTextureGetSparseTileLayout")) nvn_sdk_tex_sparse_layout(c, &r, v); if (out) memcpy(P(out), v, 16); }
+static void tex_sparse_layout(Ctx *c) { uint64_t out = A1; uint32_t v[4] = {0, 0, 0, 0}; NvnSdkTexBuilder r; if (tex_sdk(c, &r, "nvnTextureGetSparseTileLayout")) nvn_sdk_tex_sparse_layout(c, &r, v); if (out) memcpy(nv_own(out, 16), v, 16); }
 
 static void tex_write_texels(Ctx *c) {                 /* (texture, view, region, data) [, rowStride, imageStride] */
     Tex *t = hobj(A0, K_TEX);
@@ -4514,13 +4526,14 @@ static void tex_write_texels(Ctx *c) {                 /* (texture, view, region
 static void tex_flush_texels(Ctx *c) { Tex *t = hobj(A0, K_TEX); if (t) t->dirty = 1; }
 
 #define TV ((View *)P(A0))
-static void view_defaults(Ctx *c) { memset(P(A0), 0, sizeof(View)); TV->set = 0x80; }
-static void view_levels(Ctx *c) { TV->lvl0 = (int16_t)A1; TV->nlvl = (int16_t)A2; TV->set |= 0x81; }
-static void view_layers(Ctx *c) { TV->lay0 = (int16_t)A1; TV->nlay = (int16_t)A2; TV->set |= 0x82; }
-static void view_format(Ctx *c) { TV->format = (uint16_t)A1; TV->set |= 0x84; }
-static void view_swizzle(Ctx *c) { TV->swz[0] = (uint8_t)A1; TV->swz[1] = (uint8_t)A2; TV->swz[2] = (uint8_t)A3; TV->swz[3] = (uint8_t)A4; TV->set |= 0x88; }
-static void view_dsmode(Ctx *c) { TV->dsmode = (uint8_t)A1; TV->set |= 0x90; }
-static void view_target(Ctx *c) { TV->target = (uint8_t)A1; TV->set |= 0xa0; }
+#define TVW ((View *)nv_own(A0, sizeof(View)))      /* to write into it */
+static void view_defaults(Ctx *c) { memset(nv_own(A0, sizeof(View)), 0, sizeof(View)); TVW->set = 0x80; }
+static void view_levels(Ctx *c) { TVW->lvl0 = (int16_t)A1; TVW->nlvl = (int16_t)A2; TVW->set |= 0x81; }
+static void view_layers(Ctx *c) { TVW->lay0 = (int16_t)A1; TVW->nlay = (int16_t)A2; TVW->set |= 0x82; }
+static void view_format(Ctx *c) { TVW->format = (uint16_t)A1; TVW->set |= 0x84; }
+static void view_swizzle(Ctx *c) { TVW->swz[0] = (uint8_t)A1; TVW->swz[1] = (uint8_t)A2; TVW->swz[2] = (uint8_t)A3; TVW->swz[3] = (uint8_t)A4; TVW->set |= 0x88; }
+static void view_dsmode(Ctx *c) { TVW->dsmode = (uint8_t)A1; TVW->set |= 0x90; }
+static void view_target(Ctx *c) { TVW->target = (uint8_t)A1; TVW->set |= 0xa0; }
 
 static void tpool_initialize(Ctx *c) {                 /* (pool, memoryPool, offset, numDescriptors) */
     TexPool *tp = hnew(A0, K_TPOOL, sizeof *tp);
@@ -4544,7 +4557,7 @@ static void tpool_register(Ctx *c) {                   /* (pool, id, texture, vi
 /* ---- small state objects: contents live in the guest object */
 static void blend_func_set(Ctx *c) { wr8(A0 + 1, (uint8_t)A1); wr8(A0 + 2, (uint8_t)A2); wr8(A0 + 3, (uint8_t)A3); wr8(A0 + 4, (uint8_t)A4); }
 static void blend_equation(Ctx *c) { wr8(A0 + 5, (uint8_t)A1); wr8(A0 + 6, (uint8_t)A2); }
-static void color_defaults(Ctx *c) { static const uint8_t d[4] = {0, 3, 8, 0}; memcpy(P(A0), d, 4); }
+static void color_defaults(Ctx *c) { static const uint8_t d[4] = {0, 3, 8, 0}; memcpy(nv_own(A0, 4), d, 4); }
 static void color_blend_enable(Ctx *c) { uint8_t v = rd8(A0), bit = (uint8_t)(1u << (A1 & 7)); wr8(A0, (uint8_t)((A2 & 1) ? v | bit : v & ~bit)); }
 static void color_logic_op(Ctx *c) { wr8(A0 + 1, (uint8_t)A1); }
 static void color_alpha_test(Ctx *c) { wr8(A0 + 2, (uint8_t)A1); }
@@ -4554,7 +4567,7 @@ static void chanmask_set(Ctx *c) {                     /* (state, index, r, g, b
     v = (v & ~(15u << sh)) | ((uint32_t)((A2 & 1) | (A3 & 1) << 1 | (A4 & 1) << 2 | (A5 & 1) << 3) << sh);
     wr32(A0, v);
 }
-static void poly_defaults(Ctx *c) { static const uint8_t d[4] = {0, 1, 2, 0}; memcpy(P(A0), d, 4); }
+static void poly_defaults(Ctx *c) { static const uint8_t d[4] = {0, 1, 2, 0}; memcpy(nv_own(A0, 4), d, 4); }
 static void poly_cull(Ctx *c) { wr8(A0, (uint8_t)A1); }
 static void poly_front(Ctx *c) { wr8(A0 + 1, (uint8_t)A1); }
 static void poly_mode(Ctx *c) { wr8(A0 + 2, (uint8_t)A1); }
@@ -5116,7 +5129,7 @@ static uint64_t now_ns(void) {
     QueryPerformanceCounter(&t);
     return (uint64_t)(t.QuadPart / g_qpf.QuadPart) * 1000000000ull + (uint64_t)(t.QuadPart % g_qpf.QuadPart) * 1000000000ull / (uint64_t)g_qpf.QuadPart;
 }
-static void devb_defaults(Ctx *c) { memset(P(A0), 0, 0x40); }
+static void devb_defaults(Ctx *c) { memset(nv_own(A0, 0x40), 0, 0x40); }
 static void devb_set_flags(Ctx *c) { wr32(A0, (uint32_t)A1); }
 static void devb_get_flags(Ctx *c) { RET(rd32(A0)); }
 static void dev_initialize(Ctx *c) { g_nvn_device = A0; g_device_flags = A1 ? (int)rd32(A1) : 0; RET(1); }      /* (device, builder) */
@@ -5201,14 +5214,14 @@ static void sync_no_gl_interop(Ctx *c) { RET(0); }
 
 /* ---- events: a 32-bit value in memory pool storage that the CPU and queued commands signal and wait for.
  * NVNeventBuilder: +0 pool, +8 offset. NVNevent: +0 pool, +8 offset, +16 address of the value. */
-static void evb_defaults(Ctx *c) { memset(P(A0), 0, 0x20); }
+static void evb_defaults(Ctx *c) { memset(nv_own(A0, 0x20), 0, 0x20); }
 static void evb_storage(Ctx *c) { wr64(A0, A1); wr64(A0 + 8, A2); }
 static void evb_get_storage(Ctx *c) { if (A1) wr64(A1, rd64(A0 + 8)); RET(rd64(A0)); }
 static void ev_get_pool(Ctx *c) { RET(rd64(A0)); }
 static void ev_get_offset(Ctx *c) { RET(rd64(A0 + 8)); }
 static void ev_initialize(Ctx *c) {                     /* (event, builder) */
     uint64_t mem = 0, size = 0, pool = rd64(A1), off = rd64(A1 + 8);
-    memset(P(A0), 0, 0x40);
+    memset(nv_own(A0, 0x40), 0, 0x40);
     wr64(A0, pool); wr64(A0 + 8, off);
     if (!pool || !nvn_pool_range(pool, &mem, &size) || !mem || off + 4 > size) { RET(0); return; }
     wr64(A0 + 16, mem + off);
@@ -5225,7 +5238,7 @@ static void ev_signal(Ctx *c) { event_signal_at(rd64(A0 + 16), (int)A1, (uint32_
 /* ---- queue. NVNqueueBuilder (0x40): +0 queue memory, +8 its size, +0x10 command, +0x18 compute, +0x20 control memory size,
  * +0x28 command flush threshold, +0x30 flags, +0x34 priority. NVNqueue: +0 host record. */
 static void qb_defaults(Ctx *c) {                       /* sizes: the defaults of the device (nvnDeviceGetInteger 0x3a / 0x3d / 0x3b in this table), priority normal */
-    memset(P(A0), 0, 0x40);
+    memset(nv_own(A0, 0x40), 0, 0x40);
     wr64(A0 + 0x10, 65536); wr64(A0 + 0x18, 262144); wr64(A0 + 0x20, 16384); wr64(A0 + 0x28, 0); wr32(A0 + 0x34, 100);
 }
 static void qb_set_flags(Ctx *c) { wr32(A0 + 0x30, (uint32_t)A1); }
@@ -5269,7 +5282,7 @@ static void queue_get_error(Ctx *c) {                   /* (queue, NVNqueueError
 /* ---- multisample state (0x18 bytes): +0 multisample enable, +1 alpha to coverage, +2 its dither, +3 bit 0 coverage to colour,
  * bit 1 sample locations, bit 2 sample location grid, bits 3..4 coverage modulation mode, bits 5..7 coverage-to-colour output;
  * +4 samples, +5 raster samples; +8..+23 sixteen sample locations, x in the low and y in the high four bits (sixteenths). */
-static void ms_defaults(Ctx *c) { memset(P(A0), 0, 0x18); wr8(A0, 1); wr8(A0 + 2, 1); memset(P(A0 + 8), 0x88, 16); }
+static void ms_defaults(Ctx *c) { memset(nv_own(A0, 0x18), 0, 0x18); wr8(A0, 1); wr8(A0 + 2, 1); memset(nv_own(A0 + 8, 16), 0x88, 16); }
 static void ms_enable(Ctx *c) { wr8(A0, (uint8_t)(A1 & 1)); }
 static void ms_a2c(Ctx *c) { wr8(A0 + 1, (uint8_t)(A1 & 1)); }
 static void ms_a2c_dither(Ctx *c) { wr8(A0 + 2, (uint8_t)(A1 & 1)); }
@@ -5310,7 +5323,7 @@ static void ms_get_grid(Ctx *c) {                       /* (state, int *width, i
 /* ---- the other small state objects: getters of what the setters stored */
 /* blend state (8 bytes): +0 bits 0..2 target, 3..4 advanced overlap, 5 premultiplied source, 6 normalised destination;
  * +1..+4 functions, +5 +6 equations, +7 advanced mode */
-static void blend_defaults(Ctx *c) { static const uint8_t d[8] = {0x20, 2, 1, 2, 1, 1, 1, 0}; memcpy(P(A0), d, 8); }
+static void blend_defaults(Ctx *c) { static const uint8_t d[8] = {0x20, 2, 1, 2, 1, 1, 1, 0}; memcpy(nv_own(A0, 8), d, 8); }
 static void blend_target(Ctx *c) { wr8(A0, (uint8_t)((rd8(A0) & ~7) | (A1 & 7))); }
 static void blend_adv_mode(Ctx *c) { wr8(A0 + 7, (uint8_t)A1); }
 static void blend_adv_overlap(Ctx *c) { wr8(A0, (uint8_t)((rd8(A0) & ~0x18) | ((A1 & 3) << 3))); }
@@ -5341,15 +5354,15 @@ static void vstream_get_stride(Ctx *c) { RET(rd32(A0)); }
 static void vstream_get_divisor(Ctx *c) { RET(rd32(A0 + 4)); }
 
 /* ---- samplers: NVNsamplerBuilder and NVNsampler both hold a SamplerParams */
-static void smpb_border_i(Ctx *c) { if (A1) { memcpy(SMP->border, P(A1), 16); SMP->border_kind = strstr(hostfn_current_name(), "ui") ? 1 : 2; } }
-static void smpb_border_f(Ctx *c) { if (A1) { memcpy(SMP->border, P(A1), 16); SMP->border_kind = 0; } }
-static void smpb_lod_snap(Ctx *c) { SMP->lod_snap = F0; }
+static void smpb_border_i(Ctx *c) { if (A1) { memcpy(SMPW->border, P(A1), 16); SMPW->border_kind = strstr(hostfn_current_name(), "ui") ? 1 : 2; } }
+static void smpb_border_f(Ctx *c) { if (A1) { memcpy(SMPW->border, P(A1), 16); SMPW->border_kind = 0; } }
+static void smpb_lod_snap(Ctx *c) { SMPW->lod_snap = F0; }
 static void smp_get_minmag(Ctx *c) { if (A1) wr32(A1, SMP->min); if (A2) wr32(A2, SMP->mag); }
 static void smp_get_wrap(Ctx *c) { if (A1) wr32(A1, SMP->ws); if (A2) wr32(A2, SMP->wt); if (A3) wr32(A3, SMP->wr); }
-static void smp_get_lodclamp(Ctx *c) { if (A1) memcpy(P(A1), &SMP->lodmin, 4); if (A2) memcpy(P(A2), &SMP->lodmax, 4); }
+static void smp_get_lodclamp(Ctx *c) { if (A1) memcpy(nv_own(A1, 4), &SMP->lodmin, 4); if (A2) memcpy(nv_own(A2, 4), &SMP->lodmax, 4); }
 static void smp_get_lodbias(Ctx *c) { F0 = SMP->bias; }
 static void smp_get_compare(Ctx *c) { if (A1) wr32(A1, SMP->cmode); if (A2) wr32(A2, SMP->cfunc); }
-static void smp_get_border(Ctx *c) { if (A1) memcpy(P(A1), SMP->border, 16); }
+static void smp_get_border(Ctx *c) { if (A1) memcpy(nv_own(A1, 16), SMP->border, 16); }
 static void smp_get_aniso(Ctx *c) { F0 = SMP->aniso; }
 static void smp_get_reduction(Ctx *c) { RET(SMP->reduction); }
 static void smp_get_lod_snap(Ctx *c) { F0 = SMP->lod_snap; }
@@ -5375,9 +5388,9 @@ static void texb_get_dsmode(Ctx *c) { RET(TB->dsmode); }
 static void texb_get_pool(Ctx *c) { RET(TB->pool); }
 static void texb_get_offset(Ctx *c) { RET(TB->offset); }
 static void texb_get_packaged(Ctx *c) { RET(TB->packaged); }
-static void texb_get_layout(Ctx *c) { if (A1) memcpy(P(A1), TB->layout, 8); }
+static void texb_get_layout(Ctx *c) { if (A1) memcpy(nv_own(A1, 8), TB->layout, 8); }
 static void texb_get_stride(Ctx *c) { RET(TB->stride); }
-static void texb_set_glname(Ctx *c) { TB->glname = (uint32_t)A1; }
+static void texb_set_glname(Ctx *c) { TBW->glname = (uint32_t)A1; }
 static void texb_get_glname(Ctx *c) { RET(TB->glname); }
 static void tex_get_swizzle(Ctx *c) { Tex *t = hobj(A0, K_TEX); for (int i = 0; t && i < 4; i++) if (c->x[1 + i]) wr32(c->x[1 + i], t->b.swz[i]); }
 TEXGET(tex_get_pool, t->b.pool)
@@ -5495,7 +5508,7 @@ static void tpool_get_size(Ctx *c) { TexPool *tp = hobj(A0, K_TPOOL); RET(tp ? t
 static void prog_sample_shading(Ctx *c) { Prog *p = hobj(A0, K_PROG); if (p) p->sample_shading = (int)A1; }    /* 0 as the shader says, 1 forced on, 2 forced off */
 
 /* ---- window */
-static void wb_defaults(Ctx *c) { memset(P(A0), 0, 0x40); wr8(A0 + 4, 1); }
+static void wb_defaults(Ctx *c) { memset(nv_own(A0, 0x40), 0, 0x40); wr8(A0 + 4, 1); }
 static void wb_native(Ctx *c) { wr64(A0 + 56, A1); }
 static void wb_interval(Ctx *c) { wr8(A0 + 4, (uint8_t)A1); }
 static void wb_num_active(Ctx *c) { wr8(A0 + 5, (uint8_t)A1); }
@@ -5514,8 +5527,8 @@ static void win_set_num_active(Ctx *c) { Window *w = hobj(A0, K_WIN); if (w && (
 static void win_get_crop(Ctx *c) {                      /* (window, NVNrectangle *): the crop set, or the whole texture */
     Window *w = hobj(A0, K_WIN);
     if (!w || !A1) return;
-    if (w->crop[2] > 0 && w->crop[3] > 0) memcpy(P(A1), w->crop, 16);
-    else { int r[4] = {0, 0, w->count && w->tex[0] ? w->tex[0]->b.width : 0, w->count && w->tex[0] ? w->tex[0]->b.height : 0}; memcpy(P(A1), r, 16); }
+    if (w->crop[2] > 0 && w->crop[3] > 0) memcpy(nv_own(A1, 16), w->crop, 16);
+    else { int r[4] = {0, 0, w->count && w->tex[0] ? w->tex[0]->b.width : 0, w->count && w->tex[0] ? w->tex[0]->b.height : 0}; memcpy(nv_own(A1, 16), r, 16); }
 }
 
 /* ---- command buffers: state kept while recording */

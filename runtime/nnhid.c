@@ -943,6 +943,7 @@ static void hid_ControllerColor1(Ctx *c) {                  /* (NpadControllerCo
 static void hid_ControllerColor2(Ctx *c) { RET(HID_COLOR_NO_CONTROLLER); }   /* (left, right, id): Joy-Con colours; no Joy-Con is ever attached */
 static void hid_InitializeTouchScreen(Ctx *c) { (void)c; g_touch_ready = 1; }
 static void hid_GetTouchScreenState(Ctx *c) {               /* docked console: the screen is in the dock, no touch can arrive */
+    { void r1_wrote_more(uint64_t, uint64_t); r1_wrote_more(A0, 0x290); }   /* R1 (r1_state.c): marked */
     memset((void *)(uintptr_t)A0, 0, 0x290);
     wr64(A0, (uint64_t)InterlockedIncrement64(&g_sampling));
 }

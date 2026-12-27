@@ -54,6 +54,10 @@ int rbg_net_thread_may_run(void) { return 1; }
 int rbg_pad_synced(int id) { (void)id; return 0; }
 void r1_mem_note(void *p, size_t n, int kind) { (void)p; (void)n; (void)kind; }
 void r1_wrote(uint64_t a, uint64_t n) { (void)a; (void)n; }
+void r1_wrote_more(uint64_t a, uint64_t n) { (void)a; (void)n; }
+void r1_wrote_cb(uint64_t a, uint64_t n) { (void)a; (void)n; }
+int g_ma_cb_on;
+void r1_ma_cb(uint64_t a, uint64_t n, const uint32_t *w) { (void)a; (void)n; (void)w; }
 void r1_render_wrote(uint64_t a, uint64_t n) { (void)a; (void)n; }
 void r1_module_loaded(void *h, int fighter) { (void)h; (void)fighter; }
 void r1_nosim(uint64_t a, uint64_t n) { (void)a; (void)n; }
@@ -3914,6 +3918,21 @@ void r1_render_wrote(uint64_t a, uint64_t n) {          /* (round 10) render thr
     for (uint64_t p = a & ~(uint64_t)(PG - 1); p < a + n; p += PG) { uint64_t o = p - (uint64_t)(uintptr_t)g_win1; if (o < g_wn1) g_rm1[o >> 12] = 1; else { o = p - WIN2; if (o < WN2) g_rm2[o >> 12] = 1; } }
 }
 void r1_wrote(uint64_t a, uint64_t n) { lb_open(a, n); r1_mark_range(a, n); ls_range(a, n, 0); if (g_prot_on) prot_open(a, n); }          /* host code that writes guest memory (nnhid.c, nnfs.c reads: the kernel's writes do not fault) */
+/* (27/12, the mark audit on 13.0.5) writers of ours that left game memory changed without a mark: the touch screen's state (nnhid.c), the small NVN
+ * state objects (nvn_gl.c). SSBU_RB_MARKMORE=0: as before. */
+void r1_wrote_more(uint64_t a, uint64_t n) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_MARKMORE"); on = !(e && e[0] == '0'); }
+    if (on) r1_wrote(a, n);
+}
+/* (27/12) the compute results copied back into game memory (nvn_vk_draw.c cb_land, cb_keep_back_). Their marks stood behind #ifdef R1_MARK, which the
+ * exe's own sources are never built with: no build ever marked them, so a load leaves the newest results in memory. Marked (before the copy: a page
+ * still read-only is opened; and after it: a capture in between takes the first mark away) a load puts the older results back, and the re-run
+ * passes do not kick the renderer: what the GPU carries on from its last result (particles) may step back. SSBU_RB_MARKCB=1: marked; default off,
+ * as every build so far, until that has been looked at. */
+void r1_wrote_cb(uint64_t a, uint64_t n) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_MARKCB"); on = e && atoi(e) > 0; }
+    if (on) r1_wrote(a, n);
+}
 /* "not simulation": pages written by audio decoding etc.: not rolled back, not checked */
 /* (rb-8ms, diagnosis) the NVN memory pools the game made (nvn_stub.c pool_initialize): SSBU_RB_SIM_PAGES counts the ring's pages in them */
 static uint64_t g_pool_a[16384], g_pool_n[16384]; static volatile LONG g_npool; static SRWLOCK g_pool_lock = SRWLOCK_INIT; static int g_pool_ns;

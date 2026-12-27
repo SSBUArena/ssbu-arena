@@ -121,6 +121,7 @@ static void bn_segment_end(long long i) {
         { double o = 0; for (int k = 0; k < g_bn_done; k++) o += g_bn_ol[k];
           LOG("r1: BENCH SUMMARY ONLINE %d stages: online-like work per period with a rollback, mean of medians %.3f ms\n", g_bn_done, o / g_bn_done);
           printf("[bench] BENCH SUMMARY ONLINE %d stages: online-like work per period with a rollback, mean of medians %.3f ms\n", g_bn_done, o / g_bn_done); }
+        { void r1_ring_lists(void); r1_ring_lists(); }
         fflush(stdout);
         if (pb_on()) pb_start_match();                  /* (0.2.58) the player benchmark: its match without rollbacks next */
         else { void dm_bench_exit(long long); dm_bench_exit(i); }

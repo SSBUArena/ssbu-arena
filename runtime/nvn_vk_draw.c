@@ -2232,9 +2232,7 @@ static void cb_keep_back_(CB *c, const uint8_t *src) {      /* src: the bytes in
         if (g_ck_unmapped++ < 10) printf("nvn_vk: kept compute buffer %llx+%llu not written back: the game has freed that memory\n", (unsigned long long)c->addr, (unsigned long long)c->size);
         return;
     }
-#ifdef R1_MARK
-    { void r1_wrote(uint64_t, uint64_t); r1_wrote(c->addr, c->size); }      /* R1 (r1_state.c): compute results written back into guest memory are marked */
-#endif
+    { void r1_wrote_cb(uint64_t, uint64_t); r1_wrote_cb(c->addr, c->size); }      /* R1 (r1_state.c): compute results written back into guest memory are marked (SSBU_RB_MARKCB) */
     if (!c->snap) memcpy(P(c->addr), src ? src : (const uint8_t *)c->mem.map, (size_t)c->size);
     else if (src) {
         uint64_t *g = P(c->addr);
@@ -2263,6 +2261,7 @@ static void cb_keep_back_(CB *c, const uint8_t *src) {      /* src: the bytes in
         }
         if (tail) memcpy((uint8_t *)g + nw * 8, (const uint8_t *)m + nw * 8, tail);
     }
+    { void r1_wrote_cb(uint64_t, uint64_t); r1_wrote_cb(c->addr, c->size); }      /* and after the copy: a capture may have taken the mark above away meanwhile */
     R.cb_bytes += (LONG64)c->size; g_ck_land_bytes += (LONG64)c->size;
 }
 static void cb_masks(void) {                       /* every recorded dispatch has run: which buffers did each one write? */
@@ -2290,10 +2289,8 @@ static void cb_land(int midbatch) {                /* the GPU has finished every
             if (g_cb_keep == 2) cg_guard(i, c->addr, c->size);
             continue;
         }
-#ifdef R1_MARK
         { extern int g_ma_cb_on; void r1_ma_cb(uint64_t, uint64_t, const uint32_t *); if (g_ma_cb_on && g_cb_keep <= 0 && c->dirty) r1_ma_cb(c->addr, c->size, g_cb_prog[i]); }
-        if (g_cb_keep <= 0 && c->dirty) { void r1_wrote(uint64_t, uint64_t); r1_wrote(c->addr, c->size); }      /* R1 (r1_state.c): the copy-back below is marked */
-#endif
+        if (g_cb_keep <= 0 && c->dirty) { void r1_wrote_cb(uint64_t, uint64_t); r1_wrote_cb(c->addr, c->size); }      /* R1 (r1_state.c): the copy-back below is marked (SSBU_RB_MARKCB) */
         AcquireSRWLockShared(&g_cb_r1lock);              /* (Arena) a load does not add its cut in the middle of this copy-back */
         if (g_cb_keep <= 0 && c->dirty && cb_r1_old(c)) { g_ck_r1drop++; c->dirty = 0; }      /* (Arena) written by an abandoned submission: not copied back */
         if (g_cb_keep > 0) { cg_unguard(i); ReleaseSRWLockShared(&g_cb_r1lock); cb_keep_back(c, c->mid_stg ? (const uint8_t *)c->stg_mem.map : NULL); AcquireSRWLockShared(&g_cb_r1lock); c->stale = 0; }      /* mid_stg: cb_sync had the GPU copy it into ordinary memory (V 2026-10-21) */
@@ -2316,6 +2313,7 @@ static void cb_land(int midbatch) {                /* the GPU has finished every
             R.cb_bytes += (LONG64)c->size; R.cb_guest_words += gw; R.cb_conflict_words += cf;
             if (gw) { static int n; if (n++ < 10) printf("nvn_vk: copy-back of %llx+%llu: the guest wrote %lld words of the range while it was pending (%lld of them also written by compute); merged\n", (unsigned long long)c->addr, (unsigned long long)c->size, (long long)gw, (long long)cf); }
         }
+        if (g_cb_keep <= 0 && c->dirty) { void r1_wrote_cb(uint64_t, uint64_t); r1_wrote_cb(c->addr, c->size); }      /* and after the copy: a capture may have taken the mark above away meanwhile */
         ReleaseSRWLockShared(&g_cb_r1lock);
         c->state = c->dirty = 0; c->mid_stg = 0;
         c->busy = midbatch ? R.serial + 1 : 0;
@@ -3016,9 +3014,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         d->wm_off = wm_off; d->written = v->ssbo_w; memcpy(d->cb, wcb, sizeof wcb);
     }
     memcpy(g_last_wcb, wcb, sizeof wcb);
-#ifdef R1_MARK
     { extern int g_ma_cb_on; if (g_ma_cb_on && v->ssbo_w) { uint32_t w5[5] = {(uint32_t)fnv(0xcbf29ce484222325ULL, st->code, (size_t)st->code_len), (uint32_t)st->code_len, gx, gy, gz}; for (int k = 0; k < 16; k++) if (wcb[k] >= 0) memcpy(g_cb_prog[wcb[k]], w5, sizeof w5); } }
-#endif
     if (g_ld_cap) ld_dispatch(p, v, bufs);        /* (amd-black) lumdiag: the small storage buffers it wrote */
 }
 /* Everything of a draw up to the draw call. topo: NVN primitive. Returns 0 when the draw cannot be done (counted as skipped). */
