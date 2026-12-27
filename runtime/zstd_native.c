@@ -19,8 +19,9 @@
  * static default table in the DCtx: the native code stores the address of the game's own copy (zstdn_guest_table), so the DCtx
  * bytes are the lifted code's.
  *
- * Installed (hook_host.c hook_start, before the game runs) only on 13.0.4 and only if 16 words of 0x71039a1580 and the three
- * default tables in main.elf are the ones read off the 13.0.4 main.elf. SSBU_ZSTD_CHECK=1 (test): every call runs the lifted
+ * Installed (hook_host.c hook_start, before the game runs) only on 13.0.4 and 13.0.5 and only if 16 words of the function and the
+ * three default tables in main.elf are the ones read off the 13.0.4 main.elf. On 13.0.5 the function is 0x71039a1b30 (+0x5b0) and
+ * the tables are 0x1000 further on: the function and the ten it calls are the same words in both (branches and page addresses apart). SSBU_ZSTD_CHECK=1 (test): every call runs the lifted
  * function and the native one on the same snapshot of the DCtx + destination window and compares the return value and every byte;
  * a mismatch is logged and the lifted result is kept. Counts in the exit report ("zstd native:" line).
  *
@@ -48,6 +49,7 @@ static const void *zstdn_guest_table(const void *t);
 
 /* ---------------------------------------------------------------- the hook */
 #define ZN_FN 0x71039a1580ull                         /* ZSTD_decompressBlock_internal (13.0.4) */
+#define ZN_FN_5 0x71039a1b30ull                       /* the same (13.0.5) */
 #define ZN_DCTX_SIZE 0x271f0ull                        /* sizeof(ZSTD_DCtx) of 1.3.5 */
 #define ZN_DST_REACH (ZSTD_BLOCKSIZE_MAX + 64)         /* a block writes at most 128 KB (+ the 8-byte wildcopy) from dst */
 #define ZN_CHECK_WIN 0x40000ull                        /* CHECK: destination window snapshot (twice the reach: a write past the reach shows) */
@@ -148,12 +150,14 @@ void zstd_native_install(void) {
     if (e && e[0] && atoi(e) != 1) return;      /* (test 0.2.94) default on; =0 off */
     static const uint32_t w0[8] = {0xa9ba6ffcu, 0xa90167fau, 0xa9025ff8u, 0xa90357f6u, 0xa9044ff4u, 0xa9057bfdu, 0x910143fdu, 0xd10743ffu};
     static const uint32_t w1[8] = {0x528e0788u, 0x8b080006u, 0x39400068u, 0xaa0303f6u, 0xaa0203f4u, 0xaa0103f3u, 0xaa0003f9u, 0x72000517u};    /* +0x64: dctx + 0x703c (entropy.rep) */
-    static const uint64_t tab[3] = {0x7104ad84d8ull, 0x7104ad87e0ull, 0x7104ad88e8ull};
+    uint64_t tab[3] = {0x7104ad84d8ull, 0x7104ad87e0ull, 0x7104ad88e8ull};
     const void *ours[3] = {LL_defaultDTable, OF_defaultDTable, ML_defaultDTable};
     const size_t tsz[3] = {sizeof LL_defaultDTable, sizeof OF_defaultDTable, sizeof ML_defaultDTable};
-    uint64_t a = GUEST_BASE + (ZN_FN - 0x7100000000ull);
-    if (g_game_build != GAME_13_0_4 || memcmp((const void *)(uintptr_t)a, w0, sizeof w0) || memcmp((const void *)(uintptr_t)(a + 0x64), w1, sizeof w1)) {
-        printf("zstd native: SSBU_ZSTD_NATIVE: not the 13.0.4 zstd 1.3.5 block decoder at %llx: off\n", (unsigned long long)a);
+    int is5 = g_game_build == GAME_13_0_5;
+    uint64_t a = GUEST_BASE + ((is5 ? ZN_FN_5 : ZN_FN) - 0x7100000000ull);
+    if (is5) for (int i = 0; i < 3; i++) tab[i] = GA(tab[i]);
+    if ((g_game_build != GAME_13_0_4 && !is5) || memcmp((const void *)(uintptr_t)a, w0, sizeof w0) || memcmp((const void *)(uintptr_t)(a + 0x64), w1, sizeof w1)) {
+        printf("zstd native: SSBU_ZSTD_NATIVE: not the zstd 1.3.5 block decoder of 13.0.4 / 13.0.5 at %llx: off\n", (unsigned long long)a);
         return;
     }
     for (int i = 0; i < 3; i++)
@@ -165,6 +169,6 @@ void zstd_native_install(void) {
     int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);      /* fighter_sdk\hook_host.c */
     if (!hook_install(a, zn_hook, NULL, &g_zn_orig)) { printf("zstd native: SSBU_ZSTD_NATIVE: hook FAILED: off\n"); return; }
     g_zn_on = 1;
-    printf("zstd native: SSBU_ZSTD_NATIVE: the zstd block decoder 0x71039a1580 runs as native zstd 1.3.5 code%s\n",
+    printf("zstd native: SSBU_ZSTD_NATIVE: the zstd block decoder 0x%llx runs as native zstd 1.3.5 code%s\n", (unsigned long long)a,
            g_zn_check ? " (SSBU_ZSTD_CHECK=1: every call also runs the lifted decoder on the same snapshot and compares)" : "");
 }
