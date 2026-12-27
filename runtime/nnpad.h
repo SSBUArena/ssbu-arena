@@ -64,6 +64,7 @@ typedef struct {
     void (*gc_erm)(uint32_t id, uint64_t command);                                        /* SendVibrationGcErmCommand with a GameCube handle */
     void (*rb_any)(int on);                                                               /* (0.2.86) port 1 built as in an online rollback match (SSBU_RB_PAD_ANY) */
     void (*room_after)(int on, int swap);                                                 /* room result screen routing (host: swap=0, joiner: swap=1) */
+    int  (*rb_gc)(int kb, int vk);                                                        /* the keyboard is player kb + 1 (-1 = nobody) with key vk held; returns: the kind sent to the other game is GameCube */
 } NnHidHooks;
 int  nnpad_selftest(const NnHidHooks *h);         /* number of failed checks; only virtual devices count while it runs */
 
