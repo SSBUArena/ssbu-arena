@@ -500,6 +500,16 @@ namespace Arena
                             "step", failedStep);
             }
             if (update && !a.DryRun) try { File.Delete(pending); } catch { }
+            // (R, 27/12) no update could run, but the game here is still marked as older than its launcher: "up_to_date" would leave
+            // the player going round, the game's button asking for this setup and this setup finding nothing to do
+            else if (!update && !fresh && !a.DryRun && Updater.GameBehind() is string stillBehind)
+            {
+                if (r?.Commit == null)
+                    return Fail(o, a, OsCode.DownloadFailed, "the update could not be read from GitHub (" + stillBehind + "): check the internet connection and try again");
+                if (Updater.SourcesBehind())
+                    return Fail(o, a, OsCode.DownloadFailed, "the update for this launcher is not on GitHub now (" + stillBehind + "; GitHub has " + r.Version + "): try again later");
+                Updater.SetupEndedWell();      // (this launcher's sources, built just now: only the marker was left)
+            }
 
             // 6. done: OpenSmash's launchers find this install from now on
             Phase(o, "finish", 99.5, "Finishing");

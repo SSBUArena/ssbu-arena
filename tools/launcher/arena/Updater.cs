@@ -218,13 +218,20 @@ namespace Arena
         {
             if (Core.Repo == null || DevCopy || Environment.GetEnvironmentVariable("SSBU_ARENA_OLD_GAME_CHECK") == "0") return null;
             if (File.Exists(UpdatePending)) return "the update of the game to " + Current.ToString(3) + " has not ended";
+            return SourcesBehind() ? "the game is still " + SourcesVersion() + ", the launcher is " + Current.ToString(3) : null;
+        }
+        /// <summary>the version of the sources in this install, null = not readable</summary>
+        static string SourcesVersion()
+        {
             try
             {
                 var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(Core.Repo, @"tools\launcher\arena\ArenaLauncher.csproj")), @"<Version>\s*([0-9.]+)\s*</Version>");
-                return m.Success && OsRules.Behind(m.Groups[1].Value, Current) ? "the game is still " + m.Groups[1].Value + ", the launcher is " + Current.ToString(3) : null;
+                return m.Success ? m.Groups[1].Value : null;
             }
             catch { return null; }
         }
+        /// <summary>the sources here are older than this launcher</summary>
+        public static bool SourcesBehind() { string v = SourcesVersion(); try { return v != null && OsRules.Behind(v, Current); } catch { return false; } }
         /// <summary>before the launcher is replaced: the game's update is still to come. True = written now (taken back when the download fails)</summary>
         public static bool MarkPending()
         {
