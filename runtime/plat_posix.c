@@ -483,34 +483,6 @@ DWORD GetCurrentThreadId(void) { static __thread DWORD id; if (!id) id = (DWORD)
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 DWORD GetThreadId(HANDLE h) { if (h == PSEUDO_THREAD) return GetCurrentThreadId(); return is_obj(h) && ((PlatObj *)h)->kind == PO_THREAD ? (DWORD)((PlatObj *)h)->tid : 0; }
 BOOL GetExitCodeThread(HANDLE h, DWORD *code) { if (!is_obj(h)) return FALSE; *code = ((PlatObj *)h)->exit_code; return TRUE; }
-/* a timer: used once, then freed by whoever comes second (its thread at the end, or DeleteTimerQueueTimer) */
-typedef struct { WAITORTIMERCALLBACK fn; void *arg; DWORD due; volatile LONG gone, refs; } PlatTimer;
-static void *plat_timer_main(void *p) {
-    PlatTimer *t = p;
-    for (DWORD left = t->due; left && !t->gone;) { DWORD ms = left > 50 ? 50 : left; Sleep(ms); left -= ms; }
-    if (!InterlockedExchange(&t->gone, 1)) t->fn(t->arg, TRUE);
-    if (!InterlockedDecrement(&t->refs)) free(t);
-    return NULL;
-}
-BOOL CreateTimerQueueTimer(HANDLE *out, HANDLE queue, WAITORTIMERCALLBACK fn, void *arg, DWORD due, DWORD period, ULONG flags) {
-    (void)queue; (void)flags;
-    PlatTimer *t = period ? NULL : malloc(sizeof *t);          /* (only one-shot timers are used) */
-    pthread_t th;
-    if (!t) return FALSE;
-    t->fn = fn; t->arg = arg; t->due = due; t->gone = 0; t->refs = 2;
-    *out = t;
-    if (pthread_create(&th, NULL, plat_timer_main, t)) { *out = NULL; free(t); return FALSE; }
-    pthread_detach(th);
-    return TRUE;
-}
-BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done) {
-    (void)queue; (void)done;
-    PlatTimer *t = timer;
-    if (!t) return FALSE;
-    InterlockedExchange(&t->gone, 1);
-    if (!InterlockedDecrement(&t->refs)) free(t);
-    return TRUE;
-}
 BOOL SetThreadPriority(HANDLE h, int prio) { (void)h; (void)prio; return TRUE; }   /* no real-time scheduling without privileges */
 int GetThreadPriority(HANDLE h) { (void)h; return THREAD_PRIORITY_NORMAL; }
 DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask) {
