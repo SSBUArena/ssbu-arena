@@ -751,9 +751,12 @@ def deps_linux(cx):
         if r.returncode:
             raise Fail('development files of %s (%s) not found by pkg-config%s' % (name, pc, LINUX_HINT))
         say('  %-13s %s' % (pc, r.stdout.strip()))
-    for h, name in (('/usr/include/glslang/Include/glslang_c_interface.h', 'glslang'), ('/usr/include/GL/gl.h', 'OpenGL (libGL)')):
-        if not os.path.exists(h):
-            raise Fail('%s headers not found (%s)%s' % (name, h, LINUX_HINT))
+    # the system's folder, or one pkg-config names (headers unpacked elsewhere: a system without its development packages)
+    inc = subprocess.run(['pkg-config', '--cflags-only-I'] + [p for p, _ in LINUX_PKGS], capture_output=True, text=True).stdout.split()
+    inc = ['/usr/include'] + [i[2:] for i in inc]
+    for h, name in (('glslang/Include/glslang_c_interface.h', 'glslang'), ('GL/gl.h', 'OpenGL (libGL)')):
+        if not any(os.path.exists(os.path.join(d, h)) for d in inc):
+            raise Fail('%s headers not found (/usr/include/%s)%s' % (name, h, LINUX_HINT))
     # one program linked against every library of the build, and run: a missing library shows here, not after an hour
     probe = os.path.join(cx.build, 'probe')
     os.makedirs(probe, exist_ok=True)
