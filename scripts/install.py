@@ -486,6 +486,20 @@ def step_precheck(cx):
         cx.blockers.append(old_game_stop(was).msg)
         return 'dry', 'would stop: ' + old_game_stop(was).msg
     if was:
+        nxt = game_move.next_dir(BUILD)
+        mine = Stop('%s is there already and SSBU Arena did not make it' % nxt,
+                    'The new game is built in a folder with that name, which is deleted at the end. Rename yours or move it elsewhere, then press Resume (or start the installer again).')
+        if cx.a.dry_run:
+            if game_move.foreign_next(BUILD):
+                cx.blockers.append(mine.msg)
+                return 'dry', 'would stop: ' + mine.msg
+        else:
+            if game_move.foreign_next(BUILD):
+                raise mine
+            try:
+                game_move.begin(BUILD)
+            except OSError as e:
+                raise Stop('the folder for the new game cannot be made: %s (%s)' % (nxt, e), 'Choose an install location you can write to, or free it, then start again.')
         say('   the game there was made from %s: the new one is built beside it, it takes its place when it is ready' % was)
     dump = cx.a.dump or own
     if not dump and not was and precheck.update_disk_rule():

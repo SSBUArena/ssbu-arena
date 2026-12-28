@@ -16,6 +16,7 @@ import install  # noqa: E402
 
 SIZE = {'13.0.2': 0x39c7a90, '13.0.4': 0x39c7e90, '13.0.5': 0x39c8440}
 bad = []
+gm.MODULES = 2                          # (98 in a real game)
 
 
 def check(ok, what):
@@ -58,6 +59,7 @@ def old(root, version='13.0.4'):
     put(os.path.join(b, 'work', gm.EXE), 'old exe')
     put(os.path.join(b, 'work', gm.DLL), 'old dll')
     put(os.path.join(b, 'work', 'only_old.dll'))
+    put(os.path.join(b, 'work', gm.SCRIPTS, 'lua2cpp_a.dll'), 'old module')
     put(os.path.join(b, 'binaries', version, 'main.elf'), 'old elf')
     put(os.path.join(b, 'config', 'arena.ini'), 'mine')
     for f in MINE:
@@ -67,8 +69,11 @@ def old(root, version='13.0.4'):
 
 
 def new(b):
+    gm.begin(b)
     n = gm.next_dir(b)
     put(os.path.join(n, 'work', gm.EXE), 'new exe')
+    for m in ('a', 'b'):
+        put(os.path.join(n, 'work', gm.SCRIPTS, 'lua2cpp_%s.dll' % m), 'new module')
     put(os.path.join(n, 'work', gm.DLL), 'new dll')
     put(os.path.join(n, 'binaries', '13.0.5', 'main.elf'), 'new elf')
     put(os.path.join(n, 'runtime', 'manifest.json'), '{}')
@@ -86,7 +91,7 @@ def is_new(b, what):
     check(state(b)['game_version'] == '13.0.5' and os.listdir(os.path.join(b, 'binaries')) == ['13.0.5'], what + ': 13.0.5')
     check(all(get(os.path.join(b, *f)) == 'my ' + f[-1] for f in MINE) and get(os.path.join(b, 'config', 'arena.ini')) == 'mine', what + ': save and settings stay')
     check(not [x for x in left if x in (gm.NEXT, gm.OLD_DIR) or x.startswith(('dump.old_13', gm.TO_DELETE))], what + ': nothing of the old one left (%s)' % ', '.join(left))
-    check(gm.old_install(b) is None and gm.NEXT not in json.dumps(state(b)), what + ': no path of the build beside it left')
+    check(gm.old_install(b) is None and not gm._reads(state(b), gm.next_dir(b)), what + ': no path of the build beside it left')
 
 
 def plays(b, what):
@@ -224,6 +229,73 @@ def cuts(tmp):
     check(os.path.isdir(os.path.join(b, 'dump.old_13.0.4')) and not os.path.exists(os.path.join(b, 'old_game')), 'a folder the game reads: kept')
 
 
+def players_folders(tmp):
+    """R, 28/12: a folder of the player's with a name of the move; the list that cannot be deleted; a script module missing"""
+    quiet = lambda s: None
+    b = ready_install(os.path.join(tmp, 'p'))
+    put(os.path.join(b, 'old_game', 'mine.txt'), 'my notes')
+    put(os.path.join(b, 'old_game_2', 'work', gm.EXE), 'my other game')
+    _, cut = cut_at(1, True, lambda: gm.finish(b, quiet), lambda n, a: n == 'rename' and a[0] == os.path.join(b, 'work'))
+    check(cut and os.path.isfile(os.path.join(b, 'old_game_3', gm.MARK)), "an old_game (and _2) of the player's: ours is old_game_3")
+    started_again(b)
+    check(get(os.path.join(b, 'old_game', 'mine.txt')) == 'my notes' and get(os.path.join(b, 'old_game_2', 'work', gm.EXE)) == 'my other game' and not os.path.exists(os.path.join(b, 'old_game_3')),
+          "... after a cut and a new start the player's two stay as they were, ours is gone")
+    shutil.rmtree(os.path.join(b, 'old_game'))
+    shutil.rmtree(os.path.join(b, 'old_game_2'))
+    is_new(b, "an old_game of the player's")
+
+    b = old(os.path.join(tmp, 'q'))
+    put(os.path.join(gm.next_dir(b), 'pictures', 'a.png'), 'mine')
+    install.set_build(b)
+    for argv in (['--dry-run'], []):
+        cx = install.Ctx(install.parse(argv + ['--update', 'x.nsp', '--no-gui']), install.State(True))
+        try:
+            install.step_precheck(cx)
+            said = ' '.join(cx.blockers)
+        except install.Stop as e:
+            said = e.msg
+        check('did not make it' in said and os.listdir(gm.next_dir(b)) == ['pictures'], 'a next of the player\'s %s: stops before anything is built, and says it' % argv)
+    try:
+        gm.begin(b)
+        check(False, "a next of the player's: begin() refuses")
+    except OSError:
+        plays(b, "a next of the player's: begin() refuses, the old game is whole")
+
+    b = ready_install(os.path.join(tmp, 'r'))
+    real, lines = os.remove, []
+
+    def remove(p, *a, **kw):
+        if str(p).endswith(gm.TO_DELETE):
+            raise PermissionError(13, 'in use', p)
+        return real(p, *a, **kw)
+    os.remove = remove
+    try:
+        gm.finish(b, lines.append)
+        gm.drop_old(b, lines.append)
+    finally:
+        os.remove = real
+    check(sum('could not be deleted' in x for x in lines) == 2 and os.path.isfile(os.path.join(b, gm.TO_DELETE)), 'game_move.json in use: said, no error')
+    started_again(b)
+    is_new(b, 'game_move.json in use, started again')
+
+    b = ready_install(os.path.join(tmp, 's'))
+    m = os.path.join(gm.next_dir(b), 'work', gm.SCRIPTS, 'lua2cpp_b.dll')
+    os.rename(m, m + '.away')
+    try:
+        gm.finish(b, quiet)
+        check(False, 'a script module missing in the new game: refused')
+    except OSError:
+        check(not gm.half_done(b) and get(os.path.join(b, 'work', gm.EXE)) == 'old exe' and os.path.isdir(os.path.join(b, 'dump.old_13.0.4')), 'a script module missing in the new game: refused, the old one stays')
+    os.rename(m + '.away', m)
+    gm.finish(b, quiet)
+    put(os.path.join(b, gm.TO_DELETE), json.dumps({'delete': ['old_game']}))
+    put(os.path.join(b, 'old_game', 'x'), 'x')
+    m = os.path.join(b, 'work', gm.SCRIPTS, 'lua2cpp_b.dll')
+    os.rename(m, m + '.away')
+    gm.drop_old(b, quiet)
+    check(os.path.isfile(os.path.join(b, 'old_game', 'x')), 'a script module missing in the installed game: the old one is not deleted')
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='game_move_')
     try:
@@ -270,6 +342,7 @@ def main():
         is_new(b, 'cut in the middle, started again')
 
         cuts(tmp)
+        players_folders(tmp)
 
         # install.py: an update without files stops before anything; the files of 13.0.5 are asked for
         b = old(os.path.join(tmp, 'c'))

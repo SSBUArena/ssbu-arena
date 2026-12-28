@@ -94,13 +94,13 @@ namespace Arena
         static readonly string[] BuildPrefixes = { "userdata", "selftest_userdata" };
 
         /// <summary>a move from 13.0.2 / 13.0.4 that has not ended (scripts/game_move.py): the old unpacked game set aside, and "next" and
-        /// "old_game" only when what is in them is the setup's (another folder may have such a name)</summary>
+        /// "old_game" only with the move's own mark in them (ours.txt: a folder of the player's may have such a name)</summary>
         static bool MoveLeft(string p)
         {
             string n = Name(p);
             if (System.Text.RegularExpressions.Regex.IsMatch(n, @"^dump\.old_13\.0\.[24](_\d+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
-            return (Ci.Equals(n, "next") || Ci.Equals(n, "old_game")) && IsDir(p) && !IsLink(p) &&
-                   (File.Exists(Path.Combine(p, "state.json")) || File.Exists(Path.Combine(p, "ready.txt")) || File.Exists(Path.Combine(p, @"work\ssbu_native.exe")));
+            return System.Text.RegularExpressions.Regex.IsMatch(n, @"^(next|old_game(_\d+)?)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && IsDir(p) && !IsLink(p) &&
+                   File.Exists(Path.Combine(p, "ours.txt"));
         }
 
         static string Name(string p) => Path.GetFileName(p.TrimEnd('\\'));

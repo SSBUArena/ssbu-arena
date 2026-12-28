@@ -387,6 +387,20 @@ namespace Arena
             try { py = Installer.PrepareTools(l => { try { o.Log?.WriteLine(l); } catch { } }); }
             catch (Exception e) { return Fail(o, a, OsCode.ToolsFailed, e.Message); }
 
+            // (13.0.5 only) an old install first gets this release's files, as the setup's window does: its own scripts refuse what they
+            // do not know yet ("Save disk space": romfs.crypt), and every later step here runs the scripts in the folder
+            if (oldGame != null && r != null && !a.DryRun && !Updater.DevCopy && Updater.GameOutdated(r))
+            {
+                Phase(o, "download", 6, "Downloading SSBU Arena " + r.Version);
+                try
+                {
+                    if (r.SourcesUrl != null) Updater.FirstInstall(r, s => Info(o, s), root, true);      // (test) a local release
+                    else if (Installer.UpdateSources(py, l => { try { o.Log?.WriteLine(l); } catch { } }) != 0) throw new IOException("scripts\\update.py did not end well");
+                    if (Updater.InstalledCommit() != r.Commit) throw new IOException("the files here are not release " + r.Version + " after the update");
+                }
+                catch (Exception e) { return Fail(o, a, OsCode.DownloadFailed, "SSBU Arena's new files could not be put in place: " + e.Message + ". The game here stays as it is"); }
+            }
+
             // 4d. OpenSmash's game data, the check install.py makes again before it links (an install with its own copy keeps it)
             bool own = File.Exists(Path.Combine(build, @"dump\romfs\data.arc")) && oldGame == null && !GameUpdate.Refused(SharedData.Version(build));
             if (!own)
