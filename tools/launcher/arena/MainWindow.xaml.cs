@@ -1062,17 +1062,17 @@ namespace Arena
         // times this PC's measured speed (with 60 s of "reference speed" as a start, so the first minute is not a guess),
         // smoothed, counting down by itself. A stopped preparation goes on from its records (runtime/nvn_vk_m4.c).
         const double PrepLibs = 8602, PrepJobs = 42382, PrepJobsFree = 2300, PrepLibRate = 64, PrepJobRate = 85;
-        long prepLibs; double prepW0 = -1, prepBar, prepEtaShown = -1; DateTime prepT0, prepEtaAt;
+        bool prepAgain; long prepLibs; double prepW0 = -1, prepBar, prepEtaShown = -1; DateTime prepT0, prepEtaAt;
         static readonly System.Text.RegularExpressions.Regex PrepLibsRx = new System.Text.RegularExpressions.Regex(@"nvn_vk_prep: progress: .*stage libraries (\d+)");
         static readonly System.Text.RegularExpressions.Regex PrepField = new System.Text.RegularExpressions.Regex("\"(\\w+)\":(?:\"([^\"]*)\"|(-?\\d+))");
 
         /// <summary>the game prepares the shaders hidden (Core.StartPrepare); the hero shows the progress; thenPlay: the
         /// match starts when it is done</summary>
-        void StartPrep(bool thenPlay)
+        void StartPrep(bool thenPlay, bool again = false)
         {
             if (prep != null || game != null) return;
             if (Core.GameRunning()) { Show("Already running", "Close the game first.", null, ("OK", null, true)); return; }
-            prepThenPlay = thenPlay; prepCancelled = false;
+            prepThenPlay = thenPlay; prepCancelled = false; prepAgain = again;
             prepLibs = 0; prepW0 = -1; prepBar = 0; prepEtaShown = -1;
             TabHome.IsChecked = true;
             PlayButtons.Visibility = Visibility.Collapsed; PrepPanel.Visibility = Visibility.Visible;
@@ -1142,7 +1142,10 @@ namespace Arena
             var tail = Core.PrepareLogTail(8);
             string help = GlslangHelp(tail);
             if (help != null) { Show("Shader preparation failed", help, tail, ("OK", null, true)); return; }
-            Show("Shader preparation failed", "Exit code " + code + ". Last lines of build\\prepare.log:", tail,
+            // (28/12) every shader is made before the game starts: a preparation that failed is tried once more (it goes on from where it was)
+            // before the player is asked; only after the second failure the game may start without them
+            if (!prepAgain) { Updater.Log("shader preparation failed: exit code " + code + ", tried again"); StartPrep(prepThenPlay, true); return; }
+            Show("Shader preparation failed", "It failed twice. Exit code " + code + ". Last lines of build\\prepare.log:", tail,
                  ("Play anyway", () => Start(), false), ("OK", null, true));
         }
 

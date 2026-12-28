@@ -371,8 +371,8 @@ namespace Arena
 
         // ------------------------------------------------------------ the shader preparation
         /// <summary>Core.StartPrepare with progress lines; ends when the preparation ends. A failure the player must act on (the shader
-        /// translator did not load) stops with launch_failed; any other one lets the game prepare them itself, as "Play anyway".</summary>
-        internal static void Prepare(OsOut outp = null, bool stopOnFail = true)
+        /// translator did not load) stops with launch_failed; any other one is tried once more, then the game prepares them itself.</summary>
+        internal static void Prepare(OsOut outp = null, bool stopOnFail = true, bool again = false)
         {
             var oo = outp ?? o;
             var est = new PrepEstimate();
@@ -410,8 +410,9 @@ namespace Arena
                 if (stopOnFail) throw new Stop(OsCode.LaunchFailed, help, "hint", "graphics", "action", "repair-files");
                 throw new InvalidOperationException(help);
             }
-            if (!stopOnFail) throw new InvalidOperationException("The shader preparation failed (exit code " + code + "); last lines of build\\prepare.log: " + string.Join(" | ", tail));
-            oo.Emit(OsProtocol.Event2("info", "msg", "the shader preparation failed (exit code " + code + "): the game prepares them itself at its start", "prepare_exit_code", code));
+            if (!again) { Prepare(outp, stopOnFail, true); return; }      // (28/12) it goes on from where it was
+            if (!stopOnFail) throw new InvalidOperationException("The shader preparation failed twice (exit code " + code + "); last lines of build\\prepare.log: " + string.Join(" | ", tail));
+            oo.Emit(OsProtocol.Event2("info", "msg", "the shader preparation failed twice (exit code " + code + "): the game prepares them itself at its start", "prepare_exit_code", code));
         }
 
         /// <summary>(MainWindow.PrepLine, without the window) the bar and the time left of a shader preparation from the game's
