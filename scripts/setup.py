@@ -1413,7 +1413,8 @@ def step_link(cx):
 
 
 def link_linux(cx):
-    cx.run('link', [cx.tools['clang'], '-O2', '-shared', '-fPIC', 'vk_glslang_shim.c', '-o', 'ssbu_glslang.so'] + cx.tools.get('glslang_libs', GLSLANG_LIBS[0]))
+    inc = subprocess.run(['pkg-config', '--cflags-only-I'] + [p for p, _ in LINUX_PKGS], capture_output=True, text=True).stdout.split()      # (deps_linux: glslang's headers may be there)
+    cx.run('link', [cx.tools['clang'], '-O2', '-shared', '-fPIC'] + inc + ['vk_glslang_shim.c', '-o', 'ssbu_glslang.so'] + cx.tools.get('glslang_libs', GLSLANG_LIBS[0]))
     cx.run('link', [sys.executable, 'build.py', 'link'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}, RECOMP_EXE=LINUX_EXE))
     for f in (LINUX_EXE, 'ssbu_glslang.so', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
