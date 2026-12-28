@@ -19,7 +19,19 @@
  * decrypted, and no key, is written. Its first line "#romfs.crypt\t<lines>\t<crc32>" says how many lines there are: one lost would
  * leave encrypted bytes taken for the game's. Its samples ("<file>\t=\t...") are not looked at: size and date of the files are.
  * When data.arc is there it wins; data.arcp (the light archive) comes before data.arcl. */
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
+#ifdef __APPLE__
+#include <sys/stat.h>
+static void arcl_zero(void *p, size_t n) { volatile uint8_t *v = (volatile uint8_t *)p; while (n--) *v++ = 0; }
+#define SecureZeroMemory(p, n) arcl_zero((p), (n))
+static int arcl_file_stamp(HANDLE s, uint64_t *size, uint64_t *mtime) {
+    struct stat st;
+    if (fstat(plat_handle_fd(s), &st)) return 0;
+    *size = (uint64_t)st.st_size;
+    *mtime = (uint64_t)st.st_mtimespec.tv_sec * 10000000ULL + (uint64_t)st.st_mtimespec.tv_nsec / 100 + 116444736000000000ULL;
+    return 1;
+}
+#endif
 typedef struct { uint64_t off, len, at; uint32_t src, pad; } ArclRange;
 #define ARCL_ZEROS 0xFFFFFFFFu
 #define ARCL_MAX_SRC 8
@@ -39,9 +51,13 @@ static SRWLOCK g_arcl_lock = SRWLOCK_INIT;
 static HANDLE g_arcl_handles[16];       /* the game's open handles of data.arc that are the linked archive */
 
 static HANDLE arcl_open_utf8(const char *path, DWORD share) {
+#ifdef __APPLE__
+    return CreateFileA(path, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+#else
     wchar_t w[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, (int)(sizeof w / sizeof w[0]))) return INVALID_HANDLE_VALUE;
     return CreateFileW(w, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+#endif
 }
 
 /* ---- encrypted sources (romfs.crypt) */
@@ -272,7 +288,11 @@ static const char *arcl_crypt_load(HANDLE h, char (*names)[MAX_PATH * 2], uint32
  * line (a link made by 0.2.64), else its number */
 static int arcl_checks(const char *dir) {
     char p[MAX_PATH + 32];
+#ifdef __APPLE__
+    snprintf(p, sizeof p, "%s/../shared_from.json", dir);
+#else
     snprintf(p, sizeof p, "%s\\..\\shared_from.json", dir);
+#endif
     FILE *f = fopen(p, "rb");
     if (!f) return -1;
     char *b = malloc(4u << 20);
@@ -321,7 +341,11 @@ int arcl_load(const char *dir) {
         if (len >= sizeof path || pos + len > end) { snprintf(g_arcl.why, sizeof g_arcl.why, "%s is cut short", p); goto refuse; }
         memcpy(path, d + pos, len); path[len] = 0; pos += len;
         HANDLE s = arcl_open_utf8(path, FILE_SHARE_READ);
+#ifdef __APPLE__
+        uint64_t have_size = 0, have_mtime = 0;
+#else
         BY_HANDLE_FILE_INFORMATION fi;
+#endif
         if (s == INVALID_HANDLE_VALUE) {
             DWORD e = GetLastError();
             snprintf(g_arcl.why, sizeof g_arcl.why, "%s cannot be opened (%s)", path, e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? "not there any more"
@@ -329,8 +353,12 @@ int arcl_load(const char *dir) {
             goto refuse;
         }
         g_arcl.src[g_arcl.nsrc++] = s;
+#ifdef __APPLE__
+        if (!arcl_file_stamp(s, &have_size, &have_mtime) || have_size != sz || have_mtime != mt) {
+#else
         if (!GetFileInformationByHandle(s, &fi) || (((uint64_t)fi.nFileSizeHigh << 32) | fi.nFileSizeLow) != sz ||
             (((uint64_t)fi.ftLastWriteTime.dwHighDateTime << 32) | fi.ftLastWriteTime.dwLowDateTime) != mt) {
+#endif
             snprintf(g_arcl.why, sizeof g_arcl.why, "%s changed since the link was made (its size or date is not the recorded one)", path);
             goto refuse;
         }
@@ -417,6 +445,7 @@ static uint64_t arcl_pread_x(uint64_t off, void *buf, uint64_t size, int guest) 
             ov.Offset = (DWORD)sp; ov.OffsetHigh = (DWORD)(sp >> 32);
             DWORD chunk = n - got_all > 0x40000000 ? 0x40000000 : (DWORD)(n - got_all), g = 0;
             if (!ReadFile(g_arcl.src[r->src], (char *)buf + done + got_all, chunk, &g, &ov) || !g) {
+#ifdef _WIN32
                 if (guest && GetLastError() == ERROR_NOACCESS) {
                     void r1_wrote(uint64_t, uint64_t); void r1_read_retry_note(void);
                     r1_wrote((uint64_t)(uintptr_t)((char *)buf + done + got_all), chunk); r1_read_retry_note();
@@ -427,6 +456,9 @@ static uint64_t arcl_pread_x(uint64_t off, void *buf, uint64_t size, int guest) 
                         got_all += g; continue;
                     }
                 }
+#else
+                (void)guest;
+#endif
                 return done + got_all;
             }
             arcl_decrypt(r->src, sp, (uint8_t *)buf + done + got_all, g);
@@ -444,7 +476,11 @@ uint64_t arcl_pread(uint64_t off, void *buf, uint64_t size) { return arcl_pread_
 static HANDLE arcl_open(const char *arc_path) {
     char dir[MAX_PATH], p[MAX_PATH + 4];
     size_t n = strlen(arc_path);
+#ifdef __APPLE__
+    if (n < 9 || n - 9 >= sizeof dir || (!ends_with_i(arc_path, "\\data.arc") && !ends_with_i(arc_path, "/data.arc"))) return INVALID_HANDLE_VALUE;
+#else
     if (n < 9 || n - 9 >= sizeof dir || !ends_with_i(arc_path, "\\data.arc")) return INVALID_HANDLE_VALUE;
+#endif
     memcpy(dir, arc_path, n - 9); dir[n - 9] = 0;
     if (arcl_load(dir) != 1) return INVALID_HANDLE_VALUE;
     snprintf(p, sizeof p, "%sl", arc_path);
