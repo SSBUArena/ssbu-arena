@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 #endif
 #include "rb.h"
+void fp_odd_text(char *out, size_t cap);                /* hostrt.c: the floating point mode, in words */
 #include "rb_input.c"
 #include "rb_wire.c"
 #include "rb_timesync.c"
