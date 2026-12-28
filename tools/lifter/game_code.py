@@ -89,12 +89,12 @@ def dll_part(folder=HERE):
 def neon_parts(env=None):
     """(NEON generator, on by default since 0.2.93) which parts of the NEON generator a build of the game DLL turns on, from its
     environment: [] (off) or ['vec', ...] with 'const' / 'bits' / 'est' (tools/lifter/neongen.py rules, neon_vec.h's estimates) and
-    'check' (RECOMP_NEON_CHECK, test DLLs only). Default ON on Windows x86-64 (RECOMP_NEON_VEC / CONST / BITS / EST unset = 1); Linux /
-    macOS builds (RECOMP_TARGET linux / macos) default OFF (neon_vec.h is x86 inline assembly). RECOMP_NEON_VEC=0 = the old neon.h.
+    'check' (RECOMP_NEON_CHECK, test DLLs only). Default ON on Windows and Linux x86-64 (RECOMP_NEON_VEC / CONST / BITS / EST unset = 1);
+    macOS builds (RECOMP_TARGET macos) default OFF (neon_vec.h is x86 inline assembly). RECOMP_NEON_VEC=0 = the old neon.h.
     build_opt.py (the compile flags) and dll_settings (the game code) both read it, so they always agree."""
     env = os.environ if env is None else env
     on = lambda k, d: env.get(k, d) not in ('', '0')
-    d = '0' if env.get('RECOMP_TARGET') in ('linux', 'macos') else '1'
+    d = '0' if env.get('RECOMP_TARGET') == 'macos' else '1'
     chk = on('RECOMP_NEON_CHECK', '0')
     if not (on('RECOMP_NEON_VEC', d) or chk):
         return []

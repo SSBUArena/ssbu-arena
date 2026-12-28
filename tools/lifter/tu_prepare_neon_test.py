@@ -56,12 +56,11 @@ def main():
                 bad += 1
     finally:
         tu_prepare.neongen.ON_CONST, tu_prepare.neongen.ON_BITS = saved
-    for t in ('linux', 'macos'):
-        if game_code.neon_parts({'RECOMP_TARGET': t}):
-            print('FAIL: neon_parts on for %s' % t)
-            bad += 1
-    if 'vec' not in game_code.neon_parts({}):
-        print('FAIL: neon_parts off by default on Windows')
+    if game_code.neon_parts({'RECOMP_TARGET': 'macos'}):
+        print('FAIL: neon_parts on for macos')
+        bad += 1
+    if 'vec' not in game_code.neon_parts({}) or game_code.neon_parts({'RECOMP_TARGET': 'linux'}) != game_code.neon_parts({}):
+        print('FAIL: neon_parts off by default on Windows or Linux')
         bad += 1
     print('tu_prepare_neon_test: %s' % ('passed' if not bad else '%d failure(s)' % bad))
     return 1 if bad else 0
