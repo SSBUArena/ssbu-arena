@@ -241,7 +241,7 @@ if TARGET_POSIX:
     HOST_SOURCES = [n for n in HOST_SOURCES if n != 'net_relay.c'] + ['plat_posix.c', 'plat_mf.c', 'net_off.c']
     LIBS = pkg('--libs') + ['-lGL', '-lm', '-ldl', '-lpthread']      # libGL: the OpenGL front end is linked (not used)
     if TARGET_MACOS:                                     # OpenGL is a system framework; dl / pthread are in libSystem
-        LIBS = pkg('--libs') + ['-framework', 'OpenGL', '-lm']
+        LIBS = pkg('--libs') + ['-framework', 'OpenGL', '-lm', '-lcompression', '-lobjc']
     # U2 (plan/phases/U2_menu_linux.md): the settings menu on Linux / macOS too: menu.cpp's own SDL branch, plat/windows.h
     # (C++-safe), the same Vulkan pass; the C++ library for ImGui's static locals
     CXX_FLAGS = CXX_FLAGS + PLAT_FLAGS + ['-I', os.path.join(HERE, 'plat')] + pkg('--cflags')
@@ -455,17 +455,51 @@ def link_dll(objs, dll, rsp, implib=True, fltused=False):
     return subprocess.run(argv + (['/implib:' + dll[:-4] + '.lib'] if implib else []), capture_output=True, text=True, errors='replace')
 
 
-def compile_game_data(objdir, shim):
+def sdklift_parts(objdir, n=16):
+    """macOS: sdklift_gen.c as n units of about the same size (one clang alone takes 24 s for it): its functions lose `static`
+    (hidden outside the library all the same), every unit has the declarations, the tables go to the last one."""
+    src = os.path.join(HERE, 'sdklift_gen.c')
+    out = [os.path.join(objdir, 'sdklift_gen_%02d.c' % i) for i in range(n)]
+    if all(os.path.exists(o) and os.path.getmtime(o) >= max(os.path.getmtime(src), os.path.getmtime(os.path.abspath(__file__))) for o in out):
+        return out
+    with open(src) as f:
+        text = f.read()
+    text = text.replace('\nstatic void f_', '\nvoid f_')
+    first = re.search(r'^void f_\w+\(Ctx \*c\) \{', text, re.M).start()
+    last = text.index('\n#undef call_indirect') + 1
+    funcs = re.split(r'(?m)^(?=void f_\w+\(Ctx \*c\) \{)', text[first:last])
+    head, units, size = text[:first].replace('static void sdk_call_indirect', 'void sdk_call_indirect'), [''], 0
+    for fn in funcs:
+        if size > (last - first) / n and len(units) < n:
+            units.append('')
+            size = 0
+        units[-1] += fn
+        size += len(fn)
+    units += [''] * (n - len(units))
+    units[-1] += text[last:].replace('static void sdk_call_indirect', 'void sdk_call_indirect')
+    for o, u in zip(out, units):
+        with open(o, 'w') as f:
+            f.write(head + u)
+    return out
+
+
+def compile_game_data(objdir, shim, sdk_only=False):
     """The DLL's shim and GAME_DATA_SOURCES (the dump-derived host tables and the lifted SDK code) -> objects."""
     os.makedirs(objdir, exist_ok=True)
     newest_h = max([os.path.getmtime(os.path.join(HERE, h)) for h in os.listdir(HERE) if h.endswith('.h')] + [os.path.getmtime(os.path.abspath(__file__))])
     flags = ['-c', '-O1', '-w', '-fno-strict-aliasing', '-DSDKLIFT_GEN', '-I', HERE, '-I', GEN] + NOCRT_FLAGS + PLAT_FLAGS + os.environ.get('RECOMP_DATA_CFLAGS', '').split()
     jobs, objs = [], []
     occ = os.environ.get('RECOMP_OCC', '') not in ('', '0')          # (scripts/setup.py turns it on: then sdklift_gen.c is in several files, build_opt.py)
-    for src in [shim] + [os.path.join(HERE, n) for n in GAME_DATA_SOURCES if not (occ and n == 'sdklift_gen.c')]:
+    for src in [os.path.join(HERE, 'sdklift_gen.c')] if sdk_only else [shim] + [os.path.join(HERE, n) for n in GAME_DATA_SOURCES if not (occ and n == 'sdklift_gen.c')]:
         if not os.path.exists(src):
             print('%s is missing: an earlier step of scripts/setup.py writes it (tables, sdk, modules)' % src)
             return None
+        if TARGET_MACOS and os.path.basename(src) == 'sdklift_gen.c':
+            for part in sdklift_parts(objdir):
+                objs.append(part[:-2] + '.obj')
+                if not os.path.exists(objs[-1]) or os.path.getmtime(objs[-1]) < max(os.path.getmtime(part), newest_h):
+                    jobs.append([CLANG] + flags + [part, '-o', objs[-1]])
+            continue
         # a shim other than the default gets an object of its own name: setup.py --rollback links game_shim_r1.c into the
         # same data folder, and the default shim's newer object would otherwise be taken for it (r1_m1 / r1_m2 undefined)
         name = '_shim' if os.path.basename(shim) == 'game_shim_eh.c' else '_shim_' + os.path.basename(shim)[:-2]
@@ -639,6 +673,8 @@ def cmd_link(host_only=False):
     os.makedirs(objdir, exist_ok=True)
     t0 = time.time()
     newest_dep = max([os.path.getmtime(os.path.join(HERE, h)) for h in os.listdir(HERE) if h.endswith(('.h', '.inc'))] + [os.path.getmtime(os.path.join(HERE, 'build.py'))])
+    if TARGET_POSIX:                                     # every host source includes plat/windows.h
+        newest_dep = max([newest_dep] + [os.path.getmtime(os.path.join(HERE, 'plat', h)) for h in os.listdir(os.path.join(HERE, 'plat')) if h.endswith('.h')])
     # nvn_vk.c includes the other nvn_vk*.c files as one translation unit: an edit of one of them must rebuild nvn_vk.obj
     newest_vk = max(os.path.getmtime(os.path.join(HERE, n)) for n in os.listdir(HERE) if n.startswith('nvn_vk') and n.endswith('.c'))
     objs, jobs = [], []
@@ -687,8 +723,11 @@ def cmd_link(host_only=False):
     if failed:
         return 1
     if TARGET_MACOS:          # host alone (build.py host): the game library's names are left to be found at load
+        import mac_reserve
         game = ['-Wl,-undefined,dynamic_lookup'] if host_only else [os.path.join(HERE, GAME_DLL)]
-        r = subprocess.run([CLANG] + MACOS_MIN + objs + game + ['-Wl,-rpath,@executable_path'] + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
+        r = subprocess.run([CLANG] + MACOS_MIN + objs + game + ['-Wl,-rpath,@executable_path'] + mac_reserve.LINK_FLAGS + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
+        if r.returncode == 0:
+            mac_reserve.reserve(out)      # the game's fixed addresses, set aside when the program is loaded
     elif TARGET_LINUX:
         game = ['-Wl,--unresolved-symbols=ignore-in-object-files'] if host_only else ['-L', HERE, '-l:' + GAME_DLL]      # host alone: a compile + link check, not runnable
         r = subprocess.run([CLANG] + objs + game + ['-Wl,-rpath,$ORIGIN'] + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
@@ -729,6 +768,8 @@ if __name__ == '__main__':
         sys.exit(build_nro.main(rest))
     if sys.argv[1] == 'host':                # the exe alone, nothing of the game in it or needed (scripts/make_release.py)
         sys.exit(cmd_link(host_only=True))
+    if sys.argv[1] == 'sdkparts':            # macOS: only the lifted SDK code's units (setup.py: beside the game's code)
+        sys.exit(0 if compile_game_data(OBJ + '_data', '', True) else 1)
     if sys.argv[1] == 'gamedll':             # the game DLL alone, from the objects of compile (scripts/setup.py with a runtime package)
         sys.exit(build_game_dll())
     sys.exit(cmd_link())

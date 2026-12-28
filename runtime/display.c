@@ -720,6 +720,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
  * is SDL's, which this thread's event pumping keeps current; nnpad_sdl.c flushes the queue on its own thread, so the
  * close request is caught by an event watch rather than read from the queue. */
 #include <SDL3/SDL.h>
+#include "plat/mac_main.h"
 /* U3: no loading animation in the SDL window yet (the Windows one is loading_anim.c) */
 static volatile LONG g_la_first = 1;
 static void la_stop(void) {}
@@ -769,6 +770,9 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+#ifdef __APPLE__                                        /* Homebrew's loader, which SDL does not look for by itself */
+    if (!access("/opt/homebrew/lib/libvulkan.1.dylib", R_OK)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "/opt/homebrew/lib/libvulkan.1.dylib");
+#endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { printf("display: SDL video cannot start: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
     keep_awake_request();      /* after video starts: the posix shim calls SDL_DisableScreenSaver, which fails before it */
     const GfxOptions *go = gfx_options();
@@ -916,7 +920,11 @@ void display_init(void) {
      * SSBU_TIMER_PERIOD=<ms> (default 1; 0 = leave the system default). */
     { const char *e = getenv("SSBU_TIMER_PERIOD"); int ms = e ? atoi(e) : 1; if (ms > 0) { MMRESULT r = timeBeginPeriod((UINT)ms); printf("display: system timer period %d ms requested (%s)%c", ms, r == TIMERR_NOERROR ? "ok" : "refused", 10); } }
     hitch_init();
+#ifdef __APPLE__
+    mac_main_window(window_thread);                     /* the process's first thread (plat/mac_main.h) */
+#else
     CreateThread(NULL, 0, window_thread, NULL, 0, NULL);
+#endif
     while (!g_ready) Sleep(1);
     nvn_gl_start(g_hwnd);
     speed_init();

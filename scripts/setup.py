@@ -815,7 +815,7 @@ def find_imgui(cx, deps):
 
 MAC_MIN = '-mmacosx-version-min=14.4'          # os_sync_wait_on_address (runtime/plat_posix.c): macOS 14.4 and newer
 MAC_HINT = '\n(scripts/macos/install_mac.sh installs everything the macOS build needs; see BUILDING_MAC.md)'
-GLSLANG_LIBS_MAC = (['-lglslang', '-lglslang-default-resource-limits'],                    # Homebrew's shared glslang
+GLSLANG_LIBS_MAC = (['-lglslang', '-lglslang-default-resource-limits', '-lSPIRV-Tools-opt', '-lSPIRV-Tools'],                    # Homebrew's shared glslang
                     ['-lglslang', '-lglslang-default-resource-limits', '-lSPIRV', '-lMachineIndependent', '-lGenericCodeGen',
                      '-lOSDependent', '-lSPIRV-Tools-opt', '-lSPIRV-Tools', '-lc++'])      # static glslang
 
@@ -1118,7 +1118,15 @@ def step_tables(cx):
     say('  imports_all.txt, sdkdata.c, sdktest_data.h, quad_tests.h, eh_tests.h, strict-mode lists (empty)')
 
 
+def mac_occ(cx):
+    """macOS on Apple silicon: the game's code by our own compiler (tools/mac/gen_arena.py), not by the lift and clang; RECOMP_OCC=0: as before"""
+    return cx.mac and os.uname().machine == 'arm64' and os.environ.get('RECOMP_OCC', '1') not in ('', '0')
+
+
 def step_lift(cx):
+    if mac_occ(cx):
+        say('  the compile step does it: our own compiler reads the game\'s code itself')
+        return
     if occ_on(cx):
         return occ_lift(cx)
     occ_clear(cx)
@@ -1295,6 +1303,30 @@ def drop_incomplete_units(cx):
 
 
 def step_compile(cx):
+    if mac_occ(cx):
+        gen, env = os.path.join(REPO, 'tools', 'mac', 'gen_arena.py'), build_env(cx)
+        dll_env = cx.env(**{k: v for k, v in env.items() if k != 'RECOMP_NRO_SUFFIX'})
+        failed = []
+
+        def sdk_units():                              # clang's only long part (one function of it takes 8 s): beside the rest
+            try:
+                cx.run('compile', [sys.executable, 'build.py', 'sdkparts'], env=dll_env, log='compile_sdk')
+            except Fail as e:
+                failed.append(e)
+        import threading
+        th = threading.Thread(target=sdk_units, daemon=True)
+        th.start()
+        try:
+            cx.run('compile', [sys.executable, gen, 'main', str(cx.jobs)], env=env)
+            mods = [m for m in (cx.a.modules or 'all').split(',') if m]
+            cx.run('compile', [sys.executable, gen, 'nro', str(cx.jobs)] + ([] if mods == ['all'] else mods), env=env)
+        finally:
+            th.join()
+        if failed:
+            raise failed[0]
+        cx.run('compile', [sys.executable, 'build.py', 'gamedll'], env=dll_env)
+        say('  %s %.0f MB, script modules %.0f MB' % (game_lib(cx), os.path.getsize(os.path.join(cx.work, game_lib(cx))) / 1048576.0, disk_mb(os.path.join(cx.work, nro_dir(cx)))))
+        return
     occ_ready(cx)
     drop_incomplete_units(cx)
     if cx.posix:
@@ -1314,6 +1346,9 @@ def step_compile(cx):
 
 
 def step_nro(cx):
+    if mac_occ(cx):
+        say('  the compile step made them')
+        return
     occ_ready(cx)
     drop_incomplete_units(cx)
     mods = [m for m in (cx.a.modules or 'all').split(',') if m]
@@ -1412,6 +1447,9 @@ def link_mac(cx):
             if i == len(libs_list) - 1:
                 raise
     cx.run('link', [sys.executable, 'build.py', 'link'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}, RECOMP_EXE=LINUX_EXE))
+    seed = os.path.join(REPO, 'tools', 'vk', 'pipes_seed_mac.bin')      # the pipelines a fight uses (nvn_vk_m4.c "THE MAC'S LIST")
+    if os.path.isfile(seed):
+        shutil.copy2(seed, os.path.join(cx.work, 'pipes_seed_mac.bin'))
     for f in (LINUX_EXE, 'ssbu_glslang.dylib', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)

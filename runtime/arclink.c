@@ -45,8 +45,10 @@ static HANDLE arcl_open_utf8(const char *path, DWORD share) {
 }
 
 /* ---- encrypted sources (romfs.crypt) */
+#if defined(__x86_64__) || defined(_M_X64)
 #include <wmmintrin.h>
 #include <intrin.h>
+#endif
 /* The game's key is not left on the stack: a crash report holds the words around the stack pointer (hostrt.c). So the readers
  * below take each round key from where it is kept (rk: at any address, no aligned load) and make no copy of them; a key is
  * read in there and its round keys are worked out there, in functions of their own (noinline, given rk alone: the compiler
@@ -54,6 +56,7 @@ static HANDLE arcl_open_utf8(const char *path, DWORD share) {
  * A full memory dump (SSBU_MINIDUMP=full, never by itself) holds g_arcl.crypt and with it the keys: it is not to be sent. */
 static inline uint32_t arcl_word(const uint8_t *p) { uint32_t w; memcpy(&w, p, 4); return w; }
 static inline void arcl_put(uint8_t *p, uint32_t w) { memcpy(p, &w, 4); }
+#if defined(__x86_64__) || defined(_M_X64)
 #define ARCL_AES __attribute__((target("aes,sse4.1")))
 static int arcl_aes_ok(void) { int r[4]; __cpuid(r, 1); return (r[2] >> 25) & 1; }
 ARCL_AES static __m128i arcl_aes_next(__m128i k, __m128i g) {
@@ -87,6 +90,33 @@ ARCL_AES static void arcl_aes_ctr(const ArclCrypt *c, uint64_t pos, uint8_t *p, 
     }
 #undef ARCL_RK
 }
+#else                                                   /* Arm: its own AES instructions (every Apple silicon processor has them); not built with them: plain C, below */
+#ifdef __ARM_FEATURE_AES
+#include <arm_neon.h>
+static int arcl_aes_ok(void) { return 1; }
+static void arcl_aes_plain_tables(void); static void arcl_aes_plain_key(uint8_t rk[11][16]);
+__attribute__((noinline)) static void arcl_aes_key(uint8_t rk[11][16]) { arcl_aes_plain_tables(); arcl_aes_plain_key(rk); }
+static void arcl_aes_ctr(const ArclCrypt *c, uint64_t pos, uint8_t *p, uint64_t n) {      /* as the x86-64 one, a block at a time */
+    uint32_t skip = (uint32_t)(pos & 15); uint8_t iv[16];
+    memcpy(iv, c->ctr, 8);
+    for (uint64_t block = pos >> 4; n; block++) {
+        uint64_t be = __builtin_bswap64(block); memcpy(iv + 8, &be, 8);
+        uint8x16_t s = vld1q_u8(iv);
+        for (int i = 0; i < 9; i++) s = vaesmcq_u8(vaeseq_u8(s, vld1q_u8(c->rk[i])));
+        s = veorq_u8(vaeseq_u8(s, vld1q_u8(c->rk[9])), vld1q_u8(c->rk[10]));
+        if (!skip && n >= 16) { vst1q_u8(p, veorq_u8(vld1q_u8(p), s)); p += 16; n -= 16; continue; }
+        uint8_t ks[16]; vst1q_u8(ks, s);
+        uint32_t m = 16 - skip < n ? 16 - skip : (uint32_t)n;
+        for (uint32_t i = 0; i < m; i++) p[i] ^= ks[skip + i];
+        p += m; n -= m; skip = 0;
+    }
+}
+#else
+static int arcl_aes_ok(void) { return 0; }
+#define arcl_aes_key arcl_aes_plain_key
+#define arcl_aes_ctr arcl_aes_plain_ctr
+#endif
+#endif
 /* (OpenSmash 439a99f8, runtime/hle_fs.c) */
 /* The same in plain C, for a processor without the instructions: about 10 times slower (300 MB a second on a Zen 2). A
  * round is four table look-ups a column (the bytes' substitution and the columns' mix in one). Same round keys, byte for byte. */

@@ -46,9 +46,16 @@ void nro_catch_call(Ctx *c, void (*body)(Ctx *, uint64_t)) { host.catch_call(c, 
 void sky_site_inline(Ctx *c, uint64_t addr) { host.site_inline(c, addr); }      /* see game_shim.c */
 int sky_site_midhook(Ctx *c, uint64_t addr) { return host.site_midhook(c, addr); }
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#include "plat/occ_mac.h"
+#else
+#define occ_bind(fns, count) ((void)0)
+#endif
+
 __declspec(dllexport) void nro_bind(const NroHost *h, void *host_module, NroTables *t) {
     host = *h;
     CAT(nromod_, NRO_MODULE).host_module = host_module;
+    occ_bind(CAT(fn_table_, NRO_MODULE), CAT(fn_table_count_, NRO_MODULE));
     t->fns = CAT(fn_table_, NRO_MODULE);
     t->fn_count = CAT(fn_table_count_, NRO_MODULE);
     t->syms = CAT(dyn_syms_, NRO_MODULE);

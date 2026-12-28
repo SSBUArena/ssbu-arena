@@ -97,10 +97,17 @@ static void rt_cpu_detect(void) {
     }
 #endif
 }
+#if defined(__APPLE__) && defined(__aarch64__)
+#include "plat/occ_mac.h"
+#else
+#define occ_bind(fns, count) ((void)0)
+#endif
+
 __declspec(dllexport) void game_bind(const GameHost *h, GameTables *t) {
     host = *h;
     rt_cpu_detect();
     rt_est_tables();
+    occ_bind(fn_table, fn_table_count);
     t->fn_table = fn_table;
     t->fn_table_count = &fn_table_count;
     t->dyn_syms = dyn_syms;

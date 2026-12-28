@@ -635,8 +635,18 @@ int ga_code_check(uint64_t r) {
  * when re-run passes skipped job groups they need), and 13.0.5 has never been tested here (no 13.0.5 dump). So on 13.0.5
  * both stay off and the player is told (menu.cpp, competitive.c, the launcher); offline play is the same as before.
  * SSBU_R1_1305=1: run-ahead and rollback on 13.0.5 as before (tests). On 13.0.4 this answers 0 and nothing changes. */
+#ifdef __APPLE__
+/* macOS: rollback and run-ahead are new here and stay off unless SSBU_RB=1 asks for them */
+const char *const g_rb_1305_text = "Rollback is still off on macOS (SSBU_RB=1 turns it on).";
+#else
 const char *const g_rb_1305_text = "Online matches with rollback are not supported on game update 13.0.5 yet.";
+#endif
 int game_rb_blocked(void) {
+#ifdef __APPLE__
+    static int on = -1;
+    if (on < 0) { const char *m = getenv("SSBU_RB"); on = m && m[0] == '1'; }
+    if (!on) return 1;
+#endif
     static volatile LONG b = -1;
     if (b >= 0) return b;
     if (g_game_build < 0) return 0;                     /* (not known yet: asked again later) */
@@ -1854,7 +1864,12 @@ static void crash_file_report(int sig, siginfo_t *si, ucontext_t *u) {
 }
 static void install_crash_handler(void);
 static void crash_signal(int sig, siginfo_t *si, void *uc) {
-    if ((sig == SIGSEGV || sig == SIGBUS) && plat_write_fault(si->si_addr)) {     /* macOS write watch: a first write, resolved */
+#ifdef __APPLE__
+    int plat_fault(int, siginfo_t *, void *);
+    if (plat_fault(sig, si, uc)) {                  /* the write watch, or a page the rollback engine holds: a first write, resolved */
+#else
+    if ((sig == SIGSEGV || sig == SIGBUS) && plat_write_fault(si->si_addr)) {
+#endif
         install_crash_handler();                    /* SA_RESETHAND took the handler away on entry */
         return;
     }
@@ -2009,6 +2024,9 @@ int audit_trivial(ImportFn fn, long long *x0, int *sets_x0) {
     long long rax = 0;
     *x0 = 0; *sets_x0 = 0;
     if (!p) return 0;
+#ifdef __aarch64__
+    return 0;                                         /* (it reads x86 code: a developer's check, no part of the game) */
+#endif
     for (int hop = 0; hop < 4 && p[0] == 0xE9; hop++) p = p + 5 + *(const int *)(p + 1);      /* linker thunk / tail jump */
     for (int step = 0; step < 12; step++) {
         const unsigned char *q = p;

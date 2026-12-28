@@ -187,6 +187,33 @@ void InitializeCriticalSection(CRITICAL_SECTION *cs);
 #define LeaveCriticalSection(cs) pthread_mutex_unlock(cs)
 #define TryEnterCriticalSection(cs) (pthread_mutex_trylock(cs) == 0)
 #define DeleteCriticalSection(cs) pthread_mutex_destroy(cs)
+#ifdef __APPLE__
+/* A word, as on Windows: bit 31 a writer has it, bit 30 somebody sleeps, below them the number of readers. No thread ever gets the
+ * lock while it sleeps (macOS' pthread_rwlock hands it to a sleeper: one that the rollback engine holds would keep it for good).
+ * The waits are in plat_posix.c. */
+typedef struct { volatile uint32_t s; } SRWLOCK;
+typedef SRWLOCK *PSRWLOCK;
+#define SRWLOCK_INIT {0}
+#define PLAT_SRW_W 0x80000000u
+#define PLAT_SRW_SLEEP 0x40000000u
+void plat_srw_wait_x(SRWLOCK *l);
+void plat_srw_wait_s(SRWLOCK *l);
+void plat_srw_wake(SRWLOCK *l);
+#define InitializeSRWLock(l) ((void)((l)->s = 0))
+static inline int TryAcquireSRWLockExclusive(SRWLOCK *l) { uint32_t z = 0; return __atomic_compare_exchange_n(&l->s, &z, PLAT_SRW_W, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED); }
+static inline int TryAcquireSRWLockShared(SRWLOCK *l) {
+    uint32_t v = __atomic_load_n(&l->s, __ATOMIC_RELAXED);
+    while (!(v & (PLAT_SRW_W | PLAT_SRW_SLEEP))) if (__atomic_compare_exchange_n(&l->s, &v, v + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+    return 0;
+}
+static inline void AcquireSRWLockExclusive(SRWLOCK *l) { if (!TryAcquireSRWLockExclusive(l)) plat_srw_wait_x(l); }
+static inline void AcquireSRWLockShared(SRWLOCK *l) { if (!TryAcquireSRWLockShared(l)) plat_srw_wait_s(l); }
+static inline void ReleaseSRWLockExclusive(SRWLOCK *l) { if (__atomic_exchange_n(&l->s, 0, __ATOMIC_RELEASE) & PLAT_SRW_SLEEP) plat_srw_wake(l); }
+static inline void ReleaseSRWLockShared(SRWLOCK *l) {      /* the last reader takes the sleepers' bit away and wakes them all */
+    uint32_t v = __atomic_sub_fetch(&l->s, 1, __ATOMIC_RELEASE);
+    if (v == PLAT_SRW_SLEEP && __atomic_compare_exchange_n(&l->s, &v, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) plat_srw_wake(l);
+}
+#else
 typedef pthread_rwlock_t SRWLOCK;
 typedef SRWLOCK *PSRWLOCK;
 #define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
@@ -197,6 +224,7 @@ typedef SRWLOCK *PSRWLOCK;
 #define ReleaseSRWLockShared(l) pthread_rwlock_unlock(l)
 #define TryAcquireSRWLockExclusive(l) (pthread_rwlock_trywrlock(l) == 0)
 #define TryAcquireSRWLockShared(l) (pthread_rwlock_tryrdlock(l) == 0)
+#endif
 /* A futex sequence counter: works with either kind of lock, as the Windows one does. */
 typedef struct { volatile uint32_t seq; } CONDITION_VARIABLE;
 typedef CONDITION_VARIABLE *PCONDITION_VARIABLE;
@@ -217,6 +245,11 @@ BOOL InitOnceExecuteOnce(INIT_ONCE *once, PINIT_ONCE_FN fn, PVOID param, PVOID *
 typedef DWORD (*LPTHREAD_START_ROUTINE)(LPVOID);
 #define CREATE_SUSPENDED 0x4
 #define STACK_SIZE_PARAM_IS_A_RESERVATION 0x10000
+/* one-shot timers of the default queue: the callback runs once on a thread of its own after due ms, unless deleted before */
+#define WT_EXECUTEONLYONCE 8
+typedef void (CALLBACK *WAITORTIMERCALLBACK)(void *, BOOLEAN);
+BOOL CreateTimerQueueTimer(HANDLE *out, HANDLE queue, WAITORTIMERCALLBACK fn, void *arg, DWORD due, DWORD period, ULONG flags);
+BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done);
 HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid);
 DWORD ResumeThread(HANDLE h);
 DWORD SuspendThread(HANDLE h);                           /* not possible here: (DWORD)-1 */
@@ -227,6 +260,8 @@ DWORD GetCurrentProcessId(void);
 DWORD GetThreadId(HANDLE h);
 BOOL GetExitCodeThread(HANDLE h, DWORD *code);
 #define THREAD_PRIORITY_IDLE -15
+#define THREAD_MODE_BACKGROUND_BEGIN 0x00010000
+#define THREAD_MODE_BACKGROUND_END 0x00020000
 #define THREAD_PRIORITY_LOWEST -2
 #define THREAD_PRIORITY_BELOW_NORMAL -1
 #define THREAD_PRIORITY_NORMAL 0

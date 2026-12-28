@@ -116,7 +116,11 @@ static const char *const k_default_ini =
 ";               cleanly; the next start goes on from there. Later starts go straight to the game.\r\n"
 ";   background: the game starts at once and the same work runs behind it (first-seen things can make a frame late until it is done).\r\n"
 ";   off:        nothing is prepared ahead; shaders are built when the game first needs them.\r\n"
+#ifdef __APPLE__      /* a list names the pipelines of a fight: they are made at its loading screen, nobody needs to wait before the title */
+"shader_prepare = background\r\n"
+#else
 "shader_prepare = first_run\r\n"
+#endif
 "\r\n"
 "; shader_load = start | loading      (Vulkan, on a PC where the preparation above is done)\r\n"
 ";   start:   every shader of the game is loaded into memory at the start, behind a 'LOADING SHADERS NN %' screen (a few\r\n"

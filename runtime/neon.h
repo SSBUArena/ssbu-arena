@@ -80,15 +80,24 @@ static inline double f3d(int op, double acc, double a, double b, uint64_t *mask,
     return 0;
 }
 
+#if defined(__APPLE__) && defined(__aarch64__)
+/* FADDP has no fnan: a NaN x86 makes itself (no operand is one) is 0xffc00000 there; the same here, as macOS plays with Windows. */
+static inline float faddp32(float a, float b) { float r = a + b; if (r != r && a == a && b == b) { uint32_t x = 0xffc00000u; memcpy(&r, &x, 4); } return r; }
+static inline double faddp64(double a, double b) { double r = a + b; if (r != r && a == a && b == b) { uint64_t x = 0xfff8000000000000ull; memcpy(&r, &x, 8); } return r; }
+#else
+#define faddp32(a, b) ((a) + (b))
+#define faddp64(a, b) ((a) + (b))
+#endif
+
 /* Floating-point "three same": n elements, upper part of the destination cleared. */
 static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
     V128 a = *pn, b = *pm, acc = *d, r;
     r.d[0] = 0; r.d[1] = 0;
     if (op == F_ADDP) {
-        if (dbl) { r.df[0] = a.df[0] + a.df[1]; if (n == 2) r.df[1] = b.df[0] + b.df[1]; }
+        if (dbl) { r.df[0] = faddp64(a.df[0], a.df[1]); if (n == 2) r.df[1] = faddp64(b.df[0], b.df[1]); }
         else {
-            RT_LANES(i, 0, n / 2, r.f[i] = a.f[2 * i] + a.f[2 * i + 1];)
-            RT_LANES(i, 0, n / 2, r.f[n / 2 + i] = b.f[2 * i] + b.f[2 * i + 1];)
+            RT_LANES(i, 0, n / 2, r.f[i] = faddp32(a.f[2 * i], a.f[2 * i + 1]);)
+            RT_LANES(i, 0, n / 2, r.f[n / 2 + i] = faddp32(b.f[2 * i], b.f[2 * i + 1]);)
         }
         *d = r;
         return;
