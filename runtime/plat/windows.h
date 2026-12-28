@@ -86,6 +86,8 @@ typedef UINT MMRESULT;
 #define ERROR_OUTOFMEMORY 14
 #define ERROR_NO_MORE_FILES 18
 #define ERROR_SHARING_VIOLATION 32
+#define ERROR_NOACCESS 998
+#define SecureZeroMemory(p, n) explicit_bzero((p), (n))
 #define ERROR_HANDLE_EOF 38
 #define ERROR_TIMEOUT 1460                 /* SleepConditionVariable* on a timeout (plat_posix.c cv_wait) */
 #define ERROR_FILE_EXISTS 80
@@ -437,6 +439,7 @@ const char *plat_path(const char *in, char *out, size_t n);        /* '\' -> '/'
 #define FILE_ATTRIBUTE_ARCHIVE 0x20
 #define FILE_ATTRIBUTE_NORMAL 0x80
 #define FILE_FLAG_SEQUENTIAL_SCAN 0x08000000
+#define FILE_FLAG_RANDOM_ACCESS 0x10000000
 #define FILE_FLAG_WRITE_THROUGH 0x80000000u
 #define INVALID_FILE_ATTRIBUTES 0xFFFFFFFFu
 #define INVALID_FILE_SIZE 0xFFFFFFFFu
@@ -460,6 +463,8 @@ DWORD GetFileAttributesA(LPCSTR path);
 #define GetFileAttributes GetFileAttributesA
 typedef enum { GetFileExInfoStandard } GET_FILEEX_INFO_LEVELS;
 typedef struct { DWORD dwFileAttributes; FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime; DWORD nFileSizeHigh, nFileSizeLow; } WIN32_FILE_ATTRIBUTE_DATA;
+typedef struct { DWORD dwFileAttributes; FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime; DWORD nFileSizeHigh, nFileSizeLow; } BY_HANDLE_FILE_INFORMATION;      /* (the members that are used) */
+BOOL GetFileInformationByHandle(HANDLE h, BY_HANDLE_FILE_INFORMATION *fi);
 BOOL GetFileAttributesExA(LPCSTR path, GET_FILEEX_INFO_LEVELS lvl, LPVOID out);
 BOOL SetFileAttributesA(LPCSTR path, DWORD attr);
 BOOL CreateDirectoryA(LPCSTR path, SECURITY_ATTRIBUTES *sa);
