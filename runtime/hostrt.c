@@ -8,6 +8,7 @@
 #include <dbghelp.h>                                /* minidump types; dbghelp.dll itself is loaded only when a dump is written */
 #include "runtime.h"
 #include "hostrt.h"
+#include "fp_mode.h"
 
 #define FILE_OFF 0x1000ULL
 #define IMAGE_SIZE 0x7500000ULL          /* the whole image with bss: 13.0.2, 13.0.4 and 13.0.5 all end below it */
@@ -1352,6 +1353,42 @@ void host_import(Ctx *c, int sym) {
     { int k = 0; for (; k < nras; k++) if (ras[k] == ra) break; if (k == nras && nras < 64) ras[nras++] = ra; }
     InterlockedExchange(&lock, 0);
 }
+/* The floating point mode of the threads that run the game's code (fp_mode.h says what it must be and why; from OpenSmash). Looked at when
+ * a guest thread or fiber starts and after every import call: a driver, an overlay or a capture tool runs inside those, the game must
+ * not compute with what it left there. A thread that waited, and a fiber going on, come out of an import too. Another mode is put back,
+ * counted, and the first ones are said with where they were met. SSBU_FP_GUARD=0: only counted, nothing put back.
+ * (TEST) SSBU_TEST_FPMODE=<hex mode bits>[,<n>]: that mode is left on the thread by every nth import call (default 1000). */
+static volatile LONG g_fp_odd; static uint32_t g_fp_first; static char g_fp_where[96];
+static int g_fp_repair = 1; static uint32_t g_fp_test; static unsigned g_fp_test_every;
+static __declspec(noinline) void fp_odd_met(uint32_t v, const char *where) {
+    LONG k = InterlockedIncrement(&g_fp_odd);
+    if (k == 1) { g_fp_first = v & ~FP_MODE_ODD; snprintf(g_fp_where, sizeof g_fp_where, "%s", where); }
+    if (k <= 8 || !(k & (k - 1))) {
+        printf("floating point mode %08x, not %08x, on thread %lu after %s: something else in this process left it; %s (%ld times so far)\n",
+               (unsigned)(v & ~FP_MODE_ODD), (unsigned)FP_MODE_USUAL, (unsigned long)GetCurrentThreadId(), where, g_fp_repair ? "put back" : "left as it is (SSBU_FP_GUARD=0)", (long)k);
+        fflush(stdout);
+    }
+}
+void fp_look(const char *where) { uint32_t v = fp_mode_check(g_fp_repair); if (__builtin_expect(v != 0, 0)) fp_odd_met(v, where); }
+static __declspec(noinline) void fp_test_leave(void) {
+    static __declspec(thread) unsigned n;
+    if (++n % g_fp_test_every == 0) fp_mode_set((fp_mode_get() & ~FP_MODE_MASK) | (g_fp_test & FP_MODE_MASK));
+}
+static void fp_guard_init(void) {
+    const char *e = getenv("SSBU_FP_GUARD"); g_fp_repair = !(e && e[0] == '0');
+    if ((e = getenv("SSBU_TEST_FPMODE")) && *e) { char *end; g_fp_test = (uint32_t)strtoul(e, &end, 16); unsigned n = *end == ',' ? (unsigned)atoi(end + 1) : 1000; g_fp_test_every = n ? n : 1000; }
+}
+/* (rb_net.c, a DESYNC's lines and the match's report) how many times another mode was met, and the first */
+void fp_odd_text(char *out, size_t cap) {
+    LONG n = g_fp_odd;
+    if (!n) snprintf(out, cap, "the usual one (%08x) every time it was looked at", (unsigned)FP_MODE_USUAL);
+    else snprintf(out, cap, "NOT THE USUAL ONE (%08x) %ld times, %s; the first: %08x after %s", (unsigned)FP_MODE_USUAL, (long)n,
+                  g_fp_repair ? "put back each time (what was computed just before may have been computed with it)" : "left as it was", (unsigned)g_fp_first, g_fp_where);
+}
+static inline void fp_after_import(const char *name) {
+    if (__builtin_expect(g_fp_test_every != 0, 0)) fp_test_leave();
+    fp_look(name);
+}
 static void host_import_real(Ctx *c, int sym) {
     static volatile LONG order_count;
     if (g_guest_frozen) guest_freeze_wait();
@@ -1361,6 +1398,7 @@ static void host_import_real(Ctx *c, int sym) {
         c->in_import = dyn_syms[sym].name;
         c->import_from = c->x[30] - 4;
         g_handlers[sym](c);
+        fp_after_import(dyn_syms[sym].name);
         c->in_import = saved_name;
         c->import_from = saved_from;
         if (g_guest_frozen) guest_freeze_wait();
@@ -1392,6 +1430,7 @@ static void host_import_real(Ctx *c, int sym) {
         if (audit_strict_on()) guest_trap("call to an import that has no handler (SSBU_STRICT)", c->x[30] - 4);
         c->x[0] = 0;
     }
+    fp_after_import(dyn_syms[sym].name);
     c->in_import = saved_name;
     c->import_from = saved_from;
     if (g_guest_frozen) guest_freeze_wait();
@@ -1925,6 +1964,7 @@ void runtime_init(const char *elf, const char *trace_path) {
     memcpy(g_by_host, fn_table, (size_t)fn_table_count * sizeof *g_by_host);
     qsort(g_by_host, (size_t)fn_table_count, sizeof *g_by_host, cmp_host);
     fn_hash_build();
+    fp_guard_init();
     {   const char *e = getenv("SSBU_IMPORT_COUNTS"), *a = getenv("SSBU_AUDIT_COUNTS");
         g_import_count_all = (e && e[0] && e[0] != '0') || (a && a[0]); }
     {   /* sanity: host code addresses must be strictly increasing after the sort */

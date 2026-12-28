@@ -377,6 +377,7 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     c->x[0] = o->arg;
     trace_printf("--- thread %llx started (entry %llx, name %s)\n", (unsigned long long)o->key, (unsigned long long)o->fn,
                  o->name ? (const char *)(uintptr_t)o->name : "?");
+    fp_look("its start");                             /* (hostrt.c) a new thread: Windows gives the usual mode, Linux its maker's */
     call_guest(c, o->fn);
     pkey_run_destructors(c);                          /* pthread keys a plugin's Rust std made on this game thread */
     tls_run_destructors(c);
@@ -999,6 +1000,7 @@ static void CALLBACK fiber_main(void *arg) {
         c->tpidr = o->tp;
         c->x[0] = o->arg;
         hitch_cur_ctx(c);
+        fp_look("a fiber's start");
         call_guest(c, o->fn);                         /* returns the fiber to switch to next, or null */
         uint64_t next = c->x[0];
         if (next) obj(next)->tp = c->tpidr;
@@ -1226,6 +1228,7 @@ static DWORD WINAPI pthread_main(LPVOID arg) {
     thread_register(o, c);
     c->x[0] = o->arg;
     trace_printf("--- pthread %llx started (entry %llx)\n", (unsigned long long)o->key, (unsigned long long)o->fn);
+    fp_look("its start");
     call_guest(c, o->fn);
     uint64_t ret = c->x[0];
     pkey_run_destructors(c);

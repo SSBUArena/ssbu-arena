@@ -64,5 +64,7 @@ uint64_t ga(uint64_t addr_13_0_4);
 #define GA(a) ga(a)
 int ga_code_check(uint64_t addr);             /* ga_code_check(GA(a)): 1 = the code there has a's 13.0.4 fingerprint, 0 = not, -1 = none */
 void rt_memtag(const char *owner, const void *p, unsigned long long n);      /* (round 19) SSBU_MEMTAG=1: "memtag:" log line of a big block (hostrt.c) */
+void fp_look(const char *where);              /* (hostrt.c) this thread's floating point mode, put back when it is not the usual one (fp_mode.h) */
+void fp_odd_text(char *out, size_t cap);      /* how often another one was met, in words */
 
 #endif

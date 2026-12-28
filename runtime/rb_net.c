@@ -1646,6 +1646,7 @@ static void on_check(long long cf, uint32_t ck) {
     uint32_t mine = (uint32_t)(g_hash[cf % HR] ^ (g_hash[cf % HR] >> 32));
     if (mine == ck) { g_check_ok++; if (cf > g_agree_f) { g_agree_f = cf; g_agree_ck = ck; } }
     else { g_desync++; if (g_desync_first < 0) { g_desync_first = cf; printf("[rbnet] DESYNC: frame %lld checksum here %08x, the other game %08x\n", cf, mine, ck);
+        {   char t[320]; fp_odd_text(t, sizeof t); printf("[rbnet] DESYNC: floating point mode here: %s\n", t); }
         desync_sample(cf); fflush(stdout);
         static int note = -1; if (note < 0) { const char *e = getenv("SSBU_RB_NET_DESYNC_NOTE"); note = !(e && e[0] == '0'); }      /* (OpenSmash phase, idea: Rsoto95 f04166e) */
         if (note) { char t[300]; snprintf(t, sizeof t, "From frame %lld the two games no longer show the same match. It goes on, but its result may differ between the two players. Both logs have the details.", cf); void menu_popup(const char *title, const char *text); menu_popup("Out of sync", t); } } }
@@ -2027,6 +2028,7 @@ void rbn_report(FILE *o, long long frames) {
             g_match_n, g_match_id, frames, g_delay, g_rtt_n ? g_rtt_sum / g_rtt_n / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0, g_rtt_n, rb_ts_offset() / 1000.0, g_ts_n);
     fprintf(o, "[rbnet] report: pads given %lld, predicted %lld (%.1f%%), mispredictions %lld; finalized frames %lld; checksums compared %lld, DESYNCS %lld (first %lld)\n",
             g_stat_padget, g_stat_pred, g_stat_padget ? 100.0 * g_stat_pred / g_stat_padget : 0.0, g_stat_mis, g_hfinal_upto, g_check_ok + g_desync, g_desync, g_desync_first);
+    {   char t[320]; fp_odd_text(t, sizeof t); fprintf(o, "[rbnet] report: floating point mode: %s\n", t); }
     fprintf(o, "[rbnet] report: pad check of the final simulations: %lld pad values differ from the final ones (first frame %lld)\n", g_padcheck_bad, g_padcheck_first);
     fprintf(o, "[rbnet] report: packets sent %lld (failed %lld), received %lld (bad %lld, queue full %lld); remote pads up to %d, local up to %d\n",
             (long long)g_tx_pkts, (long long)g_tx_fail, (long long)g_rx_pkts, (long long)g_rx_bad, (long long)g_rx_drop, rb_input_remote_latest(g_remote), rb_input_local_latest());
