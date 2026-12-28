@@ -664,6 +664,7 @@ static int g_rbg_soft = -1; static unsigned long long g_rbg_l3; static long long
 static int rbg_adapt_on(void);                          /* (round 17, SSBU_RB_PIN_ADAPT, below rbg_pin) */
 static int rbg_soft_mode(void) { if (g_rbg_soft < 0) { const char *e = getenv("SSBU_RB_PIN_SOFT"); g_rbg_soft = e ? atoi(e) : rbg_adapt_on() ? 1 : 0; if (g_rbg_soft < 0 || g_rbg_soft > 5) g_rbg_soft = 0; } return g_rbg_soft; }
 static void rbg_pin_apply(unsigned long long mm, unsigned long long mc, unsigned long long mw, unsigned long long md, unsigned long long mo);
+#ifdef _WIN32
 static void rbg_soft_main(unsigned long long mm) {      /* main's placement for SSBU_RB_PIN_SOFT 1-5 (after rbg_pin_apply gave it the hard one-CPU mask) */
     int cpu = 0; while (cpu < 63 && !(mm >> cpu & 1)) cpu++;
     DWORD_PTR pa = 0, sa = 0; GetProcessAffinityMask(GetCurrentProcess(), &pa, &sa);
@@ -697,6 +698,14 @@ static void rbg_soft_unpin(void) {                      /* the match is over: ma
     if (g_rbg_soft == 3) SetThreadSelectedCpuSets(GetCurrentThread(), NULL, 0);
     if (g_rbg_ideal_old != (DWORD)-1) { PROCESSOR_NUMBER pn = {0}; pn.Number = (BYTE)g_rbg_ideal_old; SetThreadIdealProcessorEx(GetCurrentThread(), &pn, NULL); g_rbg_ideal_old = (DWORD)-1; }
 }
+#else                                                      /* (a Windows thing: processor sets, ideal processors) */
+static void rbg_soft_main(unsigned long long mm) { (void)mm; }
+void rbg_soft_report(int every) { (void)every; }
+static void rbg_soft_unpin(void) {}
+#endif
+#ifdef __APPLE__                                           /* macOS places threads by their QoS class, not by core */
+static int rbg_pin_topology(unsigned long long m[5]) { (void)m; return 0; }
+#else
 static int rbg_pin_topology(unsigned long long m[5]) {
     DWORD len = 0; GetLogicalProcessorInformationEx(RelationAll, NULL, &len);
     uint8_t *buf = malloc(len); if (!buf || !GetLogicalProcessorInformationEx(RelationAll, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) { free(buf); return 0; }
@@ -727,6 +736,7 @@ static int rbg_pin_topology(unsigned long long m[5]) {
         if (cm && g_rg_copy_ccx) { g_rg_cm_same = cm; m[1] = cm; } }
     return 1;
 }
+#endif
 static void rbg_pin_apply(unsigned long long mm, unsigned long long mc, unsigned long long mw, unsigned long long md, unsigned long long mo) {
     if (mm) SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)mm);
     for (int k = 0; mc && k < g_ncp; k++) if (g_cp_h[k]) SetThreadAffinityMask(g_cp_h[k], (DWORD_PTR)mc);
@@ -827,7 +837,11 @@ static int rbg_adapt_sample(double *frac) {             /* other programs' share
     g_rbg_ad_sys = sys; g_rbg_ad_proc = pr; g_rbg_ad_t = t; return ok;
 }
 static void rbg_adapt_ncpu(void) {                      /* the CPUs the share is counted on */
+#ifdef _WIN32
     g_rbg_ad_ncpu = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#else
+    SYSTEM_INFO si; GetSystemInfo(&si); g_rbg_ad_ncpu = (int)si.dwNumberOfProcessors;
+#endif
     if (g_rbg_ad_ncpu < 1) g_rbg_ad_ncpu = 1;
 }
 /* (round 18) SSBU_RB_PIN_ADAPT=2: the same samples, decided on their means. Round 18 logs (SSBU_RB_PIN_ADAPT_LOG): one 250 ms sample is
@@ -1477,6 +1491,9 @@ static void rbt_body(void) {
 static void rbg_step(Ctx *c) {
     { void log_flush_tick(void); if (g_rbg_in_match == 1 || g_rbg_in_match == 3) log_flush_tick(); }
     if (!g_rbg_in_match) { int rbn_fight_pending(void); void rbn_gh_announce(void); if (rbn_fight_pending() && !rbn_match_cancelled()) rbn_gh_announce(); }      /* (M124.3) the hold messages keep going after a hold without a stop, also in fight passes before GO! (rb_net.c: nothing once the match started) */
+#ifdef __APPLE__
+    g_rbt = 0;                                             /* (that test is written for the Windows thread block) */
+#endif
     if (g_rbt < 0) {
         const char *e = getenv("SSBU_RB_NET_TEST_STK"); g_rbt = e && atoi(e) > 0;
         for (uint64_t a = 0x7180000000ull; g_rbt && !g_rbt_stk && a < 0x7300000000ull; a += 0x10000000ull)
@@ -1486,6 +1503,7 @@ static void rbg_step(Ctx *c) {
             LOG("r1: RB NET TEST_STK: H2 runs on a host stack at %p..%p (inside window 2)\n", (void *)g_rbt_stk, (void *)(g_rbt_stk + (1u << 20))); }
     }
     if (!g_rbt) { rbg_step_body(c); return; }
+#ifndef __APPLE__
     g_rbt_c = c;
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb(); void *ob = tib->StackBase, *ol = tib->StackLimit;
     uint8_t *top = g_rbt_stk + (1u << 20) - 256;
@@ -1498,6 +1516,7 @@ static void rbg_step(Ctx *c) {
                      : : "r"(top), "r"(rbt_body)
                      : "rbx", "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "cc", "memory");
     tib->StackBase = ob; tib->StackLimit = ol;
+#endif
 }
 /* nnhid.c (through r1_pad / r1_pad_id): the pad of port id (0 / 1) in the pass now running */
 static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {

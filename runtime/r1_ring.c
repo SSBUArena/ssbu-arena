@@ -296,6 +296,7 @@ static int fast_sweep_on(void) {
 }
 /* (perf-neon 10/12) SSBU_RB_FASTSWEEP (default 1 on AVX2, =0: scalar 8-byte sweep): scans each 64-byte mark block with
  * two 256-bit AVX2 loads + testz, clearing marked blocks with two 32-byte zero stores and iterating only set bits via ctzll. */
+#ifndef __APPLE__
 __attribute__((target("avx2"))) static void rg_psweep_part_avx2(int k) {
     size_t nb0 = g_psw_nq[0] >> 3, nb1 = g_psw_nq[1] >> 3, tot = nb0 + nb1;
     size_t ba = tot * (size_t)k / (size_t)g_psw_parts, bb = tot * (size_t)(k + 1) / (size_t)g_psw_parts;
@@ -360,8 +361,11 @@ __attribute__((target("avx2"))) static void rg_sweep_serial_avx2(void (*fn)(uint
         }
     }
 }
+#endif
 static void rg_psweep_part(int k) {
+#ifndef __APPLE__
     if (fast_sweep_on() && !g_lines && g_psw_bl[0] && g_psw_bl[1]) { rg_psweep_part_avx2(k); return; }
+#endif
     size_t tot = g_psw_nq[0] + g_psw_nq[1], a = tot * (size_t)k / (size_t)g_psw_parts, b = tot * (size_t)(k + 1) / (size_t)g_psw_parts;
     uint32_t *ids = g_psw_ids[k]; size_t n = 0;
     for (size_t x = a; x < b; x++) {
@@ -406,7 +410,9 @@ static void rg_sweep_tt(void (*fn)(uint32_t id, int w, size_t j)) {
             }
         }
     }
+#ifndef __APPLE__
     if (fast_sweep_on() && !g_lines && g_blk1) { rg_sweep_serial_avx2(fn); return; }
+#endif
     for (int w = 0; w < 2; w++) {
         uint8_t *map = w ? *pm2 : *pm1; size_t np = (size_t)((w ? WN2 : g_wn1) >> 12);
         uint8_t *mem = w ? (uint8_t *)(uintptr_t)WIN2 : g_win1;
@@ -430,6 +436,9 @@ static void rg_sweep_tt(void (*fn)(uint32_t id, int w, size_t j)) {
     }
 }
 static RgSlot *g_rg_cur; static int g_rg_fail_now; static int g_rgs_left;
+#ifdef __APPLE__
+static void lb_first_write(uint32_t id, int fault); static void lb_drain(void);
+#endif
 #include "rb_learned.c"                              /* R4: the learned-set save (the ring on the normal, unmarked game build) */
 /* (R2 round 3) SSBU_RB_SIM_PAGES=1: the captured pages counted per 1 MB block and pass kind (0 real, 1 re-run with the skips, 2 the
  * last re-run pass): which memory a frame writes, and which of it only the presentation writes (absent from the skipped passes). */
@@ -675,7 +684,7 @@ static int rg_init(void) {
         cph_pick();
         LOG("r1: RING: loads skip the pages that hash as the value loaded (SSBU_RB_LOADHASH=%d, hash %s, nt %s, sweep %s)%s\n",
             rg_loadhash(), g_cph_aesni ? "AES-NI" : g_cph_avx2 ? "AVX2" : "SSE2",
-            g_cp_nt_fn == cp_page_nt_avx2 ? "AVX2" : "SSE2", fast_sweep_on() ? "AVX2" : "scalar",
+            g_cp_nt_fn == cp_page_nt_sse2 ? "SSE2" : "AVX2", fast_sweep_on() ? "AVX2" : "scalar",
             g_cph ? "" : ": NOT on (no memory for the hashes)");
     }
     LOG("r1: RING on: depth %d frames (%d states), pages: window 1 %zu, window 2 %zu, extras %zu (%.1f MB); pool up to %.0f GB; hold limit %.1f ms\n",
@@ -1635,7 +1644,9 @@ static int lb_take(uint32_t id) {
         else if (lb_commit(id)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
         else if (g_rg_nomem != 2) { g_rg_nomem = 2; LOG("r1: SHADOW COW: a shadow commit FAILED (out of memory): no rollback ring for the rest of this session\n"); }
     } else if (lb_commit(id) && memcmp(sh, a, PG)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
+#ifndef __APPLE__                                       /* (macOS: held by the learned set, which opens it: ls_open_host) */
     DWORD old; VirtualProtect(a, PG, PAGE_READWRITE, &old);
+#endif
     MemoryBarrier(); g_lb_st[id] = LB_DONE;
     if (InterlockedDecrement64(&g_lb_left) == 0) lb_finished();
     return 1;
@@ -1723,7 +1734,9 @@ static void lb_work(void) {
             if (!mine[j - k]) { j++; continue; }
             size_t r = j + 1;
             while (r < e && mine[r - k] && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (g_lb_list[j] < g_rg_n1)) r++;
+#ifndef __APPLE__
             DWORD old; VirtualProtect(lb_page(g_lb_list[j]), (r - j) * PG, PAGE_READWRITE, &old); np++;
+#endif
             MemoryBarrier();
             for (size_t q = j; q < r; q++) g_lb_st[g_lb_list[q]] = LB_DONE;
             if (InterlockedAdd64(&g_lb_left, -(LONG64)(r - j)) == 0) lb_finished();
@@ -1743,6 +1756,9 @@ static DWORD WINAPI lb_thread(void *p) {
 static int lb_wanted(void) {
     if (g_lb_on < 0) {
         const char *e = getenv("SSBU_RB_LAZY"); g_lb_on = !(e && e[0] == '0');
+#ifdef __APPLE__
+        if (!ls_on()) g_lb_on = 0;                       /* (its pages are held by the learned set) */
+#endif
         e = getenv("SSBU_RB_LAZY_THREADS"); g_lb_nth = e ? atoi(e) : 4; if (g_lb_nth < 1) g_lb_nth = 1; if (g_lb_nth > 16) g_lb_nth = 16;
         e = getenv("SSBU_RB_LAZY_PRIO"); g_lb_prio = e ? atoi(e) : 0; if (g_lb_prio < -2) g_lb_prio = -2; if (g_lb_prio > 2) g_lb_prio = 2;
         e = getenv("SSBU_RB_LAZY_AVOID"); g_lb_avoid_on = e && atoi(e) > 0;
@@ -1795,10 +1811,21 @@ static void lb_start(long long frame, double hold_t0) {
     for (size_t j = 0; j < g_lb_n; ) {                    /* runs of consecutive pages inside plain read-write ranges (collect): one call each */
         size_t r = j + 1;
         while (r < g_lb_n && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (g_lb_list[j] < g_rg_n1)) r++;
+#ifdef __APPLE__                                        /* the learned set holds them already (its protection comes first); one it does not hold: taken now */
+        r = j + 1;
+        int held = g_ls_st && g_ls_st[g_lb_list[j]] == 1;
+        while (r < g_lb_n && r - j < 4096 && (g_ls_st && g_ls_st[g_lb_list[r]] == 1) == held) r++;
+        if (!held) {
+#else
         DWORD old;
         if (!VirtualProtect(lb_page(g_lb_list[j]), (r - j) * PG, PAGE_READONLY, &old)) {      /* (should not happen) taken now */
+#endif
             bad++;
+#ifdef __APPLE__
+            for (size_t q = j; q < r; q++) eager += (size_t)lb_take(g_lb_list[q]);
+#else
             for (size_t q = j; q < r; q++) { uint32_t id = g_lb_list[q]; uint8_t *p = lb_page(id), *sh = lb_shadow(id); if (memcmp(sh, p, PG)) memcpy(sh, p, PG); g_lb_st[id] = LB_DONE; if (early) InterlockedDecrement64(&g_lb_left); else g_lb_left--; eager++; }
+#endif
         }
         runs++; j = r;
     }
@@ -1884,6 +1911,13 @@ void r1_ring_match_end(void) {
     if (g_lb_end_th) { if (WaitForSingleObject(g_lb_end_th, 0) != WAIT_OBJECT_0) return; CloseHandle(g_lb_end_th); g_lb_end_th = NULL; }      /* (this pass is being ended already) */
     lb_cow_end("the match is over", 1);
 }
+#ifdef __APPLE__
+/* a page is about to be written for the first time (plat/rb_learned_mac.h) */
+static void lb_first_write(uint32_t id, int fault) {
+    if (!g_lb_st || !(g_lb_vehon || g_lb_active) || (g_lb_st[id] != LB_PENDING && g_lb_st[id] != LB_BUSY)) return;
+    if (lb_take(id)) InterlockedIncrement64(fault ? &g_lb_by_fault : &g_lb_by_hook);
+}
+#endif
 /* the pass finished (main helps), every page writable and the shadow whole */
 static void lb_drain(void) {
     if (g_lb_cowrun || g_lb_end_th) { lb_cow_end("a new base", 0); return; }      /* (round 10, SSBU_RB_SHCOW) */
@@ -1941,6 +1975,9 @@ int r1_ring_rebase(long long frame, Ctx *c) {
     }
     tq[3] = now_ms();
     long long wrote = 0;
+#ifdef __APPLE__
+    ls_rebase();                                          /* (the hold on the pages comes first: it serves the lazy base too) */
+#endif
     if (lazy) { if (g_ncj) cp_run_big(); lb_start(frame, t1); wrote = -1; }      /* (0.2.11) the lazy base: the copy threads bring the shadow up to date behind the game */
     else {   /* (0.2.11) the rebase was a copy of every page (~1.9 GB) by main alone: 0.7-1.3 s at the first frame of each match after the
          * first one. The shadow already holds the previous base: only the pages that differ are written, by main + the helpers. */
@@ -2002,7 +2039,9 @@ int r1_ring_rebase(long long frame, Ctx *c) {
     fibers_save();
     nvn_r1_cb_save();
     rg_meta_capture(s, c);
+#ifndef __APPLE__                                       /* (macOS: done above) */
     ls_rebase();                                          /* R4: the windows read-only again, the learned set emptied */
+#endif
     unpark();
     g_rg_caps++;
     LOG("r1: RING rebase: base state (frame %lld) made again in %.1f ms (hold %.1f, copy %.1f): %zu window pages compared with the shadow (%.1f MB), %lld differed and were copied (%.1f MB; main + %d helpers), %zu pool buffers freed, %zu shadow pages of pages not committed now dropped; extras %d ranges %.1f MB (%zu pages); %d modules got the mark maps\n",
@@ -2128,6 +2167,7 @@ static uint64_t hs_parts(void) {
         for (LONG k = 0; k < g_nlmod; k++) {
             if (!g_lmod_f[k]) continue;
             uint8_t *b = (uint8_t *)g_lmod[k];
+#ifndef __APPLE__
             IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
             IMAGE_SECTION_HEADER *sh = IMAGE_FIRST_SECTION(nt);
             for (int si = 0; si < nt->FileHeader.NumberOfSections; si++)
@@ -2135,6 +2175,7 @@ static uint64_t hs_parts(void) {
                     size_t sn = (sh[si].Misc.VirtualSize + PG - 1) & ~(size_t)(PG - 1);
                     dll_rw += hs_span_rw(b + sh[si].VirtualAddress, b + sh[si].VirtualAddress + sn);
                 }
+#endif
         }
         ReleaseSRWLockShared(&g_lmod_lock);
     }
@@ -2195,15 +2236,25 @@ static int g_rgc_fix = -1, g_rgc_fast = -1, g_rgc_now_n; static long long g_rgc_
 static RgCatch g_rgc_now[8192];
 static int rgc_fast_on(void) {
     if (g_rgc_fast < 0) { cpu_simd_probe(); const char *e = getenv("SSBU_RB_FASTCATCH"); g_rgc_fast = !(e && e[0] == '0'); }
+#ifdef __APPLE__
+    return g_rgc_fast;
+#else
     return g_rgc_fast && g_cpu_avx2;
+#endif
 }
 /* (perf-neon 10/12) SSBU_RB_FASTCATCH (default 1 on AVX2, =0: full 128 KB memcpy + 2x8192 scalar scans):
  * collects only live catch entries (typically ~10 of 8192) via AVX2 testz without dirtying 128 KB of L2 cache. */
-__attribute__((target("avx2"))) static int rgc_before_avx2(const RgCatch *src) {
+#ifdef __APPLE__
+#define RGC_AVX2
+#define RGC_NONE(p) (!((p)[0].cfa | (p)[0].jb | (p)[1].cfa | (p)[1].jb))
+#else
+#define RGC_AVX2 __attribute__((target("avx2")))
+#define RGC_NONE(p) ({ __m256i v_ = _mm256_loadu_si256((const __m256i *)(p)); _mm256_testz_si256(v_, v_); })
+#endif
+RGC_AVX2 static int rgc_before_avx2(const RgCatch *src) {
     int n = 0;
     for (int i = 0; i < 8192; i += 2) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
-        if (_mm256_testz_si256(v, v)) continue;
+        if (RGC_NONE(src + i)) continue;
         if (src[i].cfa > 1) g_rgc_now[n++] = src[i];
         if (src[i + 1].cfa > 1) g_rgc_now[n++] = src[i + 1];
     }
@@ -2233,11 +2284,10 @@ static int rgc_dead(uint64_t jb) {                     /* jb on a host fiber sta
     for (int k = 0; k < g_nlive; k++) if (g_live_rsp[k] >= lo && g_live_rsp[k] < hi) return 0;     /* (live_rsps of fibers_restore_all: a thread is on it) */
     return 1;
 }
-__attribute__((target("avx2"))) static void rgc_after_avx2(RgCatch *t, int deadfix, long long *dropped_out, long long *kept_out) {
+RGC_AVX2 static void rgc_after_avx2(RgCatch *t, int deadfix, long long *dropped_out, long long *kept_out) {
     long long dropped = 0, kept = 0;
     for (int i = 0; i < 8192; i += 2) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(t + i));
-        if (_mm256_testz_si256(v, v)) continue;
+        if (RGC_NONE(t + i)) continue;
         if (t[i].cfa > 1 && !rest_stack(t[i].jb)) { nnunwind_catch_free((unsigned)i); dropped++; }
         if (t[i + 1].cfa > 1 && !rest_stack(t[i + 1].jb)) { nnunwind_catch_free((unsigned)(i + 1)); dropped++; }
     }
