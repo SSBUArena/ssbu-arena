@@ -322,6 +322,25 @@ static inline uint64_t f2u64(double v) { if (v != v || v <= 0) return 0; if (v >
  * (game_shim_r1.c, SSBU_FMAZERO=0: off) */
 extern __declspec(dllexport) int r1_fmazero;
 #endif
+#ifndef R1_GAMEDLL
+/* (29/12/2026) the script modules' and the host's: the few left do not go to the library either. On a processor without FMA3 Windows' is a
+ * software routine that gives some zeros the other sign and other NaNs (tools/dev/fptab: 20 of the game's instructions), and that PC's match
+ * could come apart. Here: what vfmadd gives, on every processor and system. A NaN: the first of y, x, z that is one, made quiet (as Windows' library has it with FMA3). Else
+ * the double sum rounded to odd (the product is exact, the sum's error is known: Knuth), which rounds to the right float, subnormal
+ * or halfway too (Boldo, Melquiond). The game has no fused multiply-add of doubles outside main. */
+static __attribute__((noinline)) float rt_fmaf_slow(float x, float y, float z) {
+    float n = y != y ? y : x != x ? x : z;
+    if (n != n) { uint32_t q; memcpy(&q, &n, 4); q |= 0x400000u; memcpy(&n, &q, 4); return n; }
+    volatile double p = (double)x * (double)y, zd = z, s = p + zd;
+    if (s - s == 0) {                                   /* (not infinite, nor the NaN of 0 * infinity) */
+        volatile double v = s - p, a = s - v, e = (p - a) + (zd - v);
+        double r = s; uint64_t u; memcpy(&u, &r, 8);
+        if (e != 0 && !(u & 1)) { u += (e > 0) == (r > 0) ? 1 : -1; memcpy(&r, &u, 8); }
+        return (float)r;
+    }
+    return (float)s;
+}
+#endif
 static inline float rt_fmaf(float x, float y, float z) {
     double r = (double)x * (double)y + (double)z;
     uint64_t u; memcpy(&u, &r, sizeof u);
@@ -330,7 +349,11 @@ static inline float rt_fmaf(float x, float y, float z) {
 #ifdef R1_GAMEDLL
     if ((u << 1) == 0 && r1_fmazero) return (float)r;
 #endif
+#ifdef R1_GAMEDLL
     return fmaf(x, y, z);
+#else
+    return rt_fmaf_slow(x, y, z);
+#endif
 }
 #define fmaf rt_fmaf
 #ifdef R1_GAMEDLL
