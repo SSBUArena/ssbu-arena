@@ -80,7 +80,7 @@ if os.environ.get('RECOMP_R1_GAMEDLL', '') not in ('', '0'):
 # RECOMP_NEON_BITS vector bit ops / moves / MOVI / scalar FP results as one 16-byte register write; RECOMP_NEON_EST (-DRECOMP_NEON_EST)
 # FRSQRTE / FRECPE / FCVTZS of single-precision lanes as vector code with a table of fpexact.h's estimates (neon_vec.h nv_est).
 # (0.2.93) ALL FOUR ON BY DEFAULT on Windows x86-64 (re-measured on 0.2.92 18/12: rollback tick -0.835 ms / -8.4 %, pairs IDENTICAL,
-# NEON_0292.md); OFF on Linux / macOS (RECOMP_TARGET; neon_vec.h is x86 inline assembly). Each =0 turns its part off;
+# NEON_0292.md) and on Linux since 29/12; OFF on macOS (RECOMP_TARGET; neon_vec.h is x86 inline assembly). Each =0 turns its part off;
 # RECOMP_NEON_VEC=0: neon.h exactly as before (the old DLL). The rule lives in game_code.neon_parts, which also puts the parts into the
 # game code (a NEON DLL and a plain DLL are never paired). RECOMP_NEON_CHECK=1 (TEST DLL ONLY, slow): every NEON op checked against
 # the other way and the old helper while the game runs (counters read by the exe: NEONCHK lines).
@@ -669,7 +669,10 @@ def report(objdir, lines=None):
 # build), difftest 33486/33486 identical to Unicorn. No time ladder is needed (no file over ~60 s); a unit the pipeline
 # cannot compile goes the old way. The -O0 units (tu_prepare 'big') are unchanged. RECOMP_PIPE=clang9: the old way.
 LLVM19 = os.environ.get('RECOMP_LLVM19', '')
-PIPE = os.environ.get('RECOMP_PIPE') or ('llvm19' if LLVM19 and all(os.path.isfile(os.path.join(LLVM19, n)) for n in ('opt.exe', 'llc.exe')) else 'clang9')
+# Linux: the same pipeline with the opt and llc of the build's own clang (setup.py finds them; the bitcode has to be one they read)
+LINUX_TARGET = os.environ.get('RECOMP_TARGET') == 'linux'
+TOOL_OPT, TOOL_LLC = ('opt', 'llc') if LINUX_TARGET else ('opt.exe', 'llc.exe')
+PIPE = os.environ.get('RECOMP_PIPE') or ('llvm19' if LLVM19 and all(os.path.isfile(os.path.join(LLVM19, n)) for n in (TOOL_OPT, TOOL_LLC)) else 'clang9')
 PIPE_PASSES = os.environ.get('RECOMP_PIPE_PASSES', 'cgscc(inline<only-mandatory>,function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg))')
 # RECOMP_LLC_FLAGS: more llc options (default LLC_EXTRA). The lifted functions' loops are the guest's branches, not
 # induction-variable loops, so the machine-level loop passes gain little on them and cost most of llc's time (measured
@@ -677,7 +680,7 @@ PIPE_PASSES = os.environ.get('RECOMP_PIPE_PASSES', 'cgscc(inline<only-mandatory>
 # MachineLICM, LSR, machine sinking, the machine scheduler and block placement 12.3 s, objects the same size). The guest's
 # block order is kept (no block placement): what the original compiler laid out. '-' : none of them.
 LLC_EXTRA = '-disable-machine-licm -disable-lsr -disable-machine-sink -enable-misched=false -disable-block-placement'
-PIPE_LLC = ['-O1', '-fp-contract=off', '-mcpu=x86-64'] + [f for f in (os.environ.get('RECOMP_LLC_FLAGS') or LLC_EXTRA).split() if f != '-']
+PIPE_LLC = ['-O1', '-fp-contract=off', '-mcpu=x86-64'] + (['-relocation-model=pic'] if LINUX_TARGET else []) + [f for f in (os.environ.get('RECOMP_LLC_FLAGS') or LLC_EXTRA).split() if f != '-']
 # cx16 (cmpxchg16b, on every x86-64 CPU Windows 10/11 runs on): lets stxp64 (STXP, 16-byte compare-and-swap) be inlined;
 # without it a unit holding an STXP had to drop the inlined helpers altogether
 PIPE_FE = ['-O1', '-Xclang', '-disable-llvm-passes', '-emit-llvm', '-mcx16']
@@ -690,6 +693,8 @@ PIPE_SCOPE = os.environ.get('RECOMP_PIPE_SCOPE', '1') not in ('', '0')
 PIPE_PASSES2 = os.environ.get('RECOMP_PIPE_PASSES2', 'function(early-cse<memssa>,gvn<no-pre>,dse,instcombine<no-verify-fixpoint>,simplifycfg)')
 # (round 10, build option) RECOMP_OPT2_FLAGS: more options for the second opt step (after ctxscope), e.g. the DSE / GVN scan limits
 # (LLVM's defaults stop the dead-store and redundant-load walks early in the long lifted functions). Empty = as before.
+if LINUX_TARGET and PIPE == 'llvm19' and 'no-scalar-pre' in subprocess.run([os.path.join(LLVM19, TOOL_OPT), '--print-passes'], capture_output=True, text=True).stdout:
+    PIPE_PASSES2 = PIPE_PASSES2.replace('gvn<no-pre>', 'gvn<no-scalar-pre>')      # (a newer LLVM's name for it)
 PIPE_OPT2 = os.environ.get('RECOMP_OPT2_FLAGS', '').split()
 if PIPE_SCOPE:
     import ctxscope
@@ -700,17 +705,18 @@ def compile_pipeline(src, obj, base_flags, inline=True, extra=None, time_limit=N
     extra = EXTRA if extra is None else extra
     bc, bc2 = obj[:-4] + '.fe.bc', obj[:-4] + '.opt.bc'
     total, note = 0.0, ''
+    want = min(MEM_BUDGET, mem_estimate(src, function_sizes(src))) if MEM_BUDGET else 0      # Linux: each step's share of the RAM all compilers have
     if _llvm19_gone[0]:                  # (fix/setup-0278, SSBU_BUILD_TOOL_GONE) opt.exe / llc.exe gone during this run: clang 9 -O1
         code, out, secs, note2 = compile_file(src, obj, base_flags, time_limit, extra)
         return code, out, secs, 'LLVM 19 missing, clang 9 -O1' + ('; ' + note2 if note2 else '')
     for inl in ((True, False) if inline else (False,)):
         steps = [[CLANG, '-c'] + PIPE_FE + extra + ([INLINE_FLAG] if inl else []) + base_flags + [src, '-o', bc],
-                 [os.path.join(LLVM19, 'opt.exe'), '-passes=' + PIPE_PASSES, bc, '-o', bc2],
-                 [os.path.join(LLVM19, 'llc.exe'), '-filetype=obj'] + PIPE_LLC + [bc2, '-o', obj + '.part']]      # (renamed at the end)
+                 [os.path.join(LLVM19, TOOL_OPT), '-passes=' + PIPE_PASSES, bc, '-o', bc2],
+                 [os.path.join(LLVM19, TOOL_LLC), '-filetype=obj'] + PIPE_LLC + [bc2, '-o', obj + '.part']]      # (renamed at the end)
         ll, ll2 = obj[:-4] + '.a.ll', obj[:-4] + '.b.ll'
         if PIPE_SCOPE and inline:       # (rollback 8 ms) ctxscope.py: textual IR, the alias information, then the passes that use it
-            steps[1] = [os.path.join(LLVM19, 'opt.exe'), '-S', '-passes=' + PIPE_PASSES, bc, '-o', ll]
-            steps[2:2] = ['scope', [os.path.join(LLVM19, 'opt.exe'), '-passes=' + PIPE_PASSES2] + PIPE_OPT2 + [ll2, '-o', bc2]]
+            steps[1] = [os.path.join(LLVM19, TOOL_OPT), '-S', '-passes=' + PIPE_PASSES, bc, '-o', ll]
+            steps[2:2] = ['scope', [os.path.join(LLVM19, TOOL_OPT), '-passes=' + PIPE_PASSES2] + PIPE_OPT2 + [ll2, '-o', bc2]]
         code, out = 0, ''
         for cmd in steps:
             if cmd == 'scope':
@@ -721,7 +727,13 @@ def compile_pipeline(src, obj, base_flags, inline=True, extra=None, time_limit=N
                     f.write(ctxscope.annotate(txt))
                 total += time.time() - t0
                 continue
-            code, out, secs = run_limited(cmd, time_limit or TIME_LIMIT)
+            if want:
+                mem_acquire(want)
+            try:
+                code, out, secs = run_limited(cmd, time_limit or TIME_LIMIT)
+            finally:
+                if want:
+                    mem_release(want)
             total += secs
             if code != 0:
                 break

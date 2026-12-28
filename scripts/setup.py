@@ -744,6 +744,20 @@ def deps_linux(cx):
     if major and major < 19:
         raise Fail('clang %d is too old: the Linux build needs clang 19 or newer (C23 typeof_unqual)' % major)
     cx.tools['clang'] = clang
+    # opt and llc of the same LLVM (they read this clang's bitcode): the game's optimised units through build_opt.py's reduced
+    # pipeline, as on Windows with LLVM 19's: a shorter build and faster code. Without them clang -O1 does it, as before.
+    def is_llvm(d):
+        try:
+            return all(os.path.isfile(os.path.join(d, n)) and 'LLVM version %d.' % major in subprocess.run(
+                [os.path.join(d, n), '--version'], capture_output=True, text=True).stdout for n in ('opt', 'llc'))
+        except OSError:
+            return False
+    llvm = find_first([a.llvm19, os.path.dirname(os.path.realpath(clang)), '/usr/lib/llvm-%d/bin' % major, '/usr/bin'], is_llvm)
+    if llvm:
+        cx.tools['llvm19'] = llvm
+        say('  opt / llc (LLVM %d): %s' % (major, llvm))
+    else:
+        say('  opt / llc of LLVM %d not found (the package llvm, or --llvm19 <folder with opt and llc>): the game is compiled with clang -O1, a longer build and slower code' % major)
     if not shutil.which('pkg-config'):
         raise Fail('pkg-config not found' + LINUX_HINT)
     for pc, name in LINUX_PKGS:
