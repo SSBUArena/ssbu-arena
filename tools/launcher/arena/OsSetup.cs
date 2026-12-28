@@ -523,6 +523,9 @@ namespace Arena
                 if (m.Success) gv = m.Groups[1].Value;
             }
             catch { }
+            // (only told: the player deletes it, or not)
+            if (!a.DryRun && !own && SharedData.OwnDumpThere)
+                Info(o, "SSBU Arena's old copy of the game files is not used any more (" + SharedData.OwnDump + ", about 17 GB): open SSBU Arena's own launcher to delete it", "old_copy", SharedData.OwnDump);
             string result = a.DryRun ? "dry_run" : fresh ? "installed" : update ? "updated" : anyBuilt ? "repaired" : "up_to_date";
             Updater.Log("opensmash setup: " + result + " in " + sw.Elapsed.TotalSeconds.ToString("0") + " s");
             o.Emit(OsProtocol.Event("done", "ok", true, "code", 0, "result", result, "percent", 100.0, "install_dir", root, "exe", Updater.ExePath,

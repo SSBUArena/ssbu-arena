@@ -48,14 +48,20 @@ def dump(d, version):
     put(os.path.join(d, 'romfs', 'data.arc'), 'arc ' + version)
 
 
+MINE = (('userdata', 'save', 'system_data.bin'), ('saves', 'save_0000', 'system_data.bin'), ('replays', 'a.rec'), ('cache', 'vk', 'shaders_v1.pack'),
+        ('dump.old_mine', 'x'), ('next2', 'x'), ('old_games', 'x'))      # the player's, and names near to those of the move
+
+
 def old(root, version='13.0.4'):
     b = os.path.join(root, 'build')
     dump(os.path.join(b, 'dump'), version)
     put(os.path.join(b, 'work', gm.EXE), 'old exe')
+    put(os.path.join(b, 'work', gm.DLL), 'old dll')
     put(os.path.join(b, 'work', 'only_old.dll'))
     put(os.path.join(b, 'binaries', version, 'main.elf'), 'old elf')
     put(os.path.join(b, 'config', 'arena.ini'), 'mine')
-    put(os.path.join(b, 'userdata', 'save', 'system_data.bin'), 'my save')
+    for f in MINE:
+        put(os.path.join(b, *f), 'my ' + f[-1])
     put(os.path.join(b, 'state.json'), json.dumps({'game_version': version, 'dump': {'exefs': os.path.join(b, 'dump', 'exefs'), 'romfs': os.path.join(b, 'dump', 'romfs')}}))
     return b
 
@@ -63,6 +69,7 @@ def old(root, version='13.0.4'):
 def new(b):
     n = gm.next_dir(b)
     put(os.path.join(n, 'work', gm.EXE), 'new exe')
+    put(os.path.join(n, 'work', gm.DLL), 'new dll')
     put(os.path.join(n, 'binaries', '13.0.5', 'main.elf'), 'new elf')
     put(os.path.join(n, 'runtime', 'manifest.json'), '{}')
     put(os.path.join(n, 'config', 'arena.ini'), 'not mine')
@@ -77,8 +84,8 @@ def is_new(b, what):
     left = sorted(os.listdir(b))
     check(get(os.path.join(b, 'work', gm.EXE)) == 'new exe' and not os.path.exists(os.path.join(b, 'work', 'only_old.dll')), what + ': the new game is in place, whole')
     check(state(b)['game_version'] == '13.0.5' and os.listdir(os.path.join(b, 'binaries')) == ['13.0.5'], what + ': 13.0.5')
-    check(get(os.path.join(b, 'userdata', 'save', 'system_data.bin')) == 'my save' and get(os.path.join(b, 'config', 'arena.ini')) == 'mine', what + ': save and settings stay')
-    check(not [x for x in left if x in (gm.NEXT, gm.OLD_DIR) or x.startswith('dump.old')], what + ': nothing of the old one left (%s)' % ', '.join(left))
+    check(all(get(os.path.join(b, *f)) == 'my ' + f[-1] for f in MINE) and get(os.path.join(b, 'config', 'arena.ini')) == 'mine', what + ': save and settings stay')
+    check(not [x for x in left if x in (gm.NEXT, gm.OLD_DIR) or x.startswith(('dump.old_13', gm.TO_DELETE))], what + ': nothing of the old one left (%s)' % ', '.join(left))
     check(gm.old_install(b) is None and gm.NEXT not in json.dumps(state(b)), what + ': no path of the build beside it left')
 
 
@@ -86,6 +93,135 @@ def plays(b, what):
     romfs = state(b)['dump']['romfs']
     check(get(os.path.join(b, 'work', gm.EXE)) == 'old exe' and get(os.path.join(b, 'binaries', '13.0.4', 'main.elf')) == 'old elf'
           and state(b)['game_version'] == '13.0.4' and get(os.path.join(romfs, 'data.arc')) == 'arc 13.0.4', what)
+
+
+OPS = ((os, 'rename'), (os, 'replace'), (os, 'makedirs'), (os, 'unlink'), (os, 'remove'), (os, 'rmdir'), (shutil, 'copy2'))
+
+
+class Off(BaseException):
+    """the PC goes off"""
+
+
+def cut_at(k, after, run, only=None):
+    """run() with the PC going off at its k-th file operation, before it or just after it; the number of operations it did, and whether it was cut"""
+    real, n = [getattr(m, f) for m, f in OPS], [0]
+
+    def wrap(fn, name):
+        def f(*a, **kw):
+            if only and not only(name, a):
+                return fn(*a, **kw)
+            n[0] += 1
+            if n[0] == k and not after:
+                raise Off()
+            r = fn(*a, **kw)
+            if n[0] == k and after:
+                raise Off()
+            return r
+        return f
+    for (m, f), fn in zip(OPS, real):
+        setattr(m, f, wrap(fn, f))
+    try:
+        run()
+        return n[0], False
+    except Off:
+        return n[0], True
+    finally:
+        for (m, f), fn in zip(OPS, real):
+            setattr(m, f, fn)
+
+
+def started_again(b):
+    """what install.py's main does first"""
+    if gm.half_done(b):
+        gm.finish(b, lambda s: None)
+    else:
+        gm.drop_old(b, lambda s: None)
+
+
+def ready_install(root):
+    b = old(root)
+    gm.dump_aside(b, '13.0.4')
+    dump(os.path.join(b, 'dump'), '13.0.5')
+    new(b)
+    gm.ready(b)
+    return b
+
+
+def cuts(tmp):
+    """the PC goes off at every file operation of finish(), and again while the next start goes on with it"""
+    global bad
+    quiet, all_bad, k, tried, two = lambda s: None, [], 0, 0, 0
+    while True:
+        k += 1
+        going = False
+        for after in (False, True):
+            b = ready_install(os.path.join(tmp, 'k%d%d' % (k, after)))
+            _, cut = cut_at(k, after, lambda: gm.finish(b, quiet))
+            if not cut:
+                continue
+            going, tried = True, tried + 1
+            if k % 4 == 0:                                           # a second time off, while it goes on
+                two += cut_at(k // 2, after, lambda: started_again(b))[1]
+            started_again(b)
+            keep, bad = bad, []
+            real = globals()['check']
+            globals()['check'] = lambda ok, what: None if ok else bad.append(what)
+            is_new(b, 'cut at operation %d%s' % (k, ' (after it)' if after else ''))
+            globals()['check'] = real
+            all_bad, bad = all_bad + bad, keep
+            shutil.rmtree(b)
+        if not going:
+            break
+    check(not all_bad and tried > 60 and two > 5, 'the PC goes off at each of the %d file operations of the move, before and after it (%d cuts, %d of them twice): %s'
+          % (k - 1, tried, two, all_bad[:4] or 'the new game whole, saves and settings there, nothing of the old one left'))
+
+    # the two moments R named: between the two renames of work; while the old folders are deleted
+    b = ready_install(os.path.join(tmp, 'w'))
+    _, cut = cut_at(1, True, lambda: gm.finish(b, quiet), lambda n, a: n == 'rename' and a[0] == os.path.join(b, 'work'))
+    check(cut and not os.path.exists(os.path.join(b, 'work')) and os.path.isdir(os.path.join(gm.next_dir(b), 'work')) and gm.half_done(b), 'cut between the two renames of work: no game in place, and it is seen')
+    install.set_build(b)
+    started_again(b)
+    is_new(b, 'cut between the two renames of work')
+    b = ready_install(os.path.join(tmp, 'd'))
+    _, cut = cut_at(1, False, lambda: gm.finish(b, quiet), lambda n, a: n in ('unlink', 'rmdir') and gm.OLD_DIR not in str(a[0]) and not os.path.exists(gm.next_dir(b)) and not os.path.exists(os.path.join(b, gm.OLD_DIR)))
+    check(cut and not gm.half_done(b) and os.path.isfile(os.path.join(b, gm.TO_DELETE)) and os.path.isdir(os.path.join(b, 'dump.old_13.0.4')), 'cut while the old unpacked game is deleted: next and its mark are gone, the list is there')
+    started_again(b)
+    is_new(b, 'cut while the old unpacked game is deleted')
+
+    # a file of the old game in use while it is deleted: the next start tries again
+    b = ready_install(os.path.join(tmp, 'u'))
+    f = open(os.path.join(b, 'dump.old_13.0.4', 'romfs', 'data.arc'))
+    try:
+        gm.finish(b, quiet)
+        held = os.path.isdir(os.path.join(b, 'dump.old_13.0.4')) if os.name == 'nt' else True
+    finally:
+        f.close()
+    started_again(b)
+    check(held, 'a file of the old game in use: its folder stays for now')
+    is_new(b, 'a file of the old game in use, started again')
+
+    # what may never be deleted
+    b = ready_install(os.path.join(tmp, 'n'))
+    started_again(b)
+    for n in ('old_game', 'next', 'dump.old_13.0.4', 'saves', 'keep'):
+        put(os.path.join(b, n, 'x'), n)
+    started_again(b)
+    check(all(get(os.path.join(b, n, 'x')) == n for n in ('old_game', 'next', 'dump.old_13.0.4')), 'the same names without the list of a move: not touched')
+    put(os.path.join(b, gm.TO_DELETE), json.dumps({'delete': ['saves', '..', '../outside', 'dump', 'dump.old_mine', 'old_game/../saves', 'binaries/13.0.5', 'dump.old_13.0.4/../saves', '', 5]}))
+    put(os.path.join(tmp, 'n', 'outside', 'x'), 'x')
+    started_again(b)
+    check(all(get(os.path.join(b, *f)) == 'my ' + f[-1] for f in MINE) and get(os.path.join(b, 'saves', 'x')) == 'saves' and gm.complete(b)
+          and os.path.isdir(os.path.join(b, 'dump')) and get(os.path.join(tmp, 'n', 'outside', 'x')) == 'x', 'a list with other names in it: none of them is deleted')
+    put(os.path.join(b, gm.TO_DELETE), json.dumps({'delete': ['old_game', 'next', 'dump.old_13.0.4']}))
+    os.rename(os.path.join(b, 'work', gm.DLL), os.path.join(b, 'work', 'away'))
+    started_again(b)
+    check(all(get(os.path.join(b, n, 'x')) == n for n in ('old_game', 'next', 'dump.old_13.0.4')), 'the new game not whole: nothing is deleted')
+    os.rename(os.path.join(b, 'work', 'away'), os.path.join(b, 'work', gm.DLL))
+    d = state(b)
+    d['dump'] = {'romfs': os.path.join(b, 'dump.old_13.0.4', 'romfs')}
+    put(os.path.join(b, 'state.json'), json.dumps(d))
+    started_again(b)
+    check(os.path.isdir(os.path.join(b, 'dump.old_13.0.4')) and not os.path.exists(os.path.join(b, 'old_game')), 'a folder the game reads: kept')
 
 
 def main():
@@ -132,6 +268,8 @@ def main():
         check(n == [1] and gm.half_done(b), 'cut in the middle: seen')
         gm.finish(b, quiet)
         is_new(b, 'cut in the middle, started again')
+
+        cuts(tmp)
 
         # install.py: an update without files stops before anything; the files of 13.0.5 are asked for
         b = old(os.path.join(tmp, 'c'))

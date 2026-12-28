@@ -2044,6 +2044,8 @@ def main(argv=None):
     try:
         if game_move.half_done(BUILD) and not a.dry_run:
             take_new_game()                      # (the PC went off while the new game took the old one's place)
+        elif not a.dry_run:
+            game_move.drop_old(BUILD, say)       # (... or while the old one was being deleted)
         if not a.reexec:
             P.emit(ev='plan', steps=make_plan(cx))
             run_step(cx, P, 'update', step_update)

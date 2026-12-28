@@ -110,6 +110,16 @@ namespace Arena.Tests
             File.WriteAllText(Path.Combine(d, "notes.txt"), "x");
             p = UninstallPlan.ForBuild(d, null, false);
             Check(p.Shared && p.NotArena.Count == 2 && p.Whole.Count == 5 && !p.Whole.Contains(Path.Combine(d, "Celeste")), "uninst81: a build folder among other things: only SSBU Arena's");
+            // (13.0.4 -> 13.0.5, scripts/game_move.py) a move that has not ended: its folders go too, others of the same name stay
+            string m = Path.Combine(t, "M_Games");
+            foreach (var x in new[] { @"next\work", @"old_game\work", @"dump.old_13.0.4\romfs", "dump.old_13.0.4_2", "saves", "work" }) Directory.CreateDirectory(Path.Combine(m, x));
+            foreach (var x in new[] { @"next\state.json", @"old_game\work\ssbu_native.exe", "game_move.json", "state.json" }) File.WriteAllText(Path.Combine(m, x), "{}");
+            p = UninstallPlan.ForBuild(m, null, false);
+            Check(!p.Shared && p.NotArena.Count == 0 && p.Whole.Count == 8, "uninst: a move of the game that has not ended: all of it");
+            string q = Path.Combine(t, "Q_Games");
+            foreach (var x in new[] { @"next\pictures", "old_game", "dump.old_mine", "dump.old_13.0.5", "work" }) Directory.CreateDirectory(Path.Combine(q, x));
+            p = UninstallPlan.ForBuild(q, null, false);
+            Check(p.Shared && p.NotArena.Count == 4 && p.Whole.Count == 1, "uninst: folders of the player with near names: kept");
             Check(UninstallPlan.ForBuild(Path.Combine(t, "SSBU Arena", "build"), null, true).Shared, "uninst81: a build folder that is one of the user's own folders: kept");
         }
     }

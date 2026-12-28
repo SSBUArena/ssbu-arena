@@ -89,9 +89,19 @@ namespace Arena
             // files
             "state.json", "install_state.json", "files.sha256", "made_from.json", "shared_from.json", "project_folder.txt", "changelog.json", "python_path.txt",
             "update_manifest.json", "update_pending.txt", "game.log", "prepare.log", "bootstrap.log", "launcher_update.log", "launcher_crash.log",
-            "update_last.log", "update_sources.log", "load_test.log", "replay_assets.log", "crash_test_entry.txt", "crash_test_log.txt",
+            "game_move.json", "game_move.json.tmp", "update_last.log", "update_sources.log", "load_test.log", "replay_assets.log", "crash_test_entry.txt", "crash_test_log.txt",
             "SSBU Arena.exe", "SSBU Arena.exe.config", "SSBU Arena.exe.old", "SSBU Arena.exe.new", "SSBU Arena RP.exe", "Avvia SSBU.bat", "Launcher.ps1" };
         static readonly string[] BuildPrefixes = { "userdata", "selftest_userdata" };
+
+        /// <summary>a move from 13.0.2 / 13.0.4 that has not ended (scripts/game_move.py): the old unpacked game set aside, and "next" and
+        /// "old_game" only when what is in them is the setup's (another folder may have such a name)</summary>
+        static bool MoveLeft(string p)
+        {
+            string n = Name(p);
+            if (System.Text.RegularExpressions.Regex.IsMatch(n, @"^dump\.old_13\.0\.[24](_\d+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
+            return (Ci.Equals(n, "next") || Ci.Equals(n, "old_game")) && IsDir(p) && !IsLink(p) &&
+                   (File.Exists(Path.Combine(p, "state.json")) || File.Exists(Path.Combine(p, "ready.txt")) || File.Exists(Path.Combine(p, @"work\ssbu_native.exe")));
+        }
 
         static string Name(string p) => Path.GetFileName(p.TrimEnd('\\'));
         static bool Same(string a, string b) => a != null && b != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -191,11 +201,11 @@ namespace Arena
             var names = new HashSet<string>(BuildNames, Ci);
             bool Known(string n) => names.Contains(n) || BuildPrefixes.Any(x => n.StartsWith(x, StringComparison.OrdinalIgnoreCase));
             var top = Top(build);
-            p.Shared = userFolder || top.Any(e => !Same(e, self) && !Known(Name(e)));
+            p.Shared = userFolder || top.Any(e => !Same(e, self) && !Known(Name(e)) && !MoveLeft(e));
             foreach (var e in top)
             {
                 if (Same(e, self)) continue;
-                if (Known(Name(e))) p.Whole.Add(e);
+                if (Known(Name(e)) || MoveLeft(e)) p.Whole.Add(e);
                 else p.NotArena.Add(e);
             }
             return p;

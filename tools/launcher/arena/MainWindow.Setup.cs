@@ -391,7 +391,7 @@ namespace Arena
             {
                 if (upd == "") { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "Needed: your game's update 13.0.5 (.nsp / .nsz, its name usually has [v2031616])."); ok = false; }
                 // (fix/install-launcher-errors) the base game chosen as its own update: install.py stopped after unpacking it ("not an update")
-                else if (string.Equals(upd, game, StringComparison.OrdinalIgnoreCase)) { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "This is the base game, not its update: choose the update 13.0.5 (a separate .nsp / .nsz, usually with [v1966080] or similar in its name)."); ok = false; }
+                else if (string.Equals(upd, game, StringComparison.OrdinalIgnoreCase)) { FieldState(SetupUpdateMark, SetupUpdateText, "bad", "This is the base game, not its update: choose the update 13.0.5 (a separate .nsp / .nsz, its name usually has [v2031616])."); ok = false; }
                 else if (File.Exists(upd) && GameUpdate.FileProblem(upd) is string old) { FieldState(SetupUpdateMark, SetupUpdateText, "bad", old); ok = false; }
                 else if (File.Exists(upd) || Directory.Exists(upd))
                     FieldState(SetupUpdateMark, SetupUpdateText, "ok", string.Equals(upd, found?.Update, StringComparison.OrdinalIgnoreCase) && found?.Build != null ? "Update " + found.Build + " (found on this PC)." : "Your update.");
