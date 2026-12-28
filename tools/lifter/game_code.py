@@ -10,7 +10,7 @@
                Not the lifted C itself: that comes from each player's own dump (13.0.2 / 13.0.4 / 13.0.5 play together,
                SSBU_XVER), and the build already recompiles a lifted file whose content changed (build.py _srchash.json)
   settings     the DLL's compile settings (runtime.h switches, R1_GAMEDLL, the extra flags, the shim, the NEON generator's parts
-               (neon_parts; 0.2.93: default on for Windows x86-64, off on Linux / macOS)): build_env of
+               (neon_parts: on by default, on macOS only 'vec')): build_env of
                scripts/setup.py, the same on every PC
 
 The exe carries its own part and the DLL part it was built with ("expects"); the DLL carries its DLL and settings parts:
@@ -89,12 +89,16 @@ def dll_part(folder=HERE):
 def neon_parts(env=None):
     """(NEON generator, on by default since 0.2.93) which parts of the NEON generator a build of the game DLL turns on, from its
     environment: [] (off) or ['vec', ...] with 'const' / 'bits' / 'est' (tools/lifter/neongen.py rules, neon_vec.h's estimates) and
-    'check' (RECOMP_NEON_CHECK, test DLLs only). Default ON on Windows x86-64 (RECOMP_NEON_VEC / CONST / BITS / EST unset = 1); Linux /
-    macOS builds (RECOMP_TARGET linux / macos) default OFF (neon_vec.h is x86 inline assembly). RECOMP_NEON_VEC=0 = the old neon.h.
+    'check' (RECOMP_NEON_CHECK, test DLLs only). Default ON (RECOMP_NEON_VEC / CONST / BITS / EST unset = 1): on Windows since 0.2.93, on
+    Linux since 29/12/2026: with a NaN the vector forms do not give what the old neon.h gives, and the systems must count alike.
+    macOS: 'vec' alone, and there it is our compiler (tools/mac/occ_arm.c vecnan) giving main those same results on Arm (neon_vec.h, the
+    rules and the estimates are x86 code). RECOMP_NEON_VEC=0 = the old neon.h.
     build_opt.py (the compile flags) and dll_settings (the game code) both read it, so they always agree."""
     env = os.environ if env is None else env
     on = lambda k, d: env.get(k, d) not in ('', '0')
-    d = '0' if env.get('RECOMP_TARGET') in ('linux', 'macos') else '1'
+    d = '1'
+    if env.get('RECOMP_TARGET') == 'macos':
+        return ['vec'] if on('RECOMP_NEON_VEC', d) else []
     chk = on('RECOMP_NEON_CHECK', '0')
     if not (on('RECOMP_NEON_VEC', d) or chk):
         return []

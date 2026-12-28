@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.getcwd()
 sys.path[:0] = [HERE, WORK]
 import occ_arena  # noqa: E402
+import game_code  # noqa: E402
 
 CLANG = os.environ.get('RECOMP_CLANG', 'clang')
 OBJ = os.path.join(WORK, os.environ.get('RECOMP_OBJ', 'obj_eh_o1'))
@@ -40,7 +41,7 @@ def stamp(files):
     for p in [os.path.abspath(__file__)] + files:
         with open(p, 'rb') as f:
             h.update(hashlib.sha256(f.read()).digest())
-    h.update(repr((FLAGS, CLANG, os.environ.get('RECOMP_NEON_VEC', '0'))).encode())
+    h.update(repr((FLAGS, CLANG, game_code.neon_parts())).encode())
     return h.hexdigest()
 
 
@@ -114,7 +115,7 @@ def main_code(jobs):
         return
     t0 = time.time()
     m = M = occ_arena.main_module(OCC)
-    m.vecnan = os.environ.get('RECOMP_NEON_VEC', '0') not in ('', '0')
+    m.vecnan = 'vec' in game_code.neon_parts()        # (main's NaNs as in Windows' build; the modules': neon.h's, on Windows too)
     fresh(OBJ)
     fresh(GEN)
     t1, left, total = time.time(), {}, [0] * len(occ_arena.STATS)

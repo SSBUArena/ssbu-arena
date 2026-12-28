@@ -8,7 +8,7 @@ cold function (so tu_prepare writes an optimised part) is prepared twice with th
   - neon=False (the script modules: build_opt.compile_unity / run_clang_nro): the optimised part holds the hot function exactly
     as generated, as in 0.2.92. Before test2 the modules got the rewrite without -DRECOMP_NEON_VEC: a clean build failed
     (`nv_u4` undefined; with the define added by hand, rt_rsqrte_tab / rt_recpe_tab unresolved in lua2cpp_common.dll).
-Also: game_code.neon_parts is off for Linux / macOS (their builds, and the modules' split stamp there, are unchanged).
+Also: game_code.neon_parts for Linux is Windows', for macOS 'vec' alone.
 Exit code 0 = passed.
 """
 import os
@@ -56,9 +56,9 @@ def main():
                 bad += 1
     finally:
         tu_prepare.neongen.ON_CONST, tu_prepare.neongen.ON_BITS = saved
-    for t in ('linux', 'macos'):
-        if game_code.neon_parts({'RECOMP_TARGET': t}):
-            print('FAIL: neon_parts on for %s' % t)
+    for t, want in (('linux', game_code.neon_parts({})), ('macos', ['vec'])):
+        if game_code.neon_parts({'RECOMP_TARGET': t}) != want or game_code.neon_parts({'RECOMP_TARGET': t, 'RECOMP_NEON_VEC': '0'}):
+            print('FAIL: neon_parts for %s' % t)
             bad += 1
     if 'vec' not in game_code.neon_parts({}):
         print('FAIL: neon_parts off by default on Windows')

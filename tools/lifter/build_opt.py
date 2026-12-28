@@ -80,7 +80,7 @@ if os.environ.get('RECOMP_R1_GAMEDLL', '') not in ('', '0'):
 # RECOMP_NEON_BITS vector bit ops / moves / MOVI / scalar FP results as one 16-byte register write; RECOMP_NEON_EST (-DRECOMP_NEON_EST)
 # FRSQRTE / FRECPE / FCVTZS of single-precision lanes as vector code with a table of fpexact.h's estimates (neon_vec.h nv_est).
 # (0.2.93) ALL FOUR ON BY DEFAULT on Windows x86-64 (re-measured on 0.2.92 18/12: rollback tick -0.835 ms / -8.4 %, pairs IDENTICAL,
-# NEON_0292.md); OFF on Linux / macOS (RECOMP_TARGET; neon_vec.h is x86 inline assembly). Each =0 turns its part off;
+# NEON_0292.md) and on Linux; macOS: only main's NaNs as here, by our compiler there (game_code.neon_parts). Each =0 turns its part off;
 # RECOMP_NEON_VEC=0: neon.h exactly as before (the old DLL). The rule lives in game_code.neon_parts, which also puts the parts into the
 # game code (a NEON DLL and a plain DLL are never paired). RECOMP_NEON_CHECK=1 (TEST DLL ONLY, slow): every NEON op checked against
 # the other way and the old helper while the game runs (counters read by the exe: NEONCHK lines).
