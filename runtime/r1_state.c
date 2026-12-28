@@ -742,6 +742,10 @@ __declspec(noinline) static uint64_t teb_read_raw(const volatile uint64_t *a) { 
 static uint64_t teb_fiberdata(uint8_t *t, HANDLE h) {
     if (g_teb_guard < 0) { const char *e = getenv("SSBU_R1_TEBGUARD"); g_teb_guard = e && e[0] ? atoi(e) : 1; }
     if (!g_teb_guard) return *(volatile uint64_t *)(t + 0x20);
+#ifdef __APPLE__
+    (void)h;
+    return teb_read_raw((const volatile uint64_t *)(t + 0x20));
+#else
     if (g_teb_guard == 2) {                      /* (TEST ONLY) the first read goes to a page just released: the guard must catch it */
         static int once; if (!once) { once = 1; uint8_t *p = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (p && VirtualFree(p, 0, MEM_RELEASE)) t = p; }
     }
@@ -750,6 +754,7 @@ static uint64_t teb_fiberdata(uint8_t *t, HANDLE h) {
     __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { v = 0; bad = 1; }
     if (bad) { teb_cache_drop(h); if (++g_teb_faults <= 8) LOG("r1: live threads: a thread's TEB %p is gone (the thread ended during the scan): read guarded, taken as running no fiber (%lld so far)\n", (void *)t, g_teb_faults); }
     return v;
+#endif
 }
 TT_DEFV(live_rsps, (void), (), 6)
 static void live_rsps_tt(void) {
