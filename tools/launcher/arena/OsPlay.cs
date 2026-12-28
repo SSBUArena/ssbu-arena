@@ -173,6 +173,7 @@ namespace Arena
             Progress("check", "Checking the game files");
             var checks = Core.CheckFiles(out var codecs);
             var badFiles = checks.Where(c => !c.Ok).ToList();
+            if (badFiles.Any(c => c.Text == Core.ArenaMenuMissingText) && !Core.Competitive) throw new Stop(OsCode.ArenaMenu, Core.CompetitiveMissingText);      // (--allow-original-menu too)
             if (badFiles.Count == 1 && badFiles[0].Text == Core.ArenaMenuMissingText)
             {
                 if (!a.AllowOriginalMenu)

@@ -231,8 +231,8 @@ namespace Arena
             // the rollback build: game DLL and script modules with dirty-page marks (setup.py step rollback); online rollback
             // runs only with it (the normal build's save is not complete enough: the two games drift apart)
             RbPair = File.Exists(Path.Combine(Work, "ssbu_game_r1.dll")) && File.Exists(Path.Combine(Work, @"nro_bin_eh_o2r1\lua2cpp_common.dll"));      // (0.2.8: ssbu_native.exe itself is the rollback build)
-            if (make && !Directory.Exists(CompDir)) MakeCompetitive();
-            HasCompetitive = Directory.Exists(CompDir);
+            if (make && !CompetitiveThere()) MakeCompetitive();
+            HasCompetitive = CompetitiveThere();
             LightArc = RomFS != null && File.Exists(Path.Combine(RomFS, "data.arcp")) && !File.Exists(Path.Combine(RomFS, "data.arc"));
             SharedArc = RomFS != null && !File.Exists(Path.Combine(RomFS, "data.arc")) && !LightArc && File.Exists(Path.Combine(RomFS, "data.arcl"));
 
@@ -473,6 +473,13 @@ namespace Arena
         /// <summary>data.arc there in a form the tools read: the archive itself or the linked one (data.arcl)</summary>
         public static bool ArcThere(string arc) { return arc != null && (File.Exists(arc) || File.Exists(arc + "l")); }
 
+        /// <summary>the three files of the competitive rules (tools/competitive/make_competitive.py): 6 stages, no items, no Final Smash
+        /// meter. Without one of them the game would start with every stage and item, so PLAY asks for all three</summary>
+        static bool CompetitiveThere()
+        {
+            try { return new[] { "ui_stage_db", "ui_item_db", "ui_rule_db" }.All(n => new FileInfo(Path.Combine(CompDir, @"ui\param\database", n + ".prc")) is var f && f.Exists && f.Length > 0); }
+            catch { return false; }
+        }
         static void MakeCompetitive()
         {
             try
@@ -846,6 +853,9 @@ namespace Arena
         /// <summary>(0.2.53) the menu was made again once for an older marker: from then on its version is not asked (a menu tool older than
         /// this launcher, e.g. sources not updated yet, would else be run at every check and the game started without Arena's menu)</summary>
         static volatile bool menuVersionTried;
+        /// <summary>(28/12) shown when the competitive files are missing and could not be made: the game does not start</summary>
+        public const string CompetitiveMissingText = "The files of Arena's rules (6 stages, no items) are missing and could not be made from your game files, so the game does not start: it would open with every stage and item. " +
+                                                     "An antivirus that moved the files, or game files that were moved or deleted, can cause this. Check and repair tries again; if it does not help, run the setup again.";
         public const string ArenaMenuMissingText = "Arena menu files missing (characters\\arena_menu): the game would start with the original menu";
         static readonly string[] ArenaMenuNames = { @"ui\layout\menu\main_menu\main_menu\layout.arc", @"ui\layout\menu\pallet_menu\pallet_menu\layout.arc",
             @"ui\layout\menu\main_menu_footer\main_menu_footer\layout.arc", @"ui\script\menu\main\main_menu_layer_top.lc", @"ui\script\menu\main\main_menu_common.lc", @"ui\message\msg_menu.msbt" };
@@ -902,7 +912,8 @@ namespace Arena
             {
                 if (ArenaMenuOk) return true;
                 if (Environment.GetEnvironmentVariable("SSBU_ARENA_MENU_AUTO") == "0") { Updater.Log("arena menu: not complete (" + ArenaMenuOffReason() + "); SSBU_ARENA_MENU_AUTO=0, not made"); return false; }
-                if (!Directory.Exists(CompDir)) { MakeCompetitive(); HasCompetitive = Directory.Exists(CompDir); Competitive = LightArc || HasCompetitive; }
+                if (!LightArc && !CompetitiveThere()) MakeCompetitive();
+                HasCompetitive = CompetitiveThere(); Competitive = LightArc || HasCompetitive;
                 string before = ArenaMenuOffReason();
                 if (before == null) return true;
                 // (fix/launcher-0277) SSBU_ARENA_MENU_RETRY_CAP=0: as 0.2.76, tried (and logged) at every file check. Otherwise not in a
@@ -1354,6 +1365,10 @@ namespace Arena
         /// cmd.exe (whose exit code is the game's)</summary>
         public static Process Launch()
         {
+            // (28/12) Arena never starts open: its rules' files looked at once more here, made again when they went meanwhile
+            if (!LightArc && !CompetitiveThere()) MakeCompetitive();
+            HasCompetitive = CompetitiveThere(); Competitive = LightArc || HasCompetitive;
+            if (!Competitive) { Updater.Log("PLAY: not started, the competitive files are missing (" + CompDir + ")"); throw new InvalidOperationException(CompetitiveMissingText); }
             Directory.CreateDirectory(Saves);
             Directory.CreateDirectory(Path.Combine(Build, "cache"));
             PrepareSave();

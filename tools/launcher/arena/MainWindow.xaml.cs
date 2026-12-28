@@ -729,6 +729,15 @@ namespace Arena
                 Start();
             };
             var badFiles = checks.Where(c => !c.Ok).ToList();
+            if (badFiles.Any(c => c.Text == Core.ArenaMenuMissingText) && !Core.Competitive)
+            {
+                bool fix = FileCheck.HasList && FileCheck.CanRepair;      // (never "Play anyway" here)
+                Show("Arena's rules are missing", Core.CompetitiveMissingText, null,
+                     fix ? ("Check and repair", (Action)(() => { OpenSettings(SecFiles); FileCheck_Click(null, null); }), true)
+                         : ("Run the setup again", (Action)(() => { OpenSettings(SecFiles); Reinstall_Click(null, null); }), true),
+                     ("Cancel", null, false));
+                return;
+            }
             if (badFiles.Count == 1 && badFiles[0].Text == Core.ArenaMenuMissingText)
             {
                 // (0.2.50) a player's game started with the original menu: the Arena menu folder was gone and the launcher said nothing
