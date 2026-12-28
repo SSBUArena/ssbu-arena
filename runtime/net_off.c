@@ -6,6 +6,8 @@
 #include "net_relay.h"
 
 int net_online(void) { return 0; }
+void net_no_sdk(void) {}
+const char *net_off_why(void) { return 0; }
 int net_mode(void) { return 0; }
 int net_log_level(void) { return 0; }
 void net_start(void) {}

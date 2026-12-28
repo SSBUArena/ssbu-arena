@@ -56,5 +56,7 @@ int nnldn_has_node(uint32_t ip);        /* ip is a node of the network this play
 int nnldn_players(void);                /* players in this player's room (itself included), 0 = in no room; never blocks */
 /* net_stats_get (net_stats.h, the F2 overlay) is defined in net_relay.c */
 
+void net_no_sdk(void);                  /* nnldn_register: sdk.elf is missing, no online play (SSBU_ONLINE_NEEDS_SDK=0: as before) */
+const char *net_off_why(void);          /* why online play was switched off by the game itself; NULL = it was not */
 void nnldn_register(void);              /* nnnet.c: last registration step; does nothing while online play is off */
 #endif

@@ -544,6 +544,19 @@ static void configure(void) {
     fflush(stdout);
 }
 int net_online(void) { configure(); return g_cfg; }
+/* (nnldn_register, before anything online exists) sdk.elf is not there: the game then runs our own versions of many SDK functions
+ * instead of the console's code, and a match against a game that has it could come apart. No online play, and the reason is said.
+ * SSBU_ONLINE_NEEDS_SDK=0: as before (online all the same). */
+static int g_no_sdk;
+void net_no_sdk(void) {
+    const char *e = getenv("SSBU_ONLINE_NEEDS_SDK");
+    if (e && e[0] == '0') return;
+    configure();
+    if (g_cfg <= 0) return;
+    g_cfg = 0; g_no_sdk = 1;
+    printf("[online] OFF: %s\n", net_off_why()); fflush(stdout);
+}
+const char *net_off_why(void) { return g_no_sdk ? "A game file (sdk.elf) is missing, so online matches could go out of sync. Repair the game in the launcher, then start it again." : NULL; }
 int net_log_level(void) { configure(); return g_cfg ? g_log : 0; }
 
 static void say(const char *fmt, ...) {

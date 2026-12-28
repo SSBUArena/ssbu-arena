@@ -1234,6 +1234,8 @@ static void so_accept(Ctx *c) {           /* no stream ever connects on the virt
 #define SOK(n) "_ZN2nn6socket" n
 #define LDNK(n) "_ZN2nn3ldn" n
 void nnldn_register(void) {
+    int sdk_image_ready(void);                         /* sdklift_rt.c: loaded before this (register_sdk2_imports) */
+    if (!sdk_image_ready()) net_no_sdk();
     if (!net_online()) return;
     static const ImportDef defs[] = {
         {LDNK("10InitializeEv"), ldn_Initialize}, {LDNK("8FinalizeEv"), ldn_Finalize}, {LDNK("8GetStateEv"), ldn_GetState},

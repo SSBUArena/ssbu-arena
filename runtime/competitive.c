@@ -271,7 +271,9 @@ static int comp_quick_begin(void) {           /* 1 = the quick match starts (the
     const char *why = NULL; int mode = net_online() > 0 ? net_mode() : -1;
     const char *net_reject_text(void); char refused[160];
     int game_rb_blocked(void); extern const char *const g_rb_1305_text;
-    if (net_online() <= 0) why = "Online play is off. Sign in to your SSBU Arena account in the launcher (Online on), then start the game again.";
+    const char *net_off_why(void);
+    if (net_online() <= 0 && net_off_why()) why = net_off_why();
+    else if (net_online() <= 0) why = "Online play is off. Sign in to your SSBU Arena account in the launcher (Online on), then start the game again.";
     else if (game_rb_blocked()) why = g_rb_1305_text;      /* (issue #6) hostrt.c */
     else if (!rbn_handshake_wanted() || rbn_on() <= 0) why = "Online matches need the rollback netcode: turn Rollback on in the launcher's Online settings, then start the game again.";
     else if (mode != 0 /* NET_MODE_LOBBY */ && mode != 1 /* NET_MODE_LAN */) why = "Matchmaking works through the online lobby, not in this online mode (a room you host or join).";
