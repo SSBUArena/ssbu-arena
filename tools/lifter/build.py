@@ -629,6 +629,19 @@ def arena_resource(objdir, exe):
     return res
 
 
+def c_included(path, seen=None):
+    """the .c files of HERE that a source includes (and those they include): nnfs.c has arcpack.c, which has arclink.c; rb_net.c the rb_*.c. An
+    edit of one must rebuild the object of the source that includes it"""
+    seen = set() if seen is None else seen
+    with open(path, 'rb') as f:
+        for n in re.findall(rb'^[ \t]*#[ \t]*include[ \t]+"([\w/]+\.c)"', f.read(), re.M):
+            p = os.path.join(HERE, n.decode())
+            if p not in seen and os.path.isfile(p):
+                seen.add(p)
+                c_included(p, seen)
+    return seen
+
+
 def cmd_link(host_only=False):
     if not host_only and build_game_dll():
         return 1
@@ -667,10 +680,7 @@ def cmd_link(host_only=False):
     for n in HOST_SOURCES + ['gamedll.c'] + ([] if HAVE_IMGUI else ['menu_stub.c']):
         src, obj = os.path.join(HERE, 'r1src' if r1 and n == 'nncxxrt.c' else '', n), os.path.join(objdir, n[:-2] + '.obj')
         objs.append(obj)
-        if not os.path.exists(obj) or os.path.getmtime(obj) < max(os.path.getmtime(src), newest_dep, newest_vk if n == 'nvn_vk.c' else 0,
-                                                                       os.path.getmtime(os.path.join(HERE, 'plat_mf.c')) if n == 'mf_ffmpeg.c' else 0,   # mf_ffmpeg.c includes plat_mf.c
-                                                                       os.path.getmtime(os.path.join(HERE, 'skyline.c')) if n == 'nnro.c' else 0,
-                                                                       os.path.getmtime(os.path.join(HERE, 'loading_anim.c')) if n == 'display.c' else 0):   # display.c includes loading_anim.c
+        if not os.path.exists(obj) or os.path.getmtime(obj) < max([os.path.getmtime(src), newest_dep, newest_vk if n == 'nvn_vk.c' else 0] + [os.path.getmtime(p) for p in c_included(src)]):
             jobs.append((src, obj))
     for src in CXX_SOURCES:                          # U1: the settings menu (C++); imgui's own files depend on their source and menu_imconfig.h only
         obj = os.path.join(objdir, os.path.splitext(os.path.basename(src))[0] + '_cxx.obj')
