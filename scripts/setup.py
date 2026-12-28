@@ -85,7 +85,7 @@ GEN_REMOVED = 'gen_removed.json'
 GAME_TU = 'obj_r1_tu'
 NRO_OBJ = 'obj_nro_eh_o2r1'
 WOF_OBJ_DIRS = ('obj_r1', 'obj_r1_big', NRO_OBJ)
-# On by default on Windows since 27/12/2026 (RECOMP_OCC=0 in the environment: off, the whole game by clang): the functions that are rarely run are compiled by our
+# On by default on Windows since 27/12/2026, on Linux since 29/12 (RECOMP_OCC=0 in the environment: off, the whole game by clang): the functions that are rarely run are compiled by our
 # own compiler (tools/occ, staged as work\occ only then; its objects in work\<OCC_OBJ>), clang gets the others. The switch is part of
 # the DLL's game code (tools/lifter/game_code.py): a build with it and one without it do not play together.
 OCC_OBJ = 'obj_occ'
@@ -98,7 +98,7 @@ OCC_NOT_WITHOUT = ('RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', 'RECOM
 
 
 def occ_on(cx):
-    if getattr(cx, 'posix', False):                          # (make_release.py stages with a bare context)
+    if getattr(cx, 'posix', False) and not getattr(cx, 'linux', False):      # (macOS; make_release.py stages with a bare context)
         return False
     v = os.environ.get('RECOMP_OCC', '')
     if v:
@@ -1164,10 +1164,16 @@ def inline_flag(cx):
     return '0' if getattr(cx.a, 'no_inline', False) and not occ_on(cx) else '1'
 
 
+def occ_env(cx):
+    return {} if not occ_on(cx) else dict({k: os.environ[k] for k in OCC_SETTINGS if k in os.environ}, RECOMP_OCC='1',
+                                          RECOMP_COVERAGE=os.path.join(cx.work, OCC_OBJ, 'coverage_main.txt'),
+                                          RECOMP_NRO_COVERAGE_LIST=os.path.join(cx.work, OCC_OBJ, 'coverage_nro.txt'))
+
+
 def build_env(cx):
     if cx.linux:
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='linux', RECOMP_INLINE=inline_flag(cx),
-                      RECOMP_LIFT_JOBS=str(cx.lift_jobs))
+                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **occ_env(cx))
     if cx.mac:
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='macos', RECOMP_INLINE=inline_flag(cx),
                       RECOMP_LIFT_JOBS=str(cx.lift_jobs))
@@ -1175,15 +1181,12 @@ def build_env(cx):
     # (Arena) one build: the game DLL and the script modules with the rollback page marks (R1_MARK), the exe with the
     # marked C++ runtime (RECOMP_R1); the generated sources are the same (gen_eh_o2, gen_nro_eh_o2). (rb-8ms) RECOMP_R1_GAMEDLL: the game's
     # units and its shim with -DR1_GAMEDLL (rt_fmaf exact zero, SSBU_FMAZERO); RECOMP_NF_FNS not set: no vector copies (SSBU_FASTNEON off)
-    occ = {} if not occ_on(cx) else dict({k: os.environ[k] for k in OCC_SETTINGS if k in os.environ}, RECOMP_OCC='1',
-                                         RECOMP_COVERAGE=os.path.join(cx.work, OCC_OBJ, 'coverage_main.txt'),
-                                         RECOMP_NRO_COVERAGE_LIST=os.path.join(cx.work, OCC_OBJ, 'coverage_nro.txt'))
     return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_r1', RECOMP_DLL='ssbu_game_r1.dll', RECOMP_NRO_SUFFIX='_eh_o2r1',
                   RECOMP_NRO_GEN_SUFFIX='_eh_o2', RECOMP_SHIM='game_shim_r1.c', RECOMP_CFLAGS='-DR1_MARK', RECOMP_DATA_CFLAGS='-DR1_MARK -DR1_GAMEDLL',
                   RECOMP_R1='1', RECOMP_R1_GAMEDLL='1', RECOMP_INLINE=inline_flag(cx),
                   RECOMP_TU_DROP='1' if cleanup_policy(cx) == 'A' else '0',       # (os-light-fast) the units go as they are compiled
                   RECOMP_WOF='1' if cleanup_policy(cx) == 'A' else '0',           # (os-light-fast) the modules' C compressed (wof.py)
-                  FFMPEG_ROOT=os.environ.get('FFMPEG_ROOT') or os.path.join(REPO, 'deps', 'ffmpeg'), **occ)
+                  FFMPEG_ROOT=os.environ.get('FFMPEG_ROOT') or os.path.join(REPO, 'deps', 'ffmpeg'), **occ_env(cx))
 
 
 def install_launcher(cx):
@@ -1757,7 +1760,7 @@ def main():
     ap.add_argument('--from', dest='from_step', help='repeat this step and all after it')
     ap.add_argument('--rollback', action='store_true', help='not needed any more (kept so older command lines still work): online '
                     'rollback (F1 > Experimental > Rollback netcode) runs on the normal build')
-    ap.add_argument('--no-inline', action='store_true', help='only on Linux and macOS, on Windows with RECOMP_OCC=0: compile the game without the inlined helpers (RECOMP_INLINE): a '
+    ap.add_argument('--no-inline', action='store_true', help='only on macOS, on Windows and Linux with RECOMP_OCC=0: compile the game without the inlined helpers (RECOMP_INLINE): a '
                     'shorter compile on a weak PC, a slower game (the main thread about 25-30 %% slower)')
     ap.add_argument('--full-check', action='store_true', help='the check step also runs the lifter\'s differential test against '
                     'Unicorn (minutes on a fast PC, up to an hour on a weak one; it tests the translator, the same everywhere)')

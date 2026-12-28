@@ -11,6 +11,67 @@
  * until their first write), and the mark is there by then.
  * The quick way (nothing changed) is a leaf; the other pushes a register and has its unwind data. */
 
+#ifdef __ELF__
+/* Linux: the build has no page marks yet (R1_MARK), so the same routines are the stores alone. An ordered store is a plain one on
+ * x86. occ_target's arguments are System V's: rsi the guest address, rdx the site's cache word; it keeps rdi, rsi, rdx. */
+#ifdef R1_MARK
+#error "occ_marks.S: the page marks are not written for ELF yet"
+#endif
+.macro STORE name, ins:vararg
+    .globl  \name
+    .hidden \name
+    .type   \name, @function
+    .p2align 4
+\name:
+    .cfi_startproc
+    \ins
+    retq
+    .cfi_endproc
+    .size   \name, . - \name
+.endm
+    .text
+    STORE   occ_l8, movb %r10b, (%r11)
+    STORE   occ_l16, movw %r10w, (%r11)
+    STORE   occ_l32, movl %r10d, (%r11)
+    STORE   occ_l64, movq %r10, (%r11)
+    STORE   occ_w8, movb %r10b, (%r11)
+    STORE   occ_w16, movw %r10w, (%r11)
+    STORE   occ_w32, movl %r10d, (%r11)
+    STORE   occ_w64, movq %r10, (%r11)
+    STORE   occ_w128_0, movups %xmm0, (%r11)
+    STORE   occ_w128_1, movups %xmm1, (%r11)
+    STORE   occ_w128_2, movups %xmm2, (%r11)
+    STORE   occ_w128_3, movups %xmm3, (%r11)
+    STORE   occ_w128_4, movups %xmm4, (%r11)
+#ifdef RECOMP_ICACHE
+    .globl  occ_target
+    .hidden occ_target
+    .hidden rt_ic_miss
+    .type   occ_target, @function
+    .p2align 4
+occ_target:
+    .cfi_startproc
+    movq    (%rdx), %rax
+    leaq    rt_ic_miss(%rip), %r9
+    testq   %rax, %rax
+    je      1f
+    movabsq $-0x7100000000, %r10
+    addq    %rsi, %r10
+    movq    %rax, %r11
+    shrq    $32, %r11
+    cmpq    %r10, %r11
+    jne     1f
+    movslq  %eax, %rax
+    addq    %r9, %rax
+    retq
+1:  movq    %r9, %rax
+    retq
+    .cfi_endproc
+    .size   occ_target, . - occ_target
+#endif
+    .section .note.GNU-stack, "", @progbits
+#else
+
 /* the page of address off(%r11), if it is in a window; rax is free */
 .macro MARK off
     leaq    \off(%r11), %rax
@@ -146,3 +207,4 @@ occ_target:
     WIDE 2
     WIDE 3
     WIDE 4
+#endif                                                      /* __ELF__ */

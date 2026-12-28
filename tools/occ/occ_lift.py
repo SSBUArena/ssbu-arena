@@ -194,9 +194,12 @@ class Module:
             if sym is None:
                 t.append(' jmp f_%x\n' % (self.base + to))
             elif self.main:
-                t.append(' movl $%d, %%edx\n jmp host_import\n' % sym)
+                t.append(' movl $%d, %%%s\n jmp host_import\n' % (sym, 'esi' if occ.LINUX else 'edx'))
             else:
-                t.append(' leaq nromod_%s(%%rip), %%rdx\n movl $%d, %%r8d\n jmp nro_import\n' % (m, sym))
+                t.append(' leaq nromod_%s(%%rip), %%%s\n movl $%d, %%%s\n jmp nro_import\n' % (m, 'rsi' if occ.LINUX else 'rdx', sym, 'edx' if occ.LINUX else 'r8d'))
+        if occ.LINUX:                                              # (the library's own, as with -fvisibility=hidden)
+            names = {'f_%x' % (self.base + x) for a, (sym, to) in self.stubs.items() for x in ((a,) if to is None else (a, to))}
+            t += ['.hidden %s\n' % n for n in sorted(names)] + ['.section .note.GNU-stack, "", @progbits\n']
         return ''.join(t)
 
 

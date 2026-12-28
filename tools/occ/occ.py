@@ -12,13 +12,15 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 
 import occ_tables
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, 'occ_opt.c')
-CLANG = os.environ.get('RECOMP_CLANG', r'C:\llvm-9.0.0\bin\clang.exe')
+CLANG = os.environ.get('RECOMP_CLANG', r'C:\llvm-9.0.0\bin\clang.exe' if os.name == 'nt' else 'clang')
+LINUX = sys.platform.startswith('linux')     # the objects are for the system this runs on (occ_opt.c: sysv, elf)
 E_ENTRY = 1
 PLAIN, TWO, CATCH = 0, 1, 2            # f_ alone; with landing pads, u_(c, rp); the same entered through nro_catch_call
 FLAGS = 15
@@ -42,7 +44,7 @@ class In(ctypes.Structure):
                 ('pad', ctypes.c_void_p), ('npad', u64), ('tab', ctypes.c_void_p), ('ntab', u64), ('targets', ctypes.c_void_p),
                 ('word', ctypes.c_void_p), ('nword', u64), ('tag', ctypes.c_char_p), ('path', ctypes.c_char_p), ('result', ctypes.c_void_p),
                 ('stats', u64 * 8), ('isa', u64), ('count', u64), ('ic', u64), ('spmark', u64), ('open', u64), ('enter', ctypes.c_void_p),
-                ('nenter', u64), ('reach', ctypes.c_void_p), ('lines', ctypes.c_char_p)]
+                ('nenter', u64), ('reach', ctypes.c_void_p), ('lines', ctypes.c_char_p), ('sysv', u64), ('elf', u64)]
 
 
 _dll = {}
@@ -60,6 +62,11 @@ def source_text(source=None):
 
 def make_dll(source, out, folder):
     """occ_opt.c as a DLL with LLVM alone (no MSVC, no Windows SDK): Windows' own C library through import libraries made here"""
+    if LINUX:
+        r = subprocess.run([CLANG, '-shared', '-fPIC', '-O2', source, '-o', out], capture_output=True, text=True, errors='replace')
+        if r.returncode:
+            raise RuntimeError('occ_opt.c did not compile:\n' + r.stdout + r.stderr)
+        return
     crt, bins = os.path.join(HERE, 'crt'), os.path.dirname(CLANG)
     lld = os.path.join(bins, 'lld-link.exe') if bins else 'lld-link'
     at = lambda n: os.path.join(folder, n)
@@ -78,7 +85,7 @@ def dll(folder=None, source=None):
     if source in _dll:
         return _dll[source]
     folder = folder or os.environ.get('RECOMP_OCC_DIR') or os.path.join(tempfile.gettempdir(), 'arena_occ')
-    path = os.path.join(folder, 'occ_opt_%s.dll' % hashlib.sha256(source_text(source)).hexdigest()[:16])
+    path = os.path.join(folder, ('occ_opt_%s.so' if LINUX else 'occ_opt_%s.dll') % hashlib.sha256(source_text(source)).hexdigest()[:16])
     if not os.path.exists(path):
         os.makedirs(folder, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -128,6 +135,11 @@ def describe(text):
         for m in rx.finditer(text):
             defs |= 1 << int(m.group(1))
     return 0, use, defs, FLAGS if _READS.search(text) else 0, FLAGS if _WRITES.search(text) else 0
+
+
+def _path(p):
+    """as the C library's fopen takes it"""
+    return p.encode('mbcs') if os.name == 'nt' else os.fsencode(p)
 
 
 HELPER_HEAD = '#include "runtime.h"\n'
@@ -180,10 +192,11 @@ class Module:
         s._keep = keep = [ctypes.create_string_buffer(b, len(b) or 1) for b in (fn, self.pads, self.tabs, self.targets, self.words, self.enter)]
         s.fn, s.pad, s.tab, s.targets, s.word, s.enter = (ctypes.addressof(k) for k in keep)
         s.nfn, s.npad, s.ntab, s.nword, s.nenter = len(funcs), self.npad, self.ntab, self.nword, len(self.enter) // 4
-        s.entry, s.tag, s.path = ctypes.addressof(self.entry), self.tag.encode(), path.encode('mbcs')
+        s.entry, s.tag, s.path = ctypes.addressof(self.entry), self.tag.encode(), _path(path)
         s.ic, s.spmark, s.open, s.reach = self.main, not self.main, self.open, self.reach
-        s.lines = self.lines and self.lines.encode('mbcs')
+        s.lines = self.lines and _path(self.lines)
         s.count = os.environ.get('RECOMP_OCC_COUNT') == '1'
+        s.sysv = s.elf = LINUX
         if result is not None:
             s.result = ctypes.addressof(result)
         return s
