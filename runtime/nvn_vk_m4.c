@@ -423,13 +423,12 @@ static void mod_drop_report(const char *when) {
     fflush(stdout);
 }
 static volatile LONG g_mod_sweep_busy;
-static DWORD WINAPI mod_sweep_thread(LPVOID a) {
-    (void)a;
+static DWORD WINAPI mod_sweep_thread(LPVOID a) {   /* a: 1 = at the start, before the first frame (mod_sweep_start) */
     size_t n = 0, cap = 16384;
     VkShaderModule *list = malloc(cap * sizeof *list);
     LONG64 t0 = tk();
 #ifdef _WIN32
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    if (!a) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     PROCESS_MEMORY_COUNTERS_EX pc0, pc1; pc0.cb = pc1.cb = sizeof pc0;
     K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pc0, sizeof pc0);
 #endif
@@ -457,6 +456,12 @@ static DWORD WINAPI mod_sweep_thread(LPVOID a) {
     mod_drop_report("so far");
     InterlockedExchange(&g_mod_sweep_busy, 0);
     return 0;
+}
+/* (all shaders, 28/12) once every pipeline of the list is in memory nothing needs the modules any more: they go at the start, not
+ * only at the first fight, so the menus hold ~1.7 GB less. SSBU_VK_MOD_DROP_START=0: at the first fight, as before. */
+static void mod_sweep_start(void) {
+    if (!mod_drop_on() || (getenv("SSBU_VK_MOD_DROP_START") && !atoi(getenv("SSBU_VK_MOD_DROP_START")))) return;
+    if (InterlockedCompareExchange(&g_mod_sweep_busy, 1, 0) == 0) { HANDLE t = CreateThread(NULL, 64 << 10, mod_sweep_thread, (LPVOID)1, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL); if (t) CloseHandle(t); else g_mod_sweep_busy = 0; }
 }
 static void mod_drop_frame(int fight) {            /* render thread, once per frame: a sweep 120 frames into every fight */
     static int run, idle, done;
@@ -3405,7 +3410,7 @@ static DWORD WINAPI prep_main(void *arg) {
     printf("nvn_vk_prep: into the cache only: %lld stage variants (%lld read from a record of an earlier run, the others translated now), %lld stage libraries compiled and released, %lld met again in a later variation, %lld left to the game's own path (already handed over); worker time: %.0f s stages, %.0f s libraries; at most %d workers at a time (%d in a fight)\n",
            (long long)g_prep_stages, (long long)g_prep_fromrec, (long long)g_prep_libs, (long long)g_prep_dup, (long long)g_prep_had, (double)g_prep_tr_tk / (double)fq.QuadPart, (double)g_prep_lib_tk / (double)fq.QuadPart, g_prep_cap, g_prep_fight_cap);
     if (g_xprog) printf("nvn_vk_xprog: %lld variations and programs of content outside Arena left out\n", (long long)g_xprog_left);
-    if (whole && g_prep_marked && seed_hold_load()) g_seed_late = 2;      /* (all shaders) nothing left for the background pass */
+    if (whole && g_prep_marked && seed_hold_load()) { g_seed_late = 2; mod_sweep_start(); }      /* (all shaders) nothing left for the background pass */
     if (g_prep_loadall) g_prep_urgent = 0;
     if (whole && g_prep_marked) { g_prep_state = 2; vkp_after_load(); prep_line(g_prep_loadall ? "FINISHED: every container of the game's data is in memory (shader_load = start)" : "FINISHED (the containers kept in memory; the rest was prepared by an earlier run)"); seed_late_queue(); }
     else if (whole) {
