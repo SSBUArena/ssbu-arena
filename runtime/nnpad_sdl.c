@@ -1097,6 +1097,19 @@ int nnpad_selftest(const NnHidHooks *h) {
     check(file_mtime(path) != 0, "controllers.ini written with defaults on first run");
     { size_t n = 0; char *t = read_file(path, &n); check(t && strstr(t, "[keyboard]") && strstr(t, "layout = auto") && strstr(t, "--pad-map"), "default file is documented (sections, layout, tool hints)"); free(t); }
     check(h->style(0) == 0, "no device: style set 0");
+    if (h->rb_gc) {                                        /* a GameCube controller plugged in and not used yet, a key pressed */
+        SDL_VirtualJoystickDesc d; SDL_JoystickID gid; int gp = -1, vk = nnpad_kb_vk(0), g = -1;
+        SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.vendor_id = 0x057E; d.product_id = 0x0337;
+        d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT; d.name = "GameCube Controller (port 1)"; d.userdata = (void *)(intptr_t)13; d.Rumble = vj_rumble;
+        gid = SDL_AttachVirtualJoystick(&d); settle();
+        for (int i = 0; i < 8; i++) if (nnpad_is_gc(i)) gp = i;
+        h->rb_gc(5, 0); h->state(5, &btn, st, &attr); h->rb_gc(5, vk); h->state(5, &btn, st, &attr);
+        if (btn == 1) g = h->rb_gc(5, 0);
+        h->state(5, &btn, st, &attr); h->rb_gc(-1, 0);
+        SDL_DetachVirtualJoystick(gid); settle();
+        check(gp == 0 && g == 0, "online match: only the keyboard used, a GameCube controller plugged in as player 1: sent as Pro");
+    }
 
     /* ---- detection and slot of one pad */
     id[0] = vj_make(0, 0x100, 1, 1);
@@ -1172,6 +1185,24 @@ int nnpad_selftest(const NnHidHooks *h) {
             check(h->style((uint32_t)p) == 1 && !nnpad_gc_native(), "GameCube adapter: gamecube_style = pro shows it to the game as a Pro Controller");
             Sleep(1100); write_text(path, "[general]\r\n"); Sleep(1100); nnpad_poll(1);
             check(h->style((uint32_t)p) == 0x20 && nnpad_gc_native(), "GameCube adapter: gamecube_style back to native");
+        }
+        if (p == 2 && h->rb_gc) {                          /* the kind sent to the other game: the controller used last, whatever was typed */
+            SDL_JoystickID xid = vj_make(4, 0x104, 1, 0); settle(); SDL_Joystick *xj = SDL_OpenJoystick(xid);
+            int kb = 5, vk = nnpad_kb_vk(0), xp = -1, k[5];
+            for (int i = 0; i < 8; i++) if (i != p && nnpad_present(i)) xp = i;
+            vj_clear(gj, SDL_GAMEPAD_BUTTON_COUNT, 6); vj_clear(xj, SDL_GAMEPAD_BUTTON_COUNT, 6); settle();
+            h->rb_gc(kb, 0); h->state((uint32_t)p, &btn, st, &attr); h->state((uint32_t)xp, &btn, st, &attr); h->state((uint32_t)kb, &btn, st, &attr);
+            SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_SOUTH, true); settle(); h->state((uint32_t)p, &btn, st, &attr); k[0] = h->rb_gc(kb, 0);
+            h->rb_gc(kb, vk); h->state((uint32_t)kb, &btn, st, &attr); k[1] = btn == 1 ? h->rb_gc(kb, 0) : -1;
+            h->state((uint32_t)kb, &btn, st, &attr);
+            SDL_SetJoystickVirtualButton(xj, SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state((uint32_t)xp, &btn, st, &attr); k[2] = h->rb_gc(kb, 0);
+            h->rb_gc(kb, vk); h->state((uint32_t)kb, &btn, st, &attr); k[3] = btn == 1 ? h->rb_gc(kb, 0) : -1;
+            SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state((uint32_t)p, &btn, st, &attr); k[4] = h->rb_gc(kb, 0);
+            h->rb_gc(-1, 0);
+            if (!(k[0] == 1 && k[1] == 1 && k[2] == 0 && k[3] == 0 && k[4] == 1)) printf("    kinds: GameCube pad %d, then a key %d, other pad %d, then a key %d, GameCube pad %d\n", k[0], k[1], k[2], k[3], k[4]);
+            check(k[0] == 1 && k[1] == 1, "online match: a key pressed after the GameCube controller: the kind sent stays GameCube");
+            check(k[2] == 0 && k[3] == 0 && k[4] == 1, "online match: another pad used last is sent as Pro (a key changes nothing), the GameCube controller as GameCube again");
+            SDL_CloseJoystick(xj); SDL_DetachVirtualJoystick(xid); settle();
         }
         SDL_CloseJoystick(gj);
         SDL_DetachVirtualJoystick(gid);

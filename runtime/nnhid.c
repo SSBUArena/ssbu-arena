@@ -701,6 +701,7 @@ static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
  * The result is still ONE pad per frame, the one rbg_pad sends and both games play: the rollback's input and its determinism do not
  * change, nor does the protocol. Re-run passes skip it (their pads are the recorded ones). =0: port 1's own devices, as 0.2.85. */
 static int g_any_on = -1, g_any_src, g_any_said;
+static int g_any_dev = -1;                                    /* the slot of the CONTROLLER used last (never the keyboard's alone; -1 = none used yet): its kind goes to the other game (nnhid_native_gc0) */
 static uint64_t g_any_prevb[8];
 static unsigned char g_any_seen[8];
 static unsigned g_any_prevst[8];
@@ -718,7 +719,9 @@ static void pad_any_note(int p, const PadRead *r) {         /* an edge of use of
     unsigned ns = st & ~g_any_prevst[p];
     g_any_prevb[p] = r->buttons; g_any_prevst[p] = st;
     if (!g_any_seen[p]) { g_any_seen[p] = 1; return; }      /* a source's first look is no use of it (a device plugged in with a stick or a lever held) */
-    if (!(nb || ns) || p == g_any_src) return;
+    if (!(nb || ns)) return;
+    if (sdl_on() && nnpad_present(p)) g_any_dev = p;
+    if (p == g_any_src) return;
     int was = g_any_src; g_any_src = p;
     int rbg_pad_synced(int id), r1_on(void);
     int in_match = r1_on() && rbg_pad_synced(0);
@@ -903,8 +906,9 @@ static int g_lwr_style_on, g_lwr_gc[2];
 void nnhid_lwr_styles(int on, int gc0, int gc1) { g_lwr_gc[0] = gc0; g_lwr_gc[1] = gc1; g_lwr_style_on = on; if (!on) nnhid_room_after(0); }
 /* Sent in the room handshake as this game's player's controller kind. With SSBU_RB_PAD_ANY the player plays with the controller
  * used last (the one that chose the fighter), not port 1's: a GameCube pad on player 2 behind an Xbox pad on player 1 was sent as
- * Pro, so both games gave it the name tag's Pro Controller layout. Read once per handshake, so both games keep the same kind. */
-int nnhid_native_gc0(void) { int s = pad_any_on() ? g_any_src : 0; return sdl_on() && nnpad_is_gc(s) && nnpad_gc_native() && (g_supported_styles & STYLE_GC); }
+ * Pro, so both games gave it the name tag's Pro Controller layout. Read once per handshake, so both games keep the same kind.
+ * The keyboard alone in a slot has no kind: a key pressed before the match gave a GameCube player the Pro layout for all of it. */
+int nnhid_native_gc0(void) { int s = pad_any_on() ? g_any_src : 0; if (pad_any_on() && s == g_keyboard_player && sdl_on() && !nnpad_present(s)) s = g_any_dev; return sdl_on() && nnpad_is_gc(s) && nnpad_gc_native() && (g_supported_styles & STYLE_GC); }
 static uint32_t npad_style(uint32_t id) {
     if (!player_connected(id)) return 0;
     if (g_lwr_style_on && id < 2) return g_lwr_gc[id] && (g_supported_styles & STYLE_GC) ? STYLE_GC : STYLE_FULLKEY;
@@ -1458,9 +1462,10 @@ static void th_gc_erm(uint32_t id, uint64_t command) {
     hid_SendVibrationGcErmCommand(&c);
 }
 static void th_rb_any(int on) { g_any_force = on; }
+static int th_rb_gc(int kb, int vk) { g_keyboard_player = kb; g_test_vk = vk; return nnhid_native_gc0(); }
 static void th_room_after(int on, int swap) { nnhid_room_after(on); if (on) g_room_after_swap = swap != 0; }
 int nnhid_pad_selftest(void) {
-    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm, th_rb_any, th_room_after};
+    NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_gc_state, th_gc_erm, th_rb_any, th_room_after, th_rb_gc};
     return nnpad_selftest(&h);
 }
 
