@@ -215,19 +215,28 @@ def win(wordfile, folder):
 OUT = 6                                 # fptab.c's Out, in 64-bit words
 
 
+def read_diff(p):
+    """a .diff file (fptab.c's cmp): {instruction: (groups of 64 inputs that differ, the inputs' numbers, their results)}"""
+    import numpy as np
+    raw, at, r = np.fromfile(p, '<u8'), 0, {}
+    while at < len(raw):
+        w, m, n = int(raw[at]) >> 32, int(raw[at + 1]) & 0xFFFFFFFF, int(raw[at + 1]) >> 32
+        b = raw[at + 2:at + 2 + m * (1 + 64 * OUT)].reshape(m, -1)
+        r[w] = n, (b[:, :1] * 64 + np.arange(64, dtype='<u8')).ravel(), b[:, 1:].reshape(-1, OUT)
+        at += 2 + m * (1 + 64 * OUT)
+    return r
+
+
 def look(a, b):
     """two .diff files of the same table, one compared with the other's hashes: what differs, NaNs or numbers"""
     import numpy as np
-
-    def read(p):
-        raw, n = np.fromfile(p, '<u8'), 32768 * OUT + 1
-        return {int(r[0]) >> 32: r[1:].reshape(-1, OUT) for r in raw.reshape(-1, n)}
-    A, B, out = read(a), read(b), []
+    A, B, out = read_diff(a), read_diff(b), []
     for w in sorted(set(A) | set(B)):
         if w not in A or w not in B:
             out.append('%08x only in one' % w)
             continue
-        x, y = A[w], B[w]
+        (n, at, x), (_n, at2, y) = A[w], B[w]
+        assert (at == at2).all()
         d = x != y
         nan64 = lambda v: (v & 0x7FFFFFFFFFFFFFFF) > 0x7FF0000000000000  # noqa: E731
         x4, y4 = x[:, :4].copy().view('<u4'), y[:, :4].copy().view('<u4')
@@ -239,8 +248,8 @@ def look(a, b):
         t = ''
         if bad:
             i = int(np.flatnonzero(d.any(axis=1) & ~fine)[0])
-            t = '; input %d: %s / %s' % (i, ' '.join('%016x' % v for v in x[i]), ' '.join('%016x' % v for v in y[i]))
-        out.append('%08x %d of 32768 inputs differ, %d of them not only in which NaN%s' % (w, some, bad, t))
+            t = '; input %d: %s / %s' % (at[i], ' '.join('%016x' % v for v in x[i]), ' '.join('%016x' % v for v in y[i]))
+        out.append('%08x %d of 512 groups differ; of %d inputs looked at %d differ, %d of them not only in which NaN%s' % (w, n, len(x), some, bad, t))
     return out
 
 

@@ -4,7 +4,8 @@
  * clang. The inputs are the same everywhere: all triples of 20 special values (zeros, infinities, NaNs of both signs, subnormals) as
  * floats and as doubles, then sums next to a halfway point, halves, integers, any bits. Kept: a hash for every 64 inputs.
  *   fptab run <out>                 the hashes
- *   fptab cmp <out> <expected> <differences>      and compared; for each instruction that differs, all its results
+ *   fptab cmp <out> <expected> <differences>      and compared; for each instruction that differs, up to 24 of the
+ *                                                groups of 64 inputs that do, spread over them (a few MB in all, not 500)
  *   ... oldcpu (Windows)            as on a processor without FMA3 */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,7 @@ void call_indirect(Ctx *c, uint64_t a) { no("call_indirect"); }
 void host_import(Ctx *c, int s) { no("host_import"); }
 void stx_diag(Ctx *c, uint64_t a, uint64_t e, uint64_t s, uint64_t v, int b) { no("stx_diag"); }
 
-enum { STATES = 32768, BLOCK = 64, REGS = 9 };
+enum { STATES = 32768, BLOCK = 64, REGS = 9, KEEP = 24 };
 typedef struct { V128 v[REGS]; uint64_t x[3], zero; } In;
 typedef struct { uint64_t v[2], vd[2], x, other; } Out;     /* vd: the destination, when it is one of the sources; other: what changed in the other registers */
 static In in_[STATES];
@@ -150,7 +151,10 @@ int main(int argc, char **argv) {
         if (cmp && memcmp(&h[(size_t)i * B], &ref[(size_t)i * B], B * 8)) {
             int n = 0; for (int b = 0; b < B; b++) n += h[(size_t)i * B + b] != ref[(size_t)i * B + b];
             if (++differ <= 60) printf("  %08x differs in %d of %d blocks\n", tab_word[i], n, B);
-            if (differ <= 400) { uint32_t k[2] = { (uint32_t)i, tab_word[i] }; fwrite(k, 4, 2, df); fwrite(out_, sizeof out_, 1, df); }
+            uint32_t k[4] = { (uint32_t)i, tab_word[i], (uint32_t)(n < KEEP ? n : KEEP), (uint32_t)n }; fwrite(k, 4, 4, df);
+            for (int b = 0, at = 0, put = 0; b < B; b++) if (h[(size_t)i * B + b] != ref[(size_t)i * B + b]) {
+                if (at++ == (int)((int64_t)put * n / (int)k[2]) && put < (int)k[2]) { uint64_t g = (uint64_t)b; fwrite(&g, 8, 1, df); fwrite(&out_[b * BLOCK], sizeof(Out) * BLOCK, 1, df); put++; }
+            }
         }
     }
     f = fopen(argv[2], "wb"); fwrite(head, 8, 4, f); fwrite(h, 8, (size_t)tab_n * B, f); fclose(f);
