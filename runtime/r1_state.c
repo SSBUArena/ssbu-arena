@@ -2259,6 +2259,10 @@ static void (*g_cph_cp)(uint8_t *, const uint8_t *, uint64_t *) = cp_page_nt_h;
 static int g_cph_avx2, g_cph_aesni, g_cpu_avx2, g_cpu_aes, g_cpu_simd_probed;
 #ifdef __APPLE__                                        /* (every Apple silicon has the AES instructions) */
 static void cpu_simd_probe(void) { g_cpu_aes = 1; }
+static int cph_strong(void) {
+    const char *e = getenv("SSBU_RB_FASTHASH");
+    return !(e && e[0] == '0');
+}
 static void cph_pick(void) {
     const char *e = getenv("SSBU_RB_FASTHASH");
     cpu_simd_probe();
