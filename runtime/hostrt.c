@@ -58,6 +58,8 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x14e58f0, 0x14e58f0},     /* battle builder (competitive.c), starts */
     {0x1518820, 0x1518820}, /* result handler's reward (debug_mode.c, Online); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1519430, 0x1519430},     /* hook self-test function (hook_host.c) */
+    {0x1565570, 0x1565570},     /* waiting stage's error step (online_getready.c); 13.0.5 dump 2026-12-23: read there, the step the wait for an opponent takes on a queued error */
+    {0x1566f30, 0x1566f30},     /* waiting stage's Get Ready step (online_getready.c); 13.0.5 dump 2026-12-23: read there, both also in the 13.0.4 function list; their two fingerprints were made from the 13.0.5 dump (no 13.0.4 one at hand): if 13.0.4 differs, ga_code_check hooks nothing */
     {0x157c100, 0x157c100},     /* squad init (debug_mode.c); found on the 13.0.5 dump */
     {0x1589830, 0x1589830},     /* squad step (debug_mode.c); found on the 13.0.5 dump */
     {0x158a360, 0x158a360},     /* squad hook 4 (debug_mode.c); found on the 13.0.5 dump */
@@ -296,6 +298,8 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x14e58f0, 0x14e58f0},     /* battle builder (competitive.c) */
     {0x1518820, 0x1518820}, /* result handler's reward (debug_mode.c, Online); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1519430, 0x1519430},     /* hook self-test function (hook_host.c) */
+    {0x1565570, 0x1565570},     /* waiting stage's error step (online_getready.c): NOT checked on a 13.0.2 dump: delta 0 as all code below 0x17f4ac0; ga_code_check at run time hooks nothing if it differs */
+    {0x1566f30, 0x1566f30},     /* waiting stage's Get Ready step (online_getready.c): the same, not checked on a 13.0.2 dump; ga_code_check at run time */
     {0x157c100, 0x157c100},     /* squad init (debug_mode.c) */
     {0x1589830, 0x1589830},     /* squad step (debug_mode.c) */
     {0x158a360, 0x158a360},     /* squad hook 4 (debug_mode.c) */

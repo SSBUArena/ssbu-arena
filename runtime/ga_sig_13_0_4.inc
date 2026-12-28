@@ -48,6 +48,8 @@
     {0x1518820, 0, 16, 0x0ee6ce6308566a3dull},
     {0x1519430, 0, 16, 0x725d720a7546adb7ull},
     {0x155ed20, 0, 16, 0xb3c9dede5cbc7cedull},
+    {0x1565570, 0, 16, 0xf6925970f2998f08ull},      /* this row hashed on 13.0.5, no 13.0.4 dump at hand: run ga_sigs.py again */
+    {0x1566f30, 0, 16, 0x100f3345a1f48e82ull},      /* this row hashed on 13.0.5, no 13.0.4 dump at hand: run ga_sigs.py again */
     {0x157c100, 0, 16, 0x10f01147057ed5c9ull},
     {0x1589830, 0, 16, 0x2d4e381fdef5ba81ull},
     {0x158a360, 0, 16, 0x0d2cb46c221d41fdull},
