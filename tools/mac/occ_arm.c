@@ -643,7 +643,7 @@ static void table(J *j, Ins *x, const Tab *t) {
 
 /* NaNs as the Windows build has them. There the lifter's C clears the sign of a NaN 0xFFC00000 (fpexact.h fnan32 / 64) after each
  * scalar operation and each lane of neon.h; FRECPS and FRSQRTS are a fused multiply-add in C, for which infinity x zero is a NaN
- * (Arm: 2.0, 1.5); and a NaN FADDP makes itself is x86's own, 0xFFC00000. The instruction runs as it is; the rare lane that
+ * (Arm: 2.0, 1.5), and FRSQRTS halves after it has rounded; and a NaN FADDP makes itself is x86's own, 0xFFC00000. The instruction runs as it is; the rare lane that
  * would differ is found without the flags and put right at the function's end. Nothing is looked at where no operand can be that NaN:
  * cl and cld know which registers hold none (within a block). With In.vecnan the vectors of floats are Arm's as they are. */
 enum { N_NONE, N_SIGN, N_VSIGN, N_STEP, N_PAIR, N_LEFT };
@@ -743,6 +743,12 @@ static void arith(J *j, Ins *x) {
     if (kind == N_LEFT) { j->left = LEFT_FORM; return; }
     if (!(x->def & ALLV)) { plain(j, x); return; }
     int now = cleaned(j, w, kind, sz);
+    if (kind == N_STEP && w >> 23 & 1 && !FAULT(44)) {                                 /* neon.h's FRSQRTS: 3 - n * m rounded, then halved: infinite where Arm's own, rounded once, is still a number */
+        vneed(j, x->use); u32 busy = 1u << d | 1u << n | 1u << m, Q = q ? 1u << 30 : 0; int r = vfree(j, busy), u = vfree(j, busy | 1u << r);
+        e(j, 0x0F00F500 | Q | (u32)r); V3(0x0EA0CC00 | Q, r, n, m); e(j, 0x0F03F400 | Q | (u32)u); V3(0x2E20DC00 | Q, d, r, u);     /* fmov 3.0, fmls, fmov 0.5, fmul */
+        nancheck(j, N_VSIGN, 0, q, d, 0, 0, 0, u); vdid(j, x->def);
+        j->cl |= 1u << d; j->cld &= ~(1u << d); return;
+    }
     if ((kind == N_SIGN || kind == N_VSIGN) && !must) {                                /* nothing to find */
         u32 all = 0, c = sz ? j->cld : j->cl;
         if ((w & 0xFF000000) == 0x1F000000) all = 1u << n | 1u << m | 1u << (w >> 10 & 31);
