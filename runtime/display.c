@@ -821,9 +821,51 @@ static void mac_set_app_icon(void) {
     printf("display: macOS app icon loaded (%s)\n", ico);
 }
 #endif
+#ifdef __linux__
+/* The window's icon: every size of arena.ico beside the program (PNG images in it), the largest first, as X11's and Wayland's window
+ * managers want them. On a Wayland desktop that takes no icon from a program, and in a task bar's list, the entry named after the
+ * application id gives it (app_identity: <id>.desktop). */
+static void window_icon(SDL_Window *w) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sarena.ico", SDL_GetBasePath() ? SDL_GetBasePath() : "");
+    size_t n = 0;
+    uint8_t *d = SDL_LoadFile(path, &n);
+    SDL_Surface *best = NULL;
+    int count = d && n > 6 ? d[4] | d[5] << 8 : 0, used = 0;
+    for (int pass = 0; pass < 2; pass++) for (int i = 0, big = -1, wide = 0; i < count && 6 + 16 * (size_t)(i + 1) <= n; i++) {
+        const uint8_t *e = d + 6 + 16 * i;
+        int size = e[0] ? e[0] : 256;
+        if (!pass) {                                       /* the largest */
+            if (size > wide) { wide = size; big = i; }
+            if (i + 1 < count && 6 + 16 * (size_t)(i + 2) <= n) continue;
+            e = d + 6 + 16 * big;
+        } else if (best && size == best->w) continue;
+        size_t len = e[8] | e[9] << 8 | e[10] << 16 | (size_t)e[11] << 24, at = e[12] | e[13] << 8 | e[14] << 16 | (size_t)e[15] << 24;
+        if (at > n || len > n - at) continue;
+        SDL_IOStream *io = SDL_IOFromConstMem(d + at, len);
+        SDL_Surface *s = io ? SDL_LoadPNG_IO(io, true) : NULL;
+        if (!s) continue;
+        used++;
+        if (!pass) best = s;
+        else { if (best) SDL_AddSurfaceAlternateImage(best, s); SDL_DestroySurface(s); }
+    }
+    bool ok = best && SDL_SetWindowIcon(w, best);
+    printf("display: window icon: %s (%d sizes)%s%s\n", ok ? "arena.ico" : "none", used, ok ? "" : ": ", ok ? "" : SDL_GetError());
+    SDL_DestroySurface(best);
+    SDL_free(d);
+}
+/* The application's name and id for the desktop: SSBU_APP_ID (the launcher's own id: launcher and game are then one entry), else ssbu-arena */
+static void app_identity(void) {
+    const char *id = getenv("SSBU_APP_ID");
+    SDL_SetAppMetadata("SSBU Arena", NULL, id && *id ? id : "ssbu-arena");
+}
+#endif
 static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
     snprintf(g_title, sizeof g_title, "%s", getenv("SSBU_TITLE") ? getenv("SSBU_TITLE") : "SSBU Arena");
+#ifdef __linux__
+    app_identity();
+#endif
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
 #ifdef __APPLE__                                        /* the loader beside the exe (the prebuilt runtime), else Homebrew's: SDL looks for neither by itself */
@@ -848,6 +890,9 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     if (!w) { printf("display: SDL_CreateWindow failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
 #ifdef __APPLE__
     mac_set_app_icon();
+#endif
+#ifdef __linux__
+    window_icon(w);
 #endif
     SDL_AddEventWatch(close_watch, NULL);
     g_win_w = go->width; g_win_h = go->height; g_mode_now = go->window_mode;
