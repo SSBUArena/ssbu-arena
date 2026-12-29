@@ -52,6 +52,7 @@ namespace Arena.Tests
                 PathTests();     // (fix/root-path-0279) PathTests.cs
                 WineTests();     // (fix/wine-0279) WineTests.cs
                 ExitTests();     // (fix/exit-report-0279) ExitTests.cs
+                RunLogTests();     // (29/12) RunLogTests.cs
                 SacTests();      // (fix/0290-install) SacTests.cs
                 RbTelemetryTests();      // (rb-delay-telemetry) RbTelemetryTests.cs
                 ShowTests();     // (fix/launcher-show-null-0279) ShowTests.cs

@@ -345,6 +345,8 @@ static void rbg_wait_until_i(double t) {                  /* a high-resolution t
 static void rbg_fd_note(const char *where, long long i);
 static void rbg_herolog(const char *why, long long i);
 static long long g_rbg_hl_force;                        /* (diagnosis, SSBU_RB_HEROLOG=2) see rbg_herolog */
+#define RBG_HIST 24
+static struct { long long at; int wrong, k; } g_rbg_hist[RBG_HIST]; static long long g_rbg_hist_n;      /* this match's last rollbacks (rbg_desync_facts) */
 static int rbg_rollback(Ctx *c, long long i, int m) {
     long long target = m - 1, best = -1;
     for (int s = 0; s < g_rg_count; s++) { long long f = rg_slot(s)->frame; if (f <= target && f > best) best = f; }
@@ -382,7 +384,20 @@ static int rbg_rollback(Ctx *c, long long i, int m) {
     InterlockedExchange(&g_rbg_last_k, k); if (k > g_rbg_max_k) InterlockedExchange(&g_rbg_max_k, k);
     if (g_rbg_rb <= 20 || g_rbg_rb % 200 == 0 || g_rbg_detail > 0) LOG("r1: RB NET: rollback %lld at frame %lld: wrong guess at %d, state of frame %lld loaded in %.3f ms, %d frames again\n", g_rbg_rb, i, m, best, now_ms() - t0, k);
     rbg_herolog("L", best);
+    {   int h = (int)(g_rbg_hist_n++ % RBG_HIST); g_rbg_hist[h].at = i; g_rbg_hist[h].wrong = m; g_rbg_hist[h].k = k; }
     return 1;
+}
+/* (29/12) for the entry of a match's first DESYNC (rb_net.c desync_entry): what this process had been through, and its last rollbacks. The
+ * other game's row alone could not say whether this side had just gone back (a room's twentieth match in one start, 29/12) */
+void rbg_desync_facts(FILE *o) {
+    int os_guest_threads_made(void);
+    struct { DWORD cb, PageFaultCount; SIZE_T w[9]; } pm; BOOL WINAPI K32GetProcessMemoryInfo(HANDLE, void *, DWORD);      /* (w: 1 working set, 8 private) */
+    memset(&pm, 0, sizeof pm); pm.cb = sizeof pm; K32GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof pm);
+    fprintf(o, "process up %.0f s; guest threads made so far %d; memory %.0f MB private, %.0f MB working set; fight frame %lld; rollbacks so far %lld (deepest %d), stalls %lld, captures failed %lld, no state for a wrong guess %lld\n",
+            tt_up_s(), os_guest_threads_made(), pm.w[8] / 1048576.0, pm.w[1] / 1048576.0, (long long)g_ff, g_rbg_rb, (int)g_rbg_max_k, g_rbg_stalls, g_rbg_capfail, g_rbg_miss);
+    long long n = g_rbg_hist_n < RBG_HIST ? g_rbg_hist_n : RBG_HIST;
+    for (long long j = g_rbg_hist_n - n; j < g_rbg_hist_n; j++) { int h = (int)(j % RBG_HIST);
+        fprintf(o, "rollback %lld: at frame %lld, wrong guess at %d, %d frames again\n", j + 1, g_rbg_hist[h].at, g_rbg_hist[h].wrong, g_rbg_hist[h].k); }
 }
 /* (hs15, TEST ONLY) SSBU_RB_NET_TEST_SCHED=<frame>:<state>,... : at the real safe point of that frame, a rollback that loads
  * that state (same pads), taken like a wrong guess: replays a pair's rollback schedule in one loop game */
@@ -1638,7 +1653,7 @@ static void rbg_fight_off(void) {
     { int was = g_rbg_in_match; g_rbg_in_match = 0; g_rbg_ff_first = -1;
       if (was == 1 || was == 2) g_rbg_held_mid = 0;
       if (was == 1) dfr_flush(); }      /* (0.2.77, SSBU_RB_DCDEFER, r1_state.c) the pages the game gave back in the match: decommitted now */
-    g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_capskip_real = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = 0;
+    g_rbg_hist_n = 0; g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_capskip_real = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = 0;
     g_rbg_stall_ms = g_rbg_load_ms = g_rbg_tick0 = g_rbg_next = g_rbg_last_go = 0;
     g_rbg_last_k = 0; g_rbg_max_k = 0; g_rbg_short_waits = 0; g_rg_short = 0; g_rg_need = -1; g_rbg_nw = g_rbg_ng = g_rbg_tick_k = 0; g_rbg_nol = 0; g_rbg_ol_have = 0; g_rbg_ol_part = 0; g_rbg_ol_pk = 0; g_rbg_rb_unheld = 0; g_rbg_recap_first = 0;
     g_rbg_t_pre = g_rbg_t_load = g_rbg_t_rerun = g_rbg_t_recap = g_rbg_t_pass0 = 0; g_rbg_n_rerun = g_rbg_n_recap = 0;

@@ -155,6 +155,33 @@ namespace Arena
             return Upload(Clean(i >= 0 ? all.Substring(i) : all));
         }
 
+        /// <summary>(29/12) SSBU_ARENA_DESYNC_REPORT=0: no report of a match whose two games came apart (SendDesync)</summary>
+        public static bool DesyncReportOn => Environment.GetEnvironmentVariable("SSBU_ARENA_DESYNC_REPORT") != "0";
+        static int desyncReports;
+
+        /// <summary>(29/12, runtime rb_net.c desync_entry) in a match of this run the two games came apart: the game wrote at once what this side
+        /// had (work\&lt;exe&gt;_desync.txt). The run's entries (at most 5) and the end of game.log go to the server as a crash report does
+        /// (the same upload, caps and cleaning), also when the player closed a game that stood still. At most 2 per launcher run; off with
+        /// the crash reports setting or SSBU_ARENA_DESYNC_REPORT=0. True when sent.</summary>
+        public static bool SendDesync(DateTime started)
+        {
+            string all;
+            try
+            {
+                var file = new DirectoryInfo(Core.Work).GetFiles("*_desync.txt").Where(f => f.LastWriteTimeUtc > started).OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+                if (file == null) return false;
+                all = Tail(file.FullName, MaxCrash);
+            }
+            catch (Exception ex) { Updater.Log("desync report not sent: " + ex.Message); return false; }
+            string entry = RunLogs.Entries(all, started.ToLocalTime());
+            if (entry == null) return false;
+            Updater.Log("desync report: in this run the two games of a match came apart");
+            string no = !DesyncReportOn ? "off (SSBU_ARENA_DESYNC_REPORT=0)" : !Core.CrashReports ? "crash reports are off in the settings" : !Account.SignedIn ? "not signed in" : desyncReports >= 2 ? "2 already sent by this launcher" : null;
+            if (no != null) { Updater.Log("desync report: not sent: " + no); return false; }
+            desyncReports++;
+            return Upload(Clean(entry));
+        }
+
         /// <summary>the crash entry of an exit report (its first line is the report's exception)</summary>
         public static string ExitEntry(DateTime started, int code, IEnumerable<string> tail)
         {

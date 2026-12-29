@@ -1477,6 +1477,7 @@ namespace Arena
                 env["SSBU_MENU"] = "1"; // the Settings tile opens the existing PC settings overlay
             }
             else env["SSBU_ARENA_MENU_WHY"] = menuOff;
+            RunLogs.Keep(GameLog, Path.Combine(Build, "logs"), Updater.Log);      // (29/12) game.log of the start before stays, as logs\game.1.log
             psi.Arguments = "/d /c \"\"" + run + "\" \"" + MainElf + "\" 0 > \"" + GameLog + "\" 2>&1\"";
             var p = Process.Start(psi);
             p.EnableRaisingEvents = true;

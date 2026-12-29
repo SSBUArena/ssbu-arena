@@ -65,7 +65,7 @@ namespace Arena
             {
                 ("launcher_crash.log", 128 << 10), ("launcher_update.log", 128 << 10), ("bootstrap.log", 64 << 10),
                 (@"logs\installer.log", 256 << 10), ("update_last.log", 128 << 10), ("update_sources.log", 32 << 10), ("prepare.log", 64 << 10),
-                (@"logs\arena_menu.log", 32 << 10), ("game.log", 320 << 10),
+                (@"logs\arena_menu.log", 32 << 10), ("game.log", 320 << 10), (@"logs\game.1.log", 160 << 10),      // (29/12) and the start before
                 (@"work\ssbu_native_lumdiag.txt", 96 << 10),      // (amd-black) the black-picture diagnosis' lines (runtime/nvn_vk_lumdiag.c), not cut with game.log's middle
             };
             // (fix/sdk-selftest-0278) the setup's self-test and compile logs, bounded (both are appended to by every run: the end is

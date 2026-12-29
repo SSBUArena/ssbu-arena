@@ -1774,14 +1774,14 @@ RbPad rbn_pad(int player, long long f) {
     if (player >= 0 && player < 2) { if (g_acc_n[player] && !rb_pad_equal(&g_acc_pad[player], &p)) g_acc_var[player] = 1; g_acc_pad[player] = p; g_acc_n[player]++; }
     return p;
 }
-static void desync_sample(long long f);                  /* below */
+static void desync_sample(FILE *o, long long f); static void desync_entry(long long cf, uint32_t mine, uint32_t ck);      /* below */
 static void on_check(long long cf, uint32_t ck) {
     if (cf <= 0 || cf > g_hfinal_upto || g_hframe[cf % HR] != cf) { g_peer_check_f = cf; g_peer_check = ck; return; }      /* not final here yet: kept for later */
     uint32_t mine = (uint32_t)(g_hash[cf % HR] ^ (g_hash[cf % HR] >> 32));
     if (mine == ck) { g_check_ok++; if (cf > g_agree_f) { g_agree_f = cf; g_agree_ck = ck; } }
     else { g_desync++; if (g_desync_first < 0) { g_desync_first = cf; printf("[rbnet] DESYNC: frame %lld checksum here %08x, the other game %08x\n", cf, mine, ck);
         {   char t[320]; fp_odd_text(t, sizeof t); printf("[rbnet] DESYNC: floating point mode here: %s\n", t); }
-        desync_sample(cf); fflush(stdout);
+        desync_sample(stdout, cf); desync_entry(cf, mine, ck); fflush(stdout);
         static int note = -1; if (note < 0) { const char *e = getenv("SSBU_RB_NET_DESYNC_NOTE"); note = !(e && e[0] == '0'); }      /* (OpenSmash phase, idea: Rsoto95 f04166e) */
         if (note) { char t[300]; snprintf(t, sizeof t, "From frame %lld the two games no longer show the same match. It goes on, but its result may differ between the two players. Both logs have the details.", cf); void menu_popup(const char *title, const char *text); menu_popup("Out of sync", t); } } }
 }
@@ -1995,14 +1995,31 @@ void rbn_pass_hash(long long f) {
     memset(g_acc_n, 0, sizeof g_acc_n); memset(g_acc_var, 0, sizeof g_acc_var); g_lacc_n = 0;
     g_hacc = 0xcbf29ce484222325ull; g_hlines = 0;
 }
-static void desync_sample(long long f) {             /* (OpenSmash phase) the first frame whose checksums differ: what this game had there */
+static void desync_sample(FILE *o, long long f) {             /* (OpenSmash phase) the first frame whose checksums differ: what this game had there */
     int x = (int)(f % HR2);
-    printf("[rbnet] DESYNC sample, frame %lld: p1 %llx %d %d %d %d (reads %d), p2 %llx %d %d %d %d (reads %d)\n", f,
+    fprintf(o, "[rbnet] DESYNC sample, frame %lld: p1 %llx %d %d %d %d (reads %d), p2 %llx %d %d %d %d (reads %d)\n", f,
         (unsigned long long)g_upad[x][0].buttons, g_upad[x][0].lx, g_upad[x][0].ly, g_upad[x][0].rx, g_upad[x][0].ry, g_un[x][0],
         (unsigned long long)g_upad[x][1].buttons, g_upad[x][1].lx, g_upad[x][1].ly, g_upad[x][1].rx, g_upad[x][1].ry, g_un[x][1]);
     for (int l = 0; l < g_unl[x]; l++) { const uint8_t *b = g_ulines[x][l]; int k, st; uint64_t mot, rh; float mf, px, py, dmg;
         memcpy(&k, b, 4); memcpy(&st, b + 4, 4); memcpy(&mot, b + 8, 8); memcpy(&mf, b + 16, 4); memcpy(&px, b + 20, 4); memcpy(&py, b + 24, 4); memcpy(&dmg, b + 28, 4); memcpy(&rh, b + 32, 8);
-        printf("[rbnet] DESYNC sample, frame %lld, fighter %d: status %x motion %llx frame %.3f x %.4f y %.4f damage %.3f random %016llx\n", f, k, st, (unsigned long long)mot, mf, px, py, dmg, (unsigned long long)rh); }
+        fprintf(o, "[rbnet] DESYNC sample, frame %lld, fighter %d: status %x motion %llx frame %.3f x %.4f y %.4f damage %.3f random %016llx\n", f, k, st, (unsigned long long)mot, mf, px, py, dmg, (unsigned long long)rh); }
+}
+/* (29/12) a match's first DESYNC, at once, as an entry of <exe>_desync.txt beside the crash file: the launcher sends it after the game with
+ * the end of the game's log, as it does a crash (CrashReport.SendDesync), each player's own. Before, both sides' lines were only in the two
+ * game logs: one gone at the next start, and with the game stopped or closed in the match not even the telemetry line was written.
+ * At most 5 a run. No name, no address. SSBU_RB_NET_DESYNC_FILE=0: not written. */
+static void desync_entry(long long cf, uint32_t mine, uint32_t ck) {
+    static int n; const char *e = getenv("SSBU_RB_NET_DESYNC_FILE"); if ((e && e[0] == '0') || n >= 5) return;
+    char path[MAX_PATH], t[320]; int diag_report_path(char *out, size_t size, const char *suffix); const char *game_code(void); void rbg_desync_facts(FILE *o);
+    if (!diag_report_path(path, sizeof path, "_desync.txt")) return;
+    FILE *f = fopen(path, "ab"); if (!f) return;
+    n++;
+    SYSTEMTIME st; GetLocalTime(&st); fp_odd_text(t, sizeof t);
+    fprintf(f, "=== %04d-%02d-%02d %02d:%02d:%02d  DESYNC: the two games differ from frame %lld: checksum here %08x, the other game %08x\nmatch %d of this run, id %08x, this game player %d, delay %d, %s; game code %s; checksums equal up to frame %lld, at most frame %lld final here; pads that differed from the final ones %lld (first %lld)\nfloating point mode here: %s\n",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, cf, mine, ck, g_match_n, g_match_id, g_local + 1, g_delay,
+            rbn_online_rb() ? "online" : rbn_room_rollback() ? "room" : "other", game_code(), g_agree_f, g_hfinal_upto, g_padcheck_bad, g_padcheck_first, t);
+    desync_sample(f, cf); rbg_desync_facts(f);
+    fclose(f); printf("[rbnet] DESYNC: written to %s (sent by the launcher after the game)\n", strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path);
 }
 static void detail_frame(long long f) {              /* frame f is final: the pads its last simulation used against the final ones */
     int x = (int)(f % HR2);

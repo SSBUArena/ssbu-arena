@@ -222,6 +222,8 @@ static __attribute__((noinline)) uint64_t *tls_mine(void) {      /* (not inlined
 }
 uint64_t *os_guest_tls(int i) { return i < 0 ? tls_mine() : i < GT_MAX ? g_tls_tab[i] : NULL; }      /* of guest thread i (guest_thread_info), -1: of the calling thread */
 int os_tls_top(void) { return (int)g_tls_top; }
+static volatile LONG g_threads_n;
+int os_guest_threads_made(void) { return (int)g_threads_n; }      /* in this session, also those that ended (rb_rollback.c rbg_desync_facts) */
 static uint64_t g_tls_dtor[64];                       /* guest destructor of each slot, 0 = none */
 static volatile LONG g_tls_used[64];
 static void tls_run_destructors(Ctx *c);
