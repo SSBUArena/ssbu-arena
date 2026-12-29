@@ -2023,7 +2023,7 @@ static void getready_hook(Ctx *c, void *user) {
         int done = rd8(m + 0x26a62), job = rd64(m + 0x60) != 0, lvl = rd8(m + 0x26aa0);
         if (!last || now - last > 2000) { t0 = now; stuck = 0; fixed = 0; said_done = said_job = said_lvl = -1; n++;
             if (test && !strncmp(test, "cut:", 4)) { void net_game_cut(uint32_t ip, int ms); printf("[online] TEST: Get Ready: the traffic cut for %d ms (SSBU_TEST_GETREADY)\n", atoi(test + 4)); net_game_cut(0xFFFFFFFFu, atoi(test + 4)); }
-            if (test && !strcmp(test, "quit")) { printf("[online] TEST: Get Ready: this game closes itself (SSBU_TEST_GETREADY)\n"); fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); } }
+            if (test && !strcmp(test, "quit")) { printf("[online] TEST: Get Ready: this game closes itself (SSBU_TEST_GETREADY)\n"); { void log_drain(void); log_drain(); } TerminateProcess(GetCurrentProcess(), 0); } }
         last = now;
         if (test && (done != said_done || job != said_job || lvl != said_lvl)) {
             printf("[online] Get Ready #%d, %.2f s: done %d, job %d, error level %d, result %x, state of the session %d\n", n, (now - t0) / 1000.0, done, job, lvl, rd32(m + 0x26a34), (int)rd32(m + 0x269c0)); fflush(stdout);

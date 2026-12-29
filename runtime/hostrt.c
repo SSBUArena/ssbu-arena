@@ -1492,7 +1492,7 @@ void report_and_exit(int code) {
     os_thread_report(stdout);
     module_coverage_report(stdout);
     if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fclose(g_trace); }
-    fflush(stdout);
+    log_drain();
     ExitProcess((UINT)code);
 }
 
@@ -1757,7 +1757,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     LONG me = (LONG)GetCurrentThreadId(), was = InterlockedCompareExchange(&owner, me, 0);
     if (was == me) {                                /* a fault inside the report itself ends the process */
         static volatile LONG flushed;               /* (0.2.85, stdout buffered) what the report printed so far, once (a fault inside this flush ends it at once) */
-        if (!InterlockedExchange(&flushed, 1)) fflush(stdout);
+        if (!InterlockedExchange(&flushed, 1)) log_drain();
         TerminateProcess(GetCurrentProcess(), 4);
     }
     if (was) {                                      /* not for ever: this thread may hold a lock that the report needs */

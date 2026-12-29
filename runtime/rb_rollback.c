@@ -1597,7 +1597,7 @@ static void rbg_fight_off(void) {
     if (!g_rbg_in_match) return;
     if (g_rbg_in_match == 1) { const char *q = getenv("SSBU_TEST_QUIT_AT_END");      /* (10/12, TEST only, default off) this game closes at the fight's normal end, before its RESULT (the opponent-quit case of SSBU_QUIT_NOTICE / SSBU_QUIT_NOERR) */
         int ms = q && *q ? atoi(q) : 0;                 /* 1 (or 0): now, before the RESULT; more: that many ms later (after it) */
-        if (q && *q && ms <= 1) { printf("[rbnet] TEST: this game ends itself at the fight's end, before its RESULT (SSBU_TEST_QUIT_AT_END)\n"); fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); }
+        if (q && *q && ms <= 1) { printf("[rbnet] TEST: this game ends itself at the fight's end, before its RESULT (SSBU_TEST_QUIT_AT_END)\n"); { void log_drain(void); log_drain(); } TerminateProcess(GetCurrentProcess(), 0); }
         if (ms > 1) { static int once; if (!once++) { HANDLE h = CreateThread(NULL, 0, rbg_quit_later, (LPVOID)(INT_PTR)ms, 0, NULL); if (h) CloseHandle(h);
             printf("[rbnet] TEST: this game ends itself %d ms after the fight's end (SSBU_TEST_QUIT_AT_END)\n", ms); fflush(stdout); } } }
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */

@@ -582,7 +582,7 @@ static DWORD WINAPI close_watchdog(LPVOID arg) {
     Sleep(4000);
     display_exit_wait_cache();
     printf("\nwindow closed but the game did not end within 4 s: ended now\n");
-    fflush(stdout);
+    { void log_drain(void); log_drain(); }
     TerminateProcess(GetCurrentProcess(), 0);
     return 0;
 }

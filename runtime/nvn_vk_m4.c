@@ -4128,7 +4128,7 @@ static void prep_start(void) {
     else if (!D.has_gpl) printf("nvn_vk_prep: whole pipelines (no pipeline libraries): the preparation translates every stage of the game's data into the cache (records + SPIR-V, no modules)%s; SSBU_VK_PREP_WHOLE=0 turns it off\n", g_seed_on ? ", then makes the shipped list's pipelines" : "");
     if (g_prep_only && (g_prep_marked || !on || !g_m4_on)) {      /* nothing to prepare: said at once, at the device's creation (the first present is about 30 s later) */
         printf("##prep {\"state\":\"%s\"}\n", g_prep_marked && on && g_m4_on ? "already" : "unsupported");
-        fflush(stdout);
+        { void log_drain(void); log_drain(); }
         TerminateProcess(GetCurrentProcess(), g_prep_marked && on && g_m4_on ? 0 : 3);
     }
 #ifdef __APPLE__

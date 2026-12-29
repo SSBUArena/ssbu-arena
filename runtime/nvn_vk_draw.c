@@ -4568,7 +4568,7 @@ int display_splash_prep(int pct, int eta_s, int loading);      /* display.c: the
  * 1 stopped, 3 no preparation on this device (no stage libraries), 4 no container could be read from the game's data. */
 static void prep_only_end(int code, const char *state) {
     printf("##prep {\"state\":\"%s\"}\n", state);
-    fflush(stdout);
+    { void log_drain(void); log_drain(); }
     TerminateProcess(GetCurrentProcess(), (UINT)code);
 }
 static void prep_first_hold(LONG64 frame) {
