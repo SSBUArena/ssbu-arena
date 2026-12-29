@@ -302,6 +302,14 @@ def compile_jobs(e, gen, obj, opt):
         if stale:
             todo.append((flags + COV_FLAGS + [srcs[0], '-o', o], unit + '.c' if len(grp) > 1 else grp[0], srcs))
     shim, shim_obj = os.path.join(HERE, 'nro_shim.c'), os.path.join(obj, '_shim.obj')
+    marks = os.path.join(obj, '_shim.r1')                    # beside a _shim.obj with the rollback's mark variables (R1_MARK): the build went from one to the other
+    r1 = '-DR1_MARK' in os.environ.get('RECOMP_CFLAGS', '').split()
+    if r1 != os.path.exists(marks) and os.path.exists(shim_obj):
+        os.remove(shim_obj)
+    if r1:
+        open(marks, 'w').close()
+    elif os.path.exists(marks):
+        os.remove(marks)
     if not os.path.exists(shim_obj) or os.path.getmtime(shim_obj) < max(os.path.getmtime(shim), newest_header):
         todo.append((flags + ['-DNRO_MODULE=' + name, shim, '-o', shim_obj], 'nro_shim.c'))
     wanted.add('_shim.obj')
