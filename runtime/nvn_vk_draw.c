@@ -5202,18 +5202,24 @@ swap: ;
     {   /* Round 17: a present job that took long, in parts (default: 4 ms and more, at most 400 lines a run;
          * SSBU_VK_PRESENTLOG=<ms>, 0 = off). tp[3] is 0 when no swapchain image could be acquired.
          * (0.2.85, stutter) default 12 ms (was 4): the lines are printed on the render thread, inside the frame; 12 ms still shows
-         * every present job that can cost a refresh. */
-        static int lim = -1, nl;
+         * every present job that can cost a refresh.
+         * 50 ms and more have 100 lines of their own, past the 400 (Mac, 29/12: a stop of 993 ms after the 400th line left no trace), and
+         * are said also when the window gave no image (the acquire waits 1 s at most); the last words name the longer of the two waits. */
+        static int lim = -1, nl, nl50;
         LONG64 t_end = tk();
         if (lim < 0) { const char *e = getenv("SSBU_VK_PRESENTLOG"); lim = e ? atoi(e) : 12; }
-        if (lim > 0 && tp[3] && nl < 400) {
+        if (lim > 0) {
             LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
             double k = 1000.0 / (double)fq.QuadPart;
-            if ((double)(t_end - t_present) * k >= (double)lim) {
-                nl++;
-                printf("nvn_vk_presentlong: frame %lld (%s): present job %.2f ms = barrier and first-run hold %.2f + pictures %.2f + the kept present of the frame before (queue-present) %.2f + acquire %.2f + blit recorded %.2f + its submission %.2f + defer or queue-present %.2f + front end frame end (frame marks, hitch table, log flush, list collect) %.2f + our reports and look-ahead %.2f\n",
+            double all = (double)(t_end - t_present) * k;
+            if (all >= (double)lim && ((tp[3] && nl < 400) || (all >= 50.0 && nl50 < 100))) {
+                if (tp[3] && nl < 400) nl++; else nl50++;
+                double a_ms = (double)(tp[7] - tp[2]) * k, q_ms = (double)(tp[2] - tp[1]) * k + (tp[3] ? (double)(tp[5] - tp[4]) * k : 0.0);
+                if (!tp[3]) tp[3] = tp[4] = tp[7];      /* no image from the window: nothing was recorded or presented */
+                printf("nvn_vk_presentlong: frame %lld (%s): present job %.2f ms = barrier and first-run hold %.2f + pictures %.2f + the kept present of the frame before (queue-present) %.2f + acquire %.2f + blit recorded %.2f + its submission %.2f + defer or queue-present %.2f + front end frame end (frame marks, hitch table, log flush, list collect) %.2f + our reports and look-ahead %.2f%s\n",
                        (long long)frame, g_in_fight ? "fight" : "no fight", (double)(t_end - t_present) * k, (double)(tp[0] - t_present) * k, (double)(tp[1] - tp[0]) * k, (double)(tp[2] - tp[1]) * k,
-                       (double)(tp[7] - tp[2]) * k, (double)(tp[3] - tp[7]) * k, (double)(tp[4] - tp[3]) * k, (double)(tp[5] - tp[4]) * k, (double)(tp[6] - tp[5]) * k, (double)(t_end - tp[6]) * k);
+                       (double)(tp[7] - tp[2]) * k, (double)(tp[3] - tp[7]) * k, (double)(tp[4] - tp[3]) * k, (double)(tp[5] - tp[4]) * k, (double)(tp[6] - tp[5]) * k, (double)(t_end - tp[6]) * k,
+                       all < 50.0 ? "" : !ok ? " | LONG: the window gave no image (acquire)" : a_ms > all / 2 ? " | LONG: in the acquire" : q_ms > all / 2 ? " | LONG: in the present" : " | LONG: neither in the acquire nor in the present");
             }
         }
     }
