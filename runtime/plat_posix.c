@@ -719,7 +719,11 @@ DWORD TlsAlloc(void) { pthread_key_t k; return pthread_key_create(&k, NULL) ? TL
 BOOL TlsFree(DWORD i) { return pthread_key_delete((pthread_key_t)i) == 0; }
 LPVOID TlsGetValue(DWORD i) { return pthread_getspecific((pthread_key_t)i); }
 BOOL TlsSetValue(DWORD i, LPVOID v) { return pthread_setspecific((pthread_key_t)i, v) == 0; }
-#ifdef __APPLE__
+/* PLAT_FIBER_BLOCK: fibers switched by our own code, with their block and their stack as the rollback engine reads them */
+#if (defined(__APPLE__) && defined(__aarch64__)) || (defined(__linux__) && defined(__x86_64__))
+#define PLAT_FIBER_BLOCK 1
+#endif
+#if defined(__APPLE__) || defined(PLAT_FIBER_BLOCK)
 /* FLS as on Windows: a slot has one value per fiber (and one per thread outside fibers); the callback runs when the thread ends
  * or the fiber is deleted. */
 #define FLS_SLOTS 32
@@ -756,9 +760,10 @@ BOOL FlsSetValue(DWORD i, PVOID v) { return pthread_setspecific((pthread_key_t)i
 #endif
 
 /* ================================================================ fibers
- * On ucontext. As on Windows a fiber can be resumed on another thread than the one it last ran on (the running fiber is
- * per thread: t_fiber); swapcontext also saves and restores the signal mask, one system call per switch. The stack is
- * reserved whole at creation (MAP_NORESERVE: pages are used as touched), not grown from a commit size. */
+ * As on Windows a fiber can be resumed on another thread than the one it last ran on (the running fiber is per thread:
+ * t_fiber). The stack is reserved whole at creation (MAP_NORESERVE: pages are used as touched), not grown from a commit
+ * size. Processors without a switch of ours below: ucontext, whose swapcontext also saves and restores the signal mask, one
+ * system call per switch. */
 #if defined(__APPLE__) && defined(__aarch64__)
 /* macOS on Apple Silicon has no working ucontext: a switch of the callee-saved registers instead (x19-x28, fp, lr, sp,
  * d8-d15; everything else is the caller's to keep across a call). A new fiber's first switch "returns" into fiber_entry
@@ -774,6 +779,25 @@ __asm__(".text\n.globl _plat_fiber_switch\n.p2align 2\n_plat_fiber_switch:\n"
         "  ldp x27, x28, [x1, #64]\n  ldp x29, x30, [x1, #80]\n  ldr x9, [x1, #160]\n  mov sp, x9\n"
         "  ldp d8, d9, [x1, #96]\n  ldp d10, d11, [x1, #112]\n  ldp d12, d13, [x1, #128]\n  ldp d14, d15, [x1, #144]\n"
         "  ret\n");
+#elif defined(PLAT_FIBER_BLOCK)
+/* Linux, x86-64 (OpenSmash's runtime/linux/win32.c, rt_fiber_switch): the callee-saved registers and the two floating-point
+ * control words on the stack that is left, its pointer in the block; the other one's taken back. A new fiber's first switch
+ * "returns" into plat_fiber_start, which calls fiber_entry and ends the stack for unwinders. The signal mask stays the
+ * thread's (nothing here changes it). */
+typedef struct { uint64_t r[20], sp; } FiberRegs;              /* r: not used (the registers are on the stack) */
+void plat_fiber_switch(FiberRegs *from, FiberRegs *to);
+void plat_fiber_start(void);
+__asm__(".text\n.globl plat_fiber_switch\n.type plat_fiber_switch,@function\n.p2align 4\nplat_fiber_switch:\n"
+        "  pushq %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n  subq $8, %rsp\n"
+        "  stmxcsr (%rsp)\n  fnstcw 4(%rsp)\n  movq %rsp, 160(%rdi)\n"
+        "  movq 160(%rsi), %rsp\n  ldmxcsr (%rsp)\n  fldcw 4(%rsp)\n"
+        "  addq $8, %rsp\n  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n"
+        ".size plat_fiber_switch, .-plat_fiber_switch\n"
+        ".globl plat_fiber_start\n.type plat_fiber_start,@function\nplat_fiber_start:\n"
+        "  .cfi_startproc\n  .cfi_undefined rip\n  call fiber_entry\n  ud2\n  .cfi_endproc\n"
+        ".size plat_fiber_start, .-plat_fiber_start\n");
+#endif
+#ifdef PLAT_FIBER_BLOCK
 /* The rollback engine saves and restores a fiber that is switched away as it does Windows' fiber block: these 0x500 bytes and
  * the stack from the saved sp up (r1_state.c fib_host). So the fields it reads are where Windows has them: the stack's bounds
  * at +0x10, +0x18 and +0x20, the saved stack pointer at +0xc8. */
@@ -783,14 +807,14 @@ _Static_assert(offsetof(Fiber, stack_base) == 0x10 && offsetof(Fiber, stack_low)
 typedef struct { ucontext_t uc; LPFIBER_START_ROUTINE fn; LPVOID param; void *stack; size_t stack_size; int is_thread; } Fiber;
 #endif
 static __thread Fiber *t_fiber;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(PLAT_FIBER_BLOCK)
 static void **fls_now(void) { Fiber *f = t_fiber; return f && !f->is_thread ? f->fls : teb_get()->fls; }
 #endif
 LPVOID ConvertThreadToFiber(LPVOID param) {
     if (t_fiber) return t_fiber;
     Fiber *f = calloc(1, sizeof *f);
     f->param = param; f->is_thread = 1;
-#ifdef __APPLE__
+#ifdef PLAT_FIBER_BLOCK
     PlatTeb *t = teb_get();
     f->stack_base = t->stack_base; f->stack_limit = f->stack_low = t->stack_low;
     t->fiber = (uint64_t)(uintptr_t)f;
@@ -798,25 +822,27 @@ LPVOID ConvertThreadToFiber(LPVOID param) {
     t_fiber = f;
     return f;
 }
-#ifdef __APPLE__
-#define FIBER_NONE() ((void)(teb_get()->fiber = 0))
-#else
-#define FIBER_NONE() ((void)0)
-#endif
-BOOL ConvertFiberToThread(void) { if (t_fiber && t_fiber->is_thread) free(t_fiber); t_fiber = NULL; FIBER_NONE(); return TRUE; }
-static void fiber_entry(void) { Fiber *f = t_fiber; f->fn(f->param); fprintf(stderr, "plat: a fiber returned\n"); ExitProcess(3); }
+BOOL ConvertFiberToThread(void) { if (t_fiber && t_fiber->is_thread) free(t_fiber); t_fiber = NULL; teb_get()->fiber = 0; return TRUE; }
+__attribute__((used)) static void fiber_entry(void) { Fiber *f = t_fiber; f->fn(f->param); fprintf(stderr, "plat: a fiber returned\n"); ExitProcess(3); }
 LPVOID CreateFiberEx(SIZE_T commit, SIZE_T reserve, DWORD flags, LPFIBER_START_ROUTINE fn, LPVOID param) {
     (void)commit; (void)flags;
     Fiber *f = calloc(1, sizeof *f);
     f->fn = fn; f->param = param;
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef PLAT_FIBER_BLOCK
     size_t size = reserve ? reserve : (SIZE_T)1 << 20;    /* (from VirtualAlloc: 64 KB aligned and one allocation to VirtualQuery) */
     void *stack = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!stack) { free(f); return NULL; }
     f->stack_low = f->stack_limit = (uint64_t)(uintptr_t)stack;
     f->stack_base = f->stack_low + size;
-    f->uc.r[11] = (uint64_t)(uintptr_t)fiber_entry;                     /* lr */
     f->uc.sp = (f->stack_base & ~(uint64_t)15) - 64;                    /* (a fiber that never ran has a stack to copy too) */
+#ifdef __aarch64__
+    f->uc.r[11] = (uint64_t)(uintptr_t)fiber_entry;                     /* lr */
+#else
+    f->uc.sp -= 64;                                                      /* the frame plat_fiber_switch takes back: control words, r15, r14, r13, r12, rbx, rbp, return address (the stack 16-aligned after it) */
+    uint64_t *sp = (uint64_t *)(uintptr_t)f->uc.sp;
+    __asm__ volatile("stmxcsr (%0)\n\tfnstcw 4(%0)" : : "r"(sp) : "memory");
+    sp[7] = (uint64_t)(uintptr_t)plat_fiber_start;
+#endif
 #else
     f->stack_size = reserve ? reserve : (SIZE_T)1 << 20;
     f->stack = mmap(NULL, f->stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
@@ -831,7 +857,7 @@ void SwitchToFiber(LPVOID fiber) {
     Fiber *from = t_fiber, *to = fiber;
     if (from == to) return;
     t_fiber = to;
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef PLAT_FIBER_BLOCK
     PlatTeb *t = t_teb;                                    /* (made by ConvertThreadToFiber) */
     t->fiber = (uint64_t)(uintptr_t)to; t->stack_base = to->stack_base; t->stack_limit = to->stack_limit; t->stack_low = to->stack_low;
     plat_fiber_switch(&from->uc, &to->uc);
@@ -843,7 +869,7 @@ void DeleteFiber(LPVOID fiber) {
     Fiber *f = fiber;
     if (!f) return;
     if (f == t_fiber) { fprintf(stderr, "plat: DeleteFiber of the running fiber\n"); ExitProcess(3); }
-#ifdef __APPLE__
+#ifdef PLAT_FIBER_BLOCK
     if (!f->is_thread) { fls_run(f->fls); VirtualFree((void *)(uintptr_t)f->stack_low, 0, MEM_RELEASE); }
 #else
     if (f->stack) munmap(f->stack, f->stack_size);
@@ -859,7 +885,7 @@ void plat_symbolize(uintptr_t pc, char *out, size_t n) {          /* crash repor
 }
 int plat_current_fiber_stack(uintptr_t *lo, uintptr_t *hi) {      /* crash reports (hostrt.c) */
     Fiber *f = t_fiber;
-#ifdef __APPLE__
+#ifdef PLAT_FIBER_BLOCK
     if (!f || f->is_thread) return 0;
     *lo = (uintptr_t)f->stack_low; *hi = (uintptr_t)f->stack_base;
     return 1;
