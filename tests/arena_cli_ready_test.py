@@ -99,7 +99,8 @@ class Audit(Temp):
         os.makedirs(d)
         if target == 'linux':
             files = {mrp.EXE: elf([GAME, 'libGL.so.1', 'libm.so.6', 'libc.so.6'], rpath='$ORIGIN', more=b'/opt/homebrew/lib/'), 'ssbu_glslang.so': elf(['libc.so.6'], 'ssbu_glslang.so'),
-                     'libopus.so.0': elf(['libm.so.6'], 'libopus.so.0', glibc='2.29')}
+                     'libopus.so.0': elf(['libm.so.6'], 'libopus.so.0', glibc='2.29'),
+                     'opt': elf(['libm.so.6', 'libc.so.6']), 'llc': elf(['libm.so.6', 'libc.so.6'])}
         else:
             lib, rp = '/usr/lib/libSystem.B.dylib', '@rpath/'
             files = {mrp.EXE: macho([lib, rp + 'ssbu_game_eh_o1.dylib', rp + 'libopus.0.dylib'], rpaths=['@executable_path']), mrp.ICD: b'{}'}
@@ -124,6 +125,7 @@ class Audit(Temp):
                 ('linux', 'libopus.so.0', elf([], more=b'\0/opt/homebrew/lib\0'), '/opt/homebrew'),
                 ('linux', 'libopus.so.0', elf([], more=b'\0by Somebody.\0'), 'word of this computer'),
                 ('linux', 'libopus.so.0', b'nothing', 'libopus.so.0'),
+                ('linux', 'opt', elf(['libstdc++.so.6']), 'libstdc++.so.6'),
                 ('linux', 'notes.bin', b'', 'nobody named'),
                 ('macos', mrp.EXE, macho(['/opt/homebrew/lib/libSDL3.0.dylib', '@rpath/ssbu_game_eh_o1.dylib'], rpaths=['@executable_path']), 'libSDL3'),
                 ('macos', 'libopus.0.dylib', macho([], '@rpath/libopus.0.dylib', oldest=(15, 0)), 'macOS 15.0'),
@@ -183,7 +185,7 @@ class Ready(Temp):
         os.makedirs(self.os), os.makedirs(self.root)
         self.tree = os.path.join(self.d, 'src')
         self.set(inst, 'TREE', self.tree), self.set(host, 'TARGET', 'linux'), self.set(host, 'MAC', False), self.set(host, 'LINUX', True)
-        self.set(host, 'system_llvm', lambda: None)
+        self.set(host, 'system_llvm', lambda bundled: None)
         self.set(host, 'clang_major', lambda p: 23 if os.path.isfile(p) else 0)
         self.manifest('linux')
         old = os.environ.pop('SSBU_ARENA_TOOLS', None)
@@ -191,7 +193,7 @@ class Ready(Temp):
             self.addCleanup(os.environ.__setitem__, 'SSBU_ARENA_TOOLS', old)
 
     def manifest(self, target):
-        put(os.path.join(self.tree, 'prebuilt', 'manifest.json'), json.dumps({'target': target}).encode())
+        put(os.path.join(self.tree, 'prebuilt', 'manifest.json'), json.dumps({'target': target, 'llvm': '23.1.8'}).encode())
 
     def kit(self, root):
         d = os.path.join(root, 'deps', 'linux-kit')
@@ -208,17 +210,15 @@ class Ready(Temp):
     def test_compiler(self):
         find = lambda: ready.compiler(self.os, self.root)                           # noqa: E731
         before = sorted(os.listdir(self.root))
-        self.assertIn('clang 19', self.stops(21, find))
-        kit_py = os.path.join(self.os, 'tools', 'linux', 'kit.py')
-        put(kit_py, b'URL = ""\nSHA256 = "0"\n')
-        self.stops(21, find)
-        put(kit_py, b'NAME = "k.tar.xz"\nURL = "https://example.invalid/" + NAME\nSHA256 = "%s"\n' % (b'a' * 64))
-        self.assertEqual(find(), ('download', ('https://example.invalid/k.tar.xz', 'a' * 64)))
+        self.assertEqual(find(), ('download', ready.KIT_FILE))
+        self.assertRegex(' '.join(ready.KIT_FILE), r'^https://github\.com/\S+\.tar\.xz [0-9a-f]{64}$')
         ours = self.kit(self.root)
         self.assertEqual(find(), ('kit', ours))
         theirs = self.kit(self.os)
         self.assertEqual(find(), ('kit', theirs))
-        host.system_llvm = lambda: '/usr/lib/llvm-20/bin'
+        host.clang_major = lambda p: 24                                               # a later kit of OpenSmash's: opt and llc would not go with it
+        self.assertEqual(find()[0], 'download')
+        host.system_llvm = lambda bundled: '/usr/lib/llvm-20/bin' if bundled == 23 else None
         self.assertEqual(find(), ('system', '/usr/lib/llvm-20/bin'))
         self.assertEqual(before, [])
         self.assertEqual(sorted(os.listdir(self.root)), ['deps'])                    # (the test's kit: looking writes nothing)
@@ -271,22 +271,33 @@ class Ready(Temp):
         self.assertEqual(tools.options('/v/1'), ['--runtime', os.path.join('/v/1', 'prebuilt')])
         tools.llvm = '/k'
         self.assertEqual(tools.options('/v/1')[2:], ['--llvm', '/k'])
-        self.set(ready, 'PACKAGES', (('json', 'nothing'), ('arena_ready_test_a.b', 'one>=1'), ('arena_ready_test_c', 'two')))
+        self.set(ready, 'PACKAGES', (('json', 'numpy'), ('arena_ready_test_a.b', 'lz4'), ('arena_ready_test_c', 'Pillow')))
         ran, does = [], [True]
 
         def run(cmd, line, env=None, **_kw):
-            ran.append(cmd)
+            with open(cmd[-1]) as f:
+                ran.append((cmd, f.read()))
             if does[0]:
                 put(os.path.join(to, 'arena_ready_test_a', 'b.py'), b''), put(os.path.join(to, 'arena_ready_test_c.py'), b'')
             return 0 if does[0] else 1
         self.set(inst, 'run', run)
         does[0] = False
-        self.assertIn('one>=1, two', self.stops(21, tools.fetch, '/v/1', self.said.append))
+        self.assertIn('lz4, Pillow', self.stops(21, tools.fetch, '/v/1', self.said.append))
         does[0] = True
         tools.fetch('/v/1', self.said.append)
         tools.fetch('/v/1', self.said.append)                                       # they are there: nothing is run
         self.assertEqual(len(ran), 2)
-        self.assertEqual((ran[1][0], ran[1][-2:], ran[1][ran[1].index('--target') + 1]), (sys.executable, ['one>=1', 'two'], to))
+        cmd, text = ran[1]
+        self.assertEqual((cmd[0], '--require-hashes' in cmd, cmd[cmd.index('--target') + 1]), (sys.executable, True, to))
+        self.assertTrue('lz4==' in text and 'Pillow==' in text and '--hash=sha256:' in text and 'numpy' not in text and 'zstandard' not in text, text)
+        self.assertEqual(os.listdir(os.path.dirname(to)), ['python'])
+
+    def test_pins(self):
+        for _m, name in ready.PACKAGES:
+            t = ready.pins([name])
+            self.assertRegex(t, r'^%s==[\d.]+( ; python_version (<|>=) "3\.\d+")? \\\n' % name)
+            for part in t.split(name + '==')[1:]:
+                self.assertRegex(part, r'(\\\n    --hash=sha256:[0-9a-f]{64} ?)+\n$')
 
     def test_tools_given(self):
         kit = os.path.join(self.d, 'tools')

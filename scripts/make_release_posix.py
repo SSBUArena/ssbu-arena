@@ -13,7 +13,8 @@ names: it finds those libraries when the game runs. On x86-64, nasm too (FFmpeg)
 
 Linked into the program, from the sources in SOURCES (each checked by its SHA-256): SDL3, FreeType, OpenSSL's libcrypto, FFmpeg (the
 VP9 and Vorbis decoders and the Matroska reader alone, under the LGPL), Dear ImGui. Beside it: ssbu_glslang (glslang and
-SPIRV-Tools), libopus and, on macOS, the Vulkan loader and MoltenVK (Linux has its own Vulkan loader, with its drivers).
+SPIRV-Tools), libopus and, on macOS, the Vulkan loader and MoltenVK (Linux has its own Vulkan loader, with its drivers); on
+Linux LLVM's opt and llc, for the players whose compiler has not them.
 
 Everything is built in --work, outside of anybody's home folder: FFmpeg and OpenSSL write their folder into their libraries. The
 checks (audit) refuse a package with a path of a home folder or this user's name in it, a library that a clean system does not have,
@@ -66,6 +67,13 @@ SOURCES_MAC = {
     'MoltenVK': ('1.4.2', KHRONOS + 'MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar',
                  'f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e', ['LICENSE'], 'Apache-2.0', 'Vulkan on Metal (its own build, unchanged)'),
 }
+# opt and llc for the players whose compiler comes without them (OpenSmash's build kit): the kit's own LLVM (its kit_parts.json;
+# tools/arena_cli/ready.py KIT_FILE), because they read what its clang writes. x86-64 alone
+LLVM_TOOLS = ('opt', 'llc')
+SOURCES_LINUX = {
+    'LLVM': ('23.1.8', 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/llvm-project-23.1.8.src.tar.xz',
+             '3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433', ['llvm/LICENSE.TXT'], 'Apache-2.0 WITH LLVM-exception', 'opt and llc: they compile the game library'),
+}
 HEADERS = ('vulkan-sdk-' + VULKAN, KHRONOS + 'Vulkan-Headers/archive/refs/tags/vulkan-sdk-%s.tar.gz' % VULKAN, 'e5c30210ffe513138552c12f5e3cc98224c9982df6ed93a4b7c76e7a8524ac1e')
 IMGUI = ('1.91.9b', 'https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9b.tar.gz', '8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb')
 EXE = setup.LINUX_EXE
@@ -73,7 +81,7 @@ ICD = 'MoltenVK_icd.json'
 # what a program of the package may ask of the system it runs on
 SYSTEM = {'linux': re.compile(r'^(libc|libm|libdl|libpthread|librt|libGL)\.so\.\d$|^ld-linux-x86-64\.so\.2$'),
           'macos': re.compile(r'^(/usr/lib/|/System/Library/Frameworks/)')}
-NAMES = {'linux': {EXE, 'ssbu_glslang.so', 'libopus.so.0', make_release.SKIP},
+NAMES = {'linux': {EXE, 'ssbu_glslang.so', 'libopus.so.0', make_release.SKIP, *LLVM_TOOLS},
          'macos': {EXE, 'ssbu_glslang.dylib', 'libopus.0.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib', ICD, make_release.SKIP}}
 MAY = {'linux': set(), 'macos': {'pipes_seed_mac.bin'}}
 TEXTS = re.compile(r'^(manifest\.json|README\.txt|THIRD-PARTY\.txt|LICENSE-[A-Za-z0-9_.-]+\.txt)$')
@@ -109,8 +117,8 @@ class Libraries:
             self.env.pop(v, None)
         self.jobs = str(os.cpu_count() or 4)
 
-    def source(self, name, url, want, dest=None):
-        """the archive downloaded, checked and unpacked -> its folder"""
+    def source(self, name, url, want, dest=None, only=None):
+        """the archive downloaded, checked and unpacked (only: the folders of it that are needed) -> its folder"""
         arc = os.path.join(self.work, 'downloads', '%s-%s' % (name, url.split('/')[-1]))
         os.makedirs(os.path.dirname(arc), exist_ok=True)
         if not os.path.isfile(arc) or setup.sha256_file(arc) != want:
@@ -125,7 +133,7 @@ class Libraries:
         shutil.rmtree(dest, ignore_errors=True)
         with tarfile.open(arc) as t:
             safe = {'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}
-            t.extractall(dest + '.x', **safe)
+            t.extractall(dest + '.x', members=(m for m in t if not only or m.name.split('/')[1:2] in only), **safe)
         tops = os.listdir(dest + '.x')
         if len(tops) != 1:
             sys.exit('%s: expected one folder in it, found %s' % (arc, tops))
@@ -133,9 +141,9 @@ class Libraries:
         os.rmdir(dest + '.x')
         return dest
 
-    def pinned(self, name, table=SOURCES):
+    def pinned(self, name, table=SOURCES, only=None):
         _v, url, sha, files, _l, _u = table[name]
-        d = self.source(name, url, sha)
+        d = self.source(name, url, sha, only=only)
         os.makedirs(self.licences, exist_ok=True)
         with open(os.path.join(self.licences, 'LICENSE-%s.txt' % name), 'wb') as f:
             for i, n in enumerate(files):
@@ -156,7 +164,7 @@ class Libraries:
 
     def once(self, name, make):
         """made one time for these pins (work/lib/<name>.done)"""
-        key = json.dumps([SOURCES.get(name) or SOURCES_MAC.get(name) or name, HEADERS, self.env['CFLAGS'], self.clang])
+        key = json.dumps([SOURCES.get(name) or SOURCES_MAC.get(name) or SOURCES_LINUX.get(name) or name, HEADERS, self.env['CFLAGS'], self.clang])
         mark = os.path.join(self.root, name + '.done')
         if os.path.isfile(mark) and open(mark).read() == key and (name == 'headers' or os.path.isfile(os.path.join(self.licences, 'LICENSE-%s.txt' % name))):
             say('  %-14s made earlier' % name)
@@ -170,7 +178,7 @@ class Libraries:
     def build(self):
         os.makedirs(self.root, exist_ok=True)
         for name, make in (('headers', self.headers), ('SDL3', self.sdl), ('FreeType', self.freetype), ('OpenSSL', self.openssl), ('FFmpeg', self.ffmpeg),
-                           ('Opus', self.opus), ('glslang', self.glslang)) + ((('Vulkan-Loader', self.loader), ('MoltenVK', self.moltenvk)) if MAC else ()):
+                           ('Opus', self.opus), ('glslang', self.glslang)) + ((('Vulkan-Loader', self.loader), ('MoltenVK', self.moltenvk)) if MAC else (('LLVM', self.llvm),)):
             self.once(name, make)
 
     def headers(self):
@@ -222,6 +230,25 @@ class Libraries:
         self.source(*GLSLANG[2], dest=os.path.join(d, 'External', 'spirv-tools', 'external', 'spirv-headers'))
         self.cmake(d, '-DENABLE_OPT=ON', '-DGLSLANG_TESTS=OFF', '-DENABLE_GLSLANG_BINARIES=OFF', '-DSPIRV_SKIP_TESTS=ON', '-DSPIRV_SKIP_EXECUTABLES=ON', '-DSPIRV_WERROR=OFF',
                    '-DGLSLANG_ENABLE_INSTALL=ON')
+
+    def llvm(self):
+        """opt and llc alone (minutes to half an hour; once), with nothing of the system but glibc"""
+        d = self.pinned('LLVM', SOURCES_LINUX, only=(['llvm'], ['cmake'], ['third-party'], ['libc']))
+        bld = d + '.build'
+        shutil.rmtree(bld, ignore_errors=True)
+        off = ['-DLLVM_%s=OFF' % n for n in ('INCLUDE_TESTS', 'INCLUDE_BENCHMARKS', 'INCLUDE_EXAMPLES', 'INCLUDE_DOCS', 'INCLUDE_UTILS', 'ENABLE_ZLIB', 'ENABLE_ZSTD', 'ENABLE_LIBXML2',
+                                             'ENABLE_LIBEDIT', 'ENABLE_LIBPFM', 'ENABLE_CURL', 'ENABLE_HTTPLIB', 'ENABLE_ASSERTIONS', 'ENABLE_PLUGINS', 'ENABLE_BINDINGS')]
+        run(['cmake', '-G', 'Ninja', '-S', os.path.join(d, 'llvm'), '-B', bld, '-DCMAKE_BUILD_TYPE=Release', '-DLLVM_TARGETS_TO_BUILD=X86', '-DLLVM_STATIC_LINK_CXX_STDLIB=ON',
+             '-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc'] + off, env=self.env, log=self.log)
+        run(['cmake', '--build', bld, '--parallel', self.jobs, '--target', *LLVM_TOOLS], env=self.env, log=self.log)
+        for n in LLVM_TOOLS:
+            dst = os.path.join(self.root, 'lib', n)
+            shutil.copyfile(os.path.join(bld, 'bin', n), dst)
+            os.chmod(dst, 0o755)
+            run(['strip', dst])
+            if 'LLVM version ' + SOURCES_LINUX['LLVM'][0] not in run([dst, '--version']):
+                sys.exit('%s does not say the LLVM it was made from' % n)
+        shutil.rmtree(bld)                                  # (gigabytes; the two programs are kept)
 
     def loader(self):
         self.cmake(self.pinned('Vulkan-Loader', SOURCES_MAC), '-DVULKAN_HEADERS_INSTALL_DIR=' + self.root, '-DBUILD_TESTS=OFF', '-DUPDATE_DEPS=OFF', '-DSYSCONFDIR=/etc',
@@ -409,7 +436,7 @@ def audit(folder, target, mine=()):
 
 
 def third_party(target):
-    return dict(SOURCES, **(SOURCES_MAC if target == 'macos' else {}), imgui=(*IMGUI, [], 'MIT', 'the settings menu'))
+    return dict(SOURCES, **(SOURCES_MAC if target == 'macos' else SOURCES_LINUX), imgui=(*IMGUI, [], 'MIT', 'the settings menu'))
 
 
 def third_party_text(target):
@@ -476,7 +503,7 @@ def main():
     for n in sorted(NAMES[target] - {make_release.SKIP}):
         src = os.path.join(cx.work, n)
         shutil.copyfile(src if os.path.isfile(src) else os.path.join(libs.root, 'lib', n), os.path.join(pkg, n))      # (libopus.so.0 is a link: its content)
-        os.chmod(os.path.join(pkg, n), 0o755 if n == EXE else 0o644)
+        os.chmod(os.path.join(pkg, n), 0o755 if n == EXE or n in LLVM_TOOLS else 0o644)
         if n.endswith('.dylib') and n != 'ssbu_glslang.dylib':
             run(['strip', '-x', os.path.join(pkg, n)])
             run(['codesign', '-s', '-', '-f', os.path.join(pkg, n)])
@@ -499,6 +526,7 @@ def main():
         'format': 1, 'name': 'ssbu-arena runtime', 'target': target, 'source_commit': commit, 'source_dirty': dirty, 'tree_digest': setup.tree_digest(), 'tree_files': setup.tree_files(),
         'game_data_version': setup.game_data_version(), 'game_dll': setup.game_lib(cx), 'game_builds': sorted(setup.GAME_BUILDS.values()), 'built': time.strftime('%Y-%m-%d %H:%M'),
         'toolchain': {'clang': subprocess.run([clang, '--version'], capture_output=True, text=True).stdout.splitlines()[0]}, 'settings_menu': True,
+        'llvm': None if MAC else SOURCES_LINUX['LLVM'][0],
         'files': {n: {'sha256': setup.sha256_file(os.path.join(pkg, n)), 'size': os.path.getsize(os.path.join(pkg, n))} for n in sorted(os.listdir(pkg))}}
     with open(os.path.join(pkg, 'manifest.json'), 'w') as f:
         json.dump(manifest, f, indent=1)

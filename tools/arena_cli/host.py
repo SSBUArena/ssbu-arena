@@ -127,12 +127,14 @@ def clang_major(clang):
         return 0
 
 
-def system_llvm():
-    """(Linux) the folder of this system's own clang 19 or newer, with ld.lld, opt and llc of the same version, or None"""
+def system_llvm(bundled=0):
+    """(Linux) the folder of this system's own clang 19 or newer, with ld.lld, and opt and llc of the same version (not needed when the
+    download has them: bundled, their LLVM's number), or None"""
     for d in sorted(glob.glob('/usr/lib/llvm-*/bin') + glob.glob('/usr/lib64/llvm*/bin') + glob.glob('/usr/lib/llvm[0-9]*/bin'), reverse=True) + ['/usr/bin']:
-        if all(os.access(os.path.join(d, n), os.X_OK) for n in ('clang', 'ld.lld', 'opt', 'llc')):
+        if all(os.access(os.path.join(d, n), os.X_OK) for n in ('clang', 'ld.lld')):
             major = clang_major(os.path.join(d, 'clang'))
-            if major >= 19 and os.path.isfile('/usr/include/stdio.h'):               # (an image system can have clang without any headers)
+            whole = major == bundled or all(os.access(os.path.join(d, n), os.X_OK) for n in ('opt', 'llc'))
+            if major >= 19 and whole and os.path.isfile('/usr/include/stdio.h'):               # (an image system can have clang without any headers)
                 return d
     return None
 
