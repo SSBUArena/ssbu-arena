@@ -47,7 +47,8 @@ def roster():
 
 
 QUIET = dict(OPENSMASH_BETA_DATA='0', OPENSMASH_SETUP_REPORTS='0', OPENSMASH_FORCED_UPDATE='0', SSBU_INSTALL_PATH_FILE='0',
-             SSBU_ARENA_AUTO_REPORT='0', SSBU_ARENA_EXIT_REPORT='0', SSBU_ARENA_UPDATE='off', SSBU_BETA_DATA='0', SSBU_DISCORD='0', SSBU_NEWS='0')
+             SSBU_ARENA_AUTO_REPORT='0', SSBU_ARENA_EXIT_REPORT='0', SSBU_ARENA_UPDATE='off', SSBU_BETA_DATA='0', SSBU_DISCORD='0', SSBU_NEWS='0',
+             SSBU_ONLINE='off', SSBU_ONLINE_SERVER='127.0.0.1:9', SSBU_ONLINE_REGION_PROBE='0')      # (never the players' servers; a network fight says its own lobby)
 
 
 def text(p):
@@ -63,6 +64,11 @@ def overlay(y):
         return 'ping text: NOT MEASURED (no picture presented, or fewer than 600)', False
     a, b = max(c, key=lambda k: k[0] + max(k[1], 0))
     return 'ping text, the worst of %d stretches of 600 presents: %.3f ms to record, %s; limit 0.3 together' % (len(c), a, '%.3f ms on the graphics card' % b if b >= 0 else 'the graphics card has no clock'), a + max(b, 0) > 0.3
+
+
+def public(y):
+    """net_relay.c says in one word which server a start went to: a test never plays on the servers of the players."""
+    return ['A PUBLIC SERVER WAS USED'] if 'online server: PUBLIC' in y else []
 
 
 def run(out, sysarg, build, exe, only, more={}):
@@ -106,6 +112,7 @@ def run(out, sysarg, build, exe, only, more={}):
         impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
         seeded = '[loopseed] fight set-up: seed' in y      # without it the fight hangs on what this system's menus drew: not to be compared with another system
         cost, slow = overlay(y)
+        crash += public(y)
         ok = n >= FRAMES - 60 and not crash and not any(map(int, impossible)) and seeded and not slow
         bad += not ok
         print('fight %d (%s, pads %d late): %s: %d frames, exit %s, %.0f s%s; rollbacks %s, impossible %s' % (
@@ -173,6 +180,7 @@ def net(who, out, sysarg, build, exe, only, seat=None, more={}):
         impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
         back = [int(k) for k in re.findall(r'RB NET: frame \d+: (\d+) rollbacks', x + y)][-1:]
         cost, slow = overlay(y)
+        crash += public(y)
         ok = n >= 5000 and not crash and not any(map(int, impossible)) and (i == 1 or sum(back) >= 100) and not slow
         bad += not ok
         print('network fight %d, %s: %s: %d final frames, exit %s%s; rollbacks %s, impossible %s' % (i, mode + (' seat ' + seat if lobby else ''), 'ok' if ok else 'NOT OK', n, r, ', ' + ', '.join(crash) if crash else '',

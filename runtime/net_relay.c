@@ -471,8 +471,18 @@ const char *net_region_text(void) {
     return g_region_text;
 }
 
-static void configure(void) {
-    if (g_cfg >= 0) return;
+/* which server this start went to, one line in every log and one word to look for: "online server: OFF", "HOME" (this PC or an address of
+ * a home network), "PUBLIC" (ours, that players use) or "OTHER". No address in it. A test's log must never say PUBLIC. */
+static void server_said(void) {
+    const char *w = "OFF", *h = g_server; unsigned a = 0, b = 0; size_t n = strcspn(NET_PUBLIC_LOBBY, ":");
+    if (g_cfg > 0 && g_mode != NET_MODE_LOBBY) w = "OFF (no lobby: lan, host or join)";
+    else if (g_cfg > 0 && (net_region_by_host(h) >= 0 || g_region_auto || (!_strnicmp(h, NET_PUBLIC_LOBBY, n) && (h[n] == ':' || !h[n])))) w = "PUBLIC";
+    else if (g_cfg > 0) w = !_strnicmp(h, "localhost", 9) || (sscanf(h, "%u.%u.", &a, &b) == 2 && (a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b < 32))) ? "HOME" : "OTHER";
+    printf("[online] online server: %s\n", w); fflush(stdout);
+}
+static void configure_read(void);
+static void configure(void) { if (g_cfg >= 0) return; configure_read(); server_said(); }
+static void configure_read(void) {
     char v[256] = "", mode[64] = "";
     const char *e = getenv("SSBU_ONLINE");
     int arena = 0;                                  /* mode "arena": our lobby of the region setting (net_region.h) */
