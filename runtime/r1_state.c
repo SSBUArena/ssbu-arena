@@ -12,76 +12,13 @@
  * Check: at the end of the re-run the pages the first pass changed are compared with their first-pass end state
  * (SSBU_R1 report "verify"), next to the fighters' hash (SSBU_FIGHT_HASH) that the comparison script reads.
  * Nothing here runs without SSBU_R1. No game content in this file. */
-#if !defined(_WIN32) && !defined(__APPLE__)
-/* Linux build: not available yet. The save / restore is built on Windows' vectored exception handlers (the write marks)
- * and on reading suspended threads' contexts; on Linux that would be signal handlers and ucontext. Off as when SSBU_R1 and
- * runahead are not set: every entry answers "off", so the callers take their normal paths. */
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <string.h>
-#include <windows.h>
-#include "runtime.h"
-#include "hostrt.h"
-#include "r1_table.h"                               /* the game DLL's marks have their place on every system */
-__declspec(dllexport) uint8_t *r1_m1, *r1_m2;
-__declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;
-int r1_on(void) {
-    static int said;
-    int gfx_runahead(void);
-    if (!said && ((getenv("SSBU_R1") && getenv("SSBU_R1")[0] != '0') || (getenv("SSBU_RUNAHEAD") ? getenv("SSBU_RUNAHEAD")[0] != '0' : gfx_runahead()))) {
-        said = 1;
-        printf("r1: state save / restore (SSBU_R1, run-ahead) is not available in the Linux build yet: off\n");
-    }
-    return 0;
-}
-int r1_ra_phase(void) { return 0; }
-void r1_jl2_ev(int kind, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { (void)kind; (void)a; (void)b; (void)c; (void)d; }
-int r1_ra_quiet(void) { return 0; }
-int r1_rb_paced(void) { return 0; }
-int r1_rb_present_queue(double *sched_ms) { (void)sched_ms; return 0; }
-int r1_rb_feat(int bit, int dflt) { (void)bit; return dflt; }
-int r1_rb_rerun_main(void) { return 0; }
-int r1_ra_present_mode(void) { return 0; }
-void r1_stats_report(void) {}
-int r1_poll(int ticks) { (void)ticks; return 0; }
-void r1_pad(uint64_t *b, int *lx, int *ly, int *rx, int *ry) { (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
-int r1_net_on(void) { return 0; }                       /* (nnhid.c) port 2 is this PC's own player */
-void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) { (void)id; (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
-void r1_prefill_kick(int why) { (void)why; }            /* no shadow to fill */
-void r1_unstick(double spun_ms, uint64_t lr, Ctx *c) { (void)spun_ms; (void)lr; (void)c; }      /* only after a load of the ring */
-void r1_init(void) { r1_on(); }
-void r1_on_decommit(void *p, size_t n) { (void)p; (void)n; }
-void r1_dc_begin(void) {}
-void r1_dc_end(void) {}
-void r1_on_commit(void *p, size_t n) { (void)p; (void)n; }
-int r1_dc_defer(void *p, size_t n) { (void)p; (void)n; return 0; }
-void r1_dc_defer_real(void *p, size_t n) { (void)p; (void)n; }
-void r1_dc_defer_commit(void *p, size_t n) { (void)p; (void)n; }
-int rbg_net_thread_may_run(void) { return 1; }
-int rbg_pad_synced(int id) { (void)id; return 0; }
-void r1_mem_note(void *p, size_t n, int kind) { (void)p; (void)n; (void)kind; }
-void r1_wrote(uint64_t a, uint64_t n) { (void)a; (void)n; }
-void r1_wrote_more(uint64_t a, uint64_t n) { (void)a; (void)n; }
-void r1_wrote_cb(uint64_t a, uint64_t n) { (void)a; (void)n; }
-int g_ma_cb_on;
-void r1_ma_cb(uint64_t a, uint64_t n, const uint32_t *w) { (void)a; (void)n; (void)w; }
-void r1_render_wrote(uint64_t a, uint64_t n) { (void)a; (void)n; }
-void r1_module_loaded(void *h, int fighter) { (void)h; (void)fighter; }
-void r1_nosim(uint64_t a, uint64_t n) { (void)a; (void)n; }
-void r1_pool_note(uint64_t a, uint64_t n) { (void)a; (void)n; }
-void r1_read_retry_note(void) {}
-void r1_register_heap(void) { r1_on(); }
-int r1_hostmem_keep(const char *name) { (void)name; return 0; }
-void mo_esc_note(int kind, int sym, uint64_t addr) { (void)kind; (void)sym; (void)addr; }
-#else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-#ifdef __APPLE__
+#ifndef _WIN32
 int rbn_room_rollback(void); int rbg_squad_active(void);
-#include "plat/rb_mac.h"                           /* macOS: held threads, fault handlers, page protection for this engine (plat_posix.c) */
+#include "plat/rb_mac.h"                           /* macOS and Linux: held threads, fault handlers, page protection for this engine (plat_posix.c) */
 #endif
 #include "runtime.h"
 #include "hostrt.h"
@@ -293,7 +230,7 @@ static void add_fighter_dlls(void) {
     AcquireSRWLockShared(&g_lmod_lock);
     for (LONG k = 0; k < g_nlmod; k++) {
         if (!g_lmod_f[k] || getenv("SSBU_R1_NO_DLLS")) continue;
-#ifndef __APPLE__                                       /* (no module is registered as a fighter's any more: r1_module_loaded's callers) */
+#ifdef _WIN32                                       /* (no module is registered as a fighter's any more: r1_module_loaded's callers) */
         uint8_t *b = (uint8_t *)g_lmod[k];
         IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
         IMAGE_SECTION_HEADER *sh = IMAGE_FIRST_SECTION(nt);
@@ -748,7 +685,7 @@ __declspec(noinline) static uint64_t teb_read_raw(const volatile uint64_t *a) { 
 static uint64_t teb_fiberdata(uint8_t *t, HANDLE h) {
     if (g_teb_guard < 0) { const char *e = getenv("SSBU_R1_TEBGUARD"); g_teb_guard = e && e[0] ? atoi(e) : 1; }
     if (!g_teb_guard) return *(volatile uint64_t *)(t + 0x20);
-#ifdef __APPLE__
+#ifndef _WIN32
     (void)h;
     return teb_read_raw((const volatile uint64_t *)(t + 0x20));
 #else
@@ -1865,6 +1802,15 @@ static int mark_setup(void) {
             nmod++; if (o < 1400) o += snprintf(names + o, sizeof names - o, " %s", me.szModule);
         }
         if (sn != INVALID_HANDLE_VALUE) CloseHandle(sn);
+#if !defined(_WIN32) && !defined(__APPLE__)            /* no list of modules to walk here, and none is needed: the game library and the script modules said at their load */
+        for (LONG k = -1; k < g_nlmod; k++) {
+            HMODULE h = k < 0 ? g_mark_dll : g_lmod[k]; if (!h || (k >= 0 && h == g_mark_dll)) continue;
+            uint8_t **a1 = (uint8_t **)GetProcAddress(h, "r1_m1"), **a2 = (uint8_t **)GetProcAddress(h, "r1_m2");
+            uint64_t *l1 = (uint64_t *)GetProcAddress(h, "r1_lo1"), *n1 = (uint64_t *)GetProcAddress(h, "r1_n1"), *n2 = (uint64_t *)GetProcAddress(h, "r1_n2");
+            if (!a1 || !a2 || !l1 || !n1 || !n2 || ma_nomod(h)) continue;
+            *a1 = g_m1h; *a2 = g_m2h; *l1 = (uint64_t)(uintptr_t)g_win1; MemoryBarrier(); *n2 = WN2; *n1 = g_wn1; nmod++;
+        }
+#endif
         names[o] = 0;
         LOG("r1: MARK maps set in the exe and %d modules:%s\n", nmod, names);
     }
@@ -2109,7 +2055,9 @@ static void cp_page_nt_h(uint8_t *d, const uint8_t *s, uint64_t out[2]) {      /
  * cache (Ryzen 5 3600, -O1): SSE2 0.27 us, AVX2 0.13 us (memcpy 0.03 us). */
 #ifndef __APPLE__                                       /* (macOS on Apple silicon: the 128-bit ways only) */
 #include <immintrin.h>
+#ifdef _WIN32
 #include <intrin.h>
+#endif
 #ifndef __AVXINTRIN_H                                   /* (clang in MSVC mode: immintrin.h leaves the AVX headers out without -mavx) */
 #include <avxintrin.h>
 #endif
@@ -2270,6 +2218,9 @@ static void cph_pick(void) {
 __attribute__((target("xsave"))) static void cpu_simd_probe(void) {
     if (g_cpu_simd_probed) return;
     g_cpu_simd_probed = 1;
+#ifndef _WIN32
+    __builtin_cpu_init(); g_cpu_aes = __builtin_cpu_supports("aes") != 0; g_cpu_avx2 = __builtin_cpu_supports("avx2") != 0;      /* (the system's part, YMM saved, is in the answer) */
+#else
     int r[4]; __cpuid(r, 0); int maxleaf = r[0]; if (maxleaf < 1) return;
     __cpuid(r, 1);
     if (r[2] & (1 << 25)) g_cpu_aes = 1;                                         /* AES-NI */
@@ -2280,6 +2231,7 @@ __attribute__((target("xsave"))) static void cpu_simd_probe(void) {
             if (r[1] & (1 << 5)) g_cpu_avx2 = 1;                                 /* AVX2 */
         }
     }
+#endif
     { const char *e = getenv("SSBU_RB_NT_AVX2"); if (g_cpu_avx2 && !(e && e[0] == '0')) g_cp_nt_fn = cp_page_nt_avx2; }
 }
 static int cph_strong(void) {                             /* 1 = cph_pick takes the AES hash */
@@ -2445,7 +2397,7 @@ static void cp_kick_helpers(int n) {
 }
 static void (*volatile g_cp_task)(int k);             /* (rb-8ms) set: the helpers run g_cp_task(k) instead of their share of the copy (cp_par) */
 static void cp_work(int k) { void (*f)(int) = g_cp_task; if (f) f(k); else cp_part(k); }
-#ifdef __APPLE__
+#ifndef _WIN32
 /* macOS: the work in units that main and the helpers take one at a time; main waits for the units, not for the helpers. No thread
  * can be tied to a core here, so a helper that wakes late (its fast core taken by another thread) must not hold main up: its share
  * is done by whoever is there. g_cpb_w: batch << 40 | units << 20 | the next unit. */
@@ -2496,7 +2448,7 @@ static DWORD WINAPI cp_thread(void *p) {
                 if (g == my_gen) continue;
             }
             my_gen = g;
-#ifdef __APPLE__
+#ifndef _WIN32
             cpb_help(k + 1); continue;
 #endif
             if (g_cp_chain) { cp_work(k + 1); InterlockedDecrement(&g_cp_left); }
@@ -2513,7 +2465,7 @@ static void cp_init(void) {
     if (g_ncp >= 0) return;
     cpu_simd_probe();
     if (g_cp_hot_on < 0) { const char *eh = getenv("SSBU_RB_HOTCP"); g_cp_hot_on = !(eh && eh[0] == '0'); }
-#ifdef __APPLE__
+#ifndef _WIN32
     g_cp_hot_on = 1;                                     /* (cpb_help: the helpers wait only this way) */
 #endif
     const char *e = getenv("SSBU_RUNAHEAD_COPY_THREADS"); g_ncp = e ? atoi(e) : rgs_wanted() ? 3 : 2;      /* (R2 round 3: the ring, 6; Arena loop bench b4c3: 3 as fast, p99 rollback tick 49 -> 37 ms, less CPU) */ if (g_ncp > 8) g_ncp = 8; if (g_ncp < 0) g_ncp = 0;
@@ -2526,7 +2478,7 @@ static void cp_init(void) {
 TT_DEFV(cp_run, (void), (), 11)
 static void cp_run_tt(void) {                            /* every queued page, then the queue is empty */
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
-#ifdef __APPLE__
+#ifndef _WIN32
     if (g_ncp > 0 && g_ncj >= 64 && g_ncj <= (size_t)CPB_CHUNK * 0xfffff) { g_cp_task = NULL; cpb_run((g_ncj + CPB_CHUNK - 1) / CPB_CHUNK, g_ncp); g_ncj = 0; return; }
 #endif
     g_cp_next_job = 0;
@@ -2552,7 +2504,7 @@ static void cp_run_tt(void) {                            /* every queued page, t
  * nothing may be queued (cp_add) and cp_par refuses (its callers then do their work on main). 1 = started. */
 static volatile int g_cp_async;
 static int cp_start_async(void) {
-#ifdef __APPLE__
+#ifndef _WIN32
     return 0;                                            /* (only for a second L3) */
 #endif
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
@@ -2570,7 +2522,7 @@ static void cp_wait_async(void) {
 static int cp_par(void (*fn)(int k)) {
     if (g_ncp <= 0 || g_cp_async) return 0;
     g_cp_task = fn;
-#ifdef __APPLE__
+#ifndef _WIN32
     cpb_run((size_t)g_ncp + 1, g_ncp); g_cp_task = NULL; return 1;
 #endif
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
@@ -2919,7 +2871,7 @@ static int th_blocked(HANDLE h) {
     g_tb_rsp = g_tb_rip = 0;
     if (!GetThreadContext(h, &x)) return 0;
     g_tb_rsp = x.Rsp; g_tb_rip = x.Rip;
-#ifdef __APPLE__
+#ifndef _WIN32
     return plat_pc_after_syscall(x.Rip);
 #else
     const uint8_t *r = (const uint8_t *)(uintptr_t)x.Rip;
@@ -4111,4 +4063,3 @@ void r1_register_heap(void) {
     register_imports(defs, (int)(sizeof defs / sizeof defs[0]));
     LOG("r1: guest malloc / new served from a 32 GB reservation at %p (inside the snapshot)\n", (void *)g_ar);
 }
-#endif

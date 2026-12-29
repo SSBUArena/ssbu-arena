@@ -60,12 +60,10 @@ const int *game_dyn_sym_count_p;
  * without the record's log, so such a record is never replayed. No way out: an indirect call to a function of main's image (a lifted
  * function of the game DLL; a hook on it is seen by the hook stubs, hook_host.c), an import bound to lifted SDK code (in the game DLL),
  * a lifted SDK function reached through sdk_dispatch. The other threads, and main when it does not record: one load and a branch. */
-#if defined(_WIN32) || defined(__APPLE__)
-#ifdef __APPLE__
+#ifndef _WIN32
 typedef uint32_t DWORD;                                  /* (plat/windows.h; not included here) */
 #endif
-volatile DWORD g_mo_rec_tid;                           /* (memo.c is part of the rollback: Windows and macOS) */
-#endif
+volatile DWORD g_mo_rec_tid;                           /* (memo.c is part of the rollback) */
 uintptr_t g_mo_dll_lo, g_mo_dll_hi;
 void mo_esc_note(int kind, int sym, uint64_t addr);
 void *hostrt_import_handler(int sym);

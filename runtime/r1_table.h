@@ -3,9 +3,8 @@
  * The idea of the marks is AlephZeroChill's (osu-dragoon, GPL-3.0; Dragoon, MIT).
  *
  * r1_marks_start (boot.c, before any code of the game): the table's 512 MB of addresses reserved, and committed 4 KB at a time (the marks of
- * 1 MB of the game's memory) at the first mark in it, by bt_veh. macOS: 16 KB at a time, its page size; the table is not known to
- * VirtualAlloc, whose lock the thread that marks may hold. Linux has no rollback ring yet (r1_state.c): the whole table is open there, the
- * system gives it memory where a mark falls, and nothing reads it.
+ * 1 MB of the game's memory) at the first mark in it, by bt_veh. macOS: 16 KB at a time, its page size. macOS and Linux: the
+ * table is not known to VirtualAlloc, whose lock the thread that marks may hold.
  * WHERE THE GAME'S MEMORY LIES. A mark takes only bits 8..36 of the address, so the table serves any 128 GB whose start is a multiple of
  * 128 GB. The first is R1_LOW; Windows puts its own first allocations at a random place, now and then right there (29/12: 1 start in 14,
  * and the match had no rollback). So r1_marks_start takes the first of 1,000 such places that is free, and keeps the two large pieces
@@ -14,9 +13,6 @@
  * piece has the image's bits 8..36, so no two blocks of the game share a mark. */
 #ifndef _WIN32
 #include <sys/mman.h>
-#ifndef MAP_FIXED_NOREPLACE
-#define MAP_FIXED_NOREPLACE 0x100000
-#endif
 #endif
 #define BT_PAGES (R1_BT_BYTES >> 12)
 #ifdef __APPLE__
@@ -42,7 +38,7 @@ static int bt_commit(size_t p) {                        /* 1 = the table's page 
 #ifdef _WIN32
     int t = 0;
     while (!VirtualAlloc((void *)(uintptr_t)(R1_BT + ((uint64_t)p << 12)), 4096, MEM_COMMIT, PAGE_READWRITE)) { if (++t > 40) { ok = 0; break; } Sleep(5); }      /* (the page file growing) */
-#elif defined(__APPLE__)
+#else
     if (mprotect((void *)(uintptr_t)(R1_BT + ((uint64_t)p << 12)), BT_UNIT * 4096, PROT_READ | PROT_WRITE)) ok = 0;
 #endif
     BT_TEST(4); InterlockedDecrement(&g_bt_busy);
@@ -67,11 +63,9 @@ static long bt_reset(void) {                            /* every page given back
         size_t p = old[i] - 1; __atomic_store_n(&g_bt_page[p], 0, __ATOMIC_RELEASE);
 #ifdef _WIN32
         VirtualFree((void *)(uintptr_t)(R1_BT + ((uint64_t)p << 12)), 4096, MEM_DECOMMIT);
-#elif !defined(__APPLE__)
-        memset((void *)(uintptr_t)(R1_BT + ((uint64_t)p << 12)), 0, 4096);
 #endif
     }
-#ifdef __APPLE__                                        /* (after g_bt_page: the four pages of a unit go together; new memory over it reads zeros) */
+#ifndef _WIN32                                          /* (after g_bt_page: the pages of a unit go together; new memory over it reads zeros) */
     for (long i = 0; i < n; i++) if (old[i] && !((old[i] - 1) % BT_UNIT)) mmap((void *)(uintptr_t)(R1_BT + ((uint64_t)(old[i] - 1) << 12)), BT_UNIT * 4096, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 #endif
     for (int t = 0; g_bt_busy && t < 40; t++) Sleep(1);      /* (threads that came meanwhile, not held: a page of theirs may have got a place in the list as it was) */
@@ -80,13 +74,11 @@ static long bt_reset(void) {                            /* every page given back
     for (size_t p = 0; p < BT_PAGES; p++) if (g_bt_page[p] && !in[p]) g_bt_list[InterlockedIncrement(&g_bt_n) - 1] = (uint32_t)p + 1;
     return n;
 }
-#if defined(_WIN32) || defined(__APPLE__)
 static LONG CALLBACK bt_veh(EXCEPTION_POINTERS *e) {
     const EXCEPTION_RECORD *r = e->ExceptionRecord;
     if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2 || (uint64_t)r->ExceptionInformation[1] - R1_BT >= R1_BT_BYTES) return EXCEPTION_CONTINUE_SEARCH;
     return bt_commit((size_t)((uint64_t)(r->ExceptionInformation[1] - R1_BT) >> 12)) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
-#endif
 #define R1_GAME_BYTES 0xf80000000ull                    /* 62 GB: what the game asks for */
 #define R1_IMG_OFF 0x1100000000ull                      /* WIN2, 8 GB */
 #define R1_SMALL_OFF 0x1510000000ull                    /* (above the SDK image at 0x7500000000) */
@@ -110,16 +102,11 @@ int r1_marks_start(void) {
 #ifdef _WIN32
     g_bt_there = VirtualAlloc((void *)(uintptr_t)R1_BT, R1_BT_BYTES, MEM_RESERVE, PAGE_READWRITE) == (void *)(uintptr_t)R1_BT;
     if (g_bt_there) AddVectoredExceptionHandler(1, bt_veh);
-#elif defined(__APPLE__)
+#else
     void *p = mmap((void *)(uintptr_t)R1_BT, R1_BT_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);      /* (without MAP_FIXED: elsewhere if the place is taken) */
     g_bt_there = p == (void *)(uintptr_t)R1_BT;
     if (!g_bt_there && p != MAP_FAILED) munmap(p, R1_BT_BYTES);
     if (g_bt_there && !AddVectoredExceptionHandler(1, bt_veh)) g_bt_there = 0;
-#else
-    void *p = mmap((void *)(uintptr_t)R1_BT, R1_BT_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-    g_bt_there = p == (void *)(uintptr_t)R1_BT;
-    if (!g_bt_there && p != MAP_FAILED) munmap(p, R1_BT_BYTES);      /* (a kernel that does not know the flag puts it elsewhere) */
-    if (g_bt_there) madvise(p, R1_BT_BYTES, MADV_NOHUGEPAGE);      /* (a mark costs 4 KB of memory, not 2 MB) */
 #endif
     if (g_bt_there) r1_place();
     return g_bt_there;

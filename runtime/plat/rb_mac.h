@@ -1,4 +1,4 @@
-/* macOS on Apple silicon: what the rollback engine (r1_state.c and the files it includes, os_threads.c) asks of Windows and
+/* macOS on Apple silicon and Linux on x86-64: what the rollback engine (r1_state.c and the files it includes, os_threads.c) asks of Windows and
  * nothing else in the runtime does: other threads held and their registers read, faults offered to handlers in order, the
  * thread block (TEB) fields that say which stack and which fiber a thread runs on. Implemented in plat_posix.c. */
 #pragma once
@@ -45,7 +45,11 @@ BOOL K32GetProcessMemoryInfo(HANDLE p, void *out, DWORD cb);
 
 #define GetSystemTimePreciseAsFileTime GetSystemTimeAsFileTime
 #define __readgsqword(o) ((uint64_t)GetCurrentThreadId())  /* (memo.c: offset 0x48, the thread's id) */
+#ifdef __APPLE__
 static inline uint64_t __rdtsc(void) { uint64_t v; __asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(v)); return v; }
+#else
+#include <x86intrin.h>                                   /* __rdtsc */
+#endif
 
 /* The learned-set save's page protection (rb_learned.c). The rights of a page belong to three parties: the game (the table of
  * plat_posix.c), the write watch (a page not written since the last question has no write right) and the learned set (a page
