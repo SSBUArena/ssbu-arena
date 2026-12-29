@@ -25,8 +25,8 @@ STEPS = [('deps', 'Check the tools', 3), ('stage', 'Copy the sources', 1), ('con
          ('tables', 'Read the game code tables', 2), ('lift', 'Translate the game code', 31), ('sdk', 'Translate the system library', 2),
          ('compile', 'Compile the game', 130), ('nro', 'Compile the script modules', 60), ('link', 'Link the game', 5),
          ('rollback', 'Rollback', 0), ('check', 'Self-tests', 6),
-         ('menu', 'SSBU Arena menu', 15), ('verify', "Check OpenSmash Ultimate's game data", 5), ('save', 'Prepare the save file', 60),
-         ('shaders', 'Prepare the shaders', 1500), ('files', 'Record the files (for Check and repair)', 5)]
+         ('menu', 'SSBU Arena menu', 15), ('verify', "Check OpenSmash Ultimate's game data", 5),
+         ('shaders', 'Prepare the shaders', 900), ('save', 'Prepare the save file', 40), ('files', 'Record the files (for Check and repair)', 5)]
 
 
 # ---------------------------------------------------------------------------------------------------------- where it goes
@@ -377,18 +377,20 @@ def drop_old_versions(it, keep):
 
 
 def prepare(it, out, bar, nice):
-    """the save and every shader, before the first start; -> 'prepared', 'not_supported', or 'at_start' with the reason in the log"""
+    """every shader and then the save, before the first start (with the shaders ready the game makes its save in seconds; without them
+    it would make hundreds first); -> 'prepared', 'not_supported', or 'at_start' with the reason in the log"""
+    bar.begin('shaders')
+    bar.show()
+    try:
+        done = it.prepare_shaders(lambda pct, eta, detail: bar.show((pct or 0) / 100, eta, detail), out.note, nice)
+    except Stop as e:
+        out.info('%s. They are prepared before the first start instead' % e)
+        done = 'at_start'
     bar.begin('save')
     bar.show()
     if not it.make_save(out.note):
         out.info('the save file could not be made now: the game makes it at its first start')
-    bar.begin('shaders')
-    bar.show()
-    try:
-        return it.prepare_shaders(lambda pct, eta, detail: bar.show((pct or 0) / 100, eta, detail), out.note, nice)
-    except Stop as e:
-        out.info('%s. They are prepared before the first start instead' % e)
-        return 'at_start'
+    return done
 
 
 def setup(a, out, repair=False):

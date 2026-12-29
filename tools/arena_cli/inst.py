@@ -409,8 +409,9 @@ class Install:
         if not save.exists(saves):
             os.makedirs(saves, exist_ok=True)
             tmp = tempfile.mkdtemp(prefix='makesave_', dir=self.build)
-            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_PREP='0', SSBU_VK_PREWARM='0', SSBU_VK_LOAD_AT_START='0',
-                                SSBU_VK_CACHE=os.path.join(tmp, 'vk'), SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
+            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_LOAD_AT_START='0', SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
+            if not self.shaders_ready():                               # its own throwaway cache: this start prepares nothing
+                env.update(SSBU_VK_PREP='0', SSBU_VK_PREWARM='0', SSBU_VK_CACHE=os.path.join(tmp, 'vk'))
             env.pop('SSBU_SEQ', None)
             try:
                 for _run in range(2):                                  # a commit cut in its second half is finished by the next start
