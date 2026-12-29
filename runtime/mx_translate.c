@@ -47,6 +47,8 @@ typedef struct {
     char ring[24][1200]; int ri;
     char exitcode[4096];
     unsigned lmem_words, ssbo_word0;
+    struct FlatBlock { unsigned pc, guard; size_t at; } *fb; unsigned nfb, capfb;      /* mx_flat: the blocks and the jumps, where they are in s */
+    struct FlatJump { unsigned block, tgt; size_t at; } *fj; unsigned nfj, capfj; int brx;
     struct { uint8_t unit, shadow; uint16_t binding; char type[24]; } smp[64]; int nsmp;      /* target 1: named samplers used (SMP) */
 } Mx;
 
@@ -85,6 +87,66 @@ static void fail(Mx *e, const char *op, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(e->why, sizeof e->why, fmt, ap);
     va_end(ap);
+}
+
+/* A stage with jumps is written as a loop around a switch over its blocks: right for any jump, but every value that lives
+ * across a block goes round the loop, which is the slowest shape for the drivers' compilers. When every jump goes forward
+ * (all 373 stages with jumps of a sample of 430) the blocks are written one after the other instead, each left with a
+ * break, and entered only `if (pc == n)` where an earlier jump passes over it. Linux: on, SSBU_MX_FLAT=0 off; elsewhere
+ * only with SSBU_MX_FLAT=1. */
+static int mx_flat(void) {
+    static volatile int v = -1;
+    if (v < 0) {
+        const char *t = getenv("SSBU_MX_FLAT");
+#ifdef __linux__
+        v = !(t && *t == '0');
+#else
+        v = t && *t == '1';
+#endif
+    }
+    return v;
+}
+static void flat_block(Mx *e, unsigned pc) {
+    if (e->nfb == e->capfb) { e->capfb = e->capfb * 2 + 32; e->fb = realloc(e->fb, e->capfb * sizeof *e->fb); }
+    e->fb[e->nfb].pc = pc; e->fb[e->nfb].guard = 0; e->fb[e->nfb++].at = e->len;
+}
+static void emit_jump(Mx *e, const char *cond, unsigned tgt) {
+    size_t at = e->len;
+    emit(e, "if (%s) { pc = %uu; continue; }", cond, tgt);
+    if (e->nfj == e->capfj) { e->capfj = e->capfj * 2 + 32; e->fj = realloc(e->fj, e->capfj * sizeof *e->fj); }
+    e->fj[e->nfj].block = e->nfb - 1; e->fj[e->nfj].tgt = tgt; e->fj[e->nfj++].at = (size_t)(strstr(e->s + at, "{ pc = ") - e->s) + 2;
+}
+/* The body in the flat shape, or NULL: a jump back (or to no block), or one whose target the shader computes. */
+static char *flat_body(Mx *e, size_t *len) {
+    if (e->brx || !e->nfb || e->fb[0].at) return NULL;
+    for (unsigned j = 0; j < e->nfj; j++) {
+        unsigned b = e->fj[j].block, t = b + 1;
+        while (t < e->nfb && e->fb[t].pc != e->fj[j].tgt) t++;
+        if (t >= e->nfb) return NULL;
+        for (unsigned k = b + 1; k < t; k++) e->fb[k].guard = 1;
+    }
+    char *o = malloc(e->len + (size_t)e->nfb * 96 + 1);
+    size_t n = 0;
+    unsigned j = 0;
+    for (unsigned b = 0; b < e->nfb; b++) {
+        size_t from = e->fb[b].at, to = b + 1 < e->nfb ? e->fb[b + 1].at : e->len;
+        int next_guard = b + 1 < e->nfb && e->fb[b + 1].guard;
+        unsigned next_pc = b + 1 < e->nfb ? e->fb[b + 1].pc : 0;
+        from = (size_t)(strchr(e->s + from, '\n') - e->s) + 1;      /* (after its "case n:") */
+        if (e->fb[b].guard) n += (size_t)sprintf(o + n, " if (pc == %uu)", e->fb[b].pc);
+        n += (size_t)sprintf(o + n, " switch (0u) { default:\n");
+        size_t base = n;
+        memcpy(o + n, e->s + from, to - from); n += to - from;
+        for (; j < e->nfj && e->fj[j].block == b; j++) {
+            char *w = o + base + (e->fj[j].at - from), *c = strchr(w, ';') + 2;
+            memcpy(c, "break;   ", 9);                               /* "continue;" */
+            if (e->fj[j].tgt == next_pc && !next_guard) memset(w, ' ', (size_t)(c - w));
+        }
+        n += next_guard ? (size_t)sprintf(o + n, " pc = %uu; break; }\n", next_pc) : (size_t)sprintf(o + n, " break; }\n");
+    }
+    o[n] = 0;
+    *len = n;
+    return o;
 }
 
 /* ---------------------------------------------------------------- operands */
@@ -1336,15 +1398,16 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         unsigned tgt = (unsigned)((int)pc + 1 + off / 8);
         if ((tgt & 3) == 0) tgt++;
         if (MXB(i, 0, 5) == 0 || MXB(i, 0, 5) == 28) break;       /* never taken (the analysis did not follow it either) */
-        emit(e, "if (%s) { pc = %uu; continue; }", FLOW(e, MXB(i, 0, 5)), tgt);
+        emit_jump(e, FLOW(e, MXB(i, 0, 5)), tgt);
         break;
     }
     case MXOP_SYNC: case MXOP_BRK: case MXOP_CONT:
         if (MXB(i, 0, 5) == 0 || MXB(i, 0, 5) == 28) break;
         if (!e->jt[pc]) { fail(e, mx_op_name[op], "%s without a matching token at word %u", mx_op_name[op], pc); break; }
-        emit(e, "if (%s) { pc = %uu; continue; }", FLOW(e, MXB(i, 0, 5)), e->jt[pc]);
+        emit_jump(e, FLOW(e, MXB(i, 0, 5)), e->jt[pc]);
         break;
     case MXOP_BRX: {
+        e->brx = 1;
         int off = (int)(MXB(i, 20, 24) << 8) >> 8;
         /* A table entry may point at a scheduling word (every 4th word of the code is one, not an instruction): execution
          * then starts at the word after it. brx_targets() above makes the case LABEL of such a target t + 1; the value
@@ -1587,7 +1650,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
     if (!e->fail) analyze(e);
     for (unsigned pc = 1; pc < e->words && !e->fail; pc++) {
         if (!e->reach[pc]) continue;
-        if (e->leader[pc] && e->any_jump) { emit(e, "case %uu:\n", pc); e->blocks++; }
+        if (e->leader[pc] && e->any_jump) { flat_block(e, pc); emit(e, "case %uu:\n", pc); e->blocks++; }
         insn(e, pc, MXW(pc));
     }
     if (e->fail) {
@@ -1716,14 +1779,17 @@ int mx_translate(const MxIn *in, MxOut *out) {
         any = 0;
         for (unsigned p = 0; p < 7; p++) if (e->preds[p]) { emit(&h, "%s p%u = false", any ? "," : " bool", p); any = 1; }
         if (any) emit(&h, ";\n");
-        if (e->any_jump) emit(&h, " uint pc = 1u;\n for (;;) { switch (pc) {\n");
+        size_t flat_len = 0;
+        char *flat = e->any_jump && vk && mx_flat() ? flat_body(e, &flat_len) : NULL;
+        if (flat) { free(e->s); e->s = flat; e->len = flat_len; }
+        if (e->any_jump) emit(&h, flat ? " uint pc = 1u;\n" : " uint pc = 1u;\n for (;;) { switch (pc) {\n");
         const char *vertex_entry = vk && in->stage == MX_VERTEX ? "\nvoid main() { mx_vertex_main(); gl_Position = mx_position; }\n" : "";
         size_t need = h.len + e->len + strlen(e->exitcode) + strlen(vertex_entry) + 256;
         res = malloc(need);
         memcpy(res, h.s, h.len);
         memcpy(res + h.len, e->s, e->len);
         size_t n = h.len + e->len;
-        if (e->any_jump) n += (size_t)sprintf(res + n, " default: %s return;\n } }\n}\n", e->exitcode);
+        if (e->any_jump && !flat) n += (size_t)sprintf(res + n, " default: %s return;\n } }\n}\n", e->exitcode);
         else n += (size_t)sprintf(res + n, " %s\n}\n", e->exitcode);
         n += (size_t)sprintf(res + n, "%s", vertex_entry);
         res[n] = 0;
@@ -1738,7 +1804,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
     out->insns = e->insns; out->blocks = e->blocks; out->uses_alpha = e->uses_alpha;
     out->nsmp = e->nsmp; memcpy(out->smp, e->smp, sizeof out->smp);
 done:
-    free(e->s); free(e->reach); free(e->leader); free(e->jt); free(e->stk_of); free(e->stks);
+    free(e->s); free(e->reach); free(e->leader); free(e->jt); free(e->stk_of); free(e->stks); free(e->fb); free(e->fj);
     free(e);
     return res != NULL;
 }
