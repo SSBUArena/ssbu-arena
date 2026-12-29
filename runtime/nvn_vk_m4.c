@@ -2386,115 +2386,6 @@ static int sw_named(uint64_t hp) {                  /* 1 + its largest share, 0:
     return c ? 1 + (int)c->share : 0;
 }
 static int sw_on(void) { return g_sw_i[0] != NULL; }
-static void prep_work_progress(int loadall, int *store_phase, double *out_f, LONG64 *out_dn, LONG64 *out_tot) {
-    int st = g_prep_state;
-    LONG64 dn = g_pq_done, qd = g_pq_queued, left_files = g_prep_nfiles - g_prep_read;
-    LONG64 hd = 0, ht = 0;
-    hold_progress(&hd, &ht);
-    if (hold_count_on()) { dn = hd; qd = ht; left_files = 0; }
-    *store_phase = (st == 5 || !g_prep_nfiles);
-    if (*store_phase) {
-        *out_f = 0.05 * (double)g_store_pct / 100.0;
-        *out_dn = g_store_pct; *out_tot = 100;
-        return;
-    }
-    if (loadall) {
-        LONG64 tot = qd + (left_files > 0 ? left_files : 0) * 90;
-        *out_f = tot > 0 ? (double)dn / (double)tot : 0.0;
-        *out_dn = dn; *out_tot = tot;
-    } else if (sw_on() && g_seed_n > 0) {
-        /* macOS first-run prep: sw_on() rounds actually build the seed list's pipelines before the container loop,
-         * so seed_done clamped to seed_n tracks the known total from the start without phantom jobs. */
-        LONG64 sd = g_seed_done;
-        if (sd < 0) sd = 0;
-        if (sd > (LONG64)g_seed_n) sd = (LONG64)g_seed_n;
-        double sf = (double)sd / (double)g_seed_n;
-        double ff = g_prep_nfiles > 0 ? (double)g_prep_read / (double)g_prep_nfiles : 1.0;
-        if (ff < 0.0) ff = 0.0;
-        if (ff > 1.0) ff = 1.0;
-        *out_f = 0.94 * sf + 0.06 * ff;
-        *out_dn = sd; *out_tot = (LONG64)g_seed_n;
-    } else {
-        LONG64 tot = qd + (left_files > 0 ? left_files : 0) * 90;
-        double f = tot > 0 ? (double)dn / (double)tot : 0.0;
-        *out_f = 0.05 + 0.95 * f;
-        *out_dn = dn; *out_tot = tot;
-    }
-    if (*out_f < 0.0) *out_f = 0.0;
-    if (*out_f > 0.999) *out_f = 0.999;
-}
-/* Recent-speed, steady, never-rising ETA tracker (one wait at a time). Returns formatted text & eta_s (-1 = hidden). */
-typedef struct {
-    double t[64], f[64];
-    int head, count;
-    double max_f, ema_s, last_sample, phase_t0;
-    int max_pct, shown_min, last_round;
-} PrepEta;
-static void prep_eta_reset(PrepEta *e) { memset(e, 0, sizeof *e); e->shown_min = -1; e->last_sample = -10.0; e->last_round = -1; }
-static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, double f_raw,
-                          int *out_pct, int *out_eta_s, double *out_raw_s, char *out_txt, size_t txt_n) {
-    if (f_raw > 0.999) f_raw = 0.999;
-    if (f_raw > e->max_f) e->max_f = f_raw;
-    double f = e->max_f;
-    int pct = (int)(f * 100.0);
-    if (pct > 99) pct = 99;
-    if (pct > e->max_pct) e->max_pct = pct;
-    *out_pct = e->max_pct;
-    *out_eta_s = -1;
-    *out_raw_s = -1.0;
-    if (txt_n) out_txt[0] = 0;
-    if (loadall || store_phase) return;            /* normal start load and store scan: no ETA line */
-    if (e->shown_min >= 0) {                       /* once a time is shown it stays while no fresh speed is known (a slow stretch): the line must not come and go */
-        *out_eta_s = e->shown_min ? e->shown_min * 60 : 30;
-        if (txt_n) snprintf(out_txt, txt_n, e->shown_min ? "about %d min left" : "less than a minute left", e->shown_min);
-    }
-    if (sw_on()) {
-        int r = g_sw_round;
-        if (r != e->last_round) {
-            e->last_round = r;
-            if (r == 2) {                          /* Round 2 is the heavy ~90% pass: reset rate window so fast Rounds 0-1 don't bias it */
-                e->head = 0; e->count = 0; e->phase_t0 = el; e->last_sample = -10.0;
-            }
-        }
-    }
-    if (el - e->last_sample >= 1.0) {
-        e->last_sample = el;
-        e->t[e->head] = el;
-        e->f[e->head] = f;
-        e->head = (e->head + 1) & 63;
-        if (e->count < 64) e->count++;
-    }
-    /* Wait until steady: enough elapsed time, enough progress, and if macOS sw_on() is active wait for Round 2
-     * to accumulate ~20 s of its own speed. */
-    int round_ok = (!sw_on() || (g_sw_round >= 2 && el - e->phase_t0 >= 20.0) || el >= 65.0);
-    if (el < 20.0 || e->max_pct < 5 || !round_ok || e->count < 16) return;
-    /* Find oldest sample within the last 40 s (at least 15 s ago) for recent speed */
-    int idx = -1;
-    double best_dt = 0.0;
-    for (int i = 0; i < e->count; i++) {
-        int k = (e->head - 1 - i + 64) & 63;
-        double dt = el - e->t[k];
-        if (dt >= 15.0 && dt <= 40.0) { idx = k; best_dt = dt; }
-        else if (dt > 40.0) break;
-    }
-    if (idx < 0 || best_dt < 15.0) return;
-    double df = f - e->f[idx];
-    if (df <= 1e-4) return;
-    double raw = (1.0 - f) * (best_dt / df);
-    if (raw < 0.0) raw = 0.0;
-    *out_raw_s = raw;
-    if (e->ema_s <= 0.0) e->ema_s = raw;
-    else e->ema_s = 0.45 * raw + 0.55 * e->ema_s;
-    int disp_min = e->ema_s < 60.0 ? 0 : (int)((e->ema_s + 30.0) / 60.0);
-    if (e->shown_min < 0 || disp_min < e->shown_min) e->shown_min = disp_min;
-    if (e->shown_min == 0) {
-        *out_eta_s = 30;
-        if (txt_n) snprintf(out_txt, txt_n, "less than a minute left");
-    } else {
-        *out_eta_s = e->shown_min * 60;
-        if (txt_n) snprintf(out_txt, txt_n, "about %d min left", e->shown_min);
-    }
-}
 static int sw_min(void) { return g_sw_min; }
 static int sw_job_named(const SSrc *src, const int *has) {      /* the same for a program */
     int n = -1;
@@ -4318,6 +4209,127 @@ static DWORD WINAPI sweep_main(void *arg) {
 /* SSBU_PREPARE_ONLY: the launcher's progress, `##prep {json}` twice a second from the device's creation on (reading the
  * game data comes before the game's first present, where prep_first_hold takes over the waiting); the same share as the
  * first-run screen: reading data.arc is the first tenth, then jobs done of jobs known + about 90 a file not read yet */
+static void prep_work_progress(int loadall, int *store_phase, double *out_f, LONG64 *out_dn, LONG64 *out_tot) {
+    int st = g_prep_state;
+    LONG64 dn = g_pq_done, qd = g_pq_queued, left_files = g_prep_nfiles - g_prep_read;
+    LONG64 hd = 0, ht = 0;
+    hold_progress(&hd, &ht);
+    if (hold_count_on()) { dn = hd; qd = ht; left_files = 0; }
+    *store_phase = (st == 5 || !g_prep_nfiles);
+    if (*store_phase) {
+        *out_f = 0.05 * (double)g_store_pct / 100.0;
+        *out_dn = g_store_pct; *out_tot = 100;
+        return;
+    }
+    if (loadall) {
+        LONG64 tot = qd + (left_files > 0 ? left_files : 0) * 90;
+        *out_f = tot > 0 ? (double)dn / (double)tot : 0.0;
+        *out_dn = dn; *out_tot = tot;
+        if (*out_f > 0.999) *out_f = 0.999;
+        return;
+    }
+#ifdef __APPLE__
+    if (sw_on() && g_seed_n > 0) {
+        /* macOS first-run prep: sw_on() rounds actually build the seed list's pipelines before the container loop,
+         * so seed_done clamped to seed_n tracks the known total from the start without phantom jobs. */
+        LONG64 sd = g_seed_done;
+        if (sd < 0) sd = 0;
+        if (sd > (LONG64)g_seed_n) sd = (LONG64)g_seed_n;
+        double sf = (double)sd / (double)g_seed_n;
+        double ff = g_prep_nfiles > 0 ? (double)g_prep_read / (double)g_prep_nfiles : 1.0;
+        if (ff < 0.0) ff = 0.0;
+        if (ff > 1.0) ff = 1.0;
+        *out_f = 0.94 * sf + 0.06 * ff;
+        *out_dn = sd; *out_tot = (LONG64)g_seed_n;
+    } else
+#endif
+    {
+        LONG64 tot = qd + (left_files > 0 ? left_files : 0) * 90;
+        double f = tot > 0 ? (double)dn / (double)tot : 0.0;
+        *out_f = 0.05 + 0.95 * f;
+        *out_dn = dn; *out_tot = tot;
+    }
+    if (*out_f < 0.0) *out_f = 0.0;
+    if (*out_f > 0.999) *out_f = 0.999;
+}
+/* Recent-speed, steady, never-rising ETA tracker (one wait at a time). Returns formatted text & eta_s (-1 = hidden). */
+typedef struct {
+    double t[64], f[64];
+    int head, count;
+    double max_f, ema_s, last_sample, phase_t0;
+    int max_pct, shown_min, last_round;
+} PrepEta;
+static void prep_eta_reset(PrepEta *e) { memset(e, 0, sizeof *e); e->shown_min = -1; e->last_sample = -10.0; e->last_round = -1; }
+static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, double f_raw,
+                          int *out_pct, int *out_eta_s, double *out_raw_s, char *out_txt, size_t txt_n) {
+    if (f_raw > 0.999) f_raw = 0.999;
+    if (f_raw > e->max_f) e->max_f = f_raw;
+    double f = e->max_f;
+    int pct = (int)(f * 100.0);
+    if (pct > 99) pct = 99;
+    if (pct > e->max_pct) e->max_pct = pct;
+    *out_pct = e->max_pct;
+    *out_eta_s = -1;
+    *out_raw_s = -1.0;
+    if (txt_n) out_txt[0] = 0;
+    if (loadall || store_phase) return;            /* normal start load and store scan: no ETA line */
+    if (e->shown_min >= 0) {                       /* once a time is shown it stays while no fresh speed is known (a slow stretch): the line must not come and go */
+        *out_eta_s = e->shown_min ? e->shown_min * 60 : 30;
+        if (txt_n) snprintf(out_txt, txt_n, e->shown_min ? "about %d min left" : "less than a minute left", e->shown_min);
+    }
+#ifdef __APPLE__
+    if (sw_on()) {
+        int r = g_sw_round;
+        if (r != e->last_round) {
+            e->last_round = r;
+            if (r == 2) {                          /* Round 2 is the heavy ~90% pass: reset rate window so fast Rounds 0-1 don't bias it */
+                e->head = 0; e->count = 0; e->phase_t0 = el; e->last_sample = -10.0;
+            }
+        }
+    }
+#endif
+    if (el - e->last_sample >= 1.0) {
+        e->last_sample = el;
+        e->t[e->head] = el;
+        e->f[e->head] = f;
+        e->head = (e->head + 1) & 63;
+        if (e->count < 64) e->count++;
+    }
+    /* Wait until steady: enough elapsed time, enough progress, and if macOS sw_on() is active wait for Round 2
+     * to accumulate ~20 s of its own speed. */
+#ifdef __APPLE__
+    int round_ok = (!sw_on() || (g_sw_round >= 2 && el - e->phase_t0 >= 20.0) || el >= 65.0);
+#else
+    int round_ok = 1;
+#endif
+    if (el < 20.0 || e->max_pct < 5 || !round_ok || e->count < 16) return;
+    /* Find oldest sample within the last 40 s (at least 15 s ago) for recent speed */
+    int idx = -1;
+    double best_dt = 0.0;
+    for (int i = 0; i < e->count; i++) {
+        int k = (e->head - 1 - i + 64) & 63;
+        double dt = el - e->t[k];
+        if (dt >= 15.0 && dt <= 40.0) { idx = k; best_dt = dt; }
+        else if (dt > 40.0) break;
+    }
+    if (idx < 0 || best_dt < 15.0) return;
+    double df = f - e->f[idx];
+    if (df <= 1e-4) return;
+    double raw = (1.0 - f) * (best_dt / df);
+    if (raw < 0.0) raw = 0.0;
+    *out_raw_s = raw;
+    if (e->ema_s <= 0.0) e->ema_s = raw;
+    else e->ema_s = 0.45 * raw + 0.55 * e->ema_s;
+    int disp_min = e->ema_s < 60.0 ? 0 : (int)((e->ema_s + 30.0) / 60.0);
+    if (e->shown_min < 0 || disp_min < e->shown_min) e->shown_min = disp_min;
+    if (e->shown_min == 0) {
+        *out_eta_s = 30;
+        if (txt_n) snprintf(out_txt, txt_n, "less than a minute left");
+    } else {
+        *out_eta_s = e->shown_min * 60;
+        if (txt_n) snprintf(out_txt, txt_n, "about %d min left", e->shown_min);
+    }
+}
 static DWORD WINAPI prep_only_progress(void *arg) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk();
