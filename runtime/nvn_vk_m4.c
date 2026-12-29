@@ -3292,17 +3292,29 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
 static int hold_count_on(void);
 static void prep_title(void);
 static void hold_progress(LONG64 *done, LONG64 *total);
+static DWORD pw_gate_second(void) {                /* g_pw_gate, waited for one second; on macOS and Linux the loading animation goes on */
+#ifndef _WIN32
+    int nvn_vk_boot_paint(int busy);
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    LONG64 t0 = tk();
+    for (int ms; (ms = nvn_vk_boot_paint(0)) > 0;) {
+        if (WaitForSingleObject(g_pw_gate, (DWORD)ms) != WAIT_TIMEOUT) return WAIT_OBJECT_0;
+        if (tk() - t0 >= fq.QuadPart) return WAIT_TIMEOUT;
+    }
+#endif
+    return WaitForSingleObject(g_pw_gate, 1000);
+}
 static void prewarm_wait(void) {                   /* render thread, before its first batch */
     if (g_pw_waited) return;
     g_pw_waited = 1;
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk();
     if (hold_count_on()) {                         /* (amd-start-hold) the title / Kirby percent moves while the first batch waits; a log line every 10 s */
-        for (int n = 1; WaitForSingleObject(g_pw_gate, 1000) == WAIT_TIMEOUT; n++) {
+        for (int n = 1; pw_gate_second() == WAIT_TIMEOUT; n++) {
             prep_title();
             if (n % 10 == 0) { LONG64 a, b; hold_progress(&a, &b); LONG nx = g_pw_next; printf("nvn_vk: the first batch waits for the pipelines of earlier runs: %ld of %d taken, %.0f s so far; the start shows %lld of %lld (%d %%)\n", nx < g_pw_n ? nx : (LONG)g_pw_n, g_pw_n, (double)(tk() - t0) / (double)fq.QuadPart, (long long)a, (long long)b, b > 0 ? (int)(a * 100 / b) : 0); fflush(stdout); }
         }
-    } else WaitForSingleObject(g_pw_gate, INFINITE);
+    } else while (pw_gate_second() == WAIT_TIMEOUT) {}
     printf("nvn_vk: pipelines made ahead: %lld of %d listed (%lld stages from their records, %lld entries without their stage files) in %.0f ms on %d threads; the first batch waited %.0f ms for them\n",
            (long long)g_pw_pipes, g_pw_n, (long long)g_pw_stages, (long long)g_pw_failed, (double)(g_pw_t1 - g_pw_t0) * 1000.0 / (double)fq.QuadPart, g_pw_nthread, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     fflush(stdout);

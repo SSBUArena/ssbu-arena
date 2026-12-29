@@ -4419,7 +4419,7 @@ static void overlay_draw(uint32_t index) {
     if (load_ovl && drew_menu) return;             /* Mac/Linux ImGui Arena loading screen already drew bar and text */
 #endif
     if (g_ovl.on < 0) g_ovl.on = !(getenv("SSBU_VK_PROGRESS") && !atoi(getenv("SSBU_VK_PROGRESS")));
-    if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0) return;
+    if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0 || g_ovl.screen == 2) return;      /* (2: nvn_vk_boot_paint, nothing to count) */
     if (g_ovl.thick < 8) g_ovl_frames++;
     if (ovl_blit_old()) ovl_make();
     int W = (int)V.extent.width, H = (int)V.extent.height, th = g_ovl.thick * H / 720, x0 = W / 10, x1 = W - W / 10, y1 = H - H / 40, y0;
@@ -4713,6 +4713,52 @@ static void prep_first_hold(LONG64 frame) {
     if (only && stopped == 1) pcache_save_at(0, 0);     /* Cancel: this process ends here, not on the exit path */
     if (only) prep_only_end(1, "stopped");
 }
+#ifndef _WIN32
+/* macOS, Linux: Kirby from the window's opening to the game's first present (the window was empty for 13 to 16 s), the picture that
+ * Windows' window thread paints with GDI+ (loading_anim.c). Here the render thread makes it, which has the device and the swapchain
+ * from the start and waits for the game all that time: between two of its jobs (nvn_gl.c render_loop) and while its first batch waits
+ * for the pipelines (nvn_vk_m4.c prewarm_wait). One thread, one swapchain: the game's first picture simply comes after the last of
+ * these. busy: jobs are waiting, a picture only every 250 ms. A picture that took long (a covered window can hold a present back)
+ * makes the next one wait 20 times as long: 5 % of the start at most. Returns the ms until the next call, 0: over.
+ * SSBU_LOADING_ANIM=0: none. */
+int display_hidden(void); int display_load_pct(int *loading); long long display_window_made(void);      /* display.c */
+static int g_boot_over;                             /* the game's first present is past prep_first_hold */
+int nvn_vk_boot_paint(int busy) {
+    static PresentJob none;
+    static int on = -1, n;
+    static LONG64 last, first, sum, longest, gap, hold;
+    static LARGE_INTEGER fq;
+    if (on < 0) {
+        const char *e = getenv("SSBU_LOADING_ANIM");
+        on = !(e && *e && !atoi(e)) && !display_hidden() && !getenv("SSBU_VK_SELFTEST");
+        QueryPerformanceFrequency(&fq);
+    }
+    if (!on || !V.alive) return 0;
+    double ms = 1000.0 / (double)fq.QuadPart;
+    LONG64 t0 = tk();
+    if (g_boot_over) {
+        on = 0;
+        if (n) printf("display: loading animation: %d pictures, the first %.2f s after the window was made, the last %.2f s; %.0f ms of the render thread in all, the longest %.0f ms; longest pause %.0f ms\n", n,
+                      (double)(first - display_window_made()) * ms / 1000.0, (double)(last - display_window_made()) * ms / 1000.0, (double)sum * ms, (double)longest * ms, (double)gap * ms);
+        fflush(stdout);
+        return 0;
+    }
+    if (n && ((busy && (double)(t0 - last) * ms < 250.0) || t0 < hold)) return 40;
+    int loading = 0, pct = display_load_pct(&loading);
+    for (int i = 0; i < 4; i++) g_ovl.text[i][0] = 0;
+    if (pct >= 0) snprintf(g_ovl.text[0], sizeof g_ovl.text[0], loading ? "LOADING SHADERS %d %%" : "PREPARING SHADERS %d %%", pct);
+    g_ovl.screen = pct >= 0 ? 1 : 2; g_ovl.frac = pct < 0 ? 0.0f : ((float)pct + 0.5f) / 100.0f; g_ovl.thick = 8;
+    vk_present2(&none, 1);
+    g_ovl.screen = 0; g_ovl.thick = 0;
+    g_wd_beat = 0; g_gap_prev = 0;                  /* the watchdog begins with the game's own first picture, as before */
+    LONG64 t1 = tk(), dt = t1 - t0;
+    if (!n++) first = t1; else if (t1 - last > gap) gap = t1 - last;
+    last = t1; sum += dt;
+    if (dt > longest) longest = dt;
+    if (n > 2 && (double)dt * ms > 100.0) hold = t1 + 20 * dt;      /* (the first ones make the font, the pipeline and the texture) */
+    return 40;
+}
+#endif
 static void vk_present(void *arg) { vk_present2(arg, 0); }
 static void vk_present2(void *arg, int progress) {
     PresentJob *j = arg;
@@ -4763,6 +4809,9 @@ static void vk_present2(void *arg, int progress) {
     prep_first_hold(frame);                        /* session 14: the first-run preparation screen (returns at once on every later present) */
     g_wd_where = 0;
     g_ovl.bar_arg = NULL;
+#ifndef _WIN32
+    g_boot_over = 1;
+#endif
     tp[0] = tk();
     /* the thin bar of a normal frame: the store being read, or the preparation running, and no fight near */
     g_ovl.thick = 0;
@@ -4849,7 +4898,7 @@ swap: ;
     if (progress) cmd_wait_all();
     /* The swapchain has the window texture's colour class: a blit between them then keeps the stored values (the OpenGL
      * path blits with FRAMEBUFFER_SRGB off). */
-    VkFormat want = vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB) ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
+    VkFormat want = (progress && !j->win) || (vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB)) ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;      /* (no window: nvn_vk_boot_paint, before the game has one: the class its textures have) */
     if (want != V.format.format) { cmd_wait_all(); swapchain_destroy(); V.format.format = want; printf("nvn_vk: swapchain format %d (the window texture's colour class)\n", (int)want); }
     uint32_t index = 0;
     VkResult r = VK_SUCCESS;
@@ -4919,7 +4968,7 @@ swap: ;
             CKPT_OP("present blit (swapchain image, index, w)", V.images[index], index, vt->w, 0);
             vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);      /* PR #8: src = vt, or the last reduction step */
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
-        fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
+        if (!progress || j->win) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(index);
         LONG64 ot = !progress && ovl_time_on() ? ovl_time_begin() : 0;
         if (!progress) ldn_ping_draw(index);
@@ -5318,6 +5367,9 @@ static void vkd_init(void) {
     CreateDirectoryA("../cache/vk", NULL);
 #ifndef __APPLE__
     if (!D.has_vids) nvk_vl_load();                /* V_novids: the layout numbers of pipes_novi.bin, before the prewarm reads it */
+#endif
+#ifndef _WIN32
+    nvn_vk_boot_paint(0);                          /* the first picture: reading the pipeline cache takes a second or more */
 #endif
     prewarm_start();
     /* PR #33, SSBU_VK_PREWARM_BENCH=1 (a measurement, tests\prewarm_bench.py): the prewarm of pipes.bin alone, read-only; the

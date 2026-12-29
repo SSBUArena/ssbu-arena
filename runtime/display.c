@@ -742,10 +742,21 @@ static DWORD WINAPI window_thread(LPVOID arg) {
 #include <SDL3/SDL.h>
 #include <signal.h>
 #include "plat/mac_main.h"
-/* U3: no loading animation in the SDL window yet (the Windows one is loading_anim.c) */
+/* U3: the loading animation of the SDL window is drawn by the render thread (nvn_vk_draw.c nvn_vk_boot_paint); from here it takes the
+ * percent of the note, as the Windows one does (loading_anim.c la_paint), and when the window was made. */
 static volatile LONG g_la_first = 1;
+static volatile LONG g_la_pct = -1;                   /* percent, + 256 when shaders are loaded (not prepared); -1: none */
+static LONG64 g_la_t_window;
 static void la_stop(void) {}
-static void la_note(const char *note) { (void)note; }
+static void la_note(const char *note) {
+    int a = 0, b = 0;                                 /* "loading the shaders, a of b" or "first start: preparing the shaders, a of b" */
+    const char *n = note ? strstr(note, "shaders, ") : NULL;
+    LONG v = -1;
+    if (n && sscanf(n + 9, "%d of %d", &a, &b) == 2 && b > 0) { v = (LONG)((double)a * 100.0 / b); v = (v < 0 ? 0 : v > 100 ? 100 : v) + (strstr(note, "oading") ? 256 : 0); }
+    InterlockedExchange(&g_la_pct, v);
+}
+int display_load_pct(int *loading) { LONG v = g_la_pct; *loading = v >= 256; return v < 0 ? -1 : (int)(v & 255); }
+long long display_window_made(void) { return g_la_t_window; }
 int oe_exit_request(void);                            /* nnmisc.c */
 static char g_title[96];
 static bool SDLCALL close_watch(void *user, SDL_Event *e) {
@@ -927,6 +938,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
 #ifdef __linux__
     if (!display_hidden()) window_icon(w);
 #endif
+    { LARGE_INTEGER t; QueryPerformanceCounter(&t); g_la_t_window = t.QuadPart; }
     SDL_AddEventWatch(close_watch, NULL);
     g_win_w = go->width; g_win_h = go->height; g_mode_now = go->window_mode;
     menu_sdl_attach(w);

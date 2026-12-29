@@ -3962,9 +3962,19 @@ static void job_write_texels(void *arg) {
 }
 
 /* The render thread's job loop (both back ends). */
+#ifndef _WIN32
+int nvn_vk_boot_paint(int busy);                    /* nvn_vk_draw.c: the loading animation until the game's first present; the ms until the next picture, 0: over */
+#endif
 static void render_loop(void) {
+#ifndef _WIN32
+    int boot = g_vk ? 1 : 0;
+#endif
     for (;;) {
+#ifndef _WIN32
+        while (WaitForSingleObject(g_job_event, boot ? (DWORD)boot : INFINITE) == WAIT_TIMEOUT) boot = nvn_vk_boot_paint(0);
+#else
         WaitForSingleObject(g_job_event, INFINITE);
+#endif
         for (;;) {
             if (g_rpause && g_rpause_ev && WaitForSingleObject(g_rpause_ev, 30) == WAIT_TIMEOUT) nvn_r1_render_pause(0);      /* (rb-8ms) paused: wait (30 ms at most) */
             EnterCriticalSection(&g_job_lock);
@@ -3979,6 +3989,9 @@ static void render_loop(void) {
             g_hitch_rt = "idle";
             if (j->fn == g_rb->submit_async) InterlockedIncrement64(&g_sub_done);      /* (rb-8ms, LOADSYNC) */
             if (done) SetEvent(done); else { free(j); InterlockedDecrement(&g_async_pending); }      /* gl_post: nobody waits */
+#ifndef _WIN32
+            if (boot) boot = nvn_vk_boot_paint(1);
+#endif
         }
     }
 }

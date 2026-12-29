@@ -2569,17 +2569,19 @@ static void draw_loading_screen(int width, int height) {
     float fh = H / 36.0f; if (fh < 13.0f) fh = 13.0f;
     float tsize = g_font_title ? fh * 1.5f : fh * 1.25f;
     float esize = fh * 0.95f;
+    const bool bare = !title[0];                          /* nothing to count: the animation alone, in the corner, as on Windows */
     if (kirby_ready) {
         /* Exact match to Windows runtime/loading_anim.c: Kirby Inhale on black, bar + text + optional rounded ETA below */
         const int FW = 384, FH = 256, COLS = 10, FRAMES = 60, FPS = 30;
         float margin = H * 0.025f, ih = H * 0.17f, iw = ih * (float)FW / (float)FH;
-        float below = fh * (eta[0] ? 3.4f : 2.3f);
+        float below = bare ? 0.0f : fh * (eta[0] ? 3.4f : 2.3f);
         float ox = W - margin - iw, oy = H - margin - ih - below;
         unsigned frame = (unsigned)((unsigned long long)(sec * (double)FPS) % (unsigned long long)FRAMES);
         float u0 = (float)(frame % COLS) / (float)COLS, v0 = (float)(frame / COLS) / (float)(FRAMES / COLS);
         float u1 = u0 + 1.0f / (float)COLS, v1 = v0 + 1.0f / (float)(FRAMES / COLS);
         dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 255));
         dl->AddImage((ImTextureID)2, ImVec2(ox, oy), ImVec2(ox + iw, oy + ih), ImVec2(u0, v0), ImVec2(u1, v1));
+        if (bare) return;
         float bx0 = ox + iw * 0.125f, bx1 = ox + iw - iw * 0.125f;
         float bh = fh / 5.0f; if (bh < 3.0f) bh = 3.0f;
         float by = oy + ih - ih / 16.0f;
@@ -2628,6 +2630,7 @@ static void draw_loading_screen(int width, int height) {
     dl->AddCircleFilled(lc, logo_h * (0.44f + 0.04f * pulse), ImGui::GetColorU32(hexc(AR_ACCENT, 0.09f + 0.06f * pulse)), 32);
     arena_mark(dl, lx, ly + sinf((float)(sec * 2.2)) * (logo_h * 0.025f), logo_h,
                ImGui::GetColorU32(ImVec4(0.396f + 0.14f * pulse, 0.78f + 0.12f * pulse, 1.0f, 1.0f)));
+    if (bare) return;
     dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), ImGui::GetColorU32(hexc(0x1E2A38, 1.0f)), bh * 0.5f);
     float fw = bar_w * (float)pct / 100.0f;
     if (fw > 1.0f) {
