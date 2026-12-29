@@ -353,7 +353,18 @@ class Install:
         os.makedirs(os.path.join(self.build, 'cache'), exist_ok=True)
         os.makedirs(self.settings.saves(), exist_ok=True)
         host.open_files()
+        self.show_logs()
         return run([host.window(self, version_of(self.tree), env, line), self.main_elf, '0'], line, env=env, cwd=self.work, **how)
+
+    def show_logs(self):
+        """the game's own logs too in the folder a player opens: a link logs/game that follows the version played"""
+        p = self.path('logs', 'game')
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            if not os.path.lexists(p):
+                os.symlink(os.path.join('..', 'current', 'build', 'logs'), p)
+        except OSError:
+            pass        # (only a convenience)
 
     def menu_missing(self):
         return not os.path.isdir(os.path.join(self.build, 'characters', 'arena_menu', 'ui'))

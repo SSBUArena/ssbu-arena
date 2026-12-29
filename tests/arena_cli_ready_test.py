@@ -426,6 +426,23 @@ class Window(Temp):
         self.set(host, 'data_home', lambda: os.path.join(self.d, 'share'))
         self.set(host, 'LIB_EXT', '.dylib')
 
+    def test_logs(self):
+        """the game's logs are reached from SSBU Arena's folder of logs, by a link that is made once"""
+        made = []
+        it = types.SimpleNamespace(path=lambda *p: os.path.join(self.root, *p))
+        self.set(inst.os, 'symlink', lambda to, link: made.append((to, link)))
+        inst.Install.show_logs(it)
+        self.assertEqual(made, [(os.path.join('..', 'current', 'build', 'logs'), os.path.join(self.root, 'logs', 'game'))])
+        put(os.path.join(self.root, 'logs', 'game'), b'')
+        inst.Install.show_logs(it)
+        self.assertEqual(len(made), 1)
+
+        def no(*_a):
+            raise OSError('no links here')
+        os.unlink(os.path.join(self.root, 'logs', 'game'))
+        self.set(inst.os, 'symlink', no)
+        inst.Install.show_logs(it)
+
     def test_mac(self):
         links = {}
         self.set(host, 'MAC', True)
