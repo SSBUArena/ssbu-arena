@@ -770,8 +770,9 @@ int net_rb_send(const void *msg, int n) {
     if (dst && dst != g_rb_dst_said) { char a[16]; g_rb_dst_said = dst; printf("[rbnet] rollback messages go to %s (%s)\n", ip_text(dst, a), room ? "the other player of this Local Wireless room" : dst == g_rb_match_peer ? "the opponent the lobby found" : onl ? "the other player of the game's Online match" : "the game that wrote to this one"); fflush(stdout); }
     /* (2026-12-29) a direct path to it: the message goes straight, and through the lobby as well: the copy that comes second is a pad the other
      * game has already (its frame says so), so a path lost in a fight stops nothing, and the lobby keeps the room's record as before. The pings
-     * and the hints go one way only, the one the match is played on: the round trip measured is that way's. */
-    int straight = rb_straight(dst, p, n);
+     * and the hints go one way only, the one the match is played on: the round trip measured is that way's. The match handshake (rb_net.c
+     * RBH_*) goes through the lobby alone: some of its messages are answered, and sent twice each answer would be two, then four ... */
+    int straight = p[0] >= 1 && p[0] <= 5 ? rb_straight(dst, p, n) : 0;   /* (rb.h RB_MSG_PADS .. RB_MSG_HINT) */
     if (straight && (p[0] == 3 || p[0] == 4 || p[0] == 5)) return 1;      /* (rb.h RB_MSG_PING, RB_MSG_PONG, RB_MSG_HINT) */
     uint8_t b[1500];
     hdr(b, T_RB); s64(b + 4, g_cookie); s32(b + 12, dst);

@@ -541,7 +541,7 @@ static int hs_rx(const uint8_t *p, int n) {
         if (m.nonce != g_match_id || !g_match_id || m.proto != RBH_PROTO) break;
         g_lay_peer_chara = m.m.chara[0]; g_lay_peer_colour = m.m.colour[0]; g_lay_peer_hdr = m.m.items;      /* (A3) */
         memcpy(g_lay_peer, m.m.layout[0], sizeof g_lay_peer); g_lay_peer_has = m.m.has_layout[0]; memcpy(g_lay_peer_ctl, m.m.ctx_hist, sizeof g_lay_peer_ctl); memcpy(g_lay_peer_sq, m.m.ctx_stage, sizeof g_lay_peer_sq); g_lay_peer_sq_ok = 1; g_lay_have_peer = 1;
-        if (g_lay_have_mine && !m.echo && !lay_test_none()) hs_send(&g_lay_mine, sizeof g_lay_mine);
+        if (g_lay_have_mine && !m.echo && !lay_test_none()) { RbhMsg ans = g_lay_mine; ans.echo = 1; hs_send(&ans, sizeof ans); }      /* (2026-12-29) marked as an answer: without it the two games answered each other's answers for the whole match */
         break;
     case RBH_REFUSE:                                    /* about our wait, or from the other game's wait we deal with */
         if (!waiting || !((m.echo && m.echo == g_hs_nonce) || (g_hs_peer_nonce && m.nonce == g_hs_peer_nonce))) break;
