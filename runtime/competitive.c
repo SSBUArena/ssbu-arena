@@ -132,6 +132,8 @@ static int comp_lua_int_arg(uint64_t L, int n, int fallback) {
 static void comp_open_local(Ctx *c, void *user) {
     (void)user;
     int cmd = comp_lua_int_arg(c->x[0], 4, 0);
+    {   int rbn_ba_allowed(void);      /* Battle Arena is taken out (rb_net.c): the tile of a menu made by an older version does nothing (no results to Lua) */
+        if (cmd == 7 && !rbn_ba_allowed()) { printf("competitive UI: Battle Arena is not part of this version: nothing opened\n"); fflush(stdout); c->x[0] = 0; return; } }
     /* Preserve the Lua C function's argument/result-stack convention. */
     g_pallet_orig(c);
     uint8_t *p = comp_pallet();

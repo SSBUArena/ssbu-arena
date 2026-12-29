@@ -191,7 +191,8 @@ static uint32_t sq_obj32(uint64_t a) {
 #else
 #define BACSS_DEFAULT 1
 #endif
-int dm_bacss_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_BA_SQUAD_CSS"); v = e && *e ? atoi(e) : BACSS_DEFAULT; } return v == 1; }
+int rbn_ba_allowed(void);      /* (rb_net.c) Battle Arena is taken out: 0 unless SSBU_BATTLE_ARENA is set, and none of its hooks is put in */
+int dm_bacss_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_BA_SQUAD_CSS"); v = !rbn_ba_allowed() ? 0 : e && *e ? atoi(e) : BACSS_DEFAULT; } return v == 1; }
 int dm_bacss_native(void) { return dm_bacss_on() && rd32(GA(0x71053040f0ULL)) == 0x02020000u; }
 /* (run cshimgui, 2026-11-09: the ImGui squad of Battle Arena, SSBU_BA_SQUAD_CSS=0, DESYNC 850: the fighter loaded ahead stood by
  * (status b7) a frame apart, the same race as the game's own squad) the hold / put / ready gates of a fighter loaded ahead act in
@@ -2210,7 +2211,7 @@ static void bacss_init(void) {
     {   const char *e = getenv("SSBU_BA_SQUAD_CSS"), *k = getenv("SSBU_SQ_B7FIX"); (void)e; g_b7fix = dm_bacss_on() && !(k && k[0] == '0'); }
     if (getenv("SSBU_SQ_MSGLOG")) printf("[squadcss] RESEARCH: room message hook %d\n", hook_install(GA(0x7101685cb0ULL), msg_send_hook, NULL, &g_orig_msg_send));
     if (getenv("SSBU_SQ_MSGLOG") || g_b7fix > 0) printf("[squadcss] hook on the room's received messages: %d (b7 owner fix %s)\n", hook_install(GA(0x7101698160ULL), msg_recv_hook, NULL, &g_orig_msg_recv), g_b7fix > 0 ? "on" : "off");
-    const char *e = getenv("SSBU_BA_SQUAD_CSS"); g_bacss = e && *e ? atoi(e) : BACSS_DEFAULT;      /* (default: BACSS_DEFAULT, 0 in 0.2.45) */
+    const char *e = getenv("SSBU_BA_SQUAD_CSS"); g_bacss = !rbn_ba_allowed() ? 0 : e && *e ? atoi(e) : BACSS_DEFAULT;      /* (default: BACSS_DEFAULT, 0 in 0.2.45) */
     if (g_bacss == 1) { const char *k = getenv("SSBU_SQ_ORDERSIDE"); g_orderside = !(k && k[0] == '0');
         printf("[squadcss] hooks on the matchup's messages %d, side of a station %d (order side fallback %s)\n", hook_install(GA(0x710197c2f0ULL), order_msg_hook, NULL, &g_orig_order_msg),
                g_orderside ? hook_install(GA(0x71016ea430ULL), side_of_hook, NULL, &g_orig_side_of) : -1, g_orderside ? "on" : "off"); }
