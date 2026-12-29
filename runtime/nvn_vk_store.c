@@ -397,7 +397,7 @@ again:
     for (;;) {
         DWORD w = WaitForMultipleObjects((DWORD)VKS.nthread, th, TRUE, 500);
         if (w != WAIT_TIMEOUT) break;
-        g_store_pct = (int)(100 * (uint64_t)VKS.scanned / (VKS.total ? VKS.total : 1));
+        g_store_pct = VKS.listed ? (int)(100 * (LONG64)VKS.nlisted / (VKS_NPLACE ? VKS_NPLACE : 1)) : (int)(100 * (uint64_t)VKS.scanned / (VKS.total ? VKS.total : 1));
         { char n[160]; snprintf(n, sizeof n, "first start: preparing the game data, %d %% (once; a few minutes on a slow disk)", g_store_pct); display_title_note(n); }
         if (tk() - last > 5 * fq.QuadPart) {
             last = tk();

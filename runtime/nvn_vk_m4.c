@@ -17,7 +17,7 @@ typedef struct { uint8_t unit, dim, shadow; uint16_t binding; } VSmp;
 typedef struct VStage {
     uint64_t h, hb;                                /* h: this variant (code, constants, canonical key, forced outputs); hb: code and constants only */
     int stage, code_len, ok; volatile LONG state, cp_state;      /* state: 1 being made, 2 made (ok says how it went); cp_state: compute pipeline 0 none, 1 being made, 2 made */
-    uint32_t key[4], fo, in_attr, out_attr, id, cbufs, ssbos, ssbo_w, images, dep, tex_units; int uses_alpha, nsmp, cp_recorded, from_rec, fragonly, temp;      /* fragonly (session 9): handed over by a program without a vertex stage */
+    uint32_t key[4], fo, in_attr, out_attr, id, cbufs, ssbos, ssbo_w, images, dep, tex_units; int uses_alpha, nsmp, cp_recorded, from_rec, fragonly, temp, sw_named;      /* fragonly (session 9): handed over by a program without a vertex stage */
     VkPipeline cp; VkPipelineLayout cl; VkDescriptorSetLayout cdl[2];      /* compute stage: its pipeline */
     uint32_t local[3];
     VSmp smp[64];
@@ -2474,7 +2474,7 @@ static int seed_late_mode(void) {
 typedef struct { uint64_t hp; uint32_t share, menu; } SwCode;
 static int *g_sw_i[2]; static uint8_t *g_sw_q /* 1 queued behind, 2 queued in front */, *g_sw_share, *g_sw_fight; static SwCode *g_sw_hp; static int g_sw_nhp;      /* entries by vertex / fragment stage; the codes it names, sorted */
 static volatile int g_sw_round;                    /* macOS prep: 0..2 = sw_on() rounds, 3 = done */
-static LONG64 g_sw_n, g_sw_later; static int g_sw_min = SW_MOST;      /* the preparation makes the pipelines with this share now */
+static LONG64 g_sw_nst, g_sw_n, g_sw_later; static int g_sw_min = SW_MOST;      /* the preparation makes the pipelines with this share now */
 static volatile LONG g_sw_load; static int g_sw_cap = 1;      /* workers for the list behind the menus */
 static struct Job *g_sw_last_head, *g_sw_last_tail; static int g_sw_last_open;      /* programs nobody named, kept until the preparation has made the list (sw_last) */
 static __thread int t_sw_behind;                   /* this worker runs a job of the preparation */
@@ -2529,11 +2529,13 @@ static void sw_stage_made(const VStage *v) {       /* g_sh_lock held: v can be d
     const int *ix = g_sw_i[w];
 #define SW_H(i) (w ? g_seed_pr[ix[i]].fs_h : g_seed_pr[ix[i]].vs_h)
     while (lo < hi) { int m = (lo + hi) / 2; if (SW_H(m) < v->h) lo = m + 1; else hi = m; }
+    int hit = lo < g_seed_n && SW_H(lo) == v->h;
     for (; lo < g_seed_n && SW_H(lo) == v->h; lo++) {
         const PipeRec *r = &g_seed_pr[ix[lo]];
         if (r->compute || (w ? !pw_stage_find(0, r->vs_h) : r->fs_h && !pw_stage_find(1, r->fs_h))) continue;
         sw_queue(ix[lo], t_sw_behind);
     }
+    if (hit && !v->sw_named) { ((VStage *)v)->sw_named = 1; g_sw_nst++; }      /* a stage the list names is made: what mac_plan_share counts */
 #undef SW_H
 }
 static void sw_handed(const VStage *v) {           /* a worker, after a program of the game: its stages may have been there already */
@@ -4436,8 +4438,9 @@ static DWORD WINAPI sweep_main(void *arg) {
 #ifdef __APPLE__
 /* (29/12) macOS, the list made part by part (pcs_plan): its two halves, each measured by its own work, as shares of the time. The
  * translation (MAC_TR of the whole): the stages made of those the list names. Before, only files read counted, which begin after it: 0 %
- * for 95 s. The list: its last pipelines take much longer than its first (measured on an M4, 19,370 pipelines: half of them after 25 % of
- * the time, three quarters after 59 %), so the time left was a third too short in the middle: 0.15 x + 0.85 x^2 follows that to 3 %. */
+ * for 95 s; then g_prep_stages alone, which the list's own rounds do not count (sw_variants makes theirs): 0 % for 60 s. The list: its
+ * last pipelines take longer than its first (measured on an M4, the pack written as it goes: 36 % of them after 27 % of the time, 60 %
+ * after 55 %, 75 % after 68 %): 0.65 x + 0.35 x^2 follows that to 4 %. */
 #define MAC_TR 0.40                                 /* (an estimate: the time left is shown only during the list and does not depend on it) */
 static int u64_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 static int seed_nstage(void) {                     /* how many different stages the list names */
@@ -4452,11 +4455,11 @@ static int seed_nstage(void) {                     /* how many different stages 
     return n = u;
 }
 static double mac_plan_share(void) {
-    double x = g_seed_queued ? (double)g_seed_done / (double)g_seed_n : 0.0, y = seed_nstage() > 0 ? (double)(g_prep_stages + g_prep_had) / (double)seed_nstage() : 0.0;
+    double x = g_seed_queued ? (double)g_seed_done / (double)g_seed_n : 0.0, y = seed_nstage() > 0 ? (double)(g_sw_nst > g_prep_stages + g_prep_had ? g_sw_nst : g_prep_stages + g_prep_had) / (double)seed_nstage() : 0.0;
     if (x > 1.0) x = 1.0;
     if (y > 1.0) y = 1.0;
     if (g_seed_queued) y = 1.0;
-    return MAC_TR * y + (1.0 - MAC_TR) * (0.15 * x + 0.85 * x * x);
+    return MAC_TR * y + (1.0 - MAC_TR) * (0.65 * x + 0.35 * x * x);
 }
 #endif
 static void prep_work_progress(int loadall, int *store_phase, double *out_f, LONG64 *out_dn, LONG64 *out_tot) {
