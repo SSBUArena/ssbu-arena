@@ -211,7 +211,8 @@ static DWORD WINAPI ldn_agent(LPVOID unused) {
         int ba_room = L.state == LS_STA_CONNECTED && L.ba;
         ReleaseSRWLockExclusive(&L.lock);
         {   int rbn_ba_mode(void); void rbn_ba_set_mode(int m); void menu_popup(const char *title, const char *text); int m = rbn_ba_mode();      /* (Battle Arena) */
-            if (ba_room && m == 0) { rbn_ba_set_mode(2); menu_popup("Battle Arena room", "This room plays Squad Strike: 3 fighters each, 1 stock each, in one match. Your fighter on this screen is fighter 1; open the menu to choose fighters 2 and 3 (else they are random)."); }
+            int rbn_ba_allowed(void);
+            if (ba_room && m == 0 && rbn_ba_allowed()) { rbn_ba_set_mode(2); menu_popup("Battle Arena room", "This room plays Squad Strike: 3 fighters each, 1 stock each, in one match. Your fighter on this screen is fighter 1; open the menu to choose fighters 2 and 3 (else they are random)."); }
             else if (!ba_room && m == 2) rbn_ba_set_mode(0); }
     }
 }
