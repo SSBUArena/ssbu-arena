@@ -4812,7 +4812,7 @@ int nvn_vk_boot_paint(int busy) {
  * presents black for about 6 s, and the window looked dead. Kirby stays over those pictures: the present is the game's own, at its own
  * time, only what is laid into the window is ours. Over at the first picture with something in it, told by the 16x9 copy that the
  * flash detector takes of every presented picture (read 8 presents later: the fade from black has just begun); the game's small
- * loading mark in the corner alone is not one. At the latest after 30 s, or in a fight. SSBU_LOADING_BLACK=0: the black is shown. */
+ * loading mark in the corner alone is not one. At the latest after 20 s (a start that really stays dark is never hidden), or in a fight. SSBU_LOADING_BLACK=0: the black is shown. */
 static int boot_black(LONG64 frame) {
     static int st, n; static LONG64 t0;
     if (st == 2) return 0;
@@ -4826,7 +4826,7 @@ static int boot_black(LONG64 frame) {
     double s = (double)(tk() - t0) / (double)fq.QuadPart;
     int lit = 0, mean = 0;
     if (g_fl.hn) { const FlFrame *f = &g_fl.hist[g_fl.hn - 1]; mean = f->mean; for (int i = 0; i < FL_W * FL_H; i++) lit += f->lum[i] >= 12; }
-    if (lit < 8 && s < 30.0 && !g_in_fight) { n++; return 1; }
+    if (lit < 8 && s < 20.0 && !g_in_fight) { n++; return 1; }
     st = 2;
     printf("display: the loading animation stayed over %d black pictures of the game, %.2f s, until frame %lld (%s: %d of %d cells lit, mean %d)\n", n, s, (long long)frame, lit >= 8 ? "its first picture" : g_in_fight ? "a fight" : "the time was up", lit, FL_W * FL_H, mean);
     fflush(stdout);
