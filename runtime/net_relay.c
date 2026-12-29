@@ -855,7 +855,7 @@ static void peers_tick(uint64_t t) {
     for (int i = 0; i < g_npeers; i++) {
         Peer *q = &g_peers[i];
         if (q->state == PS_DIRECT && t - q->last_ack >= FRESH_MS) {
-            q->state = PS_RELAYED; q->since = t;
+            q->state = PS_RELAYED; q->since = q->next_hello = t;
             snprintf(lines[nl++], sizeof lines[0], "direct path to %s went quiet: through the lobby", q->name);
         } else if (q->state == PS_PUNCHING && t - q->since >= PUNCH_FOR_MS) {
             q->state = PS_RELAYED;
@@ -930,6 +930,7 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
                 q->last_ack = q->last_rx = t;
                 if (q->state != PS_DIRECT || (c == 1 && q->via == 0)) {
                     q->state = PS_DIRECT;
+                    q->next_hello = t;                               /* relayed, the next one can be 5 s away: without answers meanwhile it went quiet again */
                     q->via = c;
                     snprintf(line, sizeof line, "%s: direct path %s (%d ms)", q->name, c ? "at home" : "over the internet", q->rtt);
                 }
