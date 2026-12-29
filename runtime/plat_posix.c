@@ -1984,17 +1984,17 @@ BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) {
     m->dwMemoryLoad = (DWORD)(m->ullTotalPhys ? 100 - m->ullAvailPhys * 100 / m->ullTotalPhys : 0);
     return TRUE;
 }
-#ifdef __APPLE__
-/* the same with the private bytes as macOS counts them (the engine's reports) */
+/* the same for the engine's reports; macOS: with the private bytes as it counts them */
 BOOL K32GetProcessMemoryInfo(HANDLE p, void *out, DWORD cb) {
     PROCESS_MEMORY_COUNTERS m;
-    task_vm_info_data_t v; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     if (!GetProcessMemoryInfo(p, &m, sizeof m)) return FALSE;
+#ifdef __APPLE__
+    task_vm_info_data_t v; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &n) == KERN_SUCCESS) m.PagefileUsage = m.PrivateUsage = (SIZE_T)v.phys_footprint;
+#endif
     m.cb = cb; memcpy(out, &m, cb < sizeof m ? cb : sizeof m);
     return TRUE;
 }
-#endif
 BOOL GetProcessMemoryInfo(HANDLE p, PROCESS_MEMORY_COUNTERS *pmc, DWORD cb) {
     (void)p;
     memset(pmc, 0, cb < sizeof *pmc ? cb : sizeof *pmc);

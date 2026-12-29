@@ -40,10 +40,8 @@ typedef struct MODULEENTRY32 { DWORD dwSize, modBaseSize; BYTE *modBaseAddr; HMO
 #define Module32Next(s, e) ((void)(e), FALSE)
 #define OpenThread(access, inherit, id) ((HANDLE)NULL)
 
-#ifdef __APPLE__
 #undef K32GetProcessMemoryInfo
 BOOL K32GetProcessMemoryInfo(HANDLE p, void *out, DWORD cb);
-#endif
 
 #define GetSystemTimePreciseAsFileTime GetSystemTimeAsFileTime
 #define __readgsqword(o) ((uint64_t)GetCurrentThreadId())  /* (memo.c: offset 0x48, the thread's id) */
