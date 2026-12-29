@@ -4137,49 +4137,81 @@ static int prep_list(const char *dir) {
     }
     return g_prep_nfiles;
 }
+/* THE STORE'S OWN NOTE. Session 12: the store belongs to ONE data.arc: `store_source.txt` in its folder holds the archive's size and
+ * modification time (and the store's own version, "+materials"); an archive that differs (a game update, another dump) makes it stale.
+ * (29/12) A store WITHOUT the note "was taken as belonging to the archive that is there now and got the note": a folder copied by hand from
+ * before the material files (508 containers of 517, no material file, one file of 0 bytes) passed for whole, and what it lacked was made in the
+ * fights. Now the note's second line says how many files there are and their bytes, it is written only after a WHOLE build, and
+ * store_check asks, BEFORE the preparation's marker is looked at: no note, other numbers than the note's, an empty file or a build
+ * that was interrupted = the files, the note and the marker are removed and the store is built again, and the log says why.
+ * A note without the second line (made before today) is good when nothing is missing or empty. A folder named with
+ * SSBU_VK_CONTAINERS is taken as it is. SSBU_VK_STORE_CHECK=0: only another archive or an interrupted build is seen. */
+static int g_store_whole = -1;                     /* 1: the store can be used; 0: it has to be built */
+static char g_store_stamp[96];
+static const char *store_dir(void) { return getenv("SSBU_VK_CONTAINERS") ? getenv("SSBU_VK_CONTAINERS") : "../cache/vk_containers2"; }
+static void store_held(char *out, size_t n, int *nc, int *nm, int *empty) {      /* what prep_list found */
+    unsigned long long b = 0; *nc = *nm = *empty = 0;
+    for (int i = 0; i < g_prep_nfiles; i++) { b += g_prep_file[i].size; *empty += !g_prep_file[i].size; if (strstr(g_prep_file[i].name, ".nush")) ++*nm; else ++*nc; }
+    snprintf(out, n, "%d containers, %d material files, %llu bytes", *nc, *nm, b);
+}
+static void store_note_write(const char *dir) {
+    char path[400], now[96]; int nc, nm, ne;
+    if (!g_store_stamp[0]) return;
+    store_held(now, sizeof now, &nc, &nm, &ne);
+    if (ne) return;
+    snprintf(path, sizeof path, "%s/store_source.txt", dir);
+    FILE *f = fopen(path, "wb");
+    if (f) { fprintf(f, "%s%s\n", g_store_stamp, now); fclose(f); }
+}
+static void store_check(void) {
+    const char *dir = store_dir(), *rom = getenv("SSBU_ROMFS");
+    char arc[400], path[400], note[400], was[96] = "", held[96] = "", now[96] = "", why[300] = "", *stamp = g_store_stamp;
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    int nc, nm, ne;
+    snprintf(arc, sizeof arc, "%s\\data.arc", rom && rom[0] ? rom : "..\\romfs");
+    if (GetFileAttributesA(arc) == INVALID_FILE_ATTRIBUTES) strcat(arc, "p");      /* the light archive (arcpack.c) */
+    int arcl_stamp(const char *dir, char *out, size_t n);                           /* arclink.c */
+    if (GetFileAttributesA(arc) == INVALID_FILE_ATTRIBUTES) arc[strlen(arc) - 1] = 'l';   /* the linked archive (arclink.c): its map's stamp */
+    if (arc[strlen(arc) - 1] == 'l') { if (!arcl_stamp(rom && rom[0] ? rom : "..\\romfs", stamp, sizeof g_store_stamp)) stamp[0] = 0; }
+    else if (GetFileAttributesExA(arc, GetFileExInfoStandard, &fa)) snprintf(stamp, sizeof g_store_stamp, "data.arc size %llu time %08lx%08lx\n", (unsigned long long)(((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow), (unsigned long)fa.ftLastWriteTime.dwHighDateTime, (unsigned long)fa.ftLastWriteTime.dwLowDateTime);
+    if (stamp[0] && vks_nush_on()) { size_t sl = strcspn(stamp, "\r\n"); snprintf(stamp + sl, sizeof g_store_stamp - sl, " +materials\n"); }      /* (all shaders) the store's own version */
+    if (!prep_list(dir)) { g_store_whole = 0; return; }
+    g_store_whole = 1;
+    store_held(now, sizeof now, &nc, &nm, &ne);
+    snprintf(note, sizeof note, "%s/store_source.txt", dir);
+    FILE *f = fopen(note, "rb");
+    if (f) { if (!fgets(was, sizeof was, f)) was[0] = 0; else if (!fgets(held, sizeof held, f)) held[0] = 0; fclose(f); held[strcspn(held, "\r\n")] = 0; }
+    int named = getenv("SSBU_VK_CONTAINERS") != NULL, check = !named && !(getenv("SSBU_VK_STORE_CHECK") && !atoi(getenv("SSBU_VK_STORE_CHECK")));
+    snprintf(path, sizeof path, "%s/store_building.txt", dir);
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) snprintf(why, sizeof why, "its making was interrupted");
+    else if (stamp[0] && was[0] && strcmp(stamp, was)) snprintf(why, sizeof why, "it was made from another data.arc or by an older version (%.*s; now %.*s)", (int)strcspn(was, "\r\n"), was, (int)strcspn(stamp, "\r\n"), stamp);
+    else if (!check || !stamp[0]) ;                /* no archive to build it from: what is there is used */
+    else if (ne) snprintf(why, sizeof why, "%d of its files are empty", ne);
+    else if (!was[0]) snprintf(why, sizeof why, "it has no note of a whole making");
+    else if (held[0] ? strcmp(held, now) != 0 : vks_nush_on() && (nc < VKS_LIST_NCONT || nm < VKS_LIST_NNUSH))
+        snprintf(why, sizeof why, "files are missing or others (there: %s; expected: %s)", now, held[0] ? held : "at least " VKS_STR(VKS_LIST_NCONT) " containers, " VKS_STR(VKS_LIST_NNUSH) " material files");
+    if (!why[0]) { if (stamp[0] && !held[0] && !named) store_note_write(dir); return; }
+    if (!stamp[0]) { g_store_whole = 0; return; }  /* interrupted, and no archive here: nothing is removed */
+    printf("nvn_vk_store: the container store in %s is made again whole: %s. Its files and the preparation's marker are removed\n", dir, why);
+    DeleteFileA(note);                             /* first: from here on the folder is not a whole one, whatever stops us */
+    DeleteFileA(g_prep_marker);
+    for (int i = 0; i < g_prep_nfiles; i++) { snprintf(path, sizeof path, "%s/%s", dir, g_prep_file[i].name); DeleteFileA(path); }
+    g_prep_nfiles = 0;
+    g_store_whole = 0;
+}
 static DWORD WINAPI prep_main(void *arg) {
     /* session 11: the default store is the one the HOST writes (nvn_vk_store.c: 393 containers of effect / container files
      * + the layout archives' ones); the folder of the Python tool (..\cache\vk_containers) is used only when named. */
-    const char *dir = getenv("SSBU_VK_CONTAINERS") ? getenv("SSBU_VK_CONTAINERS") : "../cache/vk_containers2";
+    const char *dir = store_dir();
     char path[400];
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     (void)arg;
-    /* Session 12: the store belongs to ONE data.arc. `store_source.txt` in the store's folder holds the archive's size and
-     * modification time; an archive that differs (a game update, another dump) makes the store stale: its *.bnsh files and
-     * the preparation's marker are removed and the store is built again. A store without the file (made before session 12)
-     * is taken as belonging to the archive that is there now and gets the file. */
-    char stamp[96] = "", spath[400];
-    int stale = 0;
-    {   const char *rom = getenv("SSBU_ROMFS");
-        char arc[400];
-        WIN32_FILE_ATTRIBUTE_DATA fa;
-        snprintf(arc, sizeof arc, "%s\\data.arc", rom && rom[0] ? rom : "..\\romfs");
-        if (GetFileAttributesA(arc) == INVALID_FILE_ATTRIBUTES) strcat(arc, "p");      /* the light archive (arcpack.c) */
-        int arcl_stamp(const char *dir, char *out, size_t n);                           /* arclink.c */
-        if (GetFileAttributesA(arc) == INVALID_FILE_ATTRIBUTES) arc[strlen(arc) - 1] = 'l';   /* the linked archive (arclink.c): its map's stamp */
-        if (arc[strlen(arc) - 1] == 'l') { if (!arcl_stamp(rom && rom[0] ? rom : "..\\romfs", stamp, sizeof stamp)) stamp[0] = 0; }
-        else if (GetFileAttributesExA(arc, GetFileExInfoStandard, &fa)) snprintf(stamp, sizeof stamp, "data.arc size %llu time %08lx%08lx\n", (unsigned long long)(((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow), (unsigned long)fa.ftLastWriteTime.dwHighDateTime, (unsigned long)fa.ftLastWriteTime.dwLowDateTime);
-        if (stamp[0] && vks_nush_on()) { size_t sl = strcspn(stamp, "\r\n"); snprintf(stamp + sl, sizeof stamp - sl, " +materials\n"); }      /* (all shaders) the store's own version */
-        snprintf(spath, sizeof spath, "%s/store_source.txt", dir);
-        FILE *sf = fopen(spath, "rb");
-        char was[96] = "";
-        if (sf) { if (!fgets(was, sizeof was, sf)) was[0] = 0; fclose(sf); }
-        if (stamp[0] && was[0] && strcmp(stamp, was)) {
-            stale = 1;
-            printf("nvn_vk_store: STALE: the container store in %s was made from another data.arc (%.60s now: %.60s): its files and the preparation's marker are removed, the store is built again\n", dir, was, stamp);
-            if (prep_list(dir)) for (int i = 0; i < g_prep_nfiles; i++) { snprintf(path, sizeof path, "%s/%s", dir, g_prep_file[i].name); DeleteFileA(path); }
-            DeleteFileA(g_prep_marker); g_prep_marked = 0;
-            DeleteFileA(spath);
-        }
-    }
-    snprintf(path, sizeof path, "%s/store_building.txt", dir);
-    if (!prep_list(dir) || GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+    if (g_store_whole != 1) {
         g_prep_state = 5;                          /* the store is being built: the progress overlay says so */
-        vks_build(dir);
+        int made = vks_build(dir);
         prep_list(dir);
-        stale = 1;
+        if (made > 0 && g_prep_nfiles) store_note_write(dir);      /* only a whole one gets its note; without it the next start builds again */
     }
-    if (stamp[0] && g_prep_nfiles && (stale ||GetFileAttributesA(spath) == INVALID_FILE_ATTRIBUTES)) { FILE *sf = fopen(spath, "wb"); if (sf) { fputs(stamp, sf); fclose(sf); } }
     if (!g_prep_nfiles) {
         g_prep_state = 3;
         printf("nvn_vk_prep: NO PREPARATION: no *.bnsh file in %s and none could be made from data.arc. A container the game hands over inside a fight will be translated and compiled at its draws.\n", dir);
@@ -4650,6 +4682,7 @@ static void prep_start(void) {
     }
     xprog_load();
     if (g_xprog) { size_t ml = strlen(g_prep_marker) - 4; snprintf(g_prep_marker + ml, sizeof g_prep_marker - ml, "_x%08x.txt", g_xprog_id); }
+    if (on && g_m4_on) store_check();              /* before the marker: a store that is not whole takes the marker with it */
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         /* 2026-10-16, the owner's order ("all of them during the white screen at the start, with a small loading screen"):
          * graphics.ini shader_load = start (default; SSBU_VK_LOAD_AT_START=0/1 wins, SSBU_VK_PREP_KEEP=<n> too): EVERY

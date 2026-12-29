@@ -57,6 +57,8 @@ static struct {
  * archive is read as before. SSBU_VK_STORE_LIST=0: always the whole archive. */
 typedef struct { uint64_t at; uint32_t size; uint64_t fp; } VksPlace;
 #include "nvn_vk_store_list.h"
+#define VKS_STR_(x) #x
+#define VKS_STR(x) VKS_STR_(x)
 static __declspec(thread) uint64_t t_vks_found[1024]; static __declspec(thread) int t_vks_nfound;      /* (the dump) what the file being read holds */
 static void vks_note(uint64_t h) { if (VKS.dump && t_vks_nfound < 1024) t_vks_found[t_vks_nfound++] = h; }
 
@@ -84,8 +86,9 @@ static void vks_keep(const uint8_t *blob, uint32_t size, int raw) {
     LeaveCriticalSection(&VKS.lock);
     snprintf(path, sizeof path, "%s/%016llx.bnsh", VKS.dir, (unsigned long long)h);
     FILE *f = fopen(path, "wb");
-    if (!f || fwrite(blob, 1, size, f) != size) InterlockedIncrement(&VKS.fail);
-    if (f) fclose(f);
+    int bad = !f || fwrite(blob, 1, size, f) != size;
+    if (f && fclose(f)) bad = 1;      /* (29/12) a full disk is often said only here */
+    if (bad) InterlockedIncrement(&VKS.fail);
     InterlockedIncrement(&VKS.ncont);
     InterlockedExchangeAdd64(&VKS.bytes_out, size);
     if (raw) InterlockedIncrement64(&VKS.raw);
@@ -123,8 +126,9 @@ static void vks_nush_in(const uint8_t *buf, size_t len) {
         snprintf(path, sizeof path, "%s/%016llx.nush", VKS.dir, (unsigned long long)(fnv(0xcbf29ce484222325ULL, out, n) ^ ((uint64_t)n << 40)));
         vks_note(fnv(0xcbf29ce484222325ULL, out, n) ^ ((uint64_t)n << 40));
         FILE *f = fopen(path, "wb");
-        if (!f || fwrite(out, 1, n, f) != n) InterlockedIncrement(&VKS.fail);
-        if (f) fclose(f);
+        int bad = !f || fwrite(out, 1, n, f) != n;
+        if (f && fclose(f)) bad = 1;      /* (29/12) a full disk is often said only here */
+        if (bad) InterlockedIncrement(&VKS.fail);
         InterlockedIncrement(&VKS.nnush); InterlockedExchangeAdd(&VKS.nnushp, np); InterlockedExchangeAdd64(&VKS.bytes_out, (LONG64)n);
     }
     free(out);
