@@ -2,6 +2,9 @@
 
     python tools/dev/padfight.py run <out folder> [--mac | --linux] [--build <folder>] [--exe <name>] [--only 1,2,..]
     python tools/dev/padfight.py cmp <out folder A> <out folder B>
+    ... run / cmp with --roster: 21 short fights of four fighters, the whole roster (no Mii Fighters), about 1 minute each
+    ... run / cmp with --plain: fights 1 and 3 with the same bots and no rollback machinery at all (Linux)
+    python tools/dev/padfight.py run <out folder> --net host:<port> | join:<address>:<port> [--mac]    fights 1 and 3 as a real network match
     python tools/dev/padfight.py pairs <out folder>            one system against itself: fights 1 and 2, 3 and 4 are the same fight, two starts
 
 Each fight: both players are bots of a fixed seed (the pads depend on the frame's number alone), fixed seeds and clocks for the
@@ -23,7 +26,24 @@ SEQ = ('@movie @draws:36-44/30 30:Z @draws:700-800/40 60:W 60:Z 240:W 60:Z 240:W
        '@draws:150-230/40 30:u/30 20:r/10 30:Z 90 @untilmark:dmsetup1:Z/60')
 FIGHTS = [('p1=mario,p2=fox,stage=battle_field', 0), ('p1=mario,p2=fox,stage=battle_field', 4),
           ('p1=ice_climber,p2=cloud,stage=poke_stadium2', 0), ('p1=ice_climber,p2=cloud,stage=poke_stadium2', 4)]
-FRAMES = 5400
+FRAMES, PLAIN = 5400, False
+# the whole roster: 4 fighters a fight, all loaded before it starts (1 and 2 the bots, 3 and 4 the game's own CPU players), 1,200 frames, no
+# rollback, as fast as the computer can (no pacing: the frames do not depend on it), the six Ranked stages in turn
+STAGES = ['battle_field', 'battle_field_s', 'end', 'poke_stadium2', 'animal_village', 'animal_city']
+ROSTER = ('mario donkey link samus samusd yoshi kirby fox pikachu luigi ness captain purin peach daisy koopa ice_climber sheik '
+          'zelda mariod pichu falco marth lucina younglink ganon mewtwo roy chrom gamewatch metaknight pit pitb szerosuit wario '
+          'snake ike ptrainer diddy lucas sonic dedede pikmin lucario robot toonlink wolf murabito rockman wiifit rosetta littlemac '
+          'gekkouga palutena pacman reflet shulk koopajr duckhunt ryu ken cloud kamui bayonetta inkling ridley simon richter krool '
+          'shizue gaogaen packun jack brave buddy dolly master tantan pickel edge element demon trail mario').split()
+
+
+def roster():
+    """The roster's fights in place of the four above."""
+    global FIGHTS, FRAMES
+    FIGHTS = [(','.join('p%d=%s' % (k + 1, f) for k, f in enumerate(ROSTER[i:i + 4])) + ',cpu=9,stage=' + STAGES[i // 4 % 6], 0) for i in range(0, len(ROSTER), 4)]
+    FRAMES = 1200                                         # (20 s: 21 fights in about 26 minutes, some 54 s each for the start and the menus)
+
+
 QUIET = dict(OPENSMASH_BETA_DATA='0', OPENSMASH_SETUP_REPORTS='0', OPENSMASH_FORCED_UPDATE='0', SSBU_INSTALL_PATH_FILE='0',
              SSBU_ARENA_AUTO_REPORT='0', SSBU_ARENA_EXIT_REPORT='0', SSBU_ARENA_UPDATE='off', SSBU_BETA_DATA='0', SSBU_DISCORD='0', SSBU_NEWS='0')
 
@@ -37,7 +57,7 @@ def run(out, sysarg, build, exe, only):
     build = os.path.abspath(build or os.path.join(ROOT, {'--mac': 'build-macos', '--linux': 'build-linux'}.get(sysarg, 'build')))
     bad = 0
     for i, (match, late) in enumerate(FIGHTS, 1):
-        if only and i not in only:
+        if only and i not in only or PLAIN and late:
             continue
         o = os.path.join(out, str(i))
         os.makedirs(os.path.join(o, 'userdata'))
@@ -51,6 +71,11 @@ def run(out, sysarg, build, exe, only):
                    SSBU_DEBUG_END=str(FRAMES), SSBU_RB='1', SSBU_RB_NET='loop,%d' % late, SSBU_RB_NET_DELAY='1', SSBU_RB_NET_BOT='7',
                    SSBU_RB_NET_BOT_RICH='1', SSBU_RB_NET_DETAIL='1', SSBU_RB_GENLOG='1', SSBU_FIGHT_HASH='1', SSBU_DETERMINISTIC='1',
                    SSBU_FIXED_SEED='1', SSBU_RB_NET_LOOP_SEED='0x5353425531', SSBU_ONLINE='off')
+        if PLAIN:                                         # the same bots without the rollback machinery (Linux has none yet): the fighters' lines of game.log
+            env = {k: v for k, v in env.items() if not k.startswith('SSBU_RB')}
+            env.update(SSBU_RB='0', SSBU_PADFIX='7', SSBU_RB_NET_BOT_RICH='1', SSBU_RB_NET_LOOP_SEED='0x5353425531')
+        elif FRAMES < 5400:
+            env['SSBU_RB_NET_PACE'] = '0'
         if not sysarg:
             env.update(SSBU_R1_GAMEDLL='ssbu_game_r1.dll', SSBU_NRO_BIN='nro_bin_eh_o2r1', SSBU_RB_TLS='2')
         cmd = [sys.executable, os.path.join(ROOT, 'scripts', 'run.py'), '--build', build, '--userdata', at('userdata'), '--log', at('game.log'),
@@ -60,7 +85,7 @@ def run(out, sysarg, build, exe, only):
             r = subprocess.run(cmd + [x for k, v in env.items() for x in ('--env', k + '=' + v)], cwd=o, env=dict(os.environ, **QUIET),
                                stdout=f, stderr=subprocess.STDOUT).returncode
         y, x, z = text(at('game.log')), text(at('r1.txt')), text(at('rbn.txt'))
-        n = len(re.findall(r'^f \d+ h ', z, re.M))
+        n = len(lines(y)) // (3 if 'ice_climber' in match else 2) if PLAIN else len(re.findall(r'^f \d+ h ', z, re.M))
         crash = [k for k in ('HOST EXCEPTION', 'GUEST TRAP', 'r1: CRASH') if k in y or k in x]
         impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
         ok = n >= FRAMES - 60 and not crash and not any(map(int, impossible))
@@ -81,7 +106,59 @@ def run(out, sysarg, build, exe, only):
     return bool(bad)
 
 
+def net(who, out, sysarg, build, exe, only):
+    """One side of a real match over the network with rollback: who = host[:<port>] or join:<address>:<port>. The lobby is inside the host's
+    game: no server. The two games must be told to trust each other (their code numbers differ on two systems): NETCODE, tests only."""
+    out = os.path.abspath(out)
+    build = os.path.abspath(build or os.path.join(ROOT, 'build-macos' if sysarg == '--mac' else 'build'))
+    bad = 0
+    for i in (1, 3):
+        if only and i not in only:
+            continue
+        o = os.path.join(out, str(i))
+        os.makedirs(os.path.join(o, 'userdata'))
+        at = lambda n: os.path.join(o, n)  # noqa: E731
+        open(at('dlc_none.txt'), 'w').close()
+        mode, _, rest = who.partition(':')
+        addr, _, port = rest.rpartition(':')
+        port = str(int(port or 39561) + i)                  # a port of its own for each fight
+        p1, p2, stage = FIGHTS[i - 1][0].split(',')
+        env = dict(QUIET, SSBU_SHOW='1', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
+                   SSBU_REPLAY_STATE='0', SSBU_DLC_LIST=at('dlc_none.txt'), SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_FIGHT_HEALTH='5',
+                   SSBU_R1_LOG=at('r1.txt'), SSBU_RB_NET_LOG=at('rbn.txt'), SSBU_DEBUG_MATCH='%s,%s,p2=human,%s,stock=9,items=off,hazards=off' % (p1, p2, stage),
+                   SSBU_SEQ=SEQ, SSBU_DEBUG_END='90s', SSBU_RB='1', SSBU_RB_NET='net', SSBU_RB_NET_DELAY='1', SSBU_RB_NET_CHECK='1',
+                   SSBU_RB_NET_BOT='7' if mode == 'host' else '11', SSBU_RB_NET_BOT_RICH='1', SSBU_RB_NET_DETAIL='1', SSBU_FIGHT_HASH='1',
+                   SSBU_ONLINE='host:' + port if mode == 'host' else 'join:%s:%s' % (addr, port), SSBU_ONLINE_STUN='off', SSBU_ONLINE_UPNP='off',
+                   SSBU_GAME_CODE_TEST='padfight-net')
+        if os.environ.get('SSBU_ONLINE_LOOPBACK') == '1':  # both games on this computer
+            env['SSBU_ONLINE_LOOPBACK'] = '1'
+        if not sysarg:
+            env.update(SSBU_R1_GAMEDLL='ssbu_game_r1.dll', SSBU_NRO_BIN='nro_bin_eh_o2r1', SSBU_RB_TLS='2')
+        cmd = [sys.executable, os.path.join(ROOT, 'scripts', 'run.py'), '--build', build, '--userdata', at('userdata'), '--log', at('game.log'),
+               '--seconds', '420'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
+        with open(at('run.txt'), 'w') as f:
+            r = subprocess.run(cmd + [x for k, v in env.items() for x in ('--env', k + '=' + v)], cwd=o, env=dict(os.environ, **QUIET), stdout=f, stderr=subprocess.STDOUT).returncode
+        y, x, z = text(at('game.log')), text(at('r1.txt')), text(at('rbn.txt'))
+        n = len(re.findall(r'^f \d+ h ', z, re.M))
+        crash = [k for k in ('HOST EXCEPTION', 'GUEST TRAP', 'r1: CRASH', 'DESYNC:', 'RESYNC') if k in y or k in x]
+        impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
+        ok = n >= 5000 and not crash and not any(map(int, impossible))
+        bad += not ok
+        print('network fight %d, %s: %s: %d final frames, exit %s%s; rollbacks %s, impossible %s' % (i, mode, 'ok' if ok else 'NOT OK', n, r, ', ' + ', '.join(crash) if crash else '',
+              re.findall(r'RB NET report: \d+ real frames, (\d+) rollbacks', x)[-1:], impossible[-1:]), flush=True)
+        for w in re.findall(r'^.*(?:game code:|floating point mode|DESYNC|\[online\] on|refus|stage: the host picked).*$', y, re.M)[:12]:
+            print('   ', re.sub(r'\d+\.\d+\.\d+\.\d+', '<address>', w)[:240])
+    print('RESULT:', 'ok' if not bad else '%d NOT OK' % bad)
+    return bool(bad)
+
+
+def lines(y):
+    return re.findall(r'^F (\d+ e -?\d+ st .*? H [0-9a-f]{16}) ', y, re.M)
+
+
 def read(folder, i):
+    if PLAIN:
+        return {'raw lines': dict(enumerate(lines(text(os.path.join(folder, str(i), 'game.log')))[:-4], 1))}
     z = text(os.path.join(folder, str(i), 'rbn.txt'))
     z = z[:z.rfind('\n') + 1]                           # the last line may be cut where the game ended
     f = {int(a): h for a, h in re.findall(r'^f (\d+) h ([0-9a-f]+)', z, re.M)}
@@ -112,6 +189,8 @@ def pairs(a):
 def cmp(a, b):
     bad = 0
     for i, (match, late) in enumerate(FIGHTS, 1):
+        if PLAIN and late:
+            continue
         A, B = read(a, i), read(b, i)
         for k in A:
             x, y = A[k], B[k]
@@ -132,6 +211,13 @@ def cmp(a, b):
 
 def main():
     a = sys.argv[1:]
+    global PLAIN
+    if '--plain' in a:
+        a.remove('--plain')
+        PLAIN = True
+    if '--roster' in a:
+        a.remove('--roster')
+        roster()
     if a[:1] == ['pairs'] and len(a) == 2:
         return pairs(a[1])
     if a[:1] == ['cmp'] and len(a) == 3:
@@ -140,6 +226,8 @@ def main():
         print(__doc__)
         return 2
     opt = lambda n: a[a.index(n) + 1] if n in a else None  # noqa: E731
+    if '--net' in a:
+        return net(opt('--net'), a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x])
     return run(a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x])
 
 
