@@ -785,11 +785,42 @@ static void window_mode_service(SDL_Window *w) {
     }
 }
 void menu_sdl_attach(void *window); void menu_sdl_service(void);      /* menu.cpp (or menu_stub.c): the settings menu's input */
+#ifdef __APPLE__
+extern void objc_msgSend(void);
+extern void *objc_getClass(const char *name);
+extern void *sel_registerName(const char *name);
+static void mac_set_app_icon(void) {
+    char ico[MAX_PATH];
+    DWORD n = GetModuleFileNameA(NULL, ico, MAX_PATH);
+    while (n && ico[n - 1] != '\\' && ico[n - 1] != '/') n--;
+    if (!n || n + 16 >= MAX_PATH) return;
+    strcpy(ico + n, "arena.ico");
+    for (char *p = ico; *p; p++) if (*p == '\\') *p = '/';
+    if (access(ico, R_OK) != 0) return;
+    typedef void *(*fn_s)(void *, void *, const char *);
+    typedef void *(*fn_o)(void *, void *);
+    typedef void *(*fn_oo)(void *, void *, void *);
+    typedef void (*fn_v)(void *, void *);
+    typedef void (*fn_vo)(void *, void *, void *);
+    void *str_cls = objc_getClass("NSString"), *img_cls = objc_getClass("NSImage"), *app_cls = objc_getClass("NSApplication");
+    if (!str_cls || !img_cls || !app_cls) return;
+    void *path = ((fn_s)objc_msgSend)(str_cls, sel_registerName("stringWithUTF8String:"), ico);
+    if (!path) return;
+    void *img = ((fn_oo)objc_msgSend)(((fn_o)objc_msgSend)(img_cls, sel_registerName("alloc")), sel_registerName("initWithContentsOfFile:"), path);
+    if (!img) return;
+    void *app = ((fn_o)objc_msgSend)(app_cls, sel_registerName("sharedApplication"));
+    if (app) ((fn_vo)objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), img);
+    ((fn_v)objc_msgSend)(img, sel_registerName("release"));
+    printf("display: macOS app icon loaded (%s)\n", ico);
+}
+#endif
 static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
+    snprintf(g_title, sizeof g_title, "%s", getenv("SSBU_TITLE") ? getenv("SSBU_TITLE") : "SSBU Arena");
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
 #ifdef __APPLE__                                        /* the loader beside the exe (the prebuilt runtime), else Homebrew's: SDL looks for neither by itself */
+    SDL_SetHint(SDL_HINT_APP_NAME, g_title);            /* Dock & menu bar name even when launched outside an .app bundle */
     char own[MAX_PATH];
     snprintf(own, sizeof own, "%slibvulkan.1.dylib", SDL_GetBasePath() ? SDL_GetBasePath() : "");
     if (!access(own, R_OK)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, own);
@@ -806,9 +837,11 @@ static DWORD WINAPI window_thread(LPVOID arg) {
         flags |= go->window_mode == 2 ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_BORDERLESS;
     }
     printf("display: window %s, client %dx%d (graphics.ini), SDL video driver %s\n", go->window_mode == 2 ? "fullscreen" : go->window_mode ? "borderless" : "windowed", cw, ch, SDL_GetCurrentVideoDriver());
-    snprintf(g_title, sizeof g_title, "%s", getenv("SSBU_TITLE") ? getenv("SSBU_TITLE") : "SSBU Arena");
     SDL_Window *w = SDL_CreateWindow(g_title, cw, ch, flags);
     if (!w) { printf("display: SDL_CreateWindow failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
+#ifdef __APPLE__
+    mac_set_app_icon();
+#endif
     SDL_AddEventWatch(close_watch, NULL);
     g_win_w = go->width; g_win_h = go->height; g_mode_now = go->window_mode;
     menu_sdl_attach(w);

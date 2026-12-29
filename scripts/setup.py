@@ -1558,6 +1558,7 @@ def link_mac(cx):
     for f in (LINUX_EXE, 'ssbu_glslang.dylib', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
+    copy_logo(cx)
     say('  %s %.1f MB, ssbu_glslang.dylib, %s beside it' % (LINUX_EXE, os.path.getsize(os.path.join(cx.work, LINUX_EXE)) / 1048576.0, game_lib(cx)))
 
 

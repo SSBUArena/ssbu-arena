@@ -534,6 +534,9 @@ static int arena_font_path(const char *name, char *out, size_t n) {
 #endif
     for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
         snprintf(out, n, "%s%s/%s", exe, dirs[i], name);
+#ifndef _WIN32
+        for (char *q = out; *q; q++) if (*q == '\\') *q = '/';      /* ImGui's AddFontFromFileTTF calls libc fopen directly */
+#endif
         FILE *fp = fopen(out, "rb");
         if (fp) { fclose(fp); return 1; }
     }
