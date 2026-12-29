@@ -259,7 +259,7 @@ int online_elo_side_of(uint64_t gid) {                 /* (22/11) this game's si
     int side = (int)g_oe_last_side; if (side < 0 || (uint32_t)g_oe_last_mid != (uint32_t)gid) side = rbn_local_player() & 1;
     return side;
 }
-static const char *const OE_TIER[] = {"Unranked", "Bronze", "Silver", "Gold", "Platinum", "Diamond", "Master", "Elite"};
+static const char *const OE_TIER[] = {"Unranked", "Bronze", "Silver", "Gold", "Platinum", "Diamond", "Master", "Grandmaster"};
 /* v: verdict (1 recorded, 2 forfeit, 3 no contest, 4 void), text: the lobby's reason; el: the "EL" block (NULL without one) */
 void online_elo_verdict(uint64_t gid, int v, int winner, int reason, const char *text, const uint8_t *el, int el_n) {
     if ((gid & 0xFFFF000000000000ull) != OE_TAG) return;
@@ -415,6 +415,37 @@ static void oe_setting_hook(Ctx *c, void *user) {
     if (key != 9010) return;
     static int said; if (!said) { said = 1; printf("[elo] Elite Smash is off (setting 9010 read as 0, the game had %d; SSBU_ELITE_SMASH)\n", (int)(uint32_t)c->x[0]); fflush(stdout); }
     c->x[0] = 0;
+}
+/* (29/12) what else names Elite Smash in the menus, off with it (nothing a fight reads, the save keeps what it has):
+ *  - the Records' rows of Elite battles and wins. 0x7102309fc0 (records, row {u32 part, u32 line, u32 text number, ..}) -> 1: show this row; the
+ *    list's builder asks it row by row and leaves out the ones it says no to. Part 5 (online), lines 9 and 10 are those two. The count is written
+ *    in the row as ever (the play report reads it and never looks at the answer);
+ *  - the milestone of a first Elite Smash, which a console's save can hold: 0x7103278e40 (std::vector<u64> *out) lists all milestones, for the
+ *    Milestones page and the notices of new ones: taken off the list;
+ *  - a replay's "Quickplay (Elite)": its label's last four letters are cut, what is left is Quickplay's label (hostrt.c, before the read-only data
+ *    is protected). Five places of the menus read that one string. */
+static ImportFn g_oe_orig_row, g_oe_orig_miles;
+static void oe_row_hook(Ctx *c, void *user) {
+    (void)user; uint64_t r = c->x[1]; int elite = rd32(r) == 5 && (rd32(r + 4) == 9 || rd32(r + 4) == 10);
+    g_oe_orig_row(c); if (elite) c->x[0] = 0;
+}
+static void oe_miles_hook(Ctx *c, void *user) {
+    (void)user; uint64_t out = c->x[0]; g_oe_orig_miles(c);
+    uint64_t at = rd64(out), end = rd64(out + 8), to = at;
+    for (; at < end; at += 8) { uint64_t id = rd64(at); if ((id & 0xFF0000FFFFFFFFFFULL) == 0xAF00002A4CC5A03FULL) continue; if (to != at) wr64(to, id); to += 8; }
+    if (to != end) wr64(out + 8, to);
+}
+void elite_label_off(void) {                            /* hostrt.c, the image just loaded */
+    static const char s[] = "mnu_replay_detail_anyone_vip"; uint64_t at = GA(0x71043ac282ULL);
+    if (env_on("SSBU_ELITE_SMASH", 0) || memcmp((const void *)(uintptr_t)at, s, sizeof s)) return;
+    wr8(at + sizeof s - 1 - 4, 0);
+}
+void elite_names_hooks(void) {                          /* debug_mode.c bacss_init, online or not */
+    int ga_code_check(uint64_t r); static int done; if (done++ || env_on("SSBU_ELITE_SMASH", 0)) return;
+    uint64_t row = GA(0x7102309fc0ULL), miles = GA(0x7103278e40ULL); int a = -1, b = -1;
+    if (ga_code_check(row) == 1) a = hook_install(row, oe_row_hook, NULL, &g_oe_orig_row);
+    if (ga_code_check(miles) == 1) b = hook_install(miles, oe_miles_hook, NULL, &g_oe_orig_miles);
+    printf("[elo] no Elite Smash in the Records (id %d) nor in the milestones (id %d)\n", a, b); fflush(stdout);
 }
 void online_elo_hooks(void) {                           /* debug_mode.c, with the other Online hooks (online_nex_on) */
     if (!env_on("SSBU_ELITE_SMASH", 0) && !g_oe_orig_setting) { int id = hook_install(GA(0x71017392c0ULL), oe_setting_hook, NULL, &g_oe_orig_setting); printf("[elo] hook on the game's online settings 0x71017392c0 (id %d): no Elite Smash\n", id); fflush(stdout); }

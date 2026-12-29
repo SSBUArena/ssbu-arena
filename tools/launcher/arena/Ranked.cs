@@ -124,7 +124,7 @@ namespace Arena
             new RankTier { Name = "Platinum", Position = 4, MinElo = 1300, Color = "#5FD3C7", Rule = "elo" },
             new RankTier { Name = "Diamond",  Position = 5, MinElo = 1500, Color = "#65C7FF", Rule = "elo" },
             new RankTier { Name = "Master",   Position = 6, MinElo = 1700, Color = "#B38CFF", Rule = "elo" },
-            new RankTier { Name = "Elite",    Position = 7, MinElo = 1700, Color = "#FF5A6A", Rule = "top", Param = 100 },
+            new RankTier { Name = "Grandmaster", Position = 7, MinElo = 1700, Color = "#FF5A6A", Rule = "top", Param = 100 },
         };
         static List<RankTier> tiers;
         static readonly object tiersLock = new object();
@@ -151,7 +151,7 @@ namespace Arena
         public static string ColorOf(string tier) => Tiers.FirstOrDefault(t => string.Equals(t.Name, tier, StringComparison.OrdinalIgnoreCase))?.Color;
         public static string PlacementTier => Tiers.FirstOrDefault(t => t.Rule == "placement")?.Name ?? "Unranked";
 
-        /// <summary>the tiers in a line, from the table: "Bronze < 900 · Silver 900 · ... · Elite: top 100 of a fighter at 1.700+"</summary>
+        /// <summary>the tiers in a line, from the table: "Bronze < 900 · Silver 900 · ... · Grandmaster: top 100 of a fighter at 1.700+"</summary>
         public static string Legend()
         {
             var parts = new List<string>();

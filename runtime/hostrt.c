@@ -139,6 +139,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x22dc3d0, 0x22dc3d0},     /* skipped function 3, 10,328 bytes in both (rb_rollback.c g_rbg_skipf_def, skipped in re-run passes); found on the 13.0.5 dump, same code */
     {0x22dec30, 0x22dec30},     /* skipped function 2, 4 bytes (rb_rollback.c g_rbg_skipf_def, skipped in re-run passes until 0.2.58; kept for SSBU_RB_SKIPF); found on the 13.0.5 dump, same code */
     {0x22df110, 0x22df110},     /* skipped function 1, 84 bytes in both (rb_rollback.c g_rbg_skipf_def, skipped in re-run passes); found on the 13.0.5 dump, same code */
+    {0x2309fc0, 0x2309fc0}, /* a row of the Records (online_elo.c, no Elite Smash); found on the 13.0.5 dump by its masked code (48 / 48 words, one place) */
     {0x2311f00, 0x2311f6c}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09); 2026-11-10: +0x6c checked by hand, the whole range 0x2311f00..0x2312620 is the same code there (456 instructions, its 5 calls of the record builder at +0x6c) */
     {0x2312620, 0x231268c}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09); 2026-11-10: +0x6c checked by hand, the whole range 0x2311f00..0x2312620 is the same code there (456 instructions, its 5 calls of the record builder at +0x6c) */
     {0x232ce40, 0x232d290},     /* menu hook of the Arena UI (competitive.c comp_menu), starts */
@@ -168,6 +169,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x26b3980, 0x26b3e10}, /* Smashville's villager fill (rb_rollback.c, SSBU_RB_LIGHTVILL); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x32384c0, 0x3238a70}, /* fighter picture path (newmodule_host.c) */
     {0x3261d60, 0x3262310}, /* name_id getter (newmodule_host.c) */
+    {0x3278e40, 0x32793f0}, /* the list of all milestones (online_elo.c, no Elite Smash); found on the 13.0.5 dump by its masked code (48 / 48 words, one place) */
     {0x353e330, 0x353e8e0},     /* path -> file index (newmodule_host.c) */
     {0x354314c, 0x35436fc},     /* resource loader's idle wait, a return address (r1_ring.c rg_loader_wake); checked on the 13.0.5 dump (2026-11-10) */
     {0x35444c0, 0x3544a70},     /* resource service inflate thread: start (loose_files.c) */
@@ -393,6 +395,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x22dc3d0, 0x22dc3b0},     /* skipped function 3 */
     {0x22dec30, 0x22dec10},     /* skipped function 2 (until 0.2.58; kept for SSBU_RB_SKIPF) */
     {0x22df110, 0x22df0f0},     /* skipped function 1 */
+    {0x2309fc0, 0x2309fa0},     /* a row of the Records (online_elo.c, no Elite Smash): not checked on a 13.0.2 dump, the delta of its neighbours; ga_code_check at run time */
     {0x2311f00, 0x2311ee0},     /* Battle Arena squad (debug_mode.c) */
     {0x2312620, 0x2312600},     /* Battle Arena squad (debug_mode.c) */
     {0x232ce40, 0x232ce20},     /* menu hook of the Arena UI (competitive.c comp_menu) */
@@ -422,6 +425,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x26b3980, 0x26b3960}, /* Smashville's villager fill (rb_rollback.c, SSBU_RB_LIGHTVILL); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x32384c0, 0x32384a0},     /* fighter picture path (newmodule_host.c) */
     {0x3261d60, 0x3261d40},     /* name_id getter (newmodule_host.c) */
+    {0x3278e40, 0x3278e20},     /* the list of all milestones (online_elo.c, no Elite Smash): not checked on a 13.0.2 dump, the delta of its neighbours; ga_code_check at run time */
     {0x353e330, 0x353e580},     /* path -> file index (newmodule_host.c) */
     {0x354314c, 0x354339c},     /* resource loader's idle wait, a return address (r1_ring.c rg_loader_wake); checked on the 13.0.2 dump (2026-11-10) */
     {0x35444c0, 0x3544710},     /* resource service inflate thread: start (loose_files.c) */
@@ -539,6 +543,7 @@ static const uint64_t g_ro_13_0_2[][2] = {
     {0x42b2d67, 0x42b2d67},     /* "set_parts_score_0" (online_mastery.c SSBU_MASTERY_PROBE): the same bytes, formed by 13.0.2's code (issue #10) */
     {0x4328a08, 0x4328a08},     /* "set_parts_score_2" (the same) */
     {0x436acbd, 0x436acbd},     /* "set_parts_score_1" (the same) */
+    {0x43ac282, 0x43ac282},     /* "mnu_replay_detail_anyone_vip" (online_elo.c): not checked on a 13.0.2 dump, 0 as all before 0x452ac40; its letters are compared at run time */
     {0x4470aa8, 0x4470aa8},     /* shader stage offsets table (nvn_vk_m4.c) */
     {0x4862158, 0x4862318},     /* jemalloc bin infos (debug_mode.c, alloc check) */
 };
@@ -2059,6 +2064,7 @@ void runtime_init(const char *elf, const char *trace_path) {
      * main.elf: R-X 0x0..0x39c7e90, R-- 0x39c8000..0x4f15f60; the data segment starts at 0x4f16000) become read-only once the
      * relocations are applied (all of them land in the data segment: the image would not load on the console otherwise), so a
      * wild write into code or constants faults instead of corrupting silently. SSBU_NO_PROTECT=1 leaves the old mapping. */
+    { void elite_label_off(void); elite_label_off(); }      /* online_elo.c: a replay's label */
     if (!getenv("SSBU_NO_PROTECT")) {
         DWORD oldp;
         if (!VirtualProtect((void *)GUEST_BASE, g_main.data_start, PAGE_READONLY, &oldp)) { fprintf(stderr, "cannot protect the image's text and read-only data\n"); exit(1); }

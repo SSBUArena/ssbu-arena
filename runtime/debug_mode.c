@@ -2242,6 +2242,7 @@ static void bacss_init(void) {
         printf("[squadcss] hooks on the matchup's messages %d, side of a station %d (order side fallback %s)\n", hook_install(GA(0x710197c2f0ULL), order_msg_hook, NULL, &g_orig_order_msg),
                g_orderside ? hook_install(GA(0x71016ea430ULL), side_of_hook, NULL, &g_orig_side_of) : -1, g_orderside ? "on" : "off"); }
     {   const char *d = getenv("SSBU_DEBUG_SCENES"); if (d && atoi(d) >= 1) printf("[squadcss] RESEARCH: hook on the matchup wait 0x710233de20: id %d\n", hook_install(GA(0x710233de20ULL), tc_match_hook, NULL, &g_orig_tc_match)); }
+    {   void elite_names_hooks(void); elite_names_hooks(); }      /* online_elo.c */
     {   int ga_code_check(uint64_t r); uint64_t q = GA(0x710167ebf0ULL);      /* (10/12, SSBU_QUIT_NOERR) see errq_hook */
         if (ga_code_check(q) == 1) printf("[online] hook on the game's network error queue 0x710167ebf0: id %d (SSBU_QUIT_NOERR)\n", hook_install(q, errq_hook, NULL, &g_orig_errq));
         else printf("[online] the game's network error queue not hooked: not the known code at %llx on game %s; its connection error after a match stays (SSBU_QUIT_NOERR)\n", (unsigned long long)q, game_build_name()); }
