@@ -4,6 +4,7 @@ import glob
 import hashlib
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -94,11 +95,11 @@ def processes():
             yield int(pid), path.strip()
 
 
-def game_env(env):
-    """what the game needs from this system's libraries, added to its environment"""
-    if MAC and not (env.get('VK_DRIVER_FILES') or env.get('VK_ICD_FILENAMES')):      # MoltenVK, as play_mac.sh
-        for base in ('/opt/homebrew/etc', '/opt/homebrew/share', '/usr/local/etc', '/usr/local/share'):
-            p = base + '/vulkan/icd.d/MoltenVK_icd.json'
+def game_env(env, work):
+    """what the game needs from this system's libraries, added to its environment; work: the folder its program is in"""
+    if MAC and not (env.get('VK_DRIVER_FILES') or env.get('VK_ICD_FILENAMES')):      # MoltenVK: the prebuilt program's own, else as play_mac.sh
+        for p in [os.path.join(work, 'MoltenVK_icd.json')] + [b + '/vulkan/icd.d/MoltenVK_icd.json' for b in
+                                                             ('/opt/homebrew/etc', '/opt/homebrew/share', '/usr/local/etc', '/usr/local/share')]:
             if os.path.isfile(p):
                 env['VK_DRIVER_FILES'] = p
                 break
@@ -114,6 +115,39 @@ def open_files():
                 resource.setrlimit(resource.RLIMIT_NOFILE, (4096 if hard == resource.RLIM_INFINITY else min(4096, hard), hard))
             except (OSError, ValueError):
                 pass
+
+
+def clang_major(clang):
+    """the version of a clang that runs, or 0"""
+    try:
+        r = subprocess.run([clang, '--version'], capture_output=True, text=True, timeout=60)
+        m = re.search(r'version (\d+)\.', r.stdout) if r.returncode == 0 else None
+        return int(m[1]) if m else 0
+    except (OSError, subprocess.SubprocessError):
+        return 0
+
+
+def system_llvm():
+    """(Linux) the folder of this system's own clang 19 or newer, with ld.lld, opt and llc of the same version, or None"""
+    for d in sorted(glob.glob('/usr/lib/llvm-*/bin') + glob.glob('/usr/lib64/llvm*/bin') + glob.glob('/usr/lib/llvm[0-9]*/bin'), reverse=True) + ['/usr/bin']:
+        if all(os.access(os.path.join(d, n), os.X_OK) for n in ('clang', 'ld.lld', 'opt', 'llc')):
+            major = clang_major(os.path.join(d, 'clang'))
+            if major >= 19 and os.path.isfile('/usr/include/stdio.h'):               # (an image system can have clang without any headers)
+                return d
+    return None
+
+
+def mac_compiler_missing():
+    """(macOS) why Apple's compiler cannot be used, or None. xcode-select is asked first: /usr/bin/clang without the tools would open
+    macOS's own window"""
+    try:
+        d = subprocess.run(['xcode-select', '-p'], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        d = None
+    if not d or d.returncode or not os.path.isdir(d.stdout.strip()):
+        return "Apple's Command Line Tools are not installed"
+    major = clang_major('/usr/bin/clang')
+    return None if major >= 15 else "Apple's Command Line Tools do not work" if not major else "Apple's Command Line Tools are too old (clang %d, 15 is needed)" % major
 
 
 def fetch_deps(tree):

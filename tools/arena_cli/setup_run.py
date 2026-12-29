@@ -4,6 +4,7 @@ A new version is made beside the one played (inst.py says the folders); the link
 and its shaders are prepared. A setup that stops anywhere leaves the old version as it was, and the next one goes on."""
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import time
 
 import host
 import inst
+import ready
 import save
 from proto import Stop
 
@@ -180,10 +182,17 @@ class Verify(threading.Thread):
 # ------------------------------------------------------------------------------------------------------------- the tools
 class Tools:
     """the build's programs: a tools folder with kit.json (its paths may be relative to it), else this system's own and
-    <install>/deps, filled by scripts/linux/install_deps.sh --no-system or scripts/macos/install_mac.sh"""
+    <install>/deps, filled by scripts/linux/install_deps.sh --no-system or scripts/macos/install_mac.sh.
+    With SSBU Arena's program in the download (ready.py) and no --tools: the Python that runs this and the few packages it lacks"""
     def __init__(self, it, folder):
-        self.it, self.kit, self.folder = it, {}, None
-        for d in (folder, os.environ.get('SSBU_ARENA_TOOLS'), it.mark.get('tools'), it.path('deps', 'kit')):
+        self.it, self.kit, self.folder, self.ready, self.llvm = it, {}, None, None, None
+        given = folder or os.environ.get('SSBU_ARENA_TOOLS')
+        if not given:
+            self.ready = ready.folder()
+        if self.ready:
+            self.python, self.folder_py = sys.executable, it.path('deps', 'python')
+            return
+        for d in (given, it.mark.get('tools'), it.path('deps', 'kit')):
             if d and os.path.isfile(os.path.join(d, 'kit.json')):
                 self.folder, self.kit = os.path.abspath(d), inst.read_json(os.path.join(d, 'kit.json'))
                 break
@@ -196,6 +205,8 @@ class Tools:
         return os.path.join(self.folder, v) if v else None
 
     def dirs(self, key):
+        if self.ready:
+            return [self.folder_py] if key == 'pythonpath' else []
         return [os.path.join(self.folder, p) for p in self.kit.get(key) or []]
 
     def env(self):
@@ -209,17 +220,21 @@ class Tools:
 
     def fetch(self, tree, note):
         """(without a kit) the private parts, once; they are kept over the versions"""
+        if self.ready:
+            return ready.packages(self.python, self.env(), self.folder_py, note)
         link = os.path.join(tree, 'deps')
         if not os.path.lexists(link):
             os.makedirs(self.it.path('deps'), exist_ok=True)
             os.symlink(os.path.relpath(self.it.path('deps'), tree), link)
         if self.kit or os.path.isfile(self.it.path('deps', 'ready.txt')):
             return
-        if inst.run(host.fetch_deps(tree), note, env=self.env(), cwd=tree) != 0:
+        if inst.run(host.fetch_deps(tree), note, env=dict(self.env(), PYTHON=sys.executable), cwd=tree) != 0:
             raise Stop(21, "SSBU Arena's private build tools could not be prepared (see logs/os_setup.log)")
         inst.write_text(self.it.path('deps', 'ready.txt'), 'ok\n')
 
-    def options(self):
+    def options(self, tree):
+        if self.ready:
+            return ['--runtime', os.path.join(tree, ready.FOLDER)] + (['--llvm', self.llvm] if self.llvm else [])
         out = []
         for opt in ('llvm', 'llvm19', 'vulkan_headers', 'suyu', 'imgui'):
             if self.at(opt):
@@ -247,7 +262,7 @@ class Bar:
         before, here = sum(s[2] for s in STEPS[:i] if s[0] in self.todo), STEPS[i][2]
         after = sum(s[2] for s in STEPS[i + 1:] if s[0] in self.todo)
         left = (eta if eta is not None else here * (1 - part)) + after
-        phase = phase or ('build' if i < self.names.index('menu') else 'finish')
+        phase = phase or ('build' if i < self.names.index('menu') else 'shaders' if self.step == 'shaders' else 'finish')
         self.out.progress(phase, STEPS[i][1], self.first + (99 - self.first) * (before + here * part) / total, int(left), detail, self.step)
 
 
@@ -336,7 +351,7 @@ def build(it, tools, out, bar, jobs, nice):
     os.makedirs(it.work, exist_ok=True)
     inst.write_text(os.path.join(it.work, 'gen_cleanup.txt'), 'A\n(tools/arena_cli: the lifted C is removed after each build, the objects are kept)\n')
     cmd = [tools.python, '-u', 'scripts/setup.py', '--target', host.TARGET, '--build', it.build, '--dump', it.dump,
-           '--sdk-roots', os.path.join(tree, 'tools', 'lifter', 'sdklift_roots.txt')] + tools.options()
+           '--sdk-roots', os.path.join(tree, 'tools', 'lifter', 'sdklift_roots.txt')] + tools.options(tree)
     if jobs:
         cmd += ['--jobs', str(jobs)]
     state = {'step': 'deps', 'said': 0.0, 'why': '', 'deferred': False}
@@ -427,7 +442,8 @@ START = '''#!/bin/sh
 # starts SSBU Arena's command line program (tools/arena_cli/arena.py, --help) of the version installed here
 here=$(cd "$(dirname "$0")" && pwd -P)
 python="$here/deps/venv/bin/python"
-[ -x "$python" ] || python=python3
+[ -x "$python" ] || python=%s
+[ -x "$python" ] || python=${SSBU_ARENA_PYTHON:-python3}
 for v in current pending; do
     [ -f "$here/$v/tools/arena_cli/arena.py" ] && exec "$python" -B "$here/$v/tools/arena_cli/arena.py" "$@"
 done
@@ -475,22 +491,26 @@ def setup(a, out, repair=False):
     out.info('install folder: %s (%s)' % (root, why), install_dir=root)
     files = inst.tree_files(inst.TREE)
     tree_id = inst.tree_id(inst.TREE, files)
+    how = ready.compiler(folder, root) if not a.tools and not os.environ.get('SSBU_ARENA_TOOLS') and ready.folder() else None
+    more = ready.KIT_GB if how and how[0] == 'download' else 0
     if not fresh:
         old = inst.Install(root)
         if old.game_pids():
             raise Stop(4, "SSBU Arena's game is running: close it, then retry")
         if not a.dry_run:                                       # an interrupted setup of other sources: never played, nothing goes on with it
             drop_old_versions(old, old.link('current'), old.path('versions', tree_id))
-        want_space(root, NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE)
+        want_space(root, (NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE) + more)
     else:
-        want_space(root, NEED_NEW)
+        want_space(root, NEED_NEW + more)
     if a.dry_run:
-        if not info:
+        if not info and not how:                                # (how: the packages come with the setup, which then looks at the game data)
             again_with(Tools(inst.Install(root), a.tools))
         return dict(result='dry_run', install_dir=root, version=inst.version_of(inst.TREE))
     os.makedirs(root, exist_ok=True)
     it = inst.Install(root)
     out.open_log(it.path('logs', 'os_setup.log'))
+    if how:
+        out.note('compiler: %s; the program in the download: %s' % (how, ready.describe(ready.folder())))
     it.save_mark(format=1, shared_from=folder)
     tools = Tools(it, a.tools)
     it.save_mark(tools=tools.folder)
@@ -499,7 +519,7 @@ def setup(a, out, repair=False):
     if tree != played:
         it.set_link('pending', tree)
     start = it.path('SSBU-Arena')
-    inst.write_text(start, START)
+    inst.write_text(start, START.replace('%s', shlex.quote(sys.executable)))            # (OpenSmash's own Python: a Mac may have no other)
     os.chmod(start, 0o755)
 
     if not info:
@@ -514,6 +534,8 @@ def setup(a, out, repair=False):
         nice = {'low': 10, 'idle': 19, 'normal': 0}[a.priority]
         out.progress('tools', 'Preparing the build tools', 4)
         tools.fetch(tree, out.note)
+        if how:
+            tools.llvm = ready.llvm(how, root, out.note, lambda detail: out.progress('tools', 'Preparing the build tools', 4, detail=detail))
         bar = Bar(out)
         verify = Verify(it) if unread(it) else None
         if it.shaders_ready():

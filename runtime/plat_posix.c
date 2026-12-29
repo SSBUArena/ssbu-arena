@@ -2366,11 +2366,13 @@ static const char *exe_dir(void) {
     if (!dir[0]) { ssize_t k = self_exe_path(dir, sizeof dir - 1); if (k > 0) { dir[k] = 0; char *s = strrchr(dir, '/'); if (s) *s = 0; } else strcpy(dir, "."); }
     return dir;
 }
-static void *sys_dlopen(const char *name) {        /* a system library by its plain name */
-    void *h = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+static void *sys_dlopen(const char *name) {        /* a system library by its plain name: the prebuilt runtime's own copy beside the exe first */
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%s/%s", exe_dir(), name);
+    void *h = name[0] != '/' && !access(p, R_OK) ? dlopen(p, RTLD_NOW | RTLD_LOCAL) : NULL;
+    if (!h) h = dlopen(name, RTLD_NOW | RTLD_LOCAL);
 #ifdef __APPLE__                                  /* dyld does not search Homebrew's folders by itself */
     static const char *const dirs[] = {"/opt/homebrew/lib/", "/usr/local/lib/"};
-    char p[PATH_MAX];
     for (int i = 0; !h && name[0] != '/' && i < 2; i++) { snprintf(p, sizeof p, "%s%s", dirs[i], name); h = dlopen(p, RTLD_NOW | RTLD_LOCAL); }
 #endif
     return h;

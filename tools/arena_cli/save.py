@@ -7,6 +7,7 @@ import struct
 
 SIZE, FORMAT = 0x5B4AF8, 0x1B
 FLAGS, BASE_FIGHTERS = 0x53FF40, 74                  # 8 bytes per fighter by save_no: [0] 1 = selectable, [1..3] challenger state
+ICON = 0x424080                                      # the player's profile icon, u16 (Core.WriteProfileIcon)
 STARTERS = (0, 1, 2, 3, 5, 6, 7, 8)
 MILESTONES, REACHED = 0x54FED8, 0x5506A8             # dated records of 8 bytes, and a "reached" bit each
 FIRST_START = [0] + list(range(2, 66))
@@ -84,6 +85,19 @@ def complete(d):
             n += bin(m & ~d[off + i]).count('1')
             d[off + i] |= m
     return n + milestones(d, BOARD, 2)
+
+
+def set_icon(path, number):
+    """the player's profile icon (u16); False for a save that has no profile there yet"""
+    if not os.path.isfile(path) or os.path.getsize(path) != SIZE:
+        return False
+    with open(path, 'r+b') as f:
+        f.seek(ICON - 8)
+        if not any(f.read(16)):
+            return False
+        f.seek(ICON)
+        f.write(struct.pack('<H', number))
+    return True
 
 
 def prepare(saves, new=False, everything=True):

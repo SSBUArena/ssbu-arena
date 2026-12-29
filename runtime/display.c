@@ -789,8 +789,11 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
-#ifdef __APPLE__                                        /* Homebrew's loader, which SDL does not look for by itself */
-    if (!access("/opt/homebrew/lib/libvulkan.1.dylib", R_OK)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "/opt/homebrew/lib/libvulkan.1.dylib");
+#ifdef __APPLE__                                        /* the loader beside the exe (the prebuilt runtime), else Homebrew's: SDL looks for neither by itself */
+    char own[MAX_PATH];
+    snprintf(own, sizeof own, "%slibvulkan.1.dylib", SDL_GetBasePath() ? SDL_GetBasePath() : "");
+    if (!access(own, R_OK)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, own);
+    else if (!access("/opt/homebrew/lib/libvulkan.1.dylib", R_OK)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "/opt/homebrew/lib/libvulkan.1.dylib");
 #endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { printf("display: SDL video cannot start: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
     keep_awake_request();      /* after video starts: the posix shim calls SDL_DisableScreenSaver, which fails before it */
