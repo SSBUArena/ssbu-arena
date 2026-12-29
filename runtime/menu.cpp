@@ -244,6 +244,9 @@ static bool SDLCALL menu_sdl_watch(void *user, SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         int down = e->type == SDL_EVENT_KEY_DOWN;
         if (down && e->key.scancode == SDL_SCANCODE_F1) { if (!e->key.repeat) menu_request_toggle(); return true; }
+#ifdef __linux__                                    /* as toggle_fullscreen on Windows: not written to graphics.ini */
+        if (down && e->key.scancode == SDL_SCANCODE_F11) { if (!e->key.repeat) display_set_window_mode(display_window_mode() ? 0 : 1); return true; }
+#endif
         if (down && e->key.scancode == SDL_SCANCODE_F2) { if (!e->key.repeat) InterlockedIncrement(&g_stats_req); return true; }      /* the stats overlay */
         if (!g_open || osk_active()) return true;
         int vk = sdl_vk(e->key.scancode);
