@@ -3716,7 +3716,7 @@ static void cont_predict(PairRec *pr, int i) {     /* g_sh_lock held */
     job_push_bg(j);
 }
 static void cont_learn(PairRec *pr) {              /* g_sh_lock held: a pair of a container was drawn, or was just found by the scan */
-    if (!pr->cont || !g_cpredict || (g_cpredict == 1 && g_seed_on)) return;      /* (29/12) with the shipped list nothing is guessed: 167 pipelines of ~200 ms each in one start, some in a fight, none ever used. SSBU_VK_CPREDICT=2: guessed all the same */
+    if (!pr->cont || !g_cpredict || (g_cpredict == 1 && (g_seed_on || D.has_gpl))) return;      /* (29/12) with the shipped list, or where a pipeline is only a link of ready libraries (NVIDIA: 113 guessed in a match, 0 used, some linked in the fight), nothing is guessed: 167 pipelines of ~200 ms each in one start, some in a fight, none ever used. SSBU_VK_CPREDICT=2: guessed all the same */
     Cont *c = &g_cont[pr->cont - 1];
     uint64_t fresh = pr->used & ~c->sigs;
     if (fresh) {
