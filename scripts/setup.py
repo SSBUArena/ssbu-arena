@@ -1200,9 +1200,9 @@ def marks_env(on, gamedll=False):
 
 
 def build_env(cx):
-    if cx.linux:                 # (RECOMP_LINUX_MARKS: off until the rollback engine runs there, r1_state.c; nothing reads the marks before)
+    if cx.linux:                 # (RECOMP_LINUX_MARKS=0: a game without the marks, so without the rollback, r1_state.c)
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='linux', RECOMP_INLINE=inline_flag(cx),
-                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_LINUX_MARKS', '0') != '0', gamedll=True), **occ_env(cx))
+                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_LINUX_MARKS') != '0', gamedll=True), **occ_env(cx))
     if cx.mac:
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='macos', RECOMP_INLINE=inline_flag(cx),
                       RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_MAC_MARKS') != '0'))      # (0: the rollback finds the pages by their protection)
