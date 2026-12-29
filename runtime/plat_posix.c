@@ -488,21 +488,6 @@ int plat_pc_after_syscall(uint64_t pc) {                   /* svc #0x80, in the 
     }
     return pc >= lo + 4 && pc < hi && !(pc & 3) && *(const uint32_t *)(uintptr_t)(pc - 4) == 0xd4001001u;
 }
-/* attr bit 0: the page is in memory (the engine's shadow prefill asks for pages that follow each other) */
-BOOL K32QueryWorkingSetEx(HANDLE p, void *out, DWORD cb) {
-    (void)p;
-    struct { uintptr_t va, attr; } *q = out;
-    size_t n = cb / sizeof *q, H = (size_t)getpagesize();
-    for (size_t i = 0; i < n; ) {
-        uintptr_t h0 = q[i].va & ~(uintptr_t)(H - 1);
-        char v[256]; size_t j = i;
-        while (j < n && q[j].va >= h0 && q[j].va < h0 + sizeof v * H) j++;
-        size_t len = ((q[j - 1].va & ~(uintptr_t)(H - 1)) - h0) / H + 1;
-        if (mincore((void *)h0, len * H, v)) memset(v, 0, len);
-        for (; i < j; i++) q[i].attr = (v[(q[i].va - h0) / H] & MINCORE_INCORE) != 0;
-    }
-    return TRUE;
-}
 #else
 DWORD SuspendThread(HANDLE h) { (void)h; return (DWORD)-1; }      /* pthreads cannot stop another thread: failure, which every caller (diagnostics) handles */
 #endif
@@ -531,6 +516,27 @@ int plat_pc_after_syscall(uint64_t pc) {
     return (c[-2] == 0x0f && c[-1] == 0x05) || (c[0] == 0x0f && c[1] == 0x05);
 }
 #endif
+/* attr bit 0: the page is in memory (the engine's shadow prefill asks for pages that follow each other) */
+BOOL K32QueryWorkingSetEx(HANDLE p, void *out, DWORD cb) {
+    (void)p;
+    struct { uintptr_t va, attr; } *q = out;
+    size_t n = cb / sizeof *q, H = (size_t)getpagesize();
+    for (size_t i = 0; i < n; ) {
+        uintptr_t h0 = q[i].va & ~(uintptr_t)(H - 1);
+#ifdef __APPLE__
+        char v[256];
+#else
+        unsigned char v[256];
+#endif
+        size_t j = i;
+        while (j < n && q[j].va >= h0 && q[j].va < h0 + sizeof v * H) j++;
+        size_t len = ((q[j - 1].va & ~(uintptr_t)(H - 1)) - h0) / H + 1;
+        if (mincore((void *)h0, len * H, v))               /* (some of it not mapped: page by page) */
+            for (size_t k = 0; k < len; k++) if (mincore((void *)(h0 + k * H), H, v + k)) v[k] = 0;
+        for (; i < j; i++) q[i].attr = (v[(q[i].va - h0) / H] & 1) != 0;
+    }
+    return TRUE;
+}
 /* the part of ntdll's NtQueryInformationThread(ThreadBasicInformation) the engine reads: where the thread block is */
 static LONG plat_query_thread(HANDLE h, int cls, void *out, ULONG n, ULONG *got) {
     PlatTeb *t = h == PSEUDO_THREAD ? teb_get() : is_obj(h) && ((PlatObj *)h)->kind == PO_THREAD && !((PlatObj *)h)->signaled ? ((PlatObj *)h)->teb : NULL;
