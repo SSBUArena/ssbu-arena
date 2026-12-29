@@ -1093,7 +1093,7 @@
               <StackPanel x:Name="BoxOnline" Visibility="Collapsed">
                 <TextBlock Text="ONLINE" Style="{StaticResource SectionTitle}"/>
                 <TextBlock Style="{StaticResource Small}" FontSize="16" Margin="0,4,0,24"
-                           Text="Everything goes through the Arena server: no player ever sees another player's address."/>
+                           Text="Online Ranked goes through the Arena server. Rooms connect the players directly when they can."/>
                 <CheckBox x:Name="OnlineBox" Style="{StaticResource Switch}" Content="Play online" Checked="Online_Changed" Unchecked="Online_Changed"/>
                 <StackPanel x:Name="OnlineFields" Margin="0,22,0,0">
                   <CheckBox x:Name="PingBox" Style="{StaticResource Switch}" Checked="Field_Changed" Unchecked="Field_Changed">
@@ -1106,6 +1106,12 @@
                     <StackPanel>
                       <TextBlock Text="Send crash reports" FontSize="16"/>
                       <TextBlock Style="{StaticResource Small}" Margin="0,3,0,0" TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left" Text="When the game crashes and you are signed in, its log goes to the Arena server to help fix it: your account, game version, graphics card and Windows version. When the launcher itself or the setup stops with an error, its logs go too, also when you are not signed in. Your user and PC names, folders and addresses are removed first."/>
+                    </StackPanel>
+                  </CheckBox>
+                  <CheckBox x:Name="RelayBox" Style="{StaticResource Switch}" Margin="0,16,0,0" Checked="Field_Changed" Unchecked="Field_Changed">
+                    <StackPanel>
+                      <TextBlock Text="Always use the relay" FontSize="16"/>
+                      <TextBlock Style="{StaticResource Small}" Margin="0,3,0,0" TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left" Text="Rooms with friends and strangers connect the players directly when they can, which lowers the delay; the other player's PC then knows your internet address (IP). On: everything goes through the Arena server and nobody receives your address. One of the two players is enough. Online Ranked always goes through the server."/>
                     </StackPanel>
                   </CheckBox>
                   <!-- (0.2.89) no INPUT DELAY any more: Auto is the only input delay (Core.GameEnv) -->

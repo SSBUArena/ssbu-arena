@@ -480,7 +480,7 @@ $play = Add-Button $f 'GIOCA' 392 746 140 {
     $env:SSBU_COMPETITIVE = $env:SSBU_LOOSE_FILES                              # no FS meter, no random items (runtime/competitive.c)
     $cacheMark = @(Get-ChildItem (Join-Path $Build 'cache\vk') -Filter 'prepared_*.txt' -ErrorAction SilentlyContinue).Count
     if ($cacheMark -eq 0) { Say 'Primo avvio: prima di giocare il gioco prepara gli shader per questa scheda video (qualche minuto).' }
-    # online through the lobby server (runtime/net_relay.c), relay only; rollback (runtime/rb_net.c) in Smash > Versus
+    # online through the lobby server (runtime/net_relay.c); rollback (runtime/rb_net.c) in Smash > Versus
     $runExe = $Exe
     foreach ($v in @('SSBU_ONLINE', 'SSBU_ONLINE_REGION_AUTO', 'SSBU_ONLINE_CODE', 'SSBU_ONLINE_NAME', 'SSBU_ONLINE_DIRECT', 'SSBU_NICKNAME', 'SSBU_RB_NET', 'SSBU_R1_GAMEDLL', 'SSBU_NRO_BIN', 'SSBU_NET_PING')) { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     if ($onlineOn.Checked -and $HasOnline) {
@@ -488,7 +488,6 @@ $play = Add-Button $f 'GIOCA' 392 746 140 {
         $env:SSBU_ONLINE_REGION_AUTO = $(if ($os.auto) { '1' } else { '0' })      # the in-game settings then say "Auto (Europe)"
         $env:SSBU_ONLINE = $os.server; $env:SSBU_ONLINE_NAME = $name.Text.Trim(); $env:SSBU_NICKNAME = $name.Text.Trim()
         $env:SSBU_ONLINE_CODE = $(if ($room.Text.Trim()) { $room.Text.Trim() } else { 'public' })
-        $env:SSBU_ONLINE_DIRECT = '0'                                          # never a direct path: no player sees another one's address
         $env:SSBU_NET_PING = $(if ($pingOn.Checked) { '1' } else { '0' })      # each player's ping to the server, next to the player (nvn_vk_draw.c)
         if ($rbOn.Checked -and $RbPair) {      # only with the marked pair (the normal build's rollback drifts apart)
             $env:SSBU_RB_NET = 'net'

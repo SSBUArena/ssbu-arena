@@ -1179,8 +1179,8 @@ static bool onoff(const char *id, bool on, bool enabled) {     /* a big ON / OFF
 }
 static int online_differs(void);
 /* SSBU Arena (the launcher starts it with SSBU_COMPETITIVE_UI=1): online play is the launcher's (Settings > Online): the
- * signed-in account's name, an Arena server chosen by region, relay only (no player ever sees another's address),
- * rollback. Shown here, not changed: the other modes (LAN, host / join by code, any lobby, direct paths) stay in the
+ * signed-in account's name, an Arena server chosen by region, rollback; rooms go straight between the players when they can
+ * (net_relay.c g_direct), or always over the server with "Always use the relay" below. Shown here, not changed: the other modes (LAN, host / join by code, any lobby) stay in the
  * code for the plain build. 1 when it drew the section. */
 /* (server region) the region setting, changed here too: graphics.ini online_region = auto | eu | na-east | sa (net_region.h), the
  * same key the launcher's Settings > Online writes and reads back when the game ends; used from the next start. */
@@ -1204,6 +1204,23 @@ static void arena_region_setting(void) {
     help("Auto measures the ping to each server and uses the closest. Players on different servers do not see each other: rooms "
          "and matchmaking are per server, so to play with a friend both pick the same region. Used from the next start of the game.");
 }
+/* "Always use the relay": graphics.ini online_direct = off, the key the launcher's Settings > Online writes and reads back too */
+static int g_rooms_relay = -1, g_rooms_relay0;      /* -1: not read yet */
+static void arena_relay_setting(void) {
+    char v[32];
+    if (g_rooms_relay < 0) g_rooms_relay = g_rooms_relay0 = ini_read("online_direct", v, sizeof v) && off_word(v);
+    if (onoff("rr", g_rooms_relay != 0, true)) {
+        g_rooms_relay = !g_rooms_relay;
+        ini("online_direct", g_rooms_relay ? "off" : "on");
+        printf("menu: always use the relay = %s (used at the next start)\n", k_onoff[g_rooms_relay]);
+        fflush(stdout);
+    }
+    ImGui::SameLine(); ImGui::Text("Always use the relay");
+    tag(1, g_rooms_relay != g_rooms_relay0);
+    help("Off: in rooms the players connect directly when they can, which lowers the delay; the other player's PC then knows your internet "
+         "address (IP). On: everything goes through the Arena server and nobody receives your address. One of the two players is enough. "
+         "Online Ranked always goes through the server. Used from the next start of the game.");
+}
 static int arena_online(void) {
     const char *ui = getenv("SSBU_COMPETITIVE_UI");
     if (!ui || strcmp(ui, "1")) return 0;
@@ -1222,9 +1239,9 @@ static int arena_online(void) {
         ImGui::Text("Player: %s", name && name[0] ? name : "-");
         if (rb && rb[0] && game_rb_blocked()) ImGui::TextColored(ImVec4(1, 0.75f, 0.2f, 1), "Rollback netcode: off. %s", g_rb_1305_text);      /* (issue #6) */
         else ImGui::Text("Rollback netcode: %s", rb && rb[0] ? "on" : "off");
-        ImGui::TextDisabled("Everything goes through the Arena server (relay only): no player ever sees another player's address.");
     }
     arena_region_setting();
+    arena_relay_setting();
     help("These are set in the SSBU Arena launcher (Settings > Online) and used when the game starts.");
     return 1;
 }

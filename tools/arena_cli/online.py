@@ -318,11 +318,11 @@ def profile_icon(it, name, tools, note):
 
 
 def game_env(it, pipe, passes, where, auto):
-    """Core.Launch's online part: our lobby only, relay only (no player sees another one's address), always with rollback"""
+    """Core.Launch's online part: our lobby only, always with rollback; the rooms' straight path is graphics.ini's (online_direct, the setting rooms_relay)"""
     t = pipe.current()
     passes.write(t)
     env = dict(SSBU_ONLINE=where, SSBU_ONLINE_REGION_AUTO='1' if auto else '0', SSBU_ONLINE_TICKET=t.text, SSBU_ONLINE_TICKET_FILE=passes.path,
-               SSBU_ONLINE_NAME=t.name, SSBU_NICKNAME=t.name, SSBU_ONLINE_CODE='public', SSBU_ONLINE_DIRECT='0',
+               SSBU_ONLINE_NAME=t.name, SSBU_NICKNAME=t.name, SSBU_ONLINE_CODE='public',
                SSBU_NET_PING='1' if it.settings.get('ping') == 'true' else '0', SSBU_RB_NET='net',
                SSBU_RB='1')                                    # (hostrt.c: on Linux and macOS rollback is off unless asked for)
     if os.path.isfile(mastery_file(it)):

@@ -356,6 +356,7 @@ namespace Arena
             OnlineBox.IsChecked = Core.Online;
             OnlineBox.IsEnabled = Core.HasOnline;
             PingBox.IsChecked = Core.Ping;
+            RelayBox.IsChecked = Core.RoomsRelay;
             CrashBox.IsChecked = Core.CrashReports;
             RecMmBox.IsChecked = Core.RecMatchmaking; RecLdnBox.IsChecked = Core.RecLdn; RecArenaBox.IsChecked = Core.RecArena;
             RecLocalBox.IsChecked = Core.RecLocal;
@@ -392,6 +393,7 @@ namespace Arena
             Core.Nickname = NameBox.Text.Trim();
             Core.Online = OnlineBox.IsChecked == true && Core.HasOnline;
             Core.Ping = PingBox.IsChecked == true;
+            Core.RoomsRelay = RelayBox.IsChecked == true;
             Core.CrashReports = CrashBox.IsChecked == true;
             Core.RecMatchmaking = RecMmBox.IsChecked == true; Core.RecLdn = RecLdnBox.IsChecked == true; Core.RecArena = RecArenaBox.IsChecked == true;
             Core.RecLocal = RecLocalBox.IsChecked == true;
@@ -722,6 +724,14 @@ namespace Arena
             if (Core.Online && Core.HasOnline && Core.OldGame != null) { ShowOldGame(true); return; }
             var bad = Core.CheckOnline();
             if (bad.Count > 0) { Show("Online settings", null, bad, ("Open settings", () => OpenSettings(SecOnline), true), ("Cancel", null, false)); return; }
+            if (Core.Online && Core.HasOnline && !Core.DirectTold)      // said once, before the first game that can connect two players directly
+            {
+                Action<bool> told = relay => { Core.DirectTold = true; if (relay) RelayBox.IsChecked = true; if (SaveQuiet()) Play_Click(sender, e); };
+                Show("Rooms are now direct", "In online rooms the players now connect directly when they can, which lowers the delay. The other player's PC then knows your internet address (IP). " +
+                     "With \"Always use the relay\" everything goes through the Arena server, as before, and nobody receives it.\n\nOnline Ranked always goes through the server. You can change this in Settings > Online.", null,
+                     ("Always use the relay", () => told(true), false), ("OK, play", () => told(false), true));
+                return;
+            }
             if (checks == null) { Status("Still checking the game files...", "busy"); return; }
             Action go = () =>
             {

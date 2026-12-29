@@ -53,6 +53,8 @@ namespace Arena
                "Auto measures the ping to each server and uses the closest. Players on different servers do not see each other.",
                C("auto", "Auto (closest server)", "eu", "Europe", "na-east", "NA East", "sa", "South America"), shared: "region"),
             B("online", "ping", "Show ping on screen", "Next to each player in every online match: green up to 60 ms, yellow up to 120, red above.", shared: "ping"),
+            B("online", "rooms_relay", "Always use the relay",
+              "Rooms with friends and strangers connect the players directly when they can, which lowers the delay; the other player's PC then knows your internet address (IP). On: everything goes through the Arena server and nobody receives your address. One of the two players is enough. Online Ranked always goes through the server."),
             B("online", "crash_reports", "Send crash reports",
               "When the game crashes, its log goes to the Arena server to help fix it: your account, game version, graphics card and Windows version.", "live", "crash_reports"),
 

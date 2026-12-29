@@ -145,7 +145,7 @@ def main():
         g = last(ls)
         it = items(g)
         check('settings-get: v2 line, ok, groups', rc == 0 and g.get('v') == 2 and g.get('ev') == 'settings' and g.get('ok') is True and len(g.get('groups', [])) == 8, out[:300])
-        check('settings-get: values from the files (volume 80, fps on, deadzone 10)', it.get('volume', {}).get('value') == 80 and it.get('fps', {}).get('value') is True
+        check('settings-get: values from the files (volume 80, fps on, deadzone 10)', it.get('volume', {}).get('value') == 80 and it.get('fps', {}).get('value') is True and it.get('rooms_relay', {}).get('value') is False
               and it.get('deadzone', {}).get('value') == 10, {k: it.get(k, {}).get('value') for k in ('volume', 'fps', 'deadzone')})
         check('settings-get: shared with OpenSmash = region, ping, crash_reports', sorted(k for k, v in it.items() if v.get('shared_with_opensmash')) == ['crash_reports', 'ping', 'region'])
         check('settings-get: (0.2.89) a saved input_delay = 4 is auto, the only choice', it.get('input_delay', {}).get('value') == 'auto'
@@ -156,10 +156,10 @@ def main():
         gfx0 = read(os.path.join(cfg, 'graphics.ini'))
 
         # set
-        req = {'input_delay': 3, 'volume': 55, 'ping': False, 'deadzone': 15, 'bogus': 1, 'fps': 'maybe', 'saves_folder': 'C:\\x'}
+        req = {'input_delay': 3, 'volume': 55, 'ping': False, 'rooms_relay': True, 'deadzone': 15, 'bogus': 1, 'fps': 'maybe', 'saves_folder': 'C:\\x'}
         rc, ls, out = run(exe, '--settings-set', stdin=json.dumps(req))
         r = last(ls)
-        check('settings-set: ok, changed', rc == 0 and r.get('ok') is True and sorted(r.get('changed', [])) == ['deadzone', 'ping', 'volume'], out)
+        check('settings-set: ok, changed', rc == 0 and r.get('ok') is True and sorted(r.get('changed', [])) == ['deadzone', 'ping', 'rooms_relay', 'volume'], out)
         rej = {x['id']: x['why'] for x in r.get('rejected', [])}
         check('settings-set: refused with a reason (0.2.89: a fixed input delay too)', rej == {'input_delay': 'not_a_choice', 'bogus': 'unknown', 'fps': 'not_a_bool', 'saves_folder': 'read_only'}, rej)
         check('settings-set: applies next_start, rev changed', r.get('applies') == 'next_start' and r.get('rev') and r.get('rev') != rev0, out)
@@ -168,6 +168,7 @@ def main():
         P = ini(os.path.join(cfg, 'controllers.ini'))
         check('launcher.ini: input_delay = automatic, ping = off', L.get('input_delay') == 'automatic' and L.get('ping') == 'off', L)
         check('graphics.ini: volume = 55, ping_overlay = off', G.get('volume') == '55' and G.get('ping_overlay') == 'off', G)
+        check('graphics.ini: always use the relay = online_direct off', G.get('online_direct') == 'off', G)
         check('controllers.ini: deadzone = 0.15', P.get('deadzone') == '0.15', P)
         gl0 = gfx0.decode().splitlines()
         gl1 = read(os.path.join(cfg, 'graphics.ini')).decode().splitlines()

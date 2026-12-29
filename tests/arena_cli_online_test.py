@@ -265,7 +265,7 @@ class Play(unittest.TestCase):
         self.assertEqual((ret, lines[-1]['result'], self.in_file), (0, 'played', self.first), lines)
         e = self.env
         self.assertEqual([e.get('SSBU_' + n) for n in ('ONLINE_TICKET', 'ONLINE_NAME', 'ONLINE_CODE', 'ONLINE_DIRECT', 'RB_NET', 'RB', 'ONLINE_REGION_AUTO')],
-                         [self.first, 'Some One', 'public', '0', 'net', '1', '1'])
+                         [self.first, 'Some One', 'public', None, 'net', '1', '1'])      # ONLINE_DIRECT: graphics.ini online_direct decides
         self.assertRegex(e['SSBU_ONLINE'], r'^[a-z0-9.-]+:39010$')
         with open(e['SSBU_MASTERY_FILE']) as f:
             self.assertIn('\nmario 7\n', f.read())

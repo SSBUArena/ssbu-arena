@@ -22,6 +22,7 @@ SCHEMA = [d for d in ALL if d['id'] not in LEFT_OUT]
 BY_ID = {d['id']: d for d in SCHEMA}
 
 ON_OFF = {'true': 'on', 'false': 'off'}
+OFF_ON = {'true': 'off', 'false': 'on'}
 # id -> (file, section, key, value without the key, {value: text in the file} or None: as it is, 'pct': hundredths)
 WHERE = {
     'crash_reports': (LAUNCHER, None, 'crash_reports', 'true', ON_OFF),
@@ -35,6 +36,7 @@ WHERE = {
     'complete_save': (LAUNCHER, None, 'complete_save', 'true', ON_OFF),
     'region': (GFX, None, 'online_region', 'auto', None),
     'ping': (GFX, None, 'ping_overlay', 'true', ON_OFF),
+    'rooms_relay': (GFX, None, 'online_direct', 'false', OFF_ON),      # "Always use the relay": runtime/net_relay.c
     'window': (GFX, None, 'window', 'windowed', None),
     'aspect': (GFX, None, 'aspect', 'keep', None),
     'shader_wait': (GFX, None, 'shader_wait', 'auto', None),

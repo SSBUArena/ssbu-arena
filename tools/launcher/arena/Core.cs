@@ -31,7 +31,7 @@ namespace Arena
 
     public static class Core
     {
-        /// <summary>the SSBU Arena lobby the game is started with (relay only, never another player's address): the one of the
+        /// <summary>the SSBU Arena lobby the game is started with (it hands one player's address to another only for a room, and only when neither has RoomsRelay on): the one of the
         /// region chosen in Settings > Online, or Auto's measured pick (Regions.cs)</summary>
         public static string Server => Regions.Server;
         public const string Site = "https://ssbuarena.com/";
@@ -63,6 +63,10 @@ namespace Arena
         // settings (launcher.ini and the game's ini files)
         public static string Nickname = "", Saves;
         public static bool Online = true, Ping = true, Competitive = true;
+        /// <summary>"Always use the relay": graphics.ini online_direct = off (runtime/net_relay.c). Off by default: rooms go straight between the players when they can</summary>
+        public static bool RoomsRelay;
+        /// <summary>launcher.ini direct_told = 1: the message about direct rooms was shown (MainWindow.Play_Click, once)</summary>
+        public static bool DirectTold;
         // (replays) which matches the game records (runtime: SSBU_REPLAY_MODES), and whether online ones go to the Arena server
         public static bool RecMatchmaking = true, RecLdn = true, RecArena = true, RecLocal = true;      // (0.2.37) no upload switches: a replay goes to the server only when made public
         public static string ShaderStamp = "";
@@ -247,6 +251,7 @@ namespace Arena
             // graphics.ini online_region (LoadGfx); online_server = host:port, written by hand, is a server that wins over it
             Regions.IniServer = string.IsNullOrWhiteSpace(Get(L, "online_server")) ? null : Get(L, "online_server").Trim();
             Ping = Get(L, "ping") != "off";
+            DirectTold = Get(L, "direct_told") == "1";
             StageBg = Get(L, "stage_bg") == "off" ? 1 : Get(L, "stage_bg") == "custom" ? 2 : 0;
             CloseToTray = Get(L, "close_to_tray") == "on";
             CompleteSaveChosen = Get(L, "complete_save_choice") == "1";
@@ -330,6 +335,7 @@ namespace Arena
             ShaderWait = sw == "hold" ? 1 : sw == "skip" ? 2 : 0;
             if (ShaderWait == 1 && WaitOldComment() >= 0 && WaitMigrate()) ShaderWait = 0;
             if (Get(G, "ping_overlay") != null) Ping = Get(G, "ping_overlay") != "off";      // (0.2.8) the in-game menu's choice wins: one switch in both places
+            RoomsRelay = OffWord(Get(G, "online_direct"));      // the in-game menu writes the same key
             Regions.Setting = Regions.ById(Get(G, "online_region"));      // (server region) one key for the launcher and the game; the in-game menu's choice wins
             if (Regions.ById(Get(G, "online_region_last")) >= 0) Regions.Last = Regions.ById(Get(G, "online_region_last"));
             gfxSeen = GfxValues().Where(kv => Get(G, kv.Key) != null).ToDictionary(kv => kv.Key, kv => kv.Value);      // a key not in the file yet is written
@@ -379,6 +385,9 @@ namespace Arena
             return "start";
         }
 
+        /// <summary>the words the game takes as "off" (net_relay.c is_off)</summary>
+        static bool OffWord(string v) { if (v == null) return false; v = v.Trim().ToLowerInvariant(); return v == "" || v == "0" || v == "off" || v == "no" || v == "false"; }
+
         static Dictionary<string, string> GfxValues()
         {
             var gfx = new Dictionary<string, string> {
@@ -386,7 +395,7 @@ namespace Arena
                 { "window", new[] { "windowed", "borderless", "fullscreen" }[Math.Max(0, Math.Min(2, WindowMode))] },
                 { "latency", "normal" },        // input latency: always normal (the option is gone)
                 { "shader_load", ShaderLoadValue() }, { "shader_wait", new[] { "auto", "hold", "skip" }[Math.Max(0, Math.Min(2, ShaderWait))] }, { "volume", Volume.ToString() }, { "stats_overlay", Fps ? "on" : "off" }, { "ping_overlay", Ping ? "on" : "off" },
-                { "online_region", Regions.Id(Regions.Setting) } };
+                { "online_region", Regions.Id(Regions.Setting) }, { "online_direct", RoomsRelay ? "off" : "on" } };
             var m = Regex.Match(WindowSize.Trim(), @"^(\d{3,5})\s*[xX*]\s*(\d{3,5})$");
             if (m.Success) { gfx["width"] = m.Groups[1].Value; gfx["height"] = m.Groups[2].Value; }
             return gfx;
@@ -440,6 +449,7 @@ namespace Arena
             SharedFile.WriteAllLines(LauncherIni, new[] {
                 "# written by the launcher", "saves = " + Saves, "nickname = " + n,
                 "online = " + (Online ? "on" : "off"), "online_choice = 1",
+                "direct_told = " + (DirectTold ? "1" : "0"),
                 "server = " + Server.Trim(), Regions.IniServer != null ? "online_server = " + Regions.IniServer : "# online_server = host:port   (a server set by hand: wins over the region)", "ping = " + (Ping ? "on" : "off"), OpenSmashPath != null ? "opensmash_path = " + OpenSmashPath : "# opensmash_path = <folder>   (OpenSmash Ultimate's folder or launcher exe, when the OpenSmash tab does not find it)", "shaders = " + ShaderStamp, "input_delay = automatic", "crash_reports = " + (CrashReports ? "on" : "off"), "telemetry = " + (Telemetry ? "on" : "off"), "close_to_tray = " + (CloseToTray ? "on" : "off"), "complete_save = " + (CompleteSave ? "on" : "off"), "complete_save_choice = " + (CompleteSaveChosen ? "1" : "0"), "shader_load = " + new[] { "auto", "start", "loading" }[ShaderLoad], "stage_bg = " + new[] { "original", "off", "custom" }[StageBg],
                 "replay_matchmaking = " + (RecMatchmaking ? "on" : "off"), "replay_ldn = " + (RecLdn ? "on" : "off"), "replay_arena = " + (RecArena ? "on" : "off"),
                 "replay_local = " + (RecLocal ? "on" : "off"), "gc_switch = " + (GcSwitch ? "on" : "off"),
@@ -1419,7 +1429,7 @@ namespace Arena
             if (NeedsPrepare() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SSBU_VK_PREPARE"))) env["SSBU_VK_PREPARE"] = "background";
             env["SSBU_SHOW"] = "1";          // the window, whatever the exe is called (display.c shows it by default only for some names)
             string run = Exe;
-            // online through the lobby server (runtime/net_relay.c), relay only; rollback (runtime/rb_net.c) in Smash > Versus
+            // online through the lobby server (runtime/net_relay.c); rollback (runtime/rb_net.c) in Smash > Versus
             if (Online && HasOnline && (Account.SignedIn || (Handoff.Active && Ticket != null)))      // (os-light) or an online pass from OpenSmash
             {
                 string n = Account.SignedIn ? Account.Me.Username : Handoff.Name;
@@ -1433,7 +1443,6 @@ namespace Arena
                 env["SSBU_ONLINE_NAME"] = n;
                 env["SSBU_NICKNAME"] = n;
                 env["SSBU_ONLINE_CODE"] = "public";                  // (0.2.8) no friend codes: one public pool
-                env["SSBU_ONLINE_DIRECT"] = "0";                     // never a direct path: no player sees another one's address
                 env["SSBU_NET_PING"] = Ping ? "1" : "0";             // each player's ping to the server (nvn_vk_draw.c)
                 if (File.Exists(Mastery.File)) env["SSBU_MASTERY_FILE"] = Mastery.File;      // (22/11) the player's mastery points (Mastery.cs, runtime/online_mastery.c)
                 if (RbPair)      // (0.2.8) always rollback; only with the marked pair: the normal build's rollback drifts apart (the game's own netcode then)

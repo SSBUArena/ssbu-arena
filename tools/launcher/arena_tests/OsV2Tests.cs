@@ -74,6 +74,7 @@ namespace Arena.Tests
             Check(OsSettingsSchema.Normalize(dz, 41, out var why) == null && why == "out_of_range", "normalize: slider out of range");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("rumble_strength"), 102, out _) == "100", "normalize: slider on its step (5)");
             Check(OsSettingsSchema.Find("gc_switch") is SettingDef gcs && gcs.Type == "bool" && gcs.Group == "controllers" && gcs.Applies == "next_start", "schema: gc_switch is a next-start bool in controllers");
+            Check(OsSettingsSchema.Find("rooms_relay") is SettingDef rr && rr.Type == "bool" && rr.Group == "online" && rr.Applies == "next_start" && rr.Help.Contains("IP"), "schema: rooms_relay is a next-start bool in online and says what the other player sees");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("region"), "EU", out _) == "eu" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("aspect"), "stretch", out _) != null, "normalize: choice (case)");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("region"), "mars", out why) == null && why == "not_a_choice", "normalize: not a choice");
             Check(OsSettingsSchema.Find("input_delay").Choices.Length == 1 && OsSettingsSchema.Normalize(OsSettingsSchema.Find("input_delay"), "AUTO", out _) == "auto", "normalize: (0.2.89) input delay: auto is the only choice");
