@@ -22,7 +22,7 @@ import save
 import settings
 from proto import Lock, Stop
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))                  # (SSBU-Arena starts it through the link "current": own_install)
 TREE = os.path.dirname(os.path.dirname(HERE))                        # the sources this program lies in
 MARK = 'arena_install.json'
 OWN = ('versions', 'data', 'deps', 'logs', 'current', 'pending', 'SSBU-Arena', MARK)

@@ -4,6 +4,7 @@ the setup's folders with a stand-in for the build (seconds, no game files). pyth
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -241,6 +242,30 @@ class Folders(unittest.TestCase):
             self.assertEqual([self.install()[0], self.cli('--play', '--offline')[0], self.cli('--uninstall')[0]], [3, 3, 3])
         finally:
             other.communicate()
+
+
+class Moved(unittest.TestCase):
+    def test_a_copy_works_on_itself(self):
+        """SSBU-Arena of a copied or moved install, started as a program: its own folder, not the one install_path.txt remembers"""
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix='arena cli '))
+        self.addCleanup(shutil.rmtree, tmp)
+        first, copy, home = tmp + '/first', tmp + '/copy', tmp + '/home'
+        tree = first + '/versions/v1'
+        shutil.copytree(CLI, tree + '/tools/arena_cli', ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copytree(os.path.join(REPO, 'scripts'), tree + '/scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        inst.write_json(os.path.join(first, inst.MARK), {'format': 1})
+        inst.Install(first).set_link('current', tree)
+        inst.write_text(first + '/SSBU-Arena', setup_run.START.replace('%s', shlex.quote(sys.executable)))
+        os.chmod(first + '/SSBU-Arena', 0o755)
+        for d in (home + '/.local/share', home + '/Library/Application Support'):                  # (host.data_home, Linux and macOS)
+            os.makedirs(d + '/SSBU Arena')
+            with open(d + '/SSBU Arena/install_path.txt', 'w', encoding='utf-8') as f:
+                f.write(first + '\n')
+        shutil.copytree(first, copy, symlinks=True)
+        env = dict(os.environ, HOME=home, XDG_DATA_HOME=home + '/.local/share')
+        for root in (first, copy):
+            r = subprocess.run([root + '/SSBU-Arena', '--os-status'], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, json.loads(r.stdout.splitlines()[-1])['install_dir']), (0, root), r.stderr)
 
 
 class Refused(unittest.TestCase):
