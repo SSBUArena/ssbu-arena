@@ -414,7 +414,7 @@ class Install:
         if not save.exists(saves):
             os.makedirs(saves, exist_ok=True)
             tmp = tempfile.mkdtemp(prefix='makesave_', dir=self.build)
-            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_LOAD_AT_START='0', SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
+            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_LOAD_AT_START='0', SSBU_VK_PACK='0', SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
             if not self.shaders_ready():                               # its own throwaway cache: this start prepares nothing
                 env.update(SSBU_VK_PREP='0', SSBU_VK_PREWARM='0', SSBU_VK_CACHE=os.path.join(tmp, 'vk'))
             env.pop('SSBU_SEQ', None)
@@ -432,6 +432,13 @@ class Install:
                 for n in os.listdir(saves):                            # the journal's working folders of the game just ended
                     if re.match(r'(save|cache)\.work\.\d+$', n):
                         shutil.rmtree(os.path.join(saves, n), ignore_errors=True)
+                sc = self.shader_cache()
+                for n in os.listdir(sc) if os.path.isdir(sc) else (): # never leave a half-written shaders_v1.pack.tmp* behind
+                    if n.startswith('shaders_v1.pack.tmp'):
+                        try:
+                            os.remove(os.path.join(sc, n))
+                        except OSError:
+                            pass
             if not new:
                 return False
         done = save.prepare(saves, new, self.settings.get('complete_save') == 'true')
