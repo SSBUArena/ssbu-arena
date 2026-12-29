@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include "net_tcp.h"
 #ifdef _WIN32
 #define COBJMACROS
 #include <ole2.h>
@@ -183,10 +184,10 @@ static int upnp_http(const upnp_url *u, const char *head, const char *body, char
     if (inet_pton(AF_INET, u->host, &a.sin_addr) != 1) return 0;          /* an IGD's description URL is an IP address */
     if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0) return 0;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof to);              /* (also bounds connect on Linux) */
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof to);
     len = snprintf(req, sizeof req, "%s %s HTTP/1.0\r\nHost: %s:%u\r\n%sContent-Length: %u\r\nConnection: close\r\n\r\n%s",
                    body ? "POST" : "GET", u->path, u->host, u->port, head ? head : "", body ? (unsigned)strlen(body) : 0u, body ? body : "");
-    if (len > 0 && len < (int)sizeof req && !connect(s, (struct sockaddr *)&a, sizeof a) && send(s, req, (size_t)len, 0) == len) {
+    if (len > 0 && len < (int)sizeof req && !net_tcp_connect(s, &a, 3000) && net_tcp_send(s, req, (unsigned)len) == len) {
         for (;;) {
             ssize_t r = recv(s, out + got, n - 1 - got, 0);
             if (r <= 0) break;

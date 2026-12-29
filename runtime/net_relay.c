@@ -397,15 +397,23 @@ int net_region_measure(int *ms) {
             }
             next++;
         }
+        int in[N];
+#ifdef _WIN32
         fd_set rd;
         struct timeval tv = {0, 5000};
         FD_ZERO(&rd);
-        int top = 0;                                      /* (the first argument counts on Linux / macOS; Winsock ignores it) */
-        for (int i = 0; i < N; i++) if (s[i] != INVALID_SOCKET) { FD_SET(s[i], &rd); if ((int)s[i] >= top) top = (int)s[i] + 1; }
-        if (select(top, &rd, NULL, NULL, &tv) <= 0) continue;
+        for (int i = 0; i < N; i++) if (s[i] != INVALID_SOCKET) FD_SET(s[i], &rd);
+        if (select(0, &rd, NULL, NULL, &tv) <= 0) continue;
+        for (int i = 0; i < N; i++) in[i] = s[i] != INVALID_SOCKET && FD_ISSET(s[i], &rd);
+#else                                                     /* (select() breaks above FD_SETSIZE; the launcher lets the game open 4096 files) */
+        struct pollfd rd[N];
+        for (int i = 0; i < N; i++) rd[i] = (struct pollfd){s[i], POLLIN, 0};      /* (-1: left out) */
+        if (WSAPoll(rd, N, 5) <= 0) continue;
+        for (int i = 0; i < N; i++) in[i] = s[i] != INVALID_SOCKET && rd[i].revents;
+#endif
         for (int i = 0; i < N; i++) {
             uint8_t b[256];
-            if (s[i] == INVALID_SOCKET || !FD_ISSET(s[i], &rd)) continue;
+            if (!in[i]) continue;
             int n = recv(s[i], (char *)b, sizeof b, 0);
             t = region_ms();
             if (n < 12 || b[0] != 'S' || b[1] != 'U' || b[2] != PROTO || (b[3] != T_REJECT && b[3] != T_WELCOME)) continue;

@@ -25,6 +25,7 @@
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "net_tcp.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -363,12 +364,7 @@ int online_nex_reachable(int ms) {
     } else { const char *e = getenv("SSBU_ONLINE_NEX_REAL"); unsigned a, b, d, f, pp; if (e && sscanf(e, "%u.%u.%u.%u:%u", &a, &b, &d, &f, &pp) == 5) { rip = a << 24 | b << 16 | d << 8 | f; rport = (uint16_t)pp; } }
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); if (s == INVALID_SOCKET) return 0;
     struct sockaddr_in sa; memset(&sa, 0, sizeof sa); sa.sin_family = AF_INET; sa.sin_port = htons(rport); sa.sin_addr.s_addr = htonl(rip);
-    u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
-    int ok = connect(s, (struct sockaddr *)&sa, sizeof sa) == 0;
-    if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
-        fd_set w, x; FD_ZERO(&w); FD_ZERO(&x); FD_SET(s, &w); FD_SET(s, &x); struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
-        ok = select(0, NULL, &w, &x, &tv) > 0 && FD_ISSET(s, &w);
-    }
+    int ok = net_tcp_connect(s, &sa, ms) == 0;
     closesocket(s);
     return ok;
 }
@@ -391,15 +387,9 @@ intptr_t online_stream_open(int fd, uint32_t ip, uint16_t port, OnlineDeliver de
     sa.sin_family = AF_INET; sa.sin_port = htons(rport); sa.sin_addr.s_addr = htonl(rip);
     int r;
     if (via_lobby) {                                             /* (a server far away: at most 5 s, then NEX's own error) */
-        u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
-        r = connect(s, (struct sockaddr *)&sa, sizeof sa);
-        if (r != 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
-            fd_set w, x; FD_ZERO(&w); FD_ZERO(&x); FD_SET(s, &w); FD_SET(s, &x); struct timeval tv = {5, 0};
-            int err = 0, el = sizeof err;
-            r = select(0, NULL, &w, &x, &tv) == 1 && FD_ISSET(s, &w) && !getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el) && !err ? 0 : -1;
-        }
-        nb = 0; ioctlsocket(s, FIONBIO, &nb);
-        printf("online: NEX stream (game fd %d) to the lobby's host, TCP %u: %s\n", fd, rport, r == 0 ? "connected" : "FAILED");
+        r = net_tcp_connect(s, &sa, 5000);
+        if (r == 0) printf("online: NEX stream (game fd %d) to the lobby's host, TCP %u: connected\n", fd, rport);
+        else printf("online: NEX stream (game fd %d) to the lobby's host, TCP %u: FAILED (error %d)\n", fd, rport, r);
     } else {
         r = connect(s, (struct sockaddr *)&sa, sizeof sa);       /* (blocking: a test server on this PC answers at once) */
         printf("online: NEX stream (game fd %d) to %u.%u.%u.%u:%u: %s\n", fd, rip >> 24, (rip >> 16) & 255, (rip >> 8) & 255, rip & 255, rport, r == 0 ? "connected" : "FAILED");
@@ -415,9 +405,7 @@ intptr_t online_stream_open(int fd, uint32_t ip, uint16_t port, OnlineDeliver de
     return (intptr_t)s;
 }
 long online_stream_send(intptr_t h, const void *data, uint32_t len) {
-    const char *p = (const char *)data; uint32_t left = len;
-    while (left) { int n = send((SOCKET)h, p, (int)left, 0); if (n <= 0) return -1; p += n; left -= (uint32_t)n; }
-    return (long)len;
+    return net_tcp_send((SOCKET)h, data, len);
 }
 void online_stream_close(intptr_t h) { shutdown((SOCKET)h, SD_BOTH); closesocket((SOCKET)h); }
 
