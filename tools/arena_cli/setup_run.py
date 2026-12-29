@@ -568,7 +568,7 @@ def setup(a, out, repair=False):
             drop_old_versions(old, old.link('current'), old.path('versions', tree_id))
         want_space(root, (NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE) + more)
     else:
-        want_space(root, NEED_NEW + more)
+        want_space(root, NEED_NEW + more + (1 if host.MAC else 0))                 # macOS: about 6 GB stay free after it, 5 of them the game never counts as swap (runtime/plat_posix.c)
     if how and how[0] == 'download':
         ready.kit_reachable(how[1], root)
     if a.dry_run:

@@ -589,7 +589,7 @@ as it runs the exe on Windows. After the first setup the script `<install folder
 shaders are prepared beside it, then the link `current` moves in one step and the old version is removed. A setup that is stopped
 (cancel, power cut, an error) leaves the old version playable (`--os-status`: `ready` and `update_pending` true); the next
 `--setup-from-opensmash` goes on from there. Settings, saves and the link to OpenSmash's game data (`data/`) are kept over the
-versions; the game data is never copied. Free space wanted: 9 GB for a new install, 6 GB for an update, 3 GB to resume.
+versions; the game data is never copied. Free space wanted: 9 GB for a new install (10 GB on macOS, where online rollback needs free disk for swap), 6 GB for an update, 3 GB to resume.
 
 What differs between the two systems is in `tools/arena_cli/host.py`; `tests/arena_cli_test.py` compares the settings, the exit codes
 and the save masks with the C# launcher's, `tests/arena_cli_online_test.py` (it runs on Windows too) the pass, the regions and the play.
