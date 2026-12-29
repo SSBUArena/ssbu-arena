@@ -21,7 +21,8 @@
  *                               does). No icon: the roster row shows none, also when the game's own builder call gets a fighter
  *                               (seen 22/11; it would need a layout edit). Only in an Online sequence (0x07......).
  *   SSBU_PANEL_GROUPING / SSBU_ONLINE_ELO_DELTA / SSBU_ONLINE_ELO_SHIFT: the panels' numbers "1,186 (+86)" (ms_num_hook).
- *   Everything that hooks the game here is 13.0.4 only (online_mastery_hooks: off on 13.0.2 / 13.0.5, said once in the log).
+ *   13.0.4 and 13.0.5 (29/12: every function named here compared whole on a real 13.0.5 dump, the same code): online_mastery_hooks looks at
+ *     the fingerprints of the functions it hooks or calls first; one that is not the known code: nothing is hooked, said once in the log.
  *     The labels are the menu's text patch (tools/ui/prepare_menu_classic.py, characters/arena_elo_text).
  *   SSBU_MASTERY_END (default 1 = a small notice at the top left, 5 s, "Mario +170 / Mastery 4,200" and a line why when the points
  *     were reduced; "card" = the 22/11 card at the top centre; 0 = nothing): the "MP" block of this game's side. The table is updated.
@@ -459,7 +460,7 @@ void online_mastery_tier(int fam, const char *label, int games, int place, int a
  *                     (the way row 3 is set), the emblem through the rows' own icon setter 0x7101a1bc20;
  *   the rows' label: one static message of the layout for both rows (no per-fighter text possible): the launcher writes the generic
  *   "Elo" in per-fighter mode (Mastery.RankLabel); the tier shows as the emblem. Nothing of the game's data changes (our own copy of
- *   the values block is passed to the setter). 13.0.4 only, as the rest of this file. */
+ *   the values block is passed to the setter). */
 typedef struct { char key[24]; int rating, games, peak, tpos, emb, ppos, pemb; } RkFighter;
 static RkFighter g_rkf[MS_NF + 8]; static int g_nrkf;
 static SRWLOCK g_rkf_lock = SRWLOCK_INIT;
@@ -699,10 +700,13 @@ static void ms_icon_trace(Ctx *c, void *user) {
     g_ms_orig_icon(c);
 }
 void online_mastery_hooks(void) {                      /* debug_mode.c, with the other Online hooks */
-    if (g_game_build != GAME_13_0_4) {                 /* (the addresses below are 13.0.4's, checked there only: on 13.0.2 / 13.0.5 nothing of this file is hooked) */
-        static int said; if (!said++) { printf("[mastery] game build %d: the panels' mastery / elo additions are 13.0.4 only: off\n", g_game_build); fflush(stdout); }
-        return;
-    }
+    {   const uint64_t used[] = {GA(0x7101a1bc20ull), GA(0x7101a1c070ull), GA(0x7101a19c48ull), GA(0x7101a19cf4ull), GA(0x7101a292d8ull), GA(0x7101a292ecull), GA(0x7101a29334ull), GA(0x7101d5b130ull), GA(0x7101d5b1dcull),
+            GA(0x7101d5f0c4ull), GA(0x7101d5f120ull), GA(0x7101d5f1c4ull), GA(0x7101d5f220ull), GA(0x7103726120ull), GA(0x7103776090ull), GA(0x71037ad390ull), GA(0x710392e590ull)};
+        int ga_code_check(uint64_t r); static int ok = -1; static uint64_t bad;      /* (the code this file hooks, calls or compares return addresses with) */
+        if (ok < 0) { ok = g_game_build != GAME_13_0_2;      /* (13.0.2: never played with, off as before) */
+            for (int i = 0; i < (int)(sizeof used / sizeof used[0]) && ok; i++) if (ga_code_check(used[i]) != 1) { ok = 0; bad = used[i]; }
+            if (!ok) { printf("[mastery] the panels' mastery / elo additions are off: not the known code at %llx on game %s\n", (unsigned long long)bad, game_build_name()); fflush(stdout); } }
+        if (!ok) return; }
     {   const char *e = getenv("SSBU_MASTERY_TRACE"), *t = getenv("SSBU_MASTERY_ICON_TEST"); static int done;
         if (((e && e[0] == '2') || (t && *t)) && !done) { done = 1; hook_install(GA(0x7101a1bc20ULL), ms_icon_trace, NULL, &g_ms_orig_icon); } }
     {   const char *e = getenv("SSBU_MASTERY_TRACE"); static int done;

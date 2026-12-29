@@ -27,12 +27,6 @@ import verify_build as vb  # noqa: E402
 ROOT = vb.ROOT
 # code addresses that are deliberately used on 13.0.4 only: the feature checks the build and stays off elsewhere
 ONLY_1304 = {
-    0x1a028b0: 'the amiibo panel hooks (nnapplet.c): raw, installed only when g_game_build == GAME_13_0_4',
-    0x1a1dbf0: 'the amiibo panel hooks (nnapplet.c), as above',
-    0x1a1fa30: 'the amiibo panel hooks (nnapplet.c), as above',
-    0x167ebf0: 'the network error queue hook (debug_mode.c errq_hook, SSBU_QUIT_NOERR): raw, installed only when g_game_build == GAME_13_0_4',
-    0x16cbe3c: 'errq_hook: a return address compared raw, as above', 0x16cd070: 'errq_hook, as above', 0x16cd774: 'errq_hook, as above',
-    0x16cfdac: 'errq_hook, as above', 0x16cfde4: 'errq_hook, as above',
     0x39964f0: 'the reverb hook (nnaudio.c audio_quiet_install, SSBU_AUDIO_QUIET): raw, used only when g_game_build == GAME_13_0_4',
     0x3996aa0: 'the same function in 13.0.5 (+0x5b0): raw, used only when g_game_build == GAME_13_0_5',
     0x39a1580: 'the zstd block decoder hook (zstd_native.c, SSBU_ZSTD_NATIVE): raw, used only when g_game_build == GAME_13_0_4',

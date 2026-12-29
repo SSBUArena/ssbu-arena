@@ -330,6 +330,19 @@ static int comp_native_usable(void) {
     fflush(stdout);
     return last = ok;
 }
+/* (29/12) Online Ranked with a game the lobby refused (no sign-in, the online pass expired, an older SSBU Arena): the reason was in
+ * the log only: the game's own Online mode went back to the main menu without a word (no login), or opened the fighter page for a
+ * search that could find nobody. The reason is now said at the top of the picture (15 s) and the main menu stays. A game that is in
+ * the lobby, or still connecting to it, is as before. SSBU_RANKED_REFUSED=0: off. */
+static int comp_refused_say(void) {
+    const char *net_reject_text(void), *r = net_reject_text(), *e = getenv("SSBU_RANKED_REFUSED"); char t[160];
+    void menu_popup_ms(const char *title, const char *text, int ms);
+    if (!r || (e && e[0] == '0')) return 0;
+    snprintf(t, sizeof t, "The online lobby refused this game: %s.", r);
+    printf("competitive UI: Online Ranked: %s (back to the main menu)\n", t); fflush(stdout);
+    menu_popup_ms("Online Ranked", t, 15000);
+    return 1;
+}
 static void comp_scene(Ctx *c, void *user) {
     (void)user;
     volatile uint32_t *seq = (volatile uint32_t *)(uintptr_t)CURRENT_SEQUENCE;
@@ -342,6 +355,7 @@ static void comp_scene(Ctx *c, void *user) {
     if (ui && ui[0] == '1') {
         if ((s >> 24) == 0x01 && g_quick) comp_quick_end("back at the main menu");
         if ((s >> 24) == 0x01) comp_online_rule_back();      /* (0.2.52) */
+        if (s == SEQ_ONLINE_ANYONE && comp_refused_say()) { *seq = 0x01000000u; s = *seq; }      /* (29/12) */
         if (s == SEQ_ONLINE_ANYONE && comp_quick_native() && comp_native_usable() && comp_rr_on()) ranked_rule_begin("Online Ranked (the game's own Online mode)", 0, -1, -1);      /* (0.2.78) */
         if (s == SEQ_ONLINE_ANYONE && comp_quick_native() && comp_native_usable() && !g_rq_entered) {      /* (0.2.84) the queue entry, once per press */
             char t[100]; g_rq_entered = 1;
