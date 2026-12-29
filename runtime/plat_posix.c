@@ -1996,7 +1996,10 @@ void GetSystemInfo(SYSTEM_INFO *si) {
 BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) {
 #ifdef __APPLE__
     /* Free memory: what is neither wired, nor some program's own data, nor compressed data (file pages can be dropped at any
-     * time). The "page file" adds the swap macOS makes by itself: at most half the memory, and 10 GB of the disk stay free. */
+     * time). The "page file" adds the swap macOS makes by itself: what is free in the swap files that are there, and new ones as
+     * long as 5 GB of the disk stay free, at most half the memory in all. (29/12: 10 GB stayed free and the files there were not
+     * counted: a 16 GB Mac with 9.7 GB of disk and 1.7 GB of free swap played online without rollback, 470 MB short.)
+     * SSBU_MAC_DISK_KEEP_GB=<n>: another number of GB. */
     uint64_t total = 0, swap = 0;
     size_t len = sizeof total;
     vm_statistics64_data_t vs;
@@ -2004,7 +2007,13 @@ BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) {
     struct statfs fs;
     if (sysctlbyname("hw.memsize", &total, &len, NULL, 0) || host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vs, &cnt) != KERN_SUCCESS) return FALSE;
     uint64_t used = ((uint64_t)vs.wire_count + vs.internal_page_count + vs.compressor_page_count) * vm_page_size;
-    if (!statfs("/private/var/vm", &fs)) { swap = (uint64_t)fs.f_bavail * fs.f_bsize; swap = swap > (10ull << 30) ? swap - (10ull << 30) : 0; if (swap > total / 2) swap = total / 2; }
+    const char *ke = getenv("SSBU_MAC_DISK_KEEP_GB");
+    uint64_t keep = (uint64_t)(ke && atoi(ke) > 0 ? atoi(ke) : 5) << 30;
+    if (!statfs("/private/var/vm", &fs)) { swap = (uint64_t)fs.f_bavail * fs.f_bsize; swap = swap > keep ? swap - keep : 0; }
+    struct xsw_usage xs;
+    len = sizeof xs;
+    if (!sysctlbyname("vm.swapusage", &xs, &len, NULL, 0)) swap += xs.xsu_avail;
+    if (swap > total / 2) swap = total / 2;
     m->ullTotalPhys = total;
     m->ullAvailPhys = used < total ? total - used : 0;
     m->ullTotalPageFile = total + swap;
@@ -2014,6 +2023,13 @@ BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) {
     if (sysinfo(&s)) return FALSE;
     m->ullTotalPhys = (ULONGLONG)s.totalram * s.mem_unit;
     m->ullAvailPhys = (ULONGLONG)(s.freeram + s.bufferram) * s.mem_unit;
+    {   /* the files kept in memory can be dropped at any time and freeram leaves them out: the kernel's own estimate has them */
+        FILE *f = fopen("/proc/meminfo", "r");
+        char l[128];
+        unsigned long long kb;
+        while (f && fgets(l, sizeof l, f)) if (sscanf(l, "MemAvailable: %llu kB", &kb) == 1) { if (kb * 1024 > m->ullAvailPhys) m->ullAvailPhys = kb * 1024; break; }
+        if (f) fclose(f);
+    }
     m->ullTotalPageFile = m->ullTotalPhys + (ULONGLONG)s.totalswap * s.mem_unit;
     m->ullAvailPageFile = m->ullAvailPhys + (ULONGLONG)s.freeswap * s.mem_unit;
 #endif
