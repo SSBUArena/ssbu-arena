@@ -163,6 +163,25 @@ void display_perf_thread(void) {
     if (g_pc_on && g_pc_n > 0) SetThreadSelectedCpuSets(GetCurrentThread(), g_pc_ids, (ULONG)g_pc_n);
 #endif
 }
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+/* macOS coalesces nanosleep() by ~4 ms (and up to 25-80 ms under load) for threads without a time-constraint policy,
+ * which starved vsync_thread and dropped solo/menu play to ~25-28 fps. Ask the kernel for a 60 Hz real-time schedule
+ * (no privileges required; vsync_thread runs well under 0.1 ms per tick). */
+static void mac_realtime_60hz(void) {
+    mach_timebase_info_data_t tb;
+    if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer) return;
+    thread_time_constraint_policy_data_t p;
+    p.period = (uint32_t)((16666667ULL * tb.denom) / tb.numer);
+    p.computation = (uint32_t)((1000000ULL * tb.denom) / tb.numer);
+    p.constraint = (uint32_t)((3000000ULL * tb.denom) / tb.numer);
+    p.preemptible = 1;
+    kern_return_t kr = thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    if (kr != KERN_SUCCESS) printf("display: macOS real-time pacing policy refused (%d)\n", (int)kr);
+}
+#endif
 static void precise_wait_until(LONGLONG target, HANDLE timer) {
     LARGE_INTEGER now, due;
     QueryPerformanceCounter(&now);
@@ -819,6 +838,9 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
         int auto_n = 0;
         pace_options();
         display_perf_thread();
+#ifdef __APPLE__
+        mac_realtime_60hz();
+#endif
         for (;;) {
             if (g_pace_want && !lock_tried && g_vb_state == 2) {                  /* session 14: the refresh is measured: lock to it or not */
                 lock_tried = 1;
