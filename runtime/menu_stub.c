@@ -38,6 +38,8 @@ int menu_wndproc(void *hwnd, unsigned msg, uintptr_t w, intptr_t l) {
     if (msg == WM_KEYDOWN && w == VK_F1) say_why("F1 was pressed");
     return 0;
 }
+void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note) { (void)on; (void)frac; (void)title; (void)detail; (void)eta; (void)note; }
+int menu_loading_active(void) { return 0; }
 int menu_frame(int width, int height, MenuDraw *out) { (void)width; (void)height; (void)out; return 0; }
 const unsigned char *menu_font_rgba(int *w, int *h) { *w = *h = 0; return NULL; }
 int menu_shot_wanted(char *path, int n) { (void)path; (void)n; return 0; }

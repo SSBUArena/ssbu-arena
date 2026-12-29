@@ -1224,7 +1224,11 @@ static int arena_online(void) {
 
 static void sec_experimental(void) {
     if (!g_online_inited) online_init();
+#ifdef _WIN32
     help("Features still being tested. Each is saved to config\\graphics.ini and used from the next start.");
+#else
+    help("Features still being tested. Each is saved to config/graphics.ini and used from the next start.");
+#endif
     ImGui::Separator();
     /* (1) run-ahead (r1_state.c: graphics.ini runahead = on | off; SSBU_RUNAHEAD wins) */
     if (onoff("ra", S.runahead != 0, ra_build() || S.runahead)) { S.runahead = !S.runahead; ini("runahead", k_onoff[S.runahead]); }
@@ -1266,28 +1270,20 @@ static void sec_experimental(void) {
     ImGui::SameLine(); ImGui::Text("Online play");
     tag(1, (O.mode != 0) != (O0.mode != 0));
     ImGui::SameLine(); ImGui::TextDisabled("play with others in Online rooms (the game's Local Wireless menu)");
-#ifndef _WIN32
-    if (O.mode) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "Online play is not in the Linux / macOS build yet: these settings are kept for when it is.");
-#endif
     if (O.mode) {
         /* (4) rollback netcode over the online connection: Play SSBU.bat (scripts/run.py) starts the normal exe with
          * SSBU_RB_NET=net when graphics.ini has rollback = on (R4: no second build any more, runtime/rb_learned.c) */
         static int rb_have = -1, rb_on = -1, rb_on0;
         if (rb_have < 0) {
             char v[16];
-#ifdef _WIN32
             rb_have = 1;
-#else
-            rb_have = 0;
-#endif
             rb_on = ini_read("rollback", v, sizeof v) && !off_word(v); rb_on0 = rb_on;
         }
         if (onoff("rb", rb_on != 0, rb_have || rb_on)) { rb_on = !rb_on; ini("rollback", rb_on ? "on" : "off"); }
         ImGui::SameLine(); ImGui::Text("Rollback netcode");
         tag(1, rb_on != rb_on0);
         ImGui::SameLine();
-        if (rb_have) ImGui::TextDisabled("smooth online fights at high ping (experimental); both players need it on");
-        else ImGui::TextDisabled("not in the Linux / macOS build yet");
+        ImGui::TextDisabled("smooth online fights at high ping (experimental); both players need it on");
         if (getenv("SSBU_RB_NET")) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "Rollback is active in this run (SSBU_RB_NET=%s).", getenv("SSBU_RB_NET"));
         sec_online();
     }
@@ -1835,7 +1831,11 @@ static void draw_arena(int cw, int ch) {
     ImGui::SameLine();
     if (ImGui::Button("Exit game")) ImGui::OpenPopup("Exit the game?");
     ImGui::SameLine();
+#ifdef _WIN32
     ImGui::TextDisabled("Saved at once to config\\graphics.ini");
+#else
+    ImGui::TextDisabled("Saved at once to config/graphics.ini");
+#endif
     if (g_exit_popup) { g_exit_popup = 0; g_exit_asked = 1; ImGui::OpenPopup("Exit the game?"); }
     if (ImGui::BeginPopupModal("Exit the game?", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (ImGui::Button("Yes, exit")) { exit_game(); ImGui::CloseCurrentPopup(); }
@@ -2519,9 +2519,133 @@ extern "C" void menu_shot_done(const char *path, int w, int h, int ok) {
     if (g_test_step == 3 || g_test_step == 6 || g_test_step == 9 || g_test_step == 15 || g_test_step == 21) g_test_step++;
 }
 
+/* ------------------------------------------------------------------ Mac/Linux loading screen (Arena logo + shader progress) */
+static struct { int on; float frac; char title[128], detail[128], eta[128], note[128]; } g_load;
+static SRWLOCK g_load_lock = SRWLOCK_INIT;
+extern "C" void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note) {
+    AcquireSRWLockExclusive(&g_load_lock);
+    g_load.on = on;
+    g_load.frac = frac < 0.0f ? 0.0f : frac > 1.0f ? 1.0f : frac;
+    snprintf(g_load.title, sizeof g_load.title, "%s", title ? title : "");
+    snprintf(g_load.detail, sizeof g_load.detail, "%s", detail ? detail : "");
+    snprintf(g_load.eta, sizeof g_load.eta, "%s", eta ? eta : "");
+    snprintf(g_load.note, sizeof g_load.note, "%s", note ? note : "");
+    ReleaseSRWLockExclusive(&g_load_lock);
+}
+extern "C" int menu_loading_active(void) { return g_load.on; }
+static void draw_loading_screen(int width, int height) {
+    int on; float frac; char title[128], detail[128], eta[128], note[128];
+    AcquireSRWLockShared(&g_load_lock);
+    on = g_load.on; frac = g_load.frac;
+    snprintf(title, sizeof title, "%s", g_load.title);
+    snprintf(detail, sizeof detail, "%s", g_load.detail);
+    snprintf(eta, sizeof eta, "%s", g_load.eta);
+    snprintf(note, sizeof note, "%s", g_load.note);
+    ReleaseSRWLockShared(&g_load_lock);
+    if (!on) return;
+    if (!g_qpf.QuadPart) QueryPerformanceFrequency(&g_qpf);
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    double sec = (double)now.QuadPart / (double)g_qpf.QuadPart;
+    float pulse = 0.5f + 0.5f * sinf((float)(sec * 3.14159));
+    float W = (float)width, H = (float)height, fs = ImGui::GetFontSize();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    /* Arena dark canvas with cold top glow */
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), ImGui::GetColorU32(hexc(AR_BG, 1.0f)));
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(W, H * 0.55f),
+                                ImGui::GetColorU32(hexc(0x13283D, 0.55f)), ImGui::GetColorU32(hexc(0x13283D, 0.55f)),
+                                ImGui::GetColorU32(hexc(AR_BG, 0.0f)), ImGui::GetColorU32(hexc(AR_BG, 0.0f)));
+    /* Animated Arena logo + shader bar in the bottom-right corner (matching Windows layout) */
+    float margin = H * 0.045f, logo_h = H * 0.16f;
+    if (logo_h < 72.0f) logo_h = 72.0f;
+    float logo_w = logo_h * (54.0f / 48.0f);
+    float bar_w = H * 0.34f;
+    if (bar_w < 220.0f) bar_w = 220.0f;
+    if (bar_w > W * 0.6f) bar_w = W * 0.6f;
+    float bx1 = W - margin, bx0 = bx1 - bar_w;
+    float bh = H * 0.008f;
+    if (bh < 5.0f) bh = 5.0f;
+    ImFont *tf = g_font_title ? g_font_title : ImGui::GetFont();
+    float tsize = g_font_title ? g_font_title->FontSize * ImGui::GetIO().FontGlobalScale * 0.72f : fs * 1.4f;
+    float ty = H - margin - tsize - bh - fs * 0.65f;
+    float by = ty - bh - fs * 0.45f;
+    float ly = by - logo_h - fs * 0.75f;
+    float lx = bx1 - logo_w - (bar_w - logo_w) * 0.5f;
+    /* Subtle pulsing halo behind the Arena mark */
+    ImVec2 lc(lx + logo_w * 0.5f, ly + logo_h * 0.5f);
+    dl->AddCircleFilled(lc, logo_h * (0.62f + 0.08f * pulse), ImGui::GetColorU32(hexc(AR_ACCENT, 0.06f + 0.06f * pulse)), 32);
+    dl->AddCircleFilled(lc, logo_h * (0.44f + 0.04f * pulse), ImGui::GetColorU32(hexc(AR_ACCENT, 0.09f + 0.06f * pulse)), 32);
+    arena_mark(dl, lx, ly + sinf((float)(sec * 2.2)) * (logo_h * 0.025f), logo_h,
+               ImGui::GetColorU32(ImVec4(0.396f + 0.14f * pulse, 0.78f + 0.12f * pulse, 1.0f, 1.0f)));
+    /* Progress track + fill + moving highlight */
+    dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), ImGui::GetColorU32(hexc(0x1E2A38, 1.0f)), bh * 0.5f);
+    float fw = bar_w * frac;
+    if (fw > 1.0f) {
+        dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + fw, by + bh), ImGui::GetColorU32(hexc(AR_ACCENT, 1.0f)), bh * 0.5f);
+        float sweep = fmodf((float)(sec * 0.9), 1.4f) - 0.2f;
+        float sx0 = bx0 + fw * sweep, sx1 = sx0 + fw * 0.22f;
+        if (sx0 < bx0) sx0 = bx0;
+        if (sx1 > bx0 + fw) sx1 = bx0 + fw;
+        if (sx1 > sx0 + 1.0f) dl->AddRectFilled(ImVec2(sx0, by), ImVec2(sx1, by + bh), ImGui::GetColorU32(hexc(0xFFFFFF, 0.45f)), bh * 0.5f);
+    }
+    /* Split "LOADING SHADERS 37 %" so the percentage is highlighted in cyan */
+    int pct = (int)(frac * 100.0f + 0.5f);
+    if (pct > 100) pct = 100;
+    const char *label = strstr(title, "LOADING") ? "LOADING SHADERS " : "PREPARING SHADERS ";
+    char num[16]; snprintf(num, sizeof num, "%d%%", pct);
+    ImVec2 lsz = tf->CalcTextSizeA(tsize, FLT_MAX, 0.0f, label);
+    ImVec2 nsz = tf->CalcTextSizeA(tsize, FLT_MAX, 0.0f, num);
+    float tx = bx1 - nsz.x;
+    dl->AddText(tf, tsize, ImVec2(tx - lsz.x, ty), ImGui::GetColorU32(hexc(AR_TEXT, 1.0f)), label);
+    dl->AddText(tf, tsize, ImVec2(tx, ty), ImGui::GetColorU32(hexc(AR_ACCENT, 1.0f)), num);
+    /* Secondary status lines (detail / eta / note) to the left of the logo */
+    char sub[320];
+    snprintf(sub, sizeof sub, "%s%s%s", detail, (detail[0] && eta[0]) ? "  ·  " : "", eta);
+    if (sub[0]) {
+        ImVec2 ssz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, sub);
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(bx0 - fs * 1.4f - ssz.x, by - ssz.y * 0.5f), ImGui::GetColorU32(hexc(AR_MUTED, 1.0f)), sub);
+    }
+    if (note[0]) {
+        ImVec2 n2 = ImGui::GetFont()->CalcTextSizeA(fs * 0.92f, FLT_MAX, 0.0f, note);
+        dl->AddText(ImGui::GetFont(), fs * 0.92f, ImVec2(bx0 - fs * 1.4f - n2.x, ty + (tsize - n2.y) * 0.5f), ImGui::GetColorU32(hexc(0xA6C1D8, 0.85f)), note);
+    }
+}
+
 /* ------------------------------------------------------------------ once per presented frame (render thread) */
 extern "C" int menu_frame(int width, int height, MenuDraw *out) {
-    if (!menu_enabled() || width <= 0 || height <= 0) return 0;
+    if (width <= 0 || height <= 0) return 0;
+    if (g_load.on) {
+        if (!g_im_ready) im_init(height);
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2((float)width, (float)height);
+        io.FontGlobalScale = g_base_h > 0 ? (float)height / g_base_h : 1.0f;
+        io.DeltaTime = 1.0f / 30.0f;
+        ImGui::NewFrame();
+        draw_loading_screen(width, height);
+        ImGui::Render();
+        ImDrawData *dd = ImGui::GetDrawData();
+        g_vtx.resize(0); g_idx.resize(0); g_cmd.resize(0);
+        for (int i = 0; i < dd->CmdListsCount; i++) {
+            const ImDrawList *dl = dd->CmdLists[i];
+            uint32_t vbase = (uint32_t)g_vtx.Size, ibase = (uint32_t)g_idx.Size;
+            for (int k = 0; k < dl->VtxBuffer.Size; k++) g_vtx.push_back(dl->VtxBuffer[k]);
+            for (int k = 0; k < dl->IdxBuffer.Size; k++) g_idx.push_back(dl->IdxBuffer[k]);
+            for (int k = 0; k < dl->CmdBuffer.Size; k++) {
+                const ImDrawCmd &c = dl->CmdBuffer[k];
+                if (c.UserCallback || !c.ElemCount) continue;
+                MenuCmd m;
+                m.clip[0] = c.ClipRect.x - dd->DisplayPos.x; m.clip[1] = c.ClipRect.y - dd->DisplayPos.y;
+                m.clip[2] = c.ClipRect.z - dd->DisplayPos.x; m.clip[3] = c.ClipRect.w - dd->DisplayPos.y;
+                m.idx_off = ibase + c.IdxOffset; m.vtx_off = vbase + c.VtxOffset; m.count = c.ElemCount;
+                g_cmd.push_back(m);
+            }
+        }
+        if (!g_cmd.Size) return 0;
+        out->vtx = g_vtx.Data; out->idx = g_idx.Data; out->cmd = g_cmd.Data;
+        out->nvtx = g_vtx.Size; out->nidx = g_idx.Size; out->ncmd = g_cmd.Size;
+        out->disp_w = dd->DisplaySize.x; out->disp_h = dd->DisplaySize.y;
+        return 1;
+    }
+    if (!menu_enabled()) return 0;
     long long fr = nvn_front_presents();
     int fresh = fr != g_frame;
     g_frame = fr;
@@ -2603,7 +2727,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (g_open && !capturing() && !arena_ui() && (down & BIT(B_R))) { g_section = (g_section + 1) % SEC_N; g_section_req = g_section; }
     io.MouseDrawCursor = false;
     ImGui::NewFrame();
-    if (S.overlay) draw_overlay();
+    if (S.overlay && !(g_open && !arena_ui())) draw_overlay();
     if (S.stats) { if (arena_ui()) draw_fps(); else draw_stats(); }      /* Arena: the small FPS counter */
     if (in_options && !g_open) {                         /* the game's options: how to reach the Arena settings (a button-like pill) */
         ImDrawList *dl = ImGui::GetForegroundDrawList();

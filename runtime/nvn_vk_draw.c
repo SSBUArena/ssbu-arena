@@ -4327,7 +4327,8 @@ static void osk_draw(uint32_t index) {
     b.dstOffsets[0].x = d4[0]; b.dstOffsets[0].y = d4[1]; b.dstOffsets[1].x = d4[0] + d4[2]; b.dstOffsets[1].y = d4[1] + d4[3]; b.dstOffsets[1].z = 1;
     vkCmdBlitImage(R.cmd, g_osk.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
 }
-static void menu_vk_draw(uint32_t index);          /* U1: the settings menu (nvn_vk_menu.c, included below) */
+static int menu_vk_draw(uint32_t index);           /* U1: the settings menu (nvn_vk_menu.c, included below) */
+void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note);
 static void ovl_make(void) {                       /* the 8x8 two-layer image the bar and the text are blitted from */
     VkImageSubresourceRange sr2 = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (!g_ovl.made) {
@@ -4359,7 +4360,11 @@ static void ovl_make(void) {                       /* the 8x8 two-layer image th
 }
 static void overlay_draw(uint32_t index) {
     osk_draw(index);
-    menu_vk_draw(index);                           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on */
+    int load_ovl = g_ovl.screen && g_ovl.thick > 0;
+    if (load_ovl) menu_loading_set(1, g_ovl.frac, g_ovl.text[0], g_ovl.text[1], g_ovl.text[2], g_ovl.text[3]);
+    else menu_loading_set(0, 0, NULL, NULL, NULL, NULL);
+    int drew_menu = menu_vk_draw(index);           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on or loading screen */
+    if (load_ovl && drew_menu) return;             /* Mac/Linux ImGui Arena loading screen already drew bar and text */
     if (g_ovl.on < 0) g_ovl.on = !(getenv("SSBU_VK_PROGRESS") && !atoi(getenv("SSBU_VK_PROGRESS")));
     if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0) return;
     if (g_ovl.thick < 8) g_ovl_frames++;
@@ -4622,9 +4627,10 @@ static void prep_first_hold(LONG64 frame) {
         else snprintf(g_ovl.text[1], sizeof g_ovl.text[1], "%lld / %lld", (long long)dn, (long long)(qd + left_files * 90));
         if (eta >= 0) snprintf(g_ovl.text[2], sizeof g_ovl.text[2], "ABOUT %d:%02d LEFT", eta / 60, eta % 60); else snprintf(g_ovl.text[2], sizeof g_ovl.text[2], "TIME LEFT: ...");
         snprintf(g_ovl.text[3], sizeof g_ovl.text[3], loadall ? "NO SHADER LOADING BEFORE A FIGHT" : "FIRST START ONLY");
-        if (!display_splash_prep(pct, eta, loadall)) present_progress((float)f);      /* before the first frame the window's loading screen shows it */
+        int painted = display_splash_prep(pct, eta, loadall);
+        if (!painted) present_progress((float)f);      /* before the first frame the window's loading screen shows it */
         if (tk() - tlog > 10 * fq.QuadPart) { tlog = tk(); printf("nvn_vk_prep: %s screen: %d %%, %lld of about %lld stages, %.0f s so far, about %d s left\n", loadall ? "loading" : "first-run", pct, (long long)dn, (long long)(qd + left_files * 90), el, eta); fflush(stdout); }
-        Sleep(100);
+        Sleep(painted ? 100 : 33);
     }
     g_prep_urgent = 0;
     g_ovl.screen = 0;
