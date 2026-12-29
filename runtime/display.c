@@ -764,10 +764,16 @@ static int g_win_w, g_win_h;                          /* the windowed size, for 
 void display_set_window_mode(int mode) { InterlockedExchange(&g_mode_req, mode < 0 ? 0 : mode > 2 ? 2 : mode); }
 void display_set_client_size(int w, int h) { InterlockedExchange(&g_size_w, w); InterlockedExchange(&g_size_h, h); InterlockedExchange(&g_size_req, 1); }
 int display_window_mode(void) { return g_mode_now; }
+/* Wayland: a program cannot place its window, and a window without a frame stays as large as it was: borderless over the screen
+ * is the desktop's fullscreen there (nothing is topmost, no mode change). */
+static int mode_is_full(LONG m) {
+    const char *d = SDL_GetCurrentVideoDriver();
+    return m == 2 || (m == 1 && d && !strcmp(d, "wayland"));
+}
 static void window_mode_service(SDL_Window *w) {
     LONG m = InterlockedExchange(&g_mode_req, -1);
     if (m >= 0) {
-        if (m == 2) { SDL_SetWindowFullscreenMode(w, NULL); SDL_SetWindowFullscreen(w, true); }      /* NULL: the desktop's mode, no mode change */
+        if (mode_is_full(m)) { SDL_SetWindowFullscreenMode(w, NULL); SDL_SetWindowFullscreen(w, true); }      /* NULL: the desktop's mode, no mode change */
         else {
             SDL_SetWindowFullscreen(w, false);
             SDL_SetWindowBordered(w, m == 0);
@@ -835,7 +841,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     if (go->window_mode) {
         const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
         if (dm) { cw = dm->w; ch = dm->h; }
-        flags |= go->window_mode == 2 ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_BORDERLESS;
+        flags |= mode_is_full(go->window_mode) ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_BORDERLESS;
     }
     printf("display: window %s, client %dx%d (graphics.ini), SDL video driver %s\n", go->window_mode == 2 ? "fullscreen" : go->window_mode ? "borderless" : "windowed", cw, ch, SDL_GetCurrentVideoDriver());
     SDL_Window *w = SDL_CreateWindow(g_title, cw, ch, flags);
