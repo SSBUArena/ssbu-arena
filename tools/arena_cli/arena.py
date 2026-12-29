@@ -218,17 +218,19 @@ def play(a, out):
         if a.ticket_stdin:
             pipe.first.wait(10)
         pipe.current()
-    # the launcher has them prepared before it offers Play; another caller, or a driver changed since: now, hidden. Never a reason not to play
-    if it.shaders_state() == 'needed':
-        try:
-            if prepare_shaders(it, out) == 'not_supported':
-                out.info('this graphics card prepares its shaders while playing: nothing to do here')
-        except Stop as e:
-            out.info('%s. The game makes them while it is played' % e)
-    out.progress('launch', 'Starting SSBU Arena')
-    it.settings.before_play()
-    if not it.make_save(out.note):
-        out.info('the save file could not be made before the start: the game makes it now')
+    # Kirby of the loading screen, when no setup could make it (no internet then) or it was taken away: made beside what follows, never a reason not to play
+    with setup_run.LoadingPicture(it, setup_run.Tools(it, a.tools), out.note, 0):
+        # the launcher has them prepared before it offers Play; another caller, or a driver changed since: now, hidden. Never a reason not to play
+        if it.shaders_state() == 'needed':
+            try:
+                if prepare_shaders(it, out) == 'not_supported':
+                    out.info('this graphics card prepares its shaders while playing: nothing to do here')
+            except Stop as e:
+                out.info('%s. The game makes them while it is played' % e)
+        out.progress('launch', 'Starting SSBU Arena')
+        it.settings.before_play()
+        if not it.make_save(out.note):
+            out.info('the save file could not be made before the start: the game makes it now')
     ui = {} if menu or it.menu_missing() else {'SSBU_COMPETITIVE_UI': '1', 'SSBU_MENU': '1'}
     if not it.shaders_ready():
         ui['SSBU_VK_PREPARE'] = 'background'                                        # no preparation in the game's window: they are made behind the menus

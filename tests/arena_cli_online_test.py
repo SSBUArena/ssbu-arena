@@ -208,9 +208,11 @@ class Play(unittest.TestCase):
         it = types.SimpleNamespace(
             root=d, tree=REPO, build=os.path.join(d, 'build'), dump=d, work=d, exe=os.path.join(d, 'build', 'work', 'ssbu_native'), mark={}, info={'version': '1.0', 'commit': 'c'},
             settings=settings.Settings(os.path.join(d, 'data', 'config'), os.path.join(d, 'data', 'saves')), path=lambda *p: os.path.join(d, *p),
-            has_online=lambda: self.online, check_files=lambda: [], menu_missing=lambda: False, shaders_ready=lambda: True, shaders_state=lambda: 'ready', make_save=lambda note: True,
+            has_online=lambda: self.online, check_files=lambda: [], menu_missing=lambda: False, link=lambda name: d, shaders_ready=lambda: True, shaders_state=lambda: 'ready', make_save=lambda note: True,
             game_env=lambda show, **more: dict(os.environ, **more), start=lambda env, line, **how: self.game(env, line, **how))
-        self.it = it
+        self.it, self.kirby = it, os.path.join(d, 'loading_kirby.png')            # (work is d here)
+        with open(self.kirby, 'wb') as f:
+            f.write(b'picture')
         for m, n, v in ((arena, 'installed', lambda: it), (arena, 'alone', lambda *a: []), (inst, 'lock', lambda n: types.SimpleNamespace(held=lambda: False)),
                         (arena.setup_run.shared, 'status', lambda d: None), (online.Regions, 'measure', lambda s: [5] + [-1] * (len(s.table) - 1)),
                         (os, 'uname', lambda: types.SimpleNamespace(release='1')), (settings.Settings, 'before_play', lambda s: None)):
@@ -275,6 +277,25 @@ class Play(unittest.TestCase):
         for t in (self.text, self.log):
             self.assertNotIn('abab', t)
             self.assertNotIn(e['SSBU_ONLINE'].split(':')[0], t)
+
+    def test_missing_loading_picture(self):
+        """Kirby of the loading screen taken away, or never made: made before the game starts; without internet the game starts all the same"""
+        asked = []
+
+        def run(cmd, line, **how):
+            asked.append(cmd)
+            if self.online_now:
+                with open(os.path.join(cmd[cmd.index('--out') + 1], 'loading_kirby.png'), 'wb') as f:
+                    f.write(b'made')
+            return 0
+        self.addCleanup(setattr, inst, 'run', inst.run)
+        inst.run, there, plays = run, [], self.game
+        self.game = lambda *a, **k: (there.append(os.path.isfile(self.kirby)), plays(*a, **k))[1]
+        for self.online_now in (True, False, True, True):
+            if len(there) < 3:
+                os.remove(self.kirby) if os.path.exists(self.kirby) else None
+            self.assertEqual(self.run_play('--offline')[0], 0)
+        self.assertEqual((there, len(asked)), ([True, False, True, True], 3))
 
     def test_rooms_relay(self):
         """no answer yet: relayed and "asked": false; the first answer is written whatever it is"""

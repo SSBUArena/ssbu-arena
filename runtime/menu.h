@@ -33,7 +33,7 @@ typedef struct {
     int nvtx, nidx, ncmd;
     float disp_w, disp_h;
 } MenuDraw;
-/* Mac/Linux shader loading / preparation screen (ImGui + Kirby Inhale atlas, fallback to Arena logo) */
+/* Mac/Linux shader loading / preparation screen (ImGui + Kirby Inhale atlas; without it black with the bar and the text) */
 void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note);
 void menu_loading_kirby_ready(int ready);
 int  menu_loading_active(void);

@@ -283,9 +283,10 @@ def progress_of(log):
 class LoadingPicture(threading.Thread):
     """build/work/loading_kirby.png, Kirby on the loading screen (runtime/loading_anim.c): made on this computer from Ultimate Frame Data's
     GIF (tools/ui/loading_inhale.py), never in the repository or the download. It goes on beside the build and is never waited for longer
-    than LIMIT seconds from its start; without it the game shows the logo, and the next repair or update tries again. It is not in the
-    files' list, so a missing one is no fault of the install"""
-    NAME, LIMIT = 'loading_kirby.png', 30
+    than LIMIT seconds from its start; without it the loading screen has only the bar and the text, and the next Play, repair or update tries
+    again. It is not in the files' list, so a missing one is no fault of the install. (16 s on a fast computer: 30 could be too few on a slow one,
+    and it would never be there. Without internet the script ends by itself, after 10 s at most for each address)"""
+    NAME, LIMIT = 'loading_kirby.png', 90
 
     def __init__(self, it, tools, note, nice):
         super().__init__(daemon=True)
@@ -321,7 +322,7 @@ class LoadingPicture(threading.Thread):
                 os.makedirs(self.it.work, exist_ok=True)
                 os.replace(made, os.path.join(self.it.work, self.NAME))
             elif self.over.is_set():
-                self.note('Kirby loading animation: not made in time; the game shows the logo, the next repair or update tries again')
+                self.note('Kirby loading animation: not made in time; the loading screen goes without it, the next Play, repair or update tries again')
         except Exception as e:                                                      # noqa: BLE001  (only a picture: never a reason to stop a setup)
             self.note('Kirby loading animation: not made (%s: %s)' % (type(e).__name__, e))
         finally:

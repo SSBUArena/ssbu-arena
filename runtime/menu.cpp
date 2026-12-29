@@ -2546,7 +2546,7 @@ extern "C" void menu_shot_done(const char *path, int w, int h, int ok) {
     if (g_test_step == 3 || g_test_step == 6 || g_test_step == 9 || g_test_step == 15 || g_test_step == 21) g_test_step++;
 }
 
-/* ------------------------------------------------------------------ Mac/Linux loading screen (Kirby Inhale or Arena logo fallback) */
+/* ------------------------------------------------------------------ Mac/Linux loading screen (Kirby Inhale; without its picture the bar and the text alone, on black) */
 static struct { int on, kirby_ready; float frac; char title[128], detail[128], eta[128], note[128]; } g_load;
 static SRWLOCK g_load_lock = SRWLOCK_INIT;
 extern "C" void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note) {
@@ -2566,19 +2566,18 @@ extern "C" void menu_loading_kirby_ready(int ready) {
 }
 extern "C" int menu_loading_active(void) { return g_load.on; }
 static void draw_loading_screen(int width, int height) {
-    int on, kirby_ready; float frac; char title[128], detail[128], eta[128], note[128];
+    int on, kirby_ready; float frac; char title[128], detail[128], eta[128];
     AcquireSRWLockShared(&g_load_lock);
     on = g_load.on; kirby_ready = g_load.kirby_ready; frac = g_load.frac;
     snprintf(title, sizeof title, "%s", g_load.title);
     snprintf(detail, sizeof detail, "%s", g_load.detail);
     snprintf(eta, sizeof eta, "%s", g_load.eta);
-    snprintf(note, sizeof note, "%s", g_load.note);
     ReleaseSRWLockShared(&g_load_lock);
     if (!on) return;
     if (!g_qpf.QuadPart) QueryPerformanceFrequency(&g_qpf);
     LARGE_INTEGER now; QueryPerformanceCounter(&now);
     double sec = (double)now.QuadPart / (double)g_qpf.QuadPart;
-    float W = (float)width, H = (float)height, fs = ImGui::GetFontSize();
+    float W = (float)width, H = (float)height;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     int pct = (int)(frac * 100.0f);
     if (pct < 0) pct = 0;
@@ -2590,92 +2589,39 @@ static void draw_loading_screen(int width, int height) {
     float tsize = g_font_title ? fh * 1.5f : fh * 1.25f;
     float esize = fh * 0.95f;
     const bool bare = !title[0];                          /* nothing to count: the animation alone, in the corner, as on Windows */
-    if (kirby_ready) {
-        /* Exact match to Windows runtime/loading_anim.c: Kirby Inhale on black, bar + text + optional rounded ETA below */
-        const int FW = 384, FH = 256, COLS = 10, FRAMES = 60, FPS = 30;
-        float margin = H * 0.025f, ih = H * 0.17f, iw = ih * (float)FW / (float)FH;
-        float below = bare ? 0.0f : fh * (eta[0] ? 3.4f : 2.3f);
-        float ox = W - margin - iw, oy = H - margin - ih - below;
-        unsigned frame = (unsigned)((unsigned long long)(sec * (double)FPS) % (unsigned long long)FRAMES);
-        float u0 = (float)(frame % COLS) / (float)COLS, v0 = (float)(frame / COLS) / (float)(FRAMES / COLS);
-        float u1 = u0 + 1.0f / (float)COLS, v1 = v0 + 1.0f / (float)(FRAMES / COLS);
-        dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 255));
-        dl->AddImage((ImTextureID)2, ImVec2(ox, oy), ImVec2(ox + iw, oy + ih), ImVec2(u0, v0), ImVec2(u1, v1));
-        if (bare) return;
-        float bx0 = ox + iw * 0.125f, bx1 = ox + iw - iw * 0.125f;
-        float bh = fh / 5.0f; if (bh < 3.0f) bh = 3.0f;
-        float by = oy + ih - ih / 16.0f;
-        dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), ImGui::GetColorU32(hexc(0x1E2A38, 1.0f)));
-        float fw = (bx1 - bx0) * (float)pct / 100.0f;
-        if (fw > 0.5f) dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + fw, by + bh), ImGui::GetColorU32(hexc(0x65C7FF, 1.0f)));
-        ImVec2 lsz = tf->CalcTextSizeA(tsize, FLT_MAX, 0.0f, label);
-        ImVec2 nsz = tf->CalcTextSizeA(tsize, FLT_MAX, 0.0f, num);
-        float ty = by + bh + fh / 3.0f, tx = bx1 - nsz.x;
-        dl->AddText(tf, tsize, ImVec2(tx - lsz.x, ty), ImGui::GetColorU32(hexc(0xEEF3F7, 1.0f)), label);
-        dl->AddText(tf, tsize, ImVec2(tx, ty), ImGui::GetColorU32(hexc(0x65C7FF, 1.0f)), num);
-        if (eta[0]) {
-            ImVec2 esz = ImGui::GetFont()->CalcTextSizeA(esize, FLT_MAX, 0.0f, eta);
-            dl->AddText(ImGui::GetFont(), esize, ImVec2(bx1 - esz.x, ty + (lsz.y > nsz.y ? lsz.y : nsz.y) + fh * 0.18f),
-                        ImGui::GetColorU32(hexc(0xA6C1D8, 1.0f)), eta);
-        }
-        if (detail[0]) {
-            ImVec2 dsz = ImGui::GetFont()->CalcTextSizeA(fh, FLT_MAX, 0.0f, detail);
-            dl->AddText(ImGui::GetFont(), fh, ImVec2(ox - fh * 0.6f - dsz.x, oy + ih - ih / 6.0f - dsz.y),
-                        ImGui::GetColorU32(hexc(0xA6C1D8, 1.0f)), detail);
-        }
-        return;
-    }
-    /* Fallback when loading_kirby.png is missing or unreadable: Arena logo + same bar, text and ETA */
-    float pulse = 0.5f + 0.5f * sinf((float)(sec * 3.14159));
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), ImGui::GetColorU32(hexc(AR_BG, 1.0f)));
-    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(W, H * 0.55f),
-                                ImGui::GetColorU32(hexc(0x13283D, 0.55f)), ImGui::GetColorU32(hexc(0x13283D, 0.55f)),
-                                ImGui::GetColorU32(hexc(AR_BG, 0.0f)), ImGui::GetColorU32(hexc(AR_BG, 0.0f)));
-    float margin = H * 0.045f, logo_h = H * 0.16f;
-    if (logo_h < 72.0f) logo_h = 72.0f;
-    float logo_w = logo_h * (54.0f / 48.0f);
-    float bar_w = H * 0.34f;
-    if (bar_w < 220.0f) bar_w = 220.0f;
-    if (bar_w > W * 0.6f) bar_w = W * 0.6f;
-    float bx1 = W - margin, bx0 = bx1 - bar_w;
-    float bh = H * 0.008f;
-    if (bh < 5.0f) bh = 5.0f;
-    float eta_h = eta[0] ? esize + fh * 0.25f : 0.0f;
-    float ty = H - margin - tsize - eta_h;
-    float by = ty - bh - fs * 0.45f;
-    float ly = by - logo_h - fs * 0.75f;
-    float lx = bx1 - logo_w - (bar_w - logo_w) * 0.5f;
-    ImVec2 lc(lx + logo_w * 0.5f, ly + logo_h * 0.5f);
-    dl->AddCircleFilled(lc, logo_h * (0.62f + 0.08f * pulse), ImGui::GetColorU32(hexc(AR_ACCENT, 0.06f + 0.06f * pulse)), 32);
-    dl->AddCircleFilled(lc, logo_h * (0.44f + 0.04f * pulse), ImGui::GetColorU32(hexc(AR_ACCENT, 0.09f + 0.06f * pulse)), 32);
-    arena_mark(dl, lx, ly + sinf((float)(sec * 2.2)) * (logo_h * 0.025f), logo_h,
-               ImGui::GetColorU32(ImVec4(0.396f + 0.14f * pulse, 0.78f + 0.12f * pulse, 1.0f, 1.0f)));
+    /* Exact match to Windows runtime/loading_anim.c: Kirby Inhale on black, bar + text + optional rounded ETA below.
+     * No picture (loading_kirby.png missing or unreadable, SSBU_LOADING_ANIM=0): the same without Kirby, never another logo */
+    const int FW = 384, FH = 256, COLS = 10, FRAMES = 60, FPS = 30;
+    float margin = H * 0.025f, ih = H * 0.17f, iw = ih * (float)FW / (float)FH;
+    float below = bare ? 0.0f : fh * (eta[0] ? 3.4f : 2.3f);
+    float ox = W - margin - iw, oy = H - margin - ih - below;
+    unsigned frame = (unsigned)((unsigned long long)(sec * (double)FPS) % (unsigned long long)FRAMES);
+    float u0 = (float)(frame % COLS) / (float)COLS, v0 = (float)(frame / COLS) / (float)(FRAMES / COLS);
+    float u1 = u0 + 1.0f / (float)COLS, v1 = v0 + 1.0f / (float)(FRAMES / COLS);
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 255));
+    if (kirby_ready) dl->AddImage((ImTextureID)2, ImVec2(ox, oy), ImVec2(ox + iw, oy + ih), ImVec2(u0, v0), ImVec2(u1, v1));
     if (bare) return;
-    dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), ImGui::GetColorU32(hexc(0x1E2A38, 1.0f)), bh * 0.5f);
-    float fw = bar_w * (float)pct / 100.0f;
-    if (fw > 1.0f) {
-        dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + fw, by + bh), ImGui::GetColorU32(hexc(AR_ACCENT, 1.0f)), bh * 0.5f);
-        float sweep = fmodf((float)(sec * 0.9), 1.4f) - 0.2f;
-        float sx0 = bx0 + fw * sweep, sx1 = sx0 + fw * 0.22f;
-        if (sx0 < bx0) sx0 = bx0;
-        if (sx1 > bx0 + fw) sx1 = bx0 + fw;
-        if (sx1 > sx0 + 1.0f) dl->AddRectFilled(ImVec2(sx0, by), ImVec2(sx1, by + bh), ImGui::GetColorU32(hexc(0xFFFFFF, 0.45f)), bh * 0.5f);
-    }
+    float bx0 = ox + iw * 0.125f, bx1 = ox + iw - iw * 0.125f;
+    float bh = fh / 5.0f; if (bh < 3.0f) bh = 3.0f;
+    float by = oy + ih - ih / 16.0f;
+    dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), ImGui::GetColorU32(hexc(0x1E2A38, 1.0f)));
+    float fw = (bx1 - bx0) * (float)pct / 100.0f;
+    if (fw > 0.5f) dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + fw, by + bh), ImGui::GetColorU32(hexc(0x65C7FF, 1.0f)));
     ImVec2 lsz = tf->CalcTextSizeA(tsize, FLT_MAX, 0.0f, label);
     ImVec2 nsz = tf->CalcTextSizeA(tsize, FLT_MAX, 0.0f, num);
-    float tx = bx1 - nsz.x;
-    dl->AddText(tf, tsize, ImVec2(tx - lsz.x, ty), ImGui::GetColorU32(hexc(AR_TEXT, 1.0f)), label);
-    dl->AddText(tf, tsize, ImVec2(tx, ty), ImGui::GetColorU32(hexc(AR_ACCENT, 1.0f)), num);
+    float ty = by + bh + fh / 3.0f, tx = bx1 - nsz.x;
+    dl->AddText(tf, tsize, ImVec2(tx - lsz.x, ty), ImGui::GetColorU32(hexc(0xEEF3F7, 1.0f)), label);
+    dl->AddText(tf, tsize, ImVec2(tx, ty), ImGui::GetColorU32(hexc(0x65C7FF, 1.0f)), num);
     if (eta[0]) {
         ImVec2 esz = ImGui::GetFont()->CalcTextSizeA(esize, FLT_MAX, 0.0f, eta);
         dl->AddText(ImGui::GetFont(), esize, ImVec2(bx1 - esz.x, ty + (lsz.y > nsz.y ? lsz.y : nsz.y) + fh * 0.18f),
                     ImGui::GetColorU32(hexc(0xA6C1D8, 1.0f)), eta);
     }
     if (detail[0]) {
-        ImVec2 ssz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, detail);
-        dl->AddText(ImGui::GetFont(), fs, ImVec2(bx0 - fs * 1.4f - ssz.x, by - ssz.y * 0.5f), ImGui::GetColorU32(hexc(AR_MUTED, 1.0f)), detail);
+        ImVec2 dsz = ImGui::GetFont()->CalcTextSizeA(fh, FLT_MAX, 0.0f, detail);
+        dl->AddText(ImGui::GetFont(), fh, ImVec2(ox - fh * 0.6f - dsz.x, oy + ih - ih / 6.0f - dsz.y),
+                    ImGui::GetColorU32(hexc(0xA6C1D8, 1.0f)), detail);
     }
-    (void)note;
 }
 
 /* ------------------------------------------------------------------ once per presented frame (render thread) */

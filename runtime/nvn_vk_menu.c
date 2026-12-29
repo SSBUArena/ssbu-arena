@@ -161,7 +161,7 @@ static void mu_kirby_ensure(void) {
     if (!px || w != MU_KIRBY_W || h != MU_KIRBY_H) {
         free(px);
         menu_loading_kirby_ready(0);
-        printf("menu: loading_kirby.png missing or unreadable (%s): using Arena logo\n", path);
+        printf("menu: loading_kirby.png missing or unreadable (%s): the loading screen goes without Kirby\n", path);
         fflush(stdout);
         return;
     }
@@ -262,6 +262,7 @@ static int menu_vk_draw(uint32_t index) {
     if (g_mu.failed) return 0;
     int loading = menu_loading_active();
     if (!loading && g_black_st == 2 && (g_mu.kirby || g_mu.kirby_stage)) mu_kirby_drop();      /* (kept while the start may still show it: boot_black) */
+    if (!loading && !g_mu.kirby) g_mu.kirby_tried = 0;                             /* not read the last time: again at the next loading screen */
     if (!menu_enabled() && !loading) return 0;
     mu_shot_write();
     MenuDraw d;
@@ -270,7 +271,7 @@ static int menu_vk_draw(uint32_t index) {
     mu_pipeline(fmt);
     mu_font();
     if (loading) {
-        if (!g_mu.kirby_tried) {                   /* there from the first picture: it was drawn without, one frame of the Arena logo */
+        if (!g_mu.kirby_tried) {                   /* there from the first picture: it was drawn without, one picture too many without Kirby */
             mu_kirby_ensure();
             if (g_mu.kirby_ok && (!menu_frame((int)V.extent.width, (int)V.extent.height, &d) || !d.nidx || !d.nvtx)) return 0;
         }
