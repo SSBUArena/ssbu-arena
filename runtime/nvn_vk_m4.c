@@ -2570,10 +2570,15 @@ static void pw_job_run(Job *j, Pipe *p, int bg) {
     else if (j->kind == 8) pix_announce(j->cont, 0);
     else if (j->kind == 9) seed_job(j->cont);      /* (amd-shader-prep) a pipeline of the seed list, after the preparation */
     else if (p) { pipe_build(p); InterlockedIncrement64(&g_w_pipes); }
-    int pk = j->prep == 1, unwaited = bg == 1 && j->later == 2;
+    int pk = j->prep == 1;
+#ifdef __APPLE__
+    int unwaited = bg == 1 && j->later == 2;
+#endif
     free(j);
     EnterCriticalSection(&g_sh_lock);
+#ifdef __APPLE__
     if (unwaited) g_sw_free--;
+#endif
     if (bg == 2) { g_pq_done++; g_pq_running--; if (pk) g_pk_done++; } else if (bg) g_bq_done++; else g_jq_done++;
     WakeAllConditionVariable(&g_sh_cv);
     LeaveCriticalSection(&g_sh_lock);
