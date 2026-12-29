@@ -1679,6 +1679,7 @@ static LONG64 g_pk_queued, g_pk_done, g_bar_keep_n, g_bar_keep_tk;      /* the j
 static volatile LONG g_prep_urgent;                /* a loading screen waits for them: every worker, normal priority */
 static int g_prep_only;                             /* SSBU_PREPARE_ONLY=1 (nvn_vk_draw.c prep_first_hold): nothing else runs, every worker on the preparation at normal priority */
 static LONG64 g_prep_t0, g_prep_t1, g_prep_vars, g_prep_fight_frames, g_boosts;
+static LONG64 g_prep_want; static int g_prep_counting;      /* the translation's jobs, counted by the index before the first is queued (prep_share); 0: not counted */
 static int g_prep_nfiles, g_prep_read, g_prep_bad;
 static void prep_start(void);
 static void prep_line(const char *what);
@@ -2700,6 +2701,13 @@ static void seed_load(void) {
 }
 /* A worker of the preparation: the variants of this code that the seed names (other keys / forced outputs than the
  * preparation's own), translated into the cache like the others. */
+static int prep_share_on(void) {                   /* macOS has its own (mac_plan_share) */
+#ifdef __APPLE__
+    return 0;
+#else
+    const char *e = getenv("SSBU_VK_PREP_SHARE"); return !(e && *e && !atoi(e));
+#endif
+}
 static void prep_seed_variants(const SSrc *src) {
     if (!g_seed_nvar) return;
     uint64_t hp = ssrc_hpre(src);
@@ -3800,7 +3808,7 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
         for (int i = 0; i < 6; i++) { uint64_t v = g64(GA(0x7104470aa8ull) + (uint64_t)i * 8); if (v && v < 0x70) soff[i] = v; }
     }
     int ask = tag == -1 || tag == -2 || (tag != -3 && xprog_game_on());      /* (-3: the index only) */
-    if (ask) memset(g_xprog_seen, 0, sizeof g_xprog_seen);
+    if (ask || (tag == -3 && g_prep_counting)) memset(g_xprog_seen, 0, sizeof g_xprog_seen);
     for (int v = 0; v < nvar; v++) {
         SSrc s[3];
         int has[3] = {0, 0, 0}, bad = 0;
@@ -3840,6 +3848,7 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
             if (skip) { InterlockedIncrement64(&g_xprog_left); continue; }
         }
         if (tag == -3) {                           /* session 10: the index only (which code belongs to which container file) */
+            if (g_prep_counting) { int skip = 0; for (int i = 0; i < 3; i++) if (has[i] && xprog_has(&s[i])) skip = 1; g_prep_want += !skip; }
             uint64_t hk[3] = {0, 0, 0};
             for (int i = 0; i < 3; i++) if (has[i]) { hk[i] = ssrc_hb(&s[i]); if (i < 2 && (!g_pix_lo || (uint64_t)(uintptr_t)s[i].code < g_pix_lo)) g_pix_lo = (uint64_t)(uintptr_t)s[i].code; }
             pix_add(fnv(0xcbf29ce484222325ULL, hk, sizeof hk), g_pix_cur);      /* the key is the VARIATION (all its stages): single stage codes are shared by many containers (first attempt, run s10n3: one program announced a container, whose variations announced others: 40 files in four frames) */
@@ -3885,6 +3894,7 @@ static int nush_walk(const uint8_t *buf, size_t n, int tag, int *njobs) {
         int k = cont_stage((uint64_t)(uintptr_t)(buf + p + 16), (uint64_t)(uintptr_t)(buf + p + 16 + cl), &one);
         p += 16 + cl + dl; np++;
         if (k < 0) continue;
+        if (tag == -3) { g_prep_want += !xprog_has(&one); continue; }      /* counted only */
         if (xprog_has(&one)) { InterlockedIncrement64(&g_xprog_left); continue; }
         Job *j = calloc(1, sizeof *j + (size_t)one.code_len + one.cdata_size + 16);
         uint8_t *d = j->data;
@@ -4231,6 +4241,7 @@ static DWORD WINAPI prep_main(void *arg) {
     {   /* the index: every stage code of every file -> its file (hashing only) */
         LONG64 ti = tk();
         long long bytes = 0;
+        g_prep_counting = !g_prep_marked && prep_share_on();
         for (int i = 0; i < g_prep_nfiles && !g_m4_quit; i++) {
             snprintf(path, sizeof path, "%s/%s", dir, g_prep_file[i].name);
             FILE *fp = fopen(path, "rb");
@@ -4248,12 +4259,14 @@ static DWORD WINAPI prep_main(void *arg) {
                     if (no && no + 40 < n) snprintf(nm, sizeof nm, "%.40s", (const char *)buf + no);
                     g_prep_file[i].layout = strstr(nm, "ArchiveShader") != NULL;
                 }
-            }
+            } else if (g_prep_counting && buf && n >= 16 && g32((uint64_t)(uintptr_t)buf) == NUSH_MAGIC) { int nj = 0; nush_walk(buf, n, -3, &nj); }
             free(raw);
             fclose(fp);
         }
         for (int i = 0; i < g_prep_keep && i < 1024; i++) g_pix_announced[i] = 1;      /* made into memory by this thread anyway */
         g_pix_ready = 1;
+        if (g_prep_counting) printf("nvn_vk_prep: %lld stage jobs to do, counted for the time left (SSBU_VK_PREP_SHARE=0: estimated from the files, as before)\n", (long long)g_prep_want);
+        g_prep_counting = 0;
         printf("nvn_vk_prep: index of the game's containers ready %.1f s after the start of the preparation (frame %lld): %d files, %lld MB, %lld (variation, file) entries, %lld of them a variation that another file holds too\n", (double)(tk() - ti) / (double)fq.QuadPart, (long long)nvn_front_frame_next(), g_prep_nfiles, bytes >> 20, (long long)g_pix_n, (long long)g_pix_shared);
         fflush(stdout);
     }
@@ -4462,6 +4475,27 @@ static double mac_plan_share(void) {
     return MAC_TR * y + (1.0 - MAC_TR) * (0.65 * x + 0.35 * x * x);
 }
 #endif
+#ifndef __APPLE__
+/* (29/12) Windows and Linux, the preparation's two halves, each by its own work. The translation: its jobs are counted beforehand (the
+ * index); before, every file still to be read stood for 90 of them, but the largest are read first and the 300 small ones at the end hold
+ * few: 57,600 expected instead of 34,119, "about 5 min left" with 40 s to go (GTX 1050 Ti). Its first jobs are the heaviest: 1.5 x - 0.5 x^2
+ * follows the time to 5 % on that PC (4 workers) and on a Zen 2 with an RX 6800 XT (10 workers). The list, only where the driver makes
+ * whole pipelines (AMD): PREP_TR is a guess, the driver's share of the time differs; so there the time left is shown once the list
+ * has a speed of its own, as on macOS. The time left is worked out with the mean speed of the half that runs, on this PC: the speed of
+ * the last 40 s alone took a run of light programs for the pace of all ("2 min" with 3.3 to go, and it never rises). */
+#define PREP_TR 0.25
+static int prep_has_list(void) { const char *e = getenv("SSBU_VK_SEED_PREP"); return g_seed_on && g_seed_n > 0 && !(e && !atoi(e)); }
+static double g_share_half;                        /* how far the half that runs is (prep_eta_step) */
+static double prep_share(void) {
+    double x = (double)g_pq_done / (double)(g_prep_want > g_pq_queued || g_seed_queued ? g_prep_want : g_pq_queued), s = 0.0;
+    if (g_seed_queued) { x = 1.0; s = (double)g_seed_done / (double)g_seed_n; }
+    if (x > 1.0) x = 1.0;
+    if (s > 1.0) s = 1.0;
+    x = 1.5 * x - 0.5 * x * x;
+    g_share_half = g_seed_queued ? s : x;
+    return prep_has_list() ? PREP_TR * x + (1.0 - PREP_TR) * s : x;
+}
+#endif
 static void prep_work_progress(int loadall, int *store_phase, double *out_f, LONG64 *out_dn, LONG64 *out_tot) {
     int st = g_prep_state;
     LONG64 dn = g_pq_done, qd = g_pq_queued, left_files = g_prep_nfiles - g_prep_read;
@@ -4494,6 +4528,13 @@ static void prep_work_progress(int loadall, int *store_phase, double *out_f, LON
         if (ff > 1.0) ff = 1.0;
         *out_f = g_prep_only && pcs_plan_on() ? mac_plan_share() : 0.94 * sf + 0.06 * ff;
         *out_dn = sd; *out_tot = (LONG64)g_seed_n;
+    } else
+#endif
+#ifndef __APPLE__
+    if (g_prep_want > 0 && !g_prep_marked) {
+        *out_f = 0.05 + 0.95 * prep_share();
+        *out_dn = g_pq_done; *out_tot = g_prep_want + (prep_has_list() ? (LONG64)g_seed_n : 0);
+        if (*out_dn > *out_tot) *out_tot = *out_dn;
     } else
 #endif
     {
@@ -4550,10 +4591,14 @@ static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, d
     }
     /* Wait until steady: enough elapsed time, enough progress, and if macOS sw_on() is active wait for Round 2
      * to accumulate ~20 s of its own speed. */
+#ifndef __APPLE__
+    int own = g_prep_want > 0 && !g_prep_marked, half = own && g_seed_queued ? 2 : 1;
+    if (own && e->last_round != half) { e->last_round = half; e->head = e->count = 0; e->phase_t0 = el; e->last_sample = -10.0; }      /* a half begins: its speed alone from here */
+#endif
 #ifdef __APPLE__
     int round_ok = sw_on() && g_prep_only && pcs_plan_on() ? g_seed_queued && el - e->phase_t0 >= 20.0 : (!sw_on() || (g_sw_round >= 2 && el - e->phase_t0 >= 20.0) || el >= 65.0);
 #else
-    int round_ok = 1;
+    int round_ok = !own || ((g_seed_queued || !prep_has_list()) && el - e->phase_t0 >= 20.0 && g_share_half > 0.02);
 #endif
     if (el < 20.0 || e->max_pct < 5 || !round_ok || e->count < 16) return;
     /* Find oldest sample within the last 40 s (at least 15 s ago) for recent speed */
@@ -4569,6 +4614,9 @@ static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, d
     double df = f - e->f[idx];
     if (df <= 1e-4) return;
     double raw = (1.0 - f) * (best_dt / df);
+#ifndef __APPLE__
+    if (own) raw = (el - e->phase_t0) * (1.0 - g_share_half) / g_share_half;
+#endif
     if (raw < 0.0) raw = 0.0;
     *out_raw_s = raw;
     if (e->ema_s <= 0.0) e->ema_s = raw;
