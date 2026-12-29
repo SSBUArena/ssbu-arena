@@ -68,6 +68,9 @@ static void la_note(const char *note) {
     ReleaseSRWLockExclusive(&g_la_note_lock);
 }
 
+/* nvn_vk_draw.c boot_black: the animation may stay over the game's own black pictures after its first present */
+static volatile LONG g_la_want;
+int display_loading_on(void) { return g_la_want != 0; }
 /* window thread, after the window is made */
 static void la_start(HWND h, int visible) {
     QueryPerformanceCounter(&LA.t0);
@@ -76,6 +79,7 @@ static void la_start(HWND h, int visible) {
     const char *e = getenv("SSBU_LOADING_ANIM");
     if ((!visible && !(e && atoi(e) == 2)) || (e && atoi(e) == 0) ||      /* 2: also in a test's hidden window */
         getenv("SSBU_VK_SELFTEST")) { InterlockedExchange(&g_la_off, 1); return; }
+    InterlockedExchange(&g_la_want, 1);
     HMODULE g = LoadLibraryA("gdiplus.dll");
     la_startup_t startup = g ? (la_startup_t)(void *)GetProcAddress(g, "GdiplusStartup") : NULL;
     la_load_t load = g ? (la_load_t)(void *)GetProcAddress(g, "GdipLoadImageFromFile") : NULL;

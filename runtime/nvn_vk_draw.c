@@ -4410,14 +4410,14 @@ static void ovl_make(void) {                       /* the 8x8 two-layer image th
 static void overlay_draw(uint32_t index) {
     osk_draw(index);
 #ifdef _WIN32
-    menu_vk_draw(index);                           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on */
+    int load_ovl = g_ovl.screen == 2 && g_ovl.thick > 0;      /* boot_black only: before the first present the window paints its own loading picture (display.c), and the bar and the text are below */
 #else
-    int load_ovl = g_ovl.screen && g_ovl.thick > 0;      /* (Windows has the window's own loading picture, display.c, and the bar and text below after it) */
+    int load_ovl = g_ovl.screen && g_ovl.thick > 0;
+#endif
     if (load_ovl) menu_loading_set(1, g_ovl.frac, g_ovl.text[0], g_ovl.text[1], g_ovl.text[2], g_ovl.text[3]);
     else menu_loading_set(0, 0, NULL, NULL, NULL, NULL);
     int drew_menu = menu_vk_draw(index);           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on or loading screen */
-    if (load_ovl && drew_menu) return;             /* Mac/Linux ImGui Arena loading screen already drew bar and text */
-#endif
+    if (load_ovl && drew_menu) return;             /* the loading screen drew its own bar and text */
     if (g_ovl.on < 0) g_ovl.on = !(getenv("SSBU_VK_PROGRESS") && !atoi(getenv("SSBU_VK_PROGRESS")));
     if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0 || g_ovl.screen == 2) return;      /* (2: nvn_vk_boot_paint, nothing to count) */
     if (g_ovl.thick < 8) g_ovl_frames++;
@@ -4808,12 +4808,37 @@ int nvn_vk_boot_paint(int busy) {
     return 40;
 }
 #endif
+/* THE BLACK AFTER THE LOADING ANIMATION: between its first present and its first real picture (the opening movie, the title) the game
+ * presents black for about 6 s, and the window looked dead. Kirby stays over those pictures: the present is the game's own, at its own
+ * time, only what is laid into the window is ours. Over at the first picture with something in it, told by the 16x9 copy that the
+ * flash detector takes of every presented picture (read 8 presents later: the fade from black has just begun); the game's small
+ * loading mark in the corner alone is not one. At the latest after 30 s, or in a fight. SSBU_LOADING_BLACK=0: the black is shown. */
+static int boot_black(LONG64 frame) {
+    static int st, n; static LONG64 t0;
+    if (st == 2) return 0;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    int display_loading_on(void);
+    if (!st) {
+        const char *e = getenv("SSBU_LOADING_BLACK");
+        if ((e && *e && !atoi(e)) || !fl_on() || !display_loading_on()) { st = 2; return 0; }
+        st = 1; t0 = tk();
+    }
+    double s = (double)(tk() - t0) / (double)fq.QuadPart;
+    int lit = 0, mean = 0;
+    if (g_fl.hn) { const FlFrame *f = &g_fl.hist[g_fl.hn - 1]; mean = f->mean; for (int i = 0; i < FL_W * FL_H; i++) lit += f->lum[i] >= 12; }
+    if (lit < 8 && s < 30.0 && !g_in_fight) { n++; return 1; }
+    st = 2;
+    printf("display: the loading animation stayed over %d black pictures of the game, %.2f s, until frame %lld (%s: %d of %d cells lit, mean %d)\n", n, s, (long long)frame, lit >= 8 ? "its first picture" : g_in_fight ? "a fight" : "the time was up", lit, FL_W * FL_H, mean);
+    fflush(stdout);
+    return 0;
+}
 static void vk_present(void *arg) { vk_present2(arg, 0); }
 static void vk_present2(void *arg, int progress) {
     PresentJob *j = arg;
     static int shot = -2, every, shot_from;
     if (!V.alive) return;
     LONG64 t_present = tk();
+    int black = 0;                                 /* the game's picture is still black: the loading animation in its place */
     LONG64 tp[8] = {0, 0, 0, 0, 0, 0, 0, 0};      /* round 17: the present job timed in parts ("nvn_vk_presentlong:"): after the barrier, before / after the kept present of the last frame, after the acquire, after the blit's submission, after the present call, after the front end's frame end */
     Tex *t = j->win && j->index >= 0 && j->index < j->win->count ? j->win->tex[j->index] : NULL;
     VTex *vt = t && !t->dead ? t->vk : NULL;
@@ -4868,6 +4893,7 @@ static void vk_present2(void *arg, int progress) {
         g_ovl.thick = 4;
         g_ovl.frac = g_prep_state == 5 ? (float)g_store_pct / 100.0f : g_prep_nfiles ? (float)g_pq_done / (float)(g_pq_queued > 0 ? g_pq_queued + (LONG64)(g_prep_nfiles - g_prep_read) * 90 : 1) : 0;      /* about 90 variations a file */
     }
+    if ((black = boot_black(frame)) != 0) { for (int i = 0; i < 4; i++) g_ovl.text[i][0] = 0; g_ovl.screen = 2; g_ovl.frac = 0; g_ovl.thick = 8; }
     g_render_tid = GetCurrentThreadId();
     if (g_skip_fr_n) { g_skip_frames++; printf("nvn_vk_skipf: frame %lld (%s): %lld draws left out (shader_wait = skip)\n", (long long)frame, g_in_fight ? "fight" : "no fight", (long long)g_skip_fr_n); g_skip_fr_n = 0; }
     if (shot == -2) { shot = getenv("SSBU_SHOT") ? atoi(getenv("SSBU_SHOT")) : -1; every = getenv("SSBU_SHOT_EVERY") ? atoi(getenv("SSBU_SHOT_EVERY")) : 0; shot_from = getenv("SSBU_SHOT_FROM") ? atoi(getenv("SSBU_SHOT_FROM")) : 0; }
@@ -4983,7 +5009,7 @@ swap: ;
         if (vt) vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         cmd_begin();
         image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        if (vt && vt->samples == 1 && !(progress && g_ovl.screen)) {      /* the first-run screen is ours: a dark picture, not the game's frame */
+        if (vt && vt->samples == 1 && !black && !(progress && g_ovl.screen)) {      /* the first-run screen is ours: a dark picture, not the game's frame */
             VkImageBlit b;
             int s4[4] = {0, 0, vt->w, vt->h};
             if (j->win->crop[2] > 0 && j->win->crop[3] > 0) memcpy(s4, j->win->crop, sizeof s4);
@@ -5019,6 +5045,7 @@ swap: ;
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
         if (!progress || j->win) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(index);
+        if (black) { g_ovl.screen = 0; g_ovl.thick = 0; }
         LONG64 ot = !progress && ovl_time_on() ? ovl_time_begin() : 0;
         if (!progress) ldn_ping_draw(index);
         ovl_flush(index);

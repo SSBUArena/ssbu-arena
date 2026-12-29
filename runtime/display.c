@@ -784,6 +784,7 @@ int display_hidden(void) {
     if (h < 0) { const char *e = getenv("SSBU_SHOW"); h = e && *e && !atoi(e); }
     return h;
 }
+int display_loading_on(void) { const char *e = getenv("SSBU_LOADING_ANIM"); return !(e && *e && !atoi(e)) && !display_hidden() && !getenv("SSBU_VK_SELFTEST"); }      /* (nvn_vk_draw.c boot_black) */
 /* The preparation is ended with SIGTERM (Cancel, or the launcher gone): the hold ends (nvn_vk_draw.c prep_first_hold) and saves
  * what was made. A second SIGTERM, or 60 s, end it at once. */
 static void prep_term(int sig) { (void)sig; InterlockedExchange(&g_display_close, 1); alarm(60); }
