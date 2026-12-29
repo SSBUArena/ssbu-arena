@@ -4447,7 +4447,8 @@ int display_splash_prep(int pct, int eta_s, int loading);      /* display.c: the
  * `##prep {json}` lines, and once the pipeline cache and the marker are written the process ends: the next start of the
  * game finds the marker and loads the shaders instead of preparing them (the progress lines: nvn_vk_m4.c
  * prep_only_progress). Exit codes: 0 prepared (or already prepared),
- * 1 stopped, 3 no preparation on this device (no stage libraries), 4 no container could be read from the game's data. */
+ * 1 stopped, 3 no preparation on this device (no stage libraries), 4 no container could be read from the game's data, 5 the
+ * driver never came back from a pipeline, which is left out from now on: start it again (nvn_vk_m4.c making_watch). */
 static void prep_only_end(int code, const char *state) {
     printf("##prep {\"state\":\"%s\"}\n", state);
     fflush(stdout);
@@ -4480,6 +4481,7 @@ static void prep_first_hold(LONG64 frame) {
         int st = g_prep_state;
         if (st == 2 || st == 3) break;
         if (g_display_close || g_m4_quit) { stopped = 1; break; }
+        if (g_making_stuck) { if (loadall) stuck = 1; else stopped = 2; break; }      /* the driver never came back from a pipeline (nvn_vk_m4.c making_watch) */
         g_prep_urgent = 1;
         WakeAllConditionVariable(&g_jq_cv);
         LONG64 dn = g_pq_done, qd = g_pq_queued, left_files = g_prep_nfiles - g_prep_read;
@@ -4519,7 +4521,8 @@ static void prep_first_hold(LONG64 frame) {
         fflush(stdout);
         return;
     }
-    if (stopped) printf("nvn_vk_prep: FIRST-RUN PREPARATION STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", el);
+    if (stopped == 2) printf("nvn_vk_prep: FIRST-RUN PREPARATION GIVEN UP after %.1f s (the graphics driver is stuck): the game goes on, no marker: the next start goes on from the stage records and the cache\n", el);
+    else if (stopped) printf("nvn_vk_prep: FIRST-RUN PREPARATION STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", el);
     else {
         printf("nvn_vk_prep: FIRST-RUN PREPARATION FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
         if (only) {                                /* written here, at once and on this thread, before the process ends */

@@ -1068,11 +1068,12 @@ namespace Arena
 
         /// <summary>the game prepares the shaders hidden (Core.StartPrepare); the hero shows the progress; thenPlay: the
         /// match starts when it is done</summary>
-        void StartPrep(bool thenPlay, bool again = false)
+        int prepStuck;
+        void StartPrep(bool thenPlay, bool again = false, int stuck = 0)
         {
             if (prep != null || game != null) return;
             if (Core.GameRunning()) { Show("Already running", "Close the game first.", null, ("OK", null, true)); return; }
-            prepThenPlay = thenPlay; prepCancelled = false; prepAgain = again;
+            prepThenPlay = thenPlay; prepCancelled = false; prepAgain = again; prepStuck = stuck;
             prepLibs = 0; prepW0 = -1; prepBar = 0; prepEtaShown = -1;
             TabHome.IsChecked = true;
             PlayButtons.Visibility = Visibility.Collapsed; PrepPanel.Visibility = Visibility.Visible;
@@ -1144,6 +1145,7 @@ namespace Arena
             if (help != null) { Show("Shader preparation failed", help, tail, ("OK", null, true)); return; }
             // (28/12) every shader is made before the game starts: a preparation that failed is tried once more (it goes on from where it was)
             // before the player is asked; only after the second failure the game may start without them
+            if (code == 5 && prepStuck < 8) { Updater.Log("shader preparation: the graphics driver never came back from one pipeline, which is left out from now on; goes on"); StartPrep(prepThenPlay, prepAgain, prepStuck + 1); return; }
             if (!prepAgain) { Updater.Log("shader preparation failed: exit code " + code + ", tried again"); StartPrep(prepThenPlay, true); return; }
             Show("Shader preparation failed", "It failed twice. Exit code " + code + ". Last lines of build\\prepare.log:", tail,
                  ("Play anyway", () => Start(), false), ("OK", null, true));

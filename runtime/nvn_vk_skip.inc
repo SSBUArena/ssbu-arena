@@ -6,6 +6,7 @@
  * compute program by the stage's own hash. When the driver's compiler crashes, the one it was on is written to
  * <shader cache>/vulkan_skip_auto.txt; from the next start its draws are left out (an effect may not show) instead of the same
  * crash at the same moment. Which one: the crashed thread's own, else the only one being made; with several nothing is written.
+ * A pipeline the driver never comes back from while the shaders are prepared or loaded is written there too (making_watch, nvn_vk_m4.c).
  * SSBU_VK_SKIP_PIPE=<name>[,...] leaves some out by hand; deleting the file tries them again; SSBU_VK_AUTO_SKIP=0: the file is
  * neither read nor written. Only pictures: nothing of the match is decided here. */
 #ifdef _WIN32
@@ -20,7 +21,8 @@ static void vk_landing_report(void (*line)(const char *text)) { (void)line; }
 
 #define MAKING_SLOTS 128
 static struct { volatile DWORD tid; volatile LONG busy; const char *what; uint64_t id, vs, fs, since; } g_making[MAKING_SLOTS];
-static volatile LONG g_making_n;
+static volatile LONG g_making_n, g_making_ended;     /* threads that have a slot; how many the driver has come back from */
+static volatile LONG g_vkskip_n = -1;
 static __declspec(thread) int t_making;            /* 1 + this thread's slot; 0 none yet */
 static uint64_t vk_pair_id(uint64_t vs, uint64_t fs) { uint64_t p[2] = {vs, fs}; return vs ? fnv(0xcbf29ce484222325ULL, p, sizeof p) : 0; }      /* (0: a stage of our own, never listed) */
 static void making_begin(const char *what, uint64_t id, uint64_t vs, uint64_t fs) {
@@ -33,11 +35,16 @@ static void making_begin(const char *what, uint64_t id, uint64_t vs, uint64_t fs
     if (i >= MAKING_SLOTS) return;
     g_making[i].what = what; g_making[i].id = id; g_making[i].vs = vs; g_making[i].fs = fs; g_making[i].since = GetTickCount64();
     InterlockedExchange(&g_making[i].busy, 1);
+    {   /* TEST ONLY, SSBU_VK_TEST_HANG=<n>: the driver never comes back from the n-th one (while nothing is left out yet) */
+        static int at = -1; static volatile LONG k;
+        if (at < 0) { const char *e = getenv("SSBU_VK_TEST_HANG"); at = e ? atoi(e) : 0; }
+        if (at > 0 && id && g_vkskip_n <= 0 && InterlockedIncrement(&k) == at) { printf("nvn_vk: TEST: %s %016llx never ends\n", what, (unsigned long long)id); fflush(stdout); Sleep(INFINITE); }
+    }
 }
-static void making_end(void) { if (t_making && t_making <= MAKING_SLOTS) InterlockedExchange(&g_making[t_making - 1].busy, 0); }
+static void making_end(void) { if (t_making && t_making <= MAKING_SLOTS) InterlockedExchange(&g_making[t_making - 1].busy, 0); InterlockedIncrement(&g_making_ended); }
 
 static uint64_t g_vkskip[64];
-static volatile LONG g_vkskip_n = -1, g_vkskip_said;
+static volatile LONG g_vkskip_said;
 static char g_vkskip_path[300];                    /* "": SSBU_VK_AUTO_SKIP=0 */
 static void vkskip_read(void) {                    /* once, by whichever thread asks first */
     static SRWLOCK lock = SRWLOCK_INIT;
@@ -67,6 +74,19 @@ static void vkskip_read(void) {                    /* once, by whichever thread 
     ReleaseSRWLockExclusive(&lock);
 }
 static int vkskip_has(uint64_t id) { for (int i = 0; id && i < g_vkskip_n; i++) if (g_vkskip[i] == id) return 1; return 0; }
+/* making_watch: this one is left out from now on, and at every start (one thread writes; the readers see the count last). 1 = done */
+static int vkskip_add(uint64_t id) {
+    if (g_vkskip_n < 0) vkskip_read();
+    LONG n = g_vkskip_n;
+    if (!id || !g_vkskip_path[0] || n >= 64 || vkskip_has(id)) return 0;
+    FILE *f = fopen(g_vkskip_path, "ab");
+    if (!f) return 0;
+    fprintf(f, "%016llx\r\n", (unsigned long long)id);
+    if (fclose(f)) return 0;
+    g_vkskip[n] = id;
+    InterlockedExchange(&g_vkskip_n, n + 1);
+    return 1;
+}
 /* a pair (fs 0: depth only) or a single stage: is it, or one of its stages, on the list? Nothing listed: two compares */
 static int vk_left_out(uint64_t vs, uint64_t fs, int pair) {
     if (g_vkskip_n < 0) vkskip_read();

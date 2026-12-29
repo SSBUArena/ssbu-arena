@@ -4071,6 +4071,34 @@ static DWORD WINAPI prep_only_progress(void *arg) {
     }
     return 0;
 }
+/* The driver that never comes back from a pipeline (OpenSmash Ultimate 5c5043c3, 5d2bbcfd): the preparation would wait for ever, and so
+ * would every start after it. While the shaders are prepared or loaded: no pipeline finished for 120 s and the one begun first still
+ * the same = it goes on the list of what is left out (nvn_vk_skip.inc). The launcher's preparation then ends with code 5 (stuck, one
+ * left out) and the launcher starts it again, it goes on from its records; a game that is starting goes on without it.
+ * Counted in seconds this thread was awake: a PC that slept is no hang. SSBU_VK_PREP_STUCK=<s>, 0 = off (as before). */
+static volatile LONG g_making_stuck;
+static DWORD WINAPI making_watch(void *arg) {
+    const char *e = getenv("SSBU_VK_PREP_STUCK");
+    int limit = e && *e ? atoi(e) : 120, n = 0;
+    uint64_t id = 0; LONG ended = -1;
+    (void)arg;
+    while (limit > 0 && !g_m4_quit && g_prep_state != 2 && g_prep_state != 3) {
+        Sleep(1000);
+        int at = -1; LONG slots = g_making_n < MAKING_SLOTS ? g_making_n : MAKING_SLOTS;
+        for (LONG i = 0; i < slots; i++) if (g_making[i].busy && (at < 0 || g_making[i].since < g_making[at].since)) at = (int)i;
+        uint64_t now = at < 0 ? 0 : g_making[at].id;
+        if (at < 0 || ended != g_making_ended || now != id) { ended = g_making_ended; id = now; n = 0; continue; }
+        if (++n < limit) continue;
+        int out = vkskip_add(id);
+        printf("nvn_vk: THE GRAPHICS DRIVER IS STUCK: no pipeline finished for %d s; the first one begun is the %s %016llx: %s\n", limit, g_making[at].what ? g_making[at].what : "?",
+               (unsigned long long)id, out ? "left out from now on (vulkan_skip_auto.txt; draws that need it are skipped)" : "it cannot be left out (no name, or SSBU_VK_AUTO_SKIP=0)");
+        fflush(stdout);
+        if (g_prep_only) TerminateProcess(GetCurrentProcess(), out ? 5 : 1);
+        InterlockedExchange(&g_making_stuck, 1);
+        break;
+    }
+    return 0;
+}
 static void prep_start(void) {
     const char *e = getenv("SSBU_VK_PREP");
     {   const char *o = getenv("SSBU_PREPARE_ONLY"); g_prep_only = o && atoi(o) != 0; }
@@ -4136,6 +4164,7 @@ static void prep_start(void) {
 #endif
     if (!on || !g_m4_on) return;
     g_prep_thread = compile_thread(prep_main, NULL);
+    CloseHandle(CreateThread(NULL, 0, making_watch, NULL, 0, NULL));
     if (g_prep_only && !g_prep_marked) CloseHandle(CreateThread(NULL, 0, prep_only_progress, NULL, 0, NULL));
 }
 /* SSBU Arena, SSBU_PREPARE_ONLY (the launcher's preparation): when no marker of THIS shader version (MX_VK_VERSION and
