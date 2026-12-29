@@ -1625,6 +1625,7 @@ typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec
 static void seed_out(const PKey *k, const VStage *vs, const VStage *fs, int compute);      /* (amd-shader-prep) SSBU_VK_SEED_OUT: the seed list's collection */
 static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     PipeRec r;
+    if (!vs->h) return;                            /* our own picture pass: no program of the game, an entry more at every start and "without its stage files" at the next */
     memset(&r, 0, sizeof r);
     r.magic = PIPEREC_MAGIC; r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
@@ -3189,7 +3190,7 @@ static void prewarm_start(void) {
     g_predict = D.has_eds3 && D.has_vids && getenv("SSBU_VK_PREDICT") && atoi(getenv("SSBU_VK_PREDICT"));
     g_scan_on = D.has_eds3 && !(getenv("SSBU_VK_LOOKAHEAD") && !atoi(getenv("SSBU_VK_LOOKAHEAD")));
     g_cscan = !(getenv("SSBU_VK_CSCAN") && !atoi(getenv("SSBU_VK_CSCAN")));                              /* session 6: the container scan */
-    g_cpredict = D.has_eds3 && D.has_vids && !(getenv("SSBU_VK_CPREDICT") && !atoi(getenv("SSBU_VK_CPREDICT")));      /* and the pipelines of a container's pass signatures for all its pairs */
+    g_cpredict = D.has_eds3 && D.has_vids && (getenv("SSBU_VK_CPREDICT") ? atoi(getenv("SSBU_VK_CPREDICT")) : 1);      /* and the pipelines of a container's pass signatures for all its pairs */
     g_cscan_log = getenv("SSBU_VK_CSCAN_LOG") && atoi(getenv("SSBU_VK_CSCAN_LOG"));
     if (getenv("SSBU_VK_CSCAN_STEP") && atoi(getenv("SSBU_VK_CSCAN_STEP")) >= 8) g_cscan_step = (uint64_t)atoi(getenv("SSBU_VK_CSCAN_STEP")) & ~7ull;
     if (getenv("SSBU_VK_CSCAN_REACH") && atoi(getenv("SSBU_VK_CSCAN_REACH")) > 0) g_cscan_reach = (uint64_t)atoi(getenv("SSBU_VK_CSCAN_REACH"));
@@ -3692,7 +3693,7 @@ static void cont_predict(PairRec *pr, int i) {     /* g_sh_lock held */
     job_push_bg(j);
 }
 static void cont_learn(PairRec *pr) {              /* g_sh_lock held: a pair of a container was drawn, or was just found by the scan */
-    if (!pr->cont || !g_cpredict) return;
+    if (!pr->cont || !g_cpredict || (g_cpredict == 1 && g_seed_on)) return;      /* (29/12) with the shipped list nothing is guessed: 167 pipelines of ~200 ms each in one start, some in a fight, none ever used. SSBU_VK_CPREDICT=2: guessed all the same */
     Cont *c = &g_cont[pr->cont - 1];
     uint64_t fresh = pr->used & ~c->sigs;
     if (fresh) {
