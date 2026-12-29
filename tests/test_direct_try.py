@@ -2,7 +2,7 @@
 Two small programs (net_try_client.c: the game's own runtime/net_relay.c, no game files) and a small lobby in here. About 25 seconds.
 
   python3 test_direct_try.py                          every case on this PC, on 127.0.0.1
-  python3 test_direct_try.py --host                   two PCs of one home, first PC: the lobby and one player
+  python3 test_direct_try.py --host [its address]     two PCs of one home, first PC: the lobby and one player
   python3 test_direct_try.py --join <first PC>        ... second PC: the other player (start it within 2 minutes)
       --port N   the lobby's UDP port (39661)
 
@@ -129,14 +129,16 @@ def cases(exe, d):
     return bad
 
 
-def home(exe, d, host, port):
+def home(exe, d, own, host, port):
     lobby = None
-    if host is None:
-        lobby = Lobby('0.0.0.0', port); lobby.start()
+    if own is not None:
+        lobby = Lobby(own or '0.0.0.0', port); lobby.start(); host = own
+    if not host:
         u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)      # (this PC's own home address: the one the other PC reaches; nothing is sent)
         try: u.connect(('192.168.255.254', 9)); host = u.getsockname()[0]
         except OSError: host = '127.0.0.1'
         u.close()
+    if lobby:
         print('the lobby is on: start the other PC now with  --join <this PC\'s home address>', flush=True)
     me = 'mac' if MAC else 'windows' if W else 'linux'
     bad = 0
@@ -148,7 +150,7 @@ def home(exe, d, host, port):
             print('lobby heard in this second: ' + '; '.join('%s %s %d' % (c['code'].decode(), c['name'].rstrip(b'\0').decode('ascii', 'replace'), lobby.heard.get((c['code'], c['ip']), 0) - was.get((c['code'], c['ip']), 0)) for c in lobby.c), flush=True)
             was = dict(lobby.heard)
     for code, pr in ps:
-        r, text = result(pr)
+        r, text = result(pr); text = text.replace(host, '<the lobby>')
         ok = bool(r and r['heard'] and r['quiet_at_end_ms'] < 2000 and r['longest_gap_ms'] < 4500); bad += not ok
         print('==== %s: %s, direct path %s\n%s' % (code, 'ok' if ok else 'FAIL', 'opened after %d ms' % r['opened_ms'] if r and r['opened_ms'] >= 0 else 'NOT opened', text))
     if lobby: time.sleep(3)
@@ -156,11 +158,11 @@ def home(exe, d, host, port):
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('--host', action='store_true'); ap.add_argument('--join'); ap.add_argument('--port', type=int, default=39661); a = ap.parse_args()
+    ap = argparse.ArgumentParser(); ap.add_argument('--host', nargs='?', const=''); ap.add_argument('--join'); ap.add_argument('--port', type=int, default=39661); a = ap.parse_args()
     d = tempfile.mkdtemp(prefix='direct_try_')
     try:
         exe = build(d)
-        return 1 if (home(exe, d, a.join, a.port) if a.host or a.join else cases(exe, d)) else 0
+        return 1 if (home(exe, d, a.host, a.join, a.port) if a.host is not None or a.join else cases(exe, d)) else 0
     finally: shutil.rmtree(d, ignore_errors=True)
 
 
