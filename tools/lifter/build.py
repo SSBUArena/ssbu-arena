@@ -704,18 +704,20 @@ def cmd_link(host_only=False):
         # its object is made again when they change (stamp _game_code.txt beside it)
         import game_code
         exe_c, dll_c = game_code.exe_part(HERE, HOST_SOURCES), game_code.dll_part(HERE)
-        GAME_CODE_FLAGS[:] = ['-DSSBU_EXE_CODE="%s"' % exe_c, '-DSSBU_DLL_WANT="%s"' % dll_c]
+        sim, sim_set = game_code.sim_flags(exe_c, dll_c)      # (sim_version.py: one number on every system, for the proven builds only)
+        GAME_CODE_FLAGS[:] = ['-DSSBU_EXE_CODE="%s"' % exe_c, '-DSSBU_DLL_WANT="%s"' % dll_c, '-DSSBU_SIM="%s"' % sim, '-DSSBU_SIM_SETTINGS="%s"' % sim_set]
+        made = ' '.join([exe_c, dll_c] + ([sim, sim_set] if sim else []))
         stamp, obj = os.path.join(objdir, '_game_code.txt'), os.path.join(objdir, 'game_code.obj')
         try:
             have = open(stamp).read().strip()
         except OSError:
             have = None
-        if have != exe_c + ' ' + dll_c:
+        if have != made:
             if os.path.exists(obj):
                 os.remove(obj)
             with open(stamp, 'w') as f:
-                f.write(exe_c + ' ' + dll_c + '\n')
-        print('game code: exe e%s, expects the game DLL part d%s' % (exe_c, dll_c), flush=True)
+                f.write(made + '\n')
+        print('game code: exe e%s, expects the game DLL part d%s; %s' % (exe_c, dll_c, 'simulation %s with the DLL settings %s' % (sim, sim_set) if sim else 'not a proven build (sim_version.py): no common number'), flush=True)
     for n in HOST_SOURCES + ['gamedll.c'] + ([] if HAVE_IMGUI else ['menu_stub.c']):
         src, obj = os.path.join(HERE, 'r1src' if r1 and n == 'nncxxrt.c' else '', n), os.path.join(objdir, n[:-2] + '.obj')
         objs.append(obj)
