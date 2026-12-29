@@ -1171,6 +1171,14 @@ static SDL_JoystickID vj_make(int idx, int pid, int gamepad, int sensors_on) {
     return SDL_AttachVirtualJoystick(&d);
 }
 static void settle(void) { Sleep(3); nnpad_poll(1); }
+/* controllers.ini written by the test: the forced poll after it looks at the file at once, so only the file's time has to be another one than
+ * before. On Linux that time has the kernel's tick (4 ms at 250 Hz): 20 ms. Elsewhere 1.1 s as always. The 23 pairs of waits were 50 of the
+ * test's 52 s, and an install waited for them with the computer idle (42 s, measured) since the shaders are a step of their own. */
+#ifdef __linux__
+#define INI_WAIT 20
+#else
+#define INI_WAIT 1100
+#endif
 static void vj_clear(SDL_Joystick *j, int n_btn, int n_ax) { for (int i = 0; i < n_btn; i++) SDL_SetJoystickVirtualButton(j, i, false); for (int i = 0; i < n_ax; i++) SDL_SetJoystickVirtualAxis(j, i, n_ax == 6 && (i == 4 || i == 5) ? -32768 : 0); }   /* a virtual trigger rests at the bottom of its raw range */
 static void write_text(const char *path, const char *text) { FILE *f = fopen(path, "wb"); if (f) { fputs(text, f); fclose(f); } }
 static int near_(int a, int b, int tol) { return abs(a - b) <= tol; }
@@ -1280,9 +1288,9 @@ int nnpad_selftest(const NnHidHooks *h) {
             check(g_vj[13].lo == 65535 && g_vj[13].hi == 65535, "GameCube adapter: rumble command Start reaches the controller's motor");
             h->gc_erm((uint32_t)p, 0);
             check(g_vj[13].lo == 0 && g_vj[13].hi == 0, "GameCube adapter: rumble command Stop stops it");
-            Sleep(1100); write_text(path, "[general]\r\ngamecube_style = pro\r\n"); Sleep(1100); nnpad_poll(1);
+            Sleep(INI_WAIT); write_text(path, "[general]\r\ngamecube_style = pro\r\n"); Sleep(INI_WAIT); nnpad_poll(1);
             check(h->style((uint32_t)p) == 1 && !nnpad_gc_native(), "GameCube adapter: gamecube_style = pro shows it to the game as a Pro Controller");
-            Sleep(1100); write_text(path, "[general]\r\n"); Sleep(1100); nnpad_poll(1);
+            Sleep(INI_WAIT); write_text(path, "[general]\r\n"); Sleep(INI_WAIT); nnpad_poll(1);
             check(h->style((uint32_t)p) == 0x20 && nnpad_gc_native(), "GameCube adapter: gamecube_style back to native");
         }
         SDL_CloseJoystick(gj);
@@ -1312,7 +1320,7 @@ int nnpad_selftest(const NnHidHooks *h) {
         for (int mode = 0; mode < 2; mode++) {          /* native, then gamecube_style = pro; the launcher's own lines in the file both times */
             int gc = k[w].gc && !mode; static char pro[32768 + 64];
             snprintf(pro, sizeof pro, "%s\r\n[general]\r\ngamecube_style = pro\r\n", ini0);
-            Sleep(1100); write_text(path, mode ? pro : ini0); Sleep(1100); nnpad_poll(1);
+            Sleep(INI_WAIT); write_text(path, mode ? pro : ini0); Sleep(INI_WAIT); nnpad_poll(1);
             #define GET() do { if (gc) h->gc_state((uint32_t)p, &gb, trig, &a); else { h->state((uint32_t)p, &gb, st, &a); trig[0] = trig[1] = 0; } } while (0)
             ok = h->style((uint32_t)p) == (gc ? 0x20u : 1u) && nnpad_is_gc(p) == gc;
             GET(); ok = ok && gb == 0 && a == 3 && !trig[0] && !trig[1];
@@ -1340,14 +1348,14 @@ int nnpad_selftest(const NnHidHooks *h) {
                 h->gc_erm((uint32_t)p, 1); int on = g_vj[14].lo == 65535; h->gc_erm((uint32_t)p, 0);
                 check(on && !g_vj[14].lo, "  the motor starts and stops");
                 if (w) {      /* by name only: what was really chosen in the launcher counts, line by line */
-                    Sleep(1100); write_text(path, ini1); Sleep(1100); nnpad_poll(1);
+                    Sleep(INI_WAIT); write_text(path, ini1); Sleep(INI_WAIT); nnpad_poll(1);
                     SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767); settle(); GET(); int n = gb == 1u << 9 && !trig[0];
                     SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true); settle(); GET();
                     n = n && gb == 1u << 6 && trig[0] == 32767; SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false); SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767); settle(); GET();
                     n = n && gb == 1u << 7 && trig[1] == 32767; SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768); settle();
                     check(n, "  two buttons changed in the launcher: those two count, its untouched lines do not (R = right trigger)");
                 }
-                Sleep(1100); write_text(path, ini2); Sleep(1100); nnpad_poll(1);
+                Sleep(INI_WAIT); write_text(path, ini2); Sleep(INI_WAIT); nnpad_poll(1);
                 SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767); settle(); GET(); int m = gb == 1u << 9 && !trig[0];
                 SDL_SetJoystickVirtualAxis(gj, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true); settle(); GET();
                 m = m && gb == 1u << 6 && trig[0] == 32767; SDL_SetJoystickVirtualButton(gj, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false); settle();
@@ -1356,7 +1364,7 @@ int nnpad_selftest(const NnHidHooks *h) {
             #undef GET
         }
         nnpad_match_log(p, 0);
-        Sleep(1100); write_text(path, "[general]\r\n"); Sleep(1100); nnpad_poll(1);
+        Sleep(INI_WAIT); write_text(path, "[general]\r\n"); Sleep(INI_WAIT); nnpad_poll(1);
         SDL_CloseJoystick(gj); SDL_DetachVirtualJoystick(gid); settle();
     }
 
@@ -1596,9 +1604,9 @@ int nnpad_selftest(const NnHidHooks *h) {
         snprintf(text, sizeof text,
                  "[general]\r\nlayout = positional\r\ndeadzone = 0.10\r\n[keyboard]\r\nplayer = none\r\n"
                  "[device %s]\r\nlayout = labels\r\nmap.PLUS = north, button14\r\nmap.MINUS = none\r\nmap.Y = none\r\naxis.RX = leftx\r\ninvert.LY = on\r\nrumble = off\r\n", g5);
-        Sleep(1100);
+        Sleep(INI_WAIT);
         write_text(path, text);
-        Sleep(1100); nnpad_poll(1);
+        Sleep(INI_WAIT); nnpad_poll(1);
         h->state(0, &btn, st, &attr);
         check(before && btn == 1ull << 0, "ini edited while running: reloaded within ~1 s; layout=labels turns south (printed A on this pad) into Pro A");
         vj_clear(js[0], SDL_GAMEPAD_BUTTON_COUNT, 6);
@@ -1623,9 +1631,9 @@ int nnpad_selftest(const NnHidHooks *h) {
             cfg_init_dev(&c);
             c.map[3][0] = mk(SK_BTN, SDL_GAMEPAD_BUTTON_EAST, 0); c.map[3][1] = mk(SK_AXP, 3, 1); c.nmap[3] = 2; c.nmap[0] = 0;      /* Y <- east, axis3+ */
             c.axis[0] = mk(SK_AXF, SDL_GAMEPAD_AXIS_RIGHTX, 0); c.has_axis[0] = 1; c.inv[0] = 1;
-            Sleep(1100);
+            Sleep(INI_WAIT);
             write_device(&dd, &c);
-            Sleep(1100); nnpad_poll(1);
+            Sleep(INI_WAIT); nnpad_poll(1);
             vj_clear(js[0], SDL_GAMEPAD_BUTTON_COUNT, 6);
             SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_EAST, true);
             SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_RIGHTX, 32767); settle(); h->state(0, &btn, st, &attr);
@@ -1645,7 +1653,7 @@ int nnpad_selftest(const NnHidHooks *h) {
             char g3[40];
             SDL_GUIDToString(SDL_GetJoystickGUIDForID(id[3]), g3, sizeof g3);
             snprintf(text, sizeof text, "[keyboard]\r\nplayer = none\r\n[players]\r\nplayer1 = %s\r\nplayer2 = none\r\n", g3);
-            Sleep(1100); write_text(path, text); Sleep(1100); nnpad_poll(1);
+            Sleep(INI_WAIT); write_text(path, text); Sleep(INI_WAIT); nnpad_poll(1);
             vj_clear(js[3], SDL_GAMEPAD_BUTTON_COUNT, 6);
             SDL_SetJoystickVirtualButton(js[3], SDL_GAMEPAD_BUTTON_EAST, true); settle(); h->state(0, &btn, st, &attr);
             check((btn & 1) == 1 && h->style(1) == 0, "[players]: player1 = <GUID of pad 4> puts that pad on player 1; player2 = none leaves slot 2 empty");
@@ -1712,7 +1720,7 @@ int nnpad_selftest(const NnHidHooks *h) {
         SDL_JoystickID fill = vj_make(12, 0x600, 1, 0), rid;
         SDL_Joystick *rj, *fj;
         int p = -1, raw_has = 0;
-        Sleep(1100); write_text(path, "[keyboard]\r\nplayer = none\r\n"); Sleep(1100); nnpad_poll(1);       /* back to the default player assignment */
+        Sleep(INI_WAIT); write_text(path, "[keyboard]\r\nplayer = none\r\n"); Sleep(INI_WAIT); nnpad_poll(1);       /* back to the default player assignment */
         settle();
         fj = SDL_OpenJoystick(fill);                         /* fills the last free slot: 8 pads */
         rid = vj_make(10, 0x400, 0, 0);
