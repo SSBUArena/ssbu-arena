@@ -12,7 +12,7 @@
  * Check: at the end of the re-run the pages the first pass changed are compared with their first-pass end state
  * (SSBU_R1 report "verify"), next to the fighters' hash (SSBU_FIGHT_HASH) that the comparison script reads.
  * Nothing here runs without SSBU_R1. No game content in this file. */
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
 /* Linux build: not available yet. The save / restore is built on Windows' vectored exception handlers (the write marks)
  * and on reading suspended threads' contexts; on Linux that would be signal handlers and ucontext. Off as when SSBU_R1 and
  * runahead are not set: every entry answers "off", so the callers take their normal paths. */
@@ -71,11 +71,19 @@ void r1_read_retry_note(void) {}
 void r1_register_heap(void) { r1_on(); }
 int r1_hostmem_keep(const char *name) { (void)name; return 0; }
 void mo_esc_note(int kind, int sym, uint64_t addr) { (void)kind; (void)sym; (void)addr; }
+int r1_net_on(void) { return 0; }
+void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) { (void)id; (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
+void r1_prefill_kick(int why) { (void)why; }
+void r1_unstick(double spun_ms, uint64_t lr, struct Ctx *c) { (void)spun_ms; (void)lr; (void)c; }
 #else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#ifdef __APPLE__
+int rbn_room_rollback(void); int rbg_squad_active(void);
+#include "plat/rb_mac.h"                           /* macOS: held threads, fault handlers, page protection for this engine (plat_posix.c) */
+#endif
 #include "runtime.h"
 #include "hostrt.h"
 #include "r1_limits.h"
@@ -135,7 +143,11 @@ static DWORD WINAPI ra_1305_note(void *p) {
     for (int i = 0; i < 600 && nvn_front_frame_next() < 240; i++) Sleep(100);      /* the game's menus are up (about 4 s of frames) */
     char t[320];
     snprintf(t, sizeof t, "%s%s Offline play is not affected.", g_rb_1305_text, p ? " Run-ahead (Online & netplay page) is off for the same reason." : "");
+#ifdef __APPLE__
+    menu_popup("Rollback on macOS", t);
+#else
     menu_popup("Game update 13.0.5", t);
+#endif
     printf("r1: told the player: %s\n", t); fflush(stdout);      /* (not LOG: g_log is opened only when r1 is on) */
     return 0;
 }
@@ -289,6 +301,7 @@ static void add_fighter_dlls(void) {
     AcquireSRWLockShared(&g_lmod_lock);
     for (LONG k = 0; k < g_nlmod; k++) {
         if (!g_lmod_f[k] || getenv("SSBU_R1_NO_DLLS")) continue;
+#ifndef __APPLE__                                       /* (no module is registered as a fighter's any more: r1_module_loaded's callers) */
         uint8_t *b = (uint8_t *)g_lmod[k];
         IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
         IMAGE_SECTION_HEADER *sh = IMAGE_FIRST_SECTION(nt);
@@ -297,6 +310,7 @@ static void add_fighter_dlls(void) {
                 size_t n = (sh[i].Misc.VirtualSize + PG - 1) & ~(size_t)(PG - 1);
                 add_span(b + sh[i].VirtualAddress, b + sh[i].VirtualAddress + n); bytes += n;
             }
+#endif
         nmod++;
     }
     ReleaseSRWLockShared(&g_lmod_lock);
@@ -1957,7 +1971,11 @@ static uint8_t *g_cp_cmp;                             /* (R2 round 3) set: the q
 /* (R3 net3) g_cp_cond set: each queued page is copied only if it differs from its source (a ring load: most learned pages
  * already hold the value being loaded; reading both is cheaper than writing the page); g_cp_wrote[k] counts the copies */
 static int g_cp_cond; static volatile long long g_cp_wrote[9];
+#ifdef __APPLE__
+#include "plat/sse_arm.h"
+#else
 #include <emmintrin.h>
+#endif
 /* (Arena perf) g_cp_nt set (ring captures, r1_ring.c): the destination (a pool buffer, read again only by a load) is written with
  * non-temporal stores: the copy does not evict the game's own data from the caches. Both pages are 4 KB aligned. */
 static int g_cp_nt;
@@ -2091,6 +2109,7 @@ static void cp_page_nt_h(uint8_t *d, const uint8_t *s, uint64_t out[2]) {      /
 /* The same hash 32 bytes at a time on a CPU with AVX2 (the same values as the SSE2 one, checked on test pages; a process uses one of
  * the two for all its captures and loads, chosen once by cph_pick; SSBU_RB_LOADHASH_AVX2=0: always SSE2). Speed per 4 KB page in the
  * cache (Ryzen 5 3600, -O1): SSE2 0.27 us, AVX2 0.13 us (memcpy 0.03 us). */
+#ifndef __APPLE__                                       /* (macOS on Apple silicon: the 128-bit ways only) */
 #include <immintrin.h>
 #include <intrin.h>
 #ifndef __AVXINTRIN_H                                   /* (clang in MSVC mode: immintrin.h leaves the AVX headers out without -mavx) */
@@ -2121,6 +2140,7 @@ __attribute__((target("avx2"))) static void cp_page_nt_avx2(uint8_t *d, const ui
         _mm256_stream_si256(D + i + 6, a6); _mm256_stream_si256(D + i + 7, a7);
     }
 }
+#endif
 /* (perf-neon 10/12) SSBU_RB_FASTHASH (default 1, =0: AVX2/SSE2 mul-xor hash): 8-lane AES-NI 128-bit page hash.
  * Process-local only (never sent on the wire); every byte passes through >= 5 full AES rounds (SubBytes+ShiftRows+MixColumns)
  * before the 128-bit output, and page_hash_aesni / cp_page_nt_h_aesni / cp_page_nt_h_aesni_avx2 produce identical hashes. */
@@ -2186,6 +2206,7 @@ __attribute__((target("aes"))) static void cp_page_nt_h_aesni(uint8_t *d, const 
     }
     AES_H_FOLD(out);
 }
+#ifndef __APPLE__
 __attribute__((target("avx2,aes"))) static void cp_page_nt_h_aesni_avx2(uint8_t *d, const uint8_t *s, uint64_t out[2]) {
     if (((uintptr_t)d & 31) != 0) { cp_page_nt_h_aesni(d, s, out); return; }
     __m256i *D = (__m256i *)d; const __m256i *S = (const __m256i *)s; AES_H_INIT
@@ -2232,9 +2253,22 @@ __attribute__((target("avx2"))) static void cp_page_nt_h_avx2(uint8_t *d, const 
     }
     h8_fold(acc, out);
 }
+#endif
 static void (*g_ph)(const uint8_t *, uint64_t *) = page_hash;
 static void (*g_cph_cp)(uint8_t *, const uint8_t *, uint64_t *) = cp_page_nt_h;
 static int g_cph_avx2, g_cph_aesni, g_cpu_avx2, g_cpu_aes, g_cpu_simd_probed;
+#ifdef __APPLE__                                        /* (every Apple silicon has the AES instructions) */
+static void cpu_simd_probe(void) { g_cpu_aes = 1; }
+static int cph_strong(void) {
+    const char *e = getenv("SSBU_RB_FASTHASH");
+    return !(e && e[0] == '0');
+}
+static void cph_pick(void) {
+    const char *e = getenv("SSBU_RB_FASTHASH");
+    cpu_simd_probe();
+    if (!(e && e[0] == '0')) { g_ph = page_hash_aesni; g_cph_cp = cp_page_nt_h_aesni; g_cph_aesni = 1; }
+}
+#else
 __attribute__((target("xsave"))) static void cpu_simd_probe(void) {
     if (g_cpu_simd_probed) return;
     g_cpu_simd_probed = 1;
@@ -2268,6 +2302,7 @@ static void cph_pick(void) {                              /* once, before the fi
     if (!g_cpu_avx2) return;
     g_ph = page_hash_avx2; g_cph_cp = cp_page_nt_h_avx2; g_cph_avx2 = 1;
 }
+#endif
 static inline long long cph_index(const uint8_t *p) {    /* a pool buffer's index (its hash slot), -1 = not a pool buffer */
     if (!g_cph || p < g_cph_pool) return -1;
     size_t o = (size_t)(p - g_cph_pool) / PG; return o < g_cph_n ? (long long)o : -1;
@@ -2362,6 +2397,7 @@ static void cp_part_hash(size_t a, size_t b, int k, int do_sfence) {
 /* (perf-neon 10/12) SSBU_RB_CPSTEAL (default 1, =0: static 3-way split): dynamic 32-page work-stealing across helpers on loads (mw==0). */
 static int g_cp_steal_on = -1;
 static volatile LONG g_cp_next_job;
+static void cp_range(size_t a, size_t b, int k);
 static void cp_part(int k) {
     if (g_cp_steal_on < 0) { const char *e = getenv("SSBU_RB_CPSTEAL"); g_cp_steal_on = !(e && e[0] == '0'); }
     if (g_cp_steal_on && g_cp_mw == 0.0 && g_ncp > 0 && g_ncj >= 128 && !g_cp_cmp && g_cp_hmode != 1 && !g_cp_lmask && g_cp_cond == 0) {
@@ -2381,6 +2417,9 @@ static void cp_part(int k) {
     size_t a, b;
     if (g_cp_mw == 1.0) { a = g_ncj * (size_t)k / (size_t)(g_ncp + 1); b = g_ncj * (size_t)(k + 1) / (size_t)(g_ncp + 1); }
     else { double W = g_cp_mw + g_ncp; a = k == 0 ? 0 : (size_t)((double)g_ncj * (g_cp_mw + k - 1) / W); b = k >= g_ncp ? g_ncj : (size_t)((double)g_ncj * (g_cp_mw + k) / W); }
+    cp_range(a, b, k);
+}
+static void cp_range(size_t a, size_t b, int k) {          /* the queued pages [a, b) */
     if (g_cp_hmode && !g_cp_cmp) { cp_part_hash(a, b, k, 1); return; }
     if (g_cp_cmp) { for (size_t i = a; i < b; i++) g_cp_cmp[i] = memcmp(g_cj[i].d, g_cj[i].s, PG) != 0; }
     else if (g_cp_cond == 2) { long long w = 0, l = 0; for (size_t i = a; i < b; i++) { long long n = cp_page_lines(g_cj[i].d, g_cj[i].s); l += n; w += n != 0; } g_cp_wrote[k < 9 ? k : 8] += w; g_cp_lines[k < 9 ? k : 8] += l; }
@@ -2408,9 +2447,36 @@ static void cp_kick_helpers(int n) {
 }
 static void (*volatile g_cp_task)(int k);             /* (rb-8ms) set: the helpers run g_cp_task(k) instead of their share of the copy (cp_par) */
 static void cp_work(int k) { void (*f)(int) = g_cp_task; if (f) f(k); else cp_part(k); }
+#ifdef __APPLE__
+/* macOS: the work in units that main and the helpers take one at a time; main waits for the units, not for the helpers. No thread
+ * can be tied to a core here, so a helper that wakes late (its fast core taken by another thread) must not hold main up: its share
+ * is done by whoever is there. g_cpb_w: batch << 40 | units << 20 | the next unit. */
+#define CPB_CHUNK 32
+static _Alignas(128) volatile uint64_t g_cpb_w; static _Alignas(128) volatile LONG g_cpb_left; static uint64_t g_cpb_batch;
+static void cpb_help(int k) {
+    for (;;) {
+        uint64_t v = __atomic_load_n(&g_cpb_w, __ATOMIC_ACQUIRE); uint32_t n = v >> 20 & 0xfffff, u = v & 0xfffff;
+        if (u >= n) return;
+        if (!__atomic_compare_exchange_n(&g_cpb_w, &v, v + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
+        void (*f)(int) = g_cp_task;                      /* (the batch cannot end before this unit does) */
+        if (f) f((int)u); else { size_t a = (size_t)u * CPB_CHUNK, b = a + CPB_CHUNK; cp_range(a, b < g_ncj ? b : g_ncj, k); }
+        InterlockedDecrement(&g_cpb_left);
+    }
+}
+static void cpb_run(size_t units, int helpers) {
+    g_cpb_left = (LONG)units;
+    __atomic_store_n(&g_cpb_w, ++g_cpb_batch << 40 | (uint64_t)units << 20, __ATOMIC_SEQ_CST);
+    cp_kick_helpers(helpers);
+    cpb_help(0);
+    for (int spins = 0; g_cpb_left > 0; spins++) { YieldProcessor(); if ((spins & 1023) == 1023) SwitchToThread(); }
+}
+#endif
 static DWORD WINAPI cp_thread(void *p) {
     int k = (int)(intptr_t)p;
     LONG my_gen = 0;
+#ifdef __APPLE__
+    if (k < 3) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);      /* main waits for these inside a tick: the fast cores, as main itself (boot.c) */
+#endif
     for (;;) {
         if (g_cp_hot_on > 0) {
             LONG g = g_cp_s[k].gen;
@@ -2432,6 +2498,9 @@ static DWORD WINAPI cp_thread(void *p) {
                 if (g == my_gen) continue;
             }
             my_gen = g;
+#ifdef __APPLE__
+            cpb_help(k + 1); continue;
+#endif
             if (g_cp_chain) { cp_work(k + 1); InterlockedDecrement(&g_cp_left); }
             else { cp_work(k + 1); SetEvent(g_cp_done[k]); }
             continue;
@@ -2446,6 +2515,9 @@ static void cp_init(void) {
     if (g_ncp >= 0) return;
     cpu_simd_probe();
     if (g_cp_hot_on < 0) { const char *eh = getenv("SSBU_RB_HOTCP"); g_cp_hot_on = !(eh && eh[0] == '0'); }
+#ifdef __APPLE__
+    g_cp_hot_on = 1;                                     /* (cpb_help: the helpers wait only this way) */
+#endif
     const char *e = getenv("SSBU_RUNAHEAD_COPY_THREADS"); g_ncp = e ? atoi(e) : rgs_wanted() ? 3 : 2;      /* (R2 round 3: the ring, 6; Arena loop bench b4c3: 3 as fast, p99 rollback tick 49 -> 37 ms, less CPU) */ if (g_ncp > 8) g_ncp = 8; if (g_ncp < 0) g_ncp = 0;
     SYSTEM_INFO si; GetSystemInfo(&si); if (g_ncp > (int)si.dwNumberOfProcessors - 2) g_ncp = (int)si.dwNumberOfProcessors > 2 ? (int)si.dwNumberOfProcessors - 2 : 0;
     { const char *b = getenv("SSBU_R1_BIG_THREADS"); g_ncp_big = b ? atoi(b) : (int)si.dwNumberOfProcessors - 2;
@@ -2456,6 +2528,9 @@ static void cp_init(void) {
 TT_DEFV(cp_run, (void), (), 11)
 static void cp_run_tt(void) {                            /* every queued page, then the queue is empty */
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
+#ifdef __APPLE__
+    if (g_ncp > 0 && g_ncj >= 64 && g_ncj <= (size_t)CPB_CHUNK * 0xfffff) { g_cp_task = NULL; cpb_run((g_ncj + CPB_CHUNK - 1) / CPB_CHUNK, g_ncp); g_ncj = 0; return; }
+#endif
     g_cp_next_job = 0;
     if (g_ncp > 0 && g_ncj >= 64 && g_cp_chain_on && g_ncp <= 3) {      /* (rollback 8 ms) one kernel wake here, the helpers wake each other; main waits by spinning (they end within ~100 us of it) */
         g_cp_chain = 1; g_cp_left = g_ncp;
@@ -2479,6 +2554,9 @@ static void cp_run_tt(void) {                            /* every queued page, t
  * nothing may be queued (cp_add) and cp_par refuses (its callers then do their work on main). 1 = started. */
 static volatile int g_cp_async;
 static int cp_start_async(void) {
+#ifdef __APPLE__
+    return 0;                                            /* (only for a second L3) */
+#endif
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
     if (g_ncp <= 0 || g_ncp > 3 || !g_cp_chain_on || g_cp_mw != 0.0 || g_ncj < 64 || g_cp_async) return 0;
     g_cp_next_job = 0;
@@ -2494,6 +2572,9 @@ static void cp_wait_async(void) {
 static int cp_par(void (*fn)(int k)) {
     if (g_ncp <= 0 || g_cp_async) return 0;
     g_cp_task = fn;
+#ifdef __APPLE__
+    cpb_run((size_t)g_ncp + 1, g_ncp); g_cp_task = NULL; return 1;
+#endif
     if (g_cp_chain_on < 0) { const char *e = getenv("SSBU_RB_CPCHAIN"); g_cp_chain_on = !(e && e[0] == '0'); }
     if (g_cp_chain_on && g_ncp <= 3) {
         g_cp_chain = 1; g_cp_left = g_ncp;
@@ -2838,6 +2919,9 @@ static int th_blocked(HANDLE h) {
     g_tb_rsp = g_tb_rip = 0;
     if (!GetThreadContext(h, &x)) return 0;
     g_tb_rsp = x.Rsp; g_tb_rip = x.Rip;
+#ifdef __APPLE__
+    return plat_pc_after_syscall(x.Rip);
+#else
     const uint8_t *r = (const uint8_t *)(uintptr_t)x.Rip;
     static uintptr_t lo[8], hi[8]; static int nc;           /* (R2) executable regions already queried: system-call stubs stay put */
     uintptr_t a = (uintptr_t)(r - 2); int known = 0;
@@ -2848,6 +2932,7 @@ static int th_blocked(HANDLE h) {
         if (!(m.Protect & PAGE_EXECUTE_READWRITE)) { int k = nc < 8 ? nc++ : (int)(a >> 12) & 7; lo[k] = (uintptr_t)m.BaseAddress; hi[k] = lo[k] + m.RegionSize; }
     }
     return (r[-2] == 0x0f && r[-1] == 0x05) || (r[-2] == 0xcd && r[-1] == 0x2e);
+#endif
 }
 static int ra_audio(const char *n) { return strstr(n, "nus3::audio") || strstr(n, "sindou") || strstr(n, "AudioDevice"); }
 static int ra_free(const char *n) { return strstr(n, "nopus") != NULL; }      /* never in a waiting import; its pages (decoder state, output) are not simulation */
