@@ -41,6 +41,11 @@ void print_import_summary(FILE *out);
 void trace_printf(const char *fmt, ...);
 /* nncxxrt.c (P3): regions of game-managed memory, and changes to guest memory, for the per-thread record of readable memory. */
 void cxxrt_guest_region(uint64_t base, uint64_t size);
+/* memory the game writes, put where its write marks reach (r1_table.h); type, prot: as VirtualAlloc */
+#define R1_PUT_SMALL 0                                  /* a thread's stack, a thread block */
+#define R1_PUT_GAME 1                                   /* the game's own address region (62 GB) */
+#define R1_PUT_HEAP 2                                   /* the malloc arena */
+void *r1_low_alloc(int what, size_t n, unsigned long type, unsigned long prot);
 int cxxrt_guest_region_at(int i, uint64_t *base, uint64_t *size);     /* region i the game reserved (0 = no more) */
 // PR #2 (jfb112697): shared prototype so a caller left with the old (void) form fails to build; size 0 = release of the region at base
 void cxxrt_mem_changed(uint64_t base, uint64_t size);

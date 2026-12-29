@@ -94,15 +94,18 @@ def clang(args):
 
 def finer(work):
     """runtime.h with the size of a mark in a variable (r1_sh), and the mark routines with a byte for a mark: for every second round
-    of the sweep. With the game's 4096 a store hides that another one to the same page has left its mark out."""
+    of the sweep. With the game's 256 (a module's 4096) a store hides that another one to the same page has left its mark out."""
     folder = os.path.join(work, 'finer')
     os.makedirs(folder, exist_ok=True)
     for src, name, changes in (
             (os.path.join(RUNTIME, 'runtime.h'), 'runtime.h', (
-                ('extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;', 'extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;\nextern int r1_sh;', 2),
-                ('r1_m1[o >> 12]', 'r1_m1[o >> r1_sh]', 2), ('r1_m2[o >> 12]', 'r1_m2[o >> r1_sh]', 2),
+                ('#define R1_BT_OF(a) ((uint8_t *)(uintptr_t)(R1_BT + (((uint64_t)(a) >> 8) & R1_BT_MASK)))',
+                 'extern int r1_sh;\n#define R1_BT_OF(a) ((uint8_t *)(uintptr_t)(R1_BT + (((uint64_t)(a) >> r1_sh) & R1_BT_MASK)))', 1),
+                ('extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;', 'extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;\nextern int r1_sh;', 1),
+                ('r1_m1[o >> 12]', 'r1_m1[o >> r1_sh]', 1), ('r1_m2[o >> 12]', 'r1_m2[o >> r1_sh]', 1),
                 ('(((a) & 0xfff) + (n) > 0x1000)', '(((a) & ((1ull << r1_sh) - 1)) + (n) > (1ull << r1_sh))', 1))),
-            (os.path.join(HERE, 'occ_marks.S'), 'marks_fine.S', (('    shrq    $12, %rax\n', '', 2), ('    ja      21f\n', '    jmp     21f\n', 1)))):
+            (os.path.join(HERE, 'occ_marks.S'), 'marks_fine.S', (('    shrq    $8, %r11\n    andl    $0x1fffffff, %r11d\n    movb    $1, 0x10000000(%r11)\n',
+                 '    andl    $0x1fffffff, %r11d\n    movb    $1, 0x10000000(%r11)\n', 1), ('    shrq    $12, %rax\n', '', 2), ('    ja      21f\n', '    jmp     21f\n', 1)))):
         text = open(src, encoding='utf-8').read()
         for a, b, n in changes:
             if text.count(a) != n:
@@ -413,7 +416,11 @@ class Sweep:
             self.lost = sorted(set(self.done) - set(now))
             self.quiet or print('  this round leaves out %d functions the first did not (%s)' % (len(set(self.done) - set(now)), stats), flush=True)
             return None, None
-        r, text = clang([*self.objects, self.marks[fine], self.obj, '-o', exe])
+        obj = self.obj
+        if fine and self.main:                             # (marks made in the functions themselves, In.inl: a byte for a mark there too)
+            obj += '.fine.obj'
+            open(obj, 'wb').write(open(self.obj, 'rb').read().replace(b'\x49\xc1\xe3\x1b\x49\xc1\xeb\x23\x41\xc6\x83', b'\x49\xc1\xe3\x23\x49\xc1\xeb\x23\x41\xc6\x83'))
+        r, text = clang([*self.objects, self.marks[fine], obj, '-o', exe])
         if r:
             sys.exit(text[-3000:])
         return exe, path

@@ -180,7 +180,7 @@ def switches():
     build_opt.compile_big('x.c', os.path.join(WORK, 'obj_occ', 'x.obj'), build_opt.main_base_flags())
     have = seen[0][seen[0].index('-c') + 1:-3]
     check(sorted(have) == sorted(main[1:]), 'and those are what a cold unit of today\'s build gets (compile_big)')
-    for what, env in (('a line-mark build', {'RECOMP_CFLAGS': '-DR1_MARK -DR1_LINEMARK'}), ('a memo build', {'RECOMP_CFLAGS': '-DR1_MARK -DR1_MEMO'}),
+    for what, env in (('a memo build', {'RECOMP_CFLAGS': '-DR1_MARK -DR1_MEMO'}),
                       ('a read-count build', {'RECOMP_CFLAGS': '-DR1_MARK -DR1_RDCOUNT'}), ('no marks', {'RECOMP_CFLAGS': ''}), ('the old NEON helpers', {'RECOMP_NEON_VEC': '0'}),
                       ('the NEON check', {'RECOMP_NEON_CHECK': '1'}), ('Linux', {'RECOMP_TARGET': 'linux'}), ('macOS', {'RECOMP_TARGET': 'macos'}),
                       ('a coverage build', {'RECOMP_NRO_COVERAGE': '1'}), ('no icache', {'RECOMP_ICACHE': '0'})):

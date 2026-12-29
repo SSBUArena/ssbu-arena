@@ -27,7 +27,7 @@ class In(ctypes.Structure):
     _fields_ = [('img', ptr), ('img_len', u64), ('base', u64), ('fn', ptr), ('nfn', u64), ('entry', ptr), ('pad', ptr), ('npad', u64),
                 ('catcher', ptr), ('ncatcher', u64), ('tab', ptr), ('ntab', u64), ('targets', ptr), ('bad', ptr), ('nbad', u64),
                 ('path', ctypes.c_char_p), ('prefix', ctypes.c_char_p), ('result', ptr), ('stats', u64 * 8), ('missing', ptr),
-                ('cmissing', u64), ('nmissing', u64), ('fault', u64), ('way', ptr), ('cway', u64), ('nway', u64), ('stops', u64), ('track', u64), ('vecnan', u64)]
+                ('cmissing', u64), ('nmissing', u64), ('fault', u64), ('way', ptr), ('cway', u64), ('nway', u64), ('stops', u64), ('track', u64), ('vecnan', u64), ('marks', u64)]
 
 
 def digest():
@@ -39,6 +39,11 @@ def digest():
 
 
 _dll = {}
+
+
+def marks_wanted():
+    """The write marks for the rollback (occ_arm.c In.marks): RECOMP_MAC_MARKS, 0 none, 1 strb, 2 stlrb (the default of a build with R1_MARK)."""
+    return int(os.environ.get('RECOMP_MAC_MARKS') or (2 if '-DR1_MARK' in os.environ.get('RECOMP_CFLAGS', '').split() else 0))
 
 
 def dll(folder, test=False):
@@ -77,6 +82,7 @@ class Module:
     def __init__(self, img, base, every, stubs, pads, catchers, ranges, known, setjmp=(), exact=(), exact_callees=(), folder='.', test=False):
         self.img, self.base, self.every, self.known, self.folder, self.test = bytes(img), base, every, known, folder, test
         self.pads, self.catchers, self.asked, self.track, self.vecnan = sorted(pads), sorted(catchers), {}, 0, 0
+        self.marks = marks_wanted()
         size = len(self.img)
         entry = bytearray(size // 4 + 1)
         self.starts = starts = [a for a, _z in every]
@@ -102,7 +108,7 @@ class Module:
         s.fn, s.pad, s.catcher, s.tab, s.targets, s.bad = map(ctypes.addressof, s._keep[:6])
         s.nfn, s.npad, s.ncatcher, s.ntab, s.nbad = len(funcs), len(self.pads), len(self.catchers), len(tabs), len(bad)
         s.img, s.img_len, s.base, s.entry = ctypes.cast(ctypes.c_char_p(self.img), ptr).value, len(self.img), self.base, ctypes.addressof(self.entry)
-        s.path, s.prefix, s.track, s.vecnan = os.fsencode(path), prefix, self.track, self.vecnan
+        s.path, s.prefix, s.track, s.vecnan, s.marks = os.fsencode(path), prefix, self.track, self.vecnan, self.marks
         return s
 
     def tables(self, funcs):

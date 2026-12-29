@@ -247,7 +247,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
      * guest-visible. SSBU_MAIN_STACK=<bytes> overrides (diagnosis only). */
     size_t stack_size = main_stack_size_from_npdm();
 #ifdef _WIN32
-    uint8_t *stack_res = VirtualAlloc(NULL, stack_size + 0x20000, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);      /* (Arena perf) write watch: an extra of the rollback ring (r1_ring.c rgx_each) */
+    uint8_t *stack_res = r1_low_alloc(R1_PUT_SMALL, stack_size + 0x20000, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);      /* (Arena perf) write watch: an extra of the rollback ring (r1_ring.c rgx_each) */
     if (!stack_res) stack_res = VirtualAlloc(NULL, stack_size + 0x20000, MEM_RESERVE, PAGE_NOACCESS);
 #else
     uint8_t *stack_res = VirtualAlloc(NULL, stack_size + 0x20000, MEM_RESERVE, PAGE_NOACCESS);
@@ -255,7 +255,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     uint8_t *stack = stack_res ? VirtualAlloc(stack_res + 0x10000, stack_size, MEM_COMMIT, PAGE_READWRITE) : NULL;
     if (!stack) { fprintf(stderr, "cannot allocate the main thread's stack (0x%llx bytes)\n", (unsigned long long)stack_size); exit(1); }
 #ifdef _WIN32
-    uint8_t *tls = VirtualAlloc(NULL, 0x10000, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    uint8_t *tls = r1_low_alloc(R1_PUT_SMALL, 0x10000, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
 #else
     uint8_t *tls = VirtualAlloc(NULL, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #endif
@@ -607,6 +607,7 @@ int main(int argc, char **argv) {
     g_elf = argc > 1 ? argv[1] : "..\\binaries\\13.0.4\\main.elf";
     stdout_setup();                                      /* (0.2.85) buffered + flushed every 50 ms by a helper (above); SSBU_STDOUT_BUF=0: unbuffered */
     print_build_identity();
+    { int r1_marks_start(void); if (!r1_marks_start()) { fprintf(stderr, "the place in memory of the game's write marks (0x%llx, %llu MB) is taken: the game cannot run\n", (unsigned long long)R1_BT, (unsigned long long)(R1_BT_BYTES >> 20)); return 1; } }      /* r1_table.h: before any code of the game */
     launch_defaults();
     { void hwwatch_start(void); hwwatch_start(); }      /* TEST ONLY: SSBU_HWWATCH (nvn_vk_wd.c) */
     {   /* pad tools and their self-test (nnpad_sdl.c): no game is started */
