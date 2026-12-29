@@ -476,7 +476,7 @@ static void configure(void) {
     } else {                                        /* no online_mode: ON through a lobby, the file's or the public one (2026-10-20) */
         if (ini_value("online_server", v, sizeof v)) { if (is_off(v)) return; }
         else {
-#ifndef _WIN32                                          /* macOS: online play is new there: only when asked for, never the public lobby by itself */
+#ifndef _WIN32                                          /* macOS, Linux: online play is new there: only when asked for, never the public lobby by itself */
             return;
 #endif
             /* scripted test runs (key script, debug match, deterministic mode) stay offline unless they ask */
