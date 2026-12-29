@@ -4814,20 +4814,20 @@ int nvn_vk_boot_paint(int busy) {
  * flash detector takes of every presented picture (read 8 presents later: the fade from black has just begun); the game's small
  * loading mark in the corner alone is not one. At the latest after 20 s (a start that really stays dark is never hidden), or in a fight. SSBU_LOADING_BLACK=0: the black is shown. */
 static int boot_black(LONG64 frame) {
-    static int st, n; static LONG64 t0;
-    if (st == 2) return 0;
+    static int n; static LONG64 t0;
+    if (g_black_st == 2) return 0;
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     int display_loading_on(void);
-    if (!st) {
+    if (!g_black_st) {
         const char *e = getenv("SSBU_LOADING_BLACK");
-        if ((e && *e && !atoi(e)) || !fl_on() || !display_loading_on()) { st = 2; return 0; }
-        st = 1; t0 = tk();
+        if ((e && *e && !atoi(e)) || !fl_on() || !display_loading_on()) { g_black_st = 2; return 0; }
+        g_black_st = 1; t0 = tk();
     }
     double s = (double)(tk() - t0) / (double)fq.QuadPart;
     int lit = 0, mean = 0;
     if (g_fl.hn) { const FlFrame *f = &g_fl.hist[g_fl.hn - 1]; mean = f->mean; for (int i = 0; i < FL_W * FL_H; i++) lit += f->lum[i] >= 12; }
     if (lit < 8 && s < 20.0 && !g_in_fight) { n++; return 1; }
-    st = 2;
+    g_black_st = 2;
     printf("display: the loading animation stayed over %d black pictures of the game, %.2f s, until frame %lld (%s: %d of %d cells lit, mean %d)\n", n, s, (long long)frame, lit >= 8 ? "its first picture" : g_in_fight ? "a fight" : "the time was up", lit, FL_W * FL_H, mean);
     fflush(stdout);
     return 0;

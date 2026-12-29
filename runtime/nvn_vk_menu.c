@@ -16,13 +16,14 @@
 #define MU_KIRBY_W 3840
 #define MU_KIRBY_H 1536
 #define vkQueueWaitIdle_() vkDeviceWaitIdle(V.device)      /* rare: a buffer grows, the format changes, the test picture is read */
+static int g_black_st;                              /* nvn_vk_draw.c boot_black: 0 before the game's first present, 1 the animation over its black pictures, 2 over */
 static struct {
     int failed;
     VkFormat fmt;
     VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl; VkDescriptorPool dpool; VkDescriptorSet set;
     VkImage font; VMem font_mem; VkImageView font_view; VkSampler sampler; VkBuffer font_stage; VMem font_stage_mem; int font_ok;
-    VkDescriptorSet kirby_set;
-    VkImage kirby; VMem kirby_mem; VkImageView kirby_view; VkBuffer kirby_stage; VMem kirby_stage_mem;
+    VkDescriptorSet kirby_set[2];                  /* for an UNORM and an SRGB window */
+    VkImage kirby; VMem kirby_mem; VkImageView kirby_view[2]; VkBuffer kirby_stage; VMem kirby_stage_mem;
     int kirby_tried, kirby_ok, kirby_stage_frames;
     VkSwapchainKHR views_sc; VkImageView views[16];
     VkBuffer vb[MU_RING], ib[MU_RING]; VMem vbm[MU_RING], ibm[MU_RING]; uint64_t vcap[MU_RING], icap[MU_RING]; int ring;
@@ -54,17 +55,17 @@ static void mu_pipeline(VkFormat fmt) {
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         li.setLayoutCount = 1; li.pSetLayouts = &g_mu.dsl; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &pc;
         VKC(vkCreatePipelineLayout(V.device, &li, NULL, &g_mu.layout));
-        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3};
         VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets = 2; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
+        pi.maxSets = 3; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
         VKC(vkCreateDescriptorPool(V.device, &pi, NULL, &g_mu.dpool));
-        VkDescriptorSetLayout dsls[2] = {g_mu.dsl, g_mu.dsl};
-        VkDescriptorSet sets[2] = {NULL, NULL};
+        VkDescriptorSetLayout dsls[3] = {g_mu.dsl, g_mu.dsl, g_mu.dsl};
+        VkDescriptorSet sets[3] = {NULL, NULL, NULL};
         VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = g_mu.dpool; ai.descriptorSetCount = 2; ai.pSetLayouts = dsls;
+        ai.descriptorPool = g_mu.dpool; ai.descriptorSetCount = 3; ai.pSetLayouts = dsls;
         VKC(vkAllocateDescriptorSets(V.device, &ai, sets));
         g_mu.set = sets[0];
-        g_mu.kirby_set = sets[1];
+        g_mu.kirby_set[0] = sets[1]; g_mu.kirby_set[1] = sets[2];
     }
     VkShaderModule vs = mu_module(k_menu_vert_spv, sizeof k_menu_vert_spv), fs = mu_module(k_menu_frag_spv, sizeof k_menu_frag_spv);
     VkPipelineShaderStageCreateInfo st[2];
@@ -149,7 +150,7 @@ static void mu_kirby_path(char *out, size_t n) {
     snprintf(out + len, n - len, "loading_kirby.png");
 }
 static void mu_kirby_ensure(void) {
-    if (g_mu.kirby_tried || !g_mu.font_ok || !g_mu.kirby_set) return;
+    if (g_mu.kirby_tried || !g_mu.font_ok || !g_mu.kirby_set[0]) return;
     g_mu.kirby_tried = 1;
     const char *e = getenv("SSBU_LOADING_ANIM");
     if (e && atoi(e) == 0) { menu_loading_kirby_ready(0); return; }
@@ -164,8 +165,12 @@ static void mu_kirby_ensure(void) {
         fflush(stdout);
         return;
     }
+    /* The animation always stands on black: laid on it here, so nothing is blended in the window, whose format changes between UNORM and
+     * SRGB while the game starts. With a view of each kind its colours stay the same through the change, the ones of the picture. */
+    for (size_t i = 0; i < (size_t)w * (size_t)h; i++) { unsigned char *q = px + i * 4; for (int c = 0; c < 3; c++) q[c] = (unsigned char)((q[c] * q[3] + 127) / 255); q[3] = 255; }
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     VkMemoryRequirements rq;
+    ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = VK_FORMAT_R8G8B8A8_UNORM; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1;
     ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -179,7 +184,9 @@ static void mu_kirby_ensure(void) {
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = g_mu.kirby; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = ci.format;
     vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
-    VKC(vkCreateImageView(V.device, &vi, NULL, &g_mu.kirby_view));
+    VKC(vkCreateImageView(V.device, &vi, NULL, &g_mu.kirby_view[0]));
+    vi.format = VK_FORMAT_R8G8B8A8_SRGB;
+    VKC(vkCreateImageView(V.device, &vi, NULL, &g_mu.kirby_view[1]));
     g_mu.kirby_stage = vbuf_new((uint64_t)w * (uint64_t)h * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_mu.kirby_stage_mem);
     memcpy(g_mu.kirby_stage_mem.map, px, (size_t)w * (size_t)h * 4);
     free(px);
@@ -190,10 +197,12 @@ static void mu_kirby_ensure(void) {
     cp.imageExtent.width = (uint32_t)w; cp.imageExtent.height = (uint32_t)h; cp.imageExtent.depth = 1;
     vkCmdCopyBufferToImage(R.cmd, g_mu.kirby_stage, g_mu.kirby, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     image_barrier(g_mu.kirby, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    VkDescriptorImageInfo ii = {g_mu.sampler, g_mu.kirby_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    wr.dstSet = g_mu.kirby_set; wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
-    vkUpdateDescriptorSets(V.device, 1, &wr, 0, NULL);
+    for (int k = 0; k < 2; k++) {
+        VkDescriptorImageInfo ii = {g_mu.sampler, g_mu.kirby_view[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        wr.dstSet = g_mu.kirby_set[k]; wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
+        vkUpdateDescriptorSets(V.device, 1, &wr, 0, NULL);
+    }
     g_mu.kirby_ok = 1;
     g_mu.kirby_stage_frames = 0;
     menu_loading_kirby_ready(1);
@@ -204,9 +213,10 @@ static void mu_kirby_drop(void) {
     if (!g_mu.kirby && !g_mu.kirby_stage) return;
     vkQueueWaitIdle_();
     if (g_mu.kirby_stage) { vkDestroyBuffer(V.device, g_mu.kirby_stage, NULL); vmem_free(g_mu.kirby_stage_mem); g_mu.kirby_stage = NULL; }
-    if (g_mu.kirby_view) { vkDestroyImageView(V.device, g_mu.kirby_view, NULL); g_mu.kirby_view = NULL; }
+    for (int k = 0; k < 2; k++) if (g_mu.kirby_view[k]) { vkDestroyImageView(V.device, g_mu.kirby_view[k], NULL); g_mu.kirby_view[k] = NULL; }
     if (g_mu.kirby) { vkDestroyImage(V.device, g_mu.kirby, NULL); vmem_free(g_mu.kirby_mem); g_mu.kirby = NULL; }
     g_mu.kirby_ok = 0;
+    g_mu.kirby_tried = 0;                          /* (read again if a loading screen comes back) */
     g_mu.kirby_stage_frames = 0;
     menu_loading_kirby_ready(0);
     printf("menu: loading_kirby.png texture freed\n");
@@ -251,7 +261,7 @@ static void mu_shot_write(void) {
 static int menu_vk_draw(uint32_t index) {
     if (g_mu.failed) return 0;
     int loading = menu_loading_active();
-    if (!loading && (g_mu.kirby || g_mu.kirby_stage)) mu_kirby_drop();
+    if (!loading && g_black_st == 2 && (g_mu.kirby || g_mu.kirby_stage)) mu_kirby_drop();      /* (kept while the start may still show it: boot_black) */
     if (!menu_enabled() && !loading) return 0;
     mu_shot_write();
     MenuDraw d;
@@ -260,7 +270,10 @@ static int menu_vk_draw(uint32_t index) {
     mu_pipeline(fmt);
     mu_font();
     if (loading) {
-        if (!g_mu.kirby_tried) mu_kirby_ensure();
+        if (!g_mu.kirby_tried) {                   /* there from the first picture: it was drawn without, one frame of the Arena logo */
+            mu_kirby_ensure();
+            if (g_mu.kirby_ok && (!menu_frame((int)V.extent.width, (int)V.extent.height, &d) || !d.nidx || !d.nvtx)) return 0;
+        }
         else if (g_mu.kirby_stage && ++g_mu.kirby_stage_frames > MU_RING + 1) {
             vkDestroyBuffer(V.device, g_mu.kirby_stage, NULL);
             vmem_free(g_mu.kirby_stage_mem);
@@ -297,7 +310,7 @@ static int menu_vk_draw(uint32_t index) {
         float x0 = c->clip[0] < 0 ? 0 : c->clip[0], y0 = c->clip[1] < 0 ? 0 : c->clip[1];
         float x1 = c->clip[2] > (float)W ? (float)W : c->clip[2], y1 = c->clip[3] > (float)H ? (float)H : c->clip[3];
         if (x1 <= x0 || y1 <= y0) continue;
-        VkDescriptorSet want = (c->tex == 2 && g_mu.kirby_ok) ? g_mu.kirby_set : g_mu.set;
+        VkDescriptorSet want = (c->tex == 2 && g_mu.kirby_ok) ? g_mu.kirby_set[pc[4] > 0.5f] : g_mu.set;
         if (want != bound_set) {
             bound_set = want;
             vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_mu.layout, 0, 1, &bound_set, 0, NULL);
