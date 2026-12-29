@@ -112,15 +112,87 @@ static LONG64 g_pw_stages, g_pw_pipes, g_pw_failed, g_pipe_miss;
  * is saved. A cache in use is held shared, for the merge exclusive (g_pcs_want: nobody new begins meanwhile). */
 #define PCS_N 16
 static VkPipelineCache g_pcs[PCS_N]; static SRWLOCK g_pcs_lk[PCS_N + 1]; static volatile LONG g_pcs_want; static int g_pcs_main; /* g_pcache was read from a file */ static PFN_vkMergePipelineCaches g_pcs_merge;
+static int g_pcs_sharded;
+#ifndef VKC_PATH
+#define VKC_PATH 300
+#endif
+static char g_pcache_path[VKC_PATH];
+static int pcshards_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_VK_PCSHARDS"); on = !(e && e[0] == '0'); } return on; }
+static void pcs_path(char *out, size_t cap, int i) {
+    snprintf(out, cap, "%s", g_pcache_path);
+    size_t l = strlen(out);
+    if (l >= 4 && !strcmp(out + l - 4, ".bin")) snprintf(out + l - 4, cap - (l - 4), "_s%02d.bin", i);
+    else snprintf(out + l, cap - l, "_s%02d.bin", i);
+}
+static int pcs_is_mine(const char *path) {
+    char sp[VKC_PATH + 16];
+    if (!strcmp(path, g_pcache_path)) return 1;
+    for (int i = 0; i < PCS_N; i++) { pcs_path(sp, sizeof sp, i); if (!strcmp(path, sp)) return 1; }
+    return 0;
+}
+static int pcs_have_shards(void) {
+    char p[VKC_PATH + 16];
+    for (int i = 0; i < PCS_N; i++) {
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        pcs_path(p, sizeof p, i);
+        if (GetFileAttributesExA(p, GetFileExInfoStandard, &fa) && (fa.nFileSizeLow || fa.nFileSizeHigh)) return 1;
+    }
+    return 0;
+}
+typedef struct { int idx; size_t bytes; LONG64 read_tk, drv_tk; } PcsLoadArg;
+static DWORD WINAPI pcs_load_thread(void *arg) {
+    PcsLoadArg *a = arg;
+    char p[VKC_PATH + 16];
+    pcs_path(p, sizeof p, a->idx);
+    VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    void *data = NULL;
+    LONG64 t0 = tk(), t1;
+    FILE *fp = fopen(p, "rb");
+    if (fp) {
+        _fseeki64(fp, 0, SEEK_END); long long n = _ftelli64(fp); _fseeki64(fp, 0, SEEK_SET);
+        if (n > 0 && (data = malloc((size_t)n)) && fread(data, 1, (size_t)n, fp) == (size_t)n) { ci.initialDataSize = (size_t)n; ci.pInitialData = data; a->bytes = (size_t)n; }
+        fclose(fp);
+    }
+    t1 = tk();
+    if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcs[a->idx]) != VK_SUCCESS) {
+        ci.initialDataSize = 0; ci.pInitialData = NULL; a->bytes = 0;
+        if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcs[a->idx]) != VK_SUCCESS) g_pcs[a->idx] = NULL;
+    }
+    a->read_tk = t1 - t0; a->drv_tk = tk() - t1;
+    free(data);
+    return 0;
+}
 static void pcs_open(void) {
     const char *e = getenv("SSBU_VK_PCS");
     if (e && e[0] == '0') return;
     g_pcs_merge = (PFN_vkMergePipelineCaches)vkGetDeviceProcAddr(V.device, "vkMergePipelineCaches");
+    if (pcshards_on()) {
+        g_pcs_sharded = 1;
+        PcsLoadArg args[PCS_N];
+        HANDLE th[PCS_N];
+        memset(args, 0, sizeof args); memset(th, 0, sizeof th);
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        LONG64 t0 = tk();
+        for (int i = 0; i < PCS_N; i++) { args[i].idx = i; th[i] = CreateThread(NULL, 0, pcs_load_thread, &args[i], 0, NULL); }
+        int files = 0; unsigned long long total_b = 0; LONG64 max_r = 0, max_d = 0;
+        for (int i = 0; i < PCS_N; i++) {
+            if (th[i]) { WaitForSingleObject(th[i], INFINITE); CloseHandle(th[i]); }
+            else pcs_load_thread(&args[i]);
+            if (args[i].bytes) { files++; total_b += args[i].bytes; }
+            if (args[i].read_tk > max_r) max_r = args[i].read_tk;
+            if (args[i].drv_tk > max_d) max_d = args[i].drv_tk;
+        }
+        double k = 1000.0 / (double)fq.QuadPart;
+        printf("nvn_vk: pipeline cache shards (%d/%d files): %llu KB read (file read %.0f ms max, driver took it in %.0f ms wall, %.0f ms max shard: parallel on start)\n",
+               files, PCS_N, total_b >> 10, (double)max_r * k, (double)(tk() - t0) * k, (double)max_d * k);
+        fflush(stdout);
+        return;
+    }
     VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     for (int i = 0; i < PCS_N && g_pcs_merge; i++) if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcs[i]) != VK_SUCCESS) g_pcs[i] = NULL;
 }
 static int pcs_take(uint64_t h, int recorded) {      /* the cache to use (pcs_of), held until pcs_give */
-    int i = recorded && g_pcs_main || !h ? PCS_N : (int)((h * 0x9E3779B97F4A7C15ull) >> 60);
+    int i = (!g_pcs_sharded && recorded && g_pcs_main) || !h ? PCS_N : (int)((h * 0x9E3779B97F4A7C15ull) >> 60);
     if (i < PCS_N && !g_pcs[i]) i = PCS_N;
     while (g_pcs_want) Sleep(1);
     AcquireSRWLockShared(&g_pcs_lk[i]);
@@ -130,7 +202,7 @@ static volatile LONG64 g_pcs_ctk, g_pcs_cn, g_pcs_tk, g_pcs_n, g_slim_tk, g_slim
 static VkPipelineCache pcs_of(int i) { return i < PCS_N ? g_pcs[i] : g_pcache; }
 static void pcs_give(int i) { ReleaseSRWLockShared(&g_pcs_lk[i]); }
 static void pcs_all(void) {                        /* before g_pcache is read out */
-    if (!g_pcs_merge) return;
+    if (!g_pcs_merge || g_pcs_sharded) return;
     InterlockedExchange(&g_pcs_want, 1);
     AcquireSRWLockExclusive(&g_pcs_lk[PCS_N]);
     for (int i = 0; i < PCS_N; i++) if (g_pcs[i]) { AcquireSRWLockExclusive(&g_pcs_lk[i]); g_pcs_merge(V.device, g_pcache, 1, &g_pcs[i]); ReleaseSRWLockExclusive(&g_pcs_lk[i]); }
@@ -1643,7 +1715,9 @@ typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec
 static PipeRec *g_pw_rec;
 static volatile LONG g_pw_next, g_pw_left;
 static LONG64 g_pw_t0, g_pw_t1;
+#ifndef __APPLE__
 static char g_pcache_path[VKC_PATH];
+#endif
 /* PR #33. A variant named by pipes.bin, from its record: any history worker, NO lock on entry. Before, all of it (stage
  * record, SPIR-V file, vkCreateShaderModule) ran under g_sh_lock: the history workers loaded one stage at a time, and every
  * other user of the lock (the game's main thread in nvnProgramSetShaders, nvn_vk_container_seen, the look-ahead) waited
@@ -2886,7 +2960,7 @@ static void pcache_drop_old(void) {
     if (h == INVALID_HANDLE_VALUE) return;
     do {
         snprintf(path, sizeof path, "%s/%s", vkc_dir(), fd.cFileName);
-        if (strcmp(path, g_pcache_path) && DeleteFileA(path)) printf("nvn_vk: the pipeline cache of another macOS or Metal language thrown away: %s\n", fd.cFileName);
+        if (!pcs_is_mine(path) && DeleteFileA(path)) printf("nvn_vk: the pipeline cache of another macOS or Metal language thrown away: %s\n", fd.cFileName);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 }
@@ -2915,7 +2989,11 @@ static void prewarm_start(void) {
 #endif
         LONG64 tp0 = tk(), tp1;
         LARGE_INTEGER pfq; QueryPerformanceFrequency(&pfq);
-        FILE *fp = fopen(g_pcache_path, "rb");
+        int skip_main = 0;
+#ifdef __APPLE__
+        skip_main = pcshards_on();
+#endif
+        FILE *fp = skip_main ? NULL : fopen(g_pcache_path, "rb");
         if (fp) { _fseeki64(fp, 0, SEEK_END); long long n = _ftelli64(fp); _fseeki64(fp, 0, SEEK_SET); if (n > 0 && (data = malloc((size_t)n)) && fread(data, 1, (size_t)n, fp) == (size_t)n) { ci.initialDataSize = (size_t)n; ci.pInitialData = data; } fclose(fp); }
         tp1 = tk();
         if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcache) != VK_SUCCESS) { ci.initialDataSize = 0; ci.pInitialData = NULL; VKC(vkCreatePipelineCache(V.device, &ci, NULL, &g_pcache)); }
@@ -2924,7 +3002,7 @@ static void prewarm_start(void) {
         free(data);
     }
 #ifdef __APPLE__
-    pcs_open(); { WIN32_FILE_ATTRIBUTE_DATA fa; g_pcs_main = GetFileAttributesExA(g_pcache_path, GetFileExInfoStandard, &fa) && (fa.nFileSizeLow || fa.nFileSizeHigh); }
+    pcs_open(); { WIN32_FILE_ATTRIBUTE_DATA fa; g_pcs_main = g_pcs_sharded ? 0 : GetFileAttributesExA(g_pcache_path, GetFileExInfoStandard, &fa) && (fa.nFileSizeLow || fa.nFileSizeHigh); }
 #endif
     pbin_open();                                   /* (perf-1201) SSBU_VK_PBIN */
     /* Blind prediction (pair x most used pass signatures) is OFF unless SSBU_VK_PREDICT=1: measured on a first run it made
@@ -3165,13 +3243,45 @@ static volatile LONG g_pcsave_want;                /* the preparation finished: 
 static volatile LONG64 g_gap_prev, g_gap_max;      /* nvn_vk_draw.c vk_present2: the longest time between two frames that reached the window since g_gap_max was cleared */
 static int g_prep_limited;                         /* SSBU_VK_PREP_LIMIT (test): not the whole game: no marker */
 static HANDLE g_pcw_thread;
-typedef struct { void *data; size_t n; int marker, where, one_call, prio; LONG64 t_get, t_q; } PcWrite;
+typedef struct { void *data; size_t n; int marker, where, one_call, prio; LONG64 t_get, t_q;
+#ifdef __APPLE__
+    int sharded; void *sdata[PCS_N]; size_t sn[PCS_N];
+#endif
+} PcWrite;
 extern volatile LONG g_pcache_saving;             /* (amd-fixes) display.c: a save is in progress (read-out or file write): the end of the game waits for it */
 static void pcache_write(PcWrite *w) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     char tmp[VKC_PATH + 16];
     LONG64 t0 = tk();
     int ok = 0;
+#ifdef __APPLE__
+    if (w->sharded) {
+        int saved = 0; ok = 1;
+        for (int i = 0; i < PCS_N; i++) {
+            if (!w->sdata[i] || !w->sn[i]) { free(w->sdata[i]); continue; }
+            char sp[VKC_PATH + 16]; pcs_path(sp, sizeof sp, i);
+            snprintf(tmp, sizeof tmp, "%s.tmp", sp);
+            FILE *fp = fopen(tmp, "wb");
+            int sok = 0;
+            if (fp) { sok = fwrite(w->sdata[i], 1, w->sn[i], fp) == w->sn[i]; fclose(fp); if (sok) sok = MoveFileExA(tmp, sp, MOVEFILE_REPLACE_EXISTING) != 0; }
+            if (!sok) ok = 0; else saved++;
+            free(w->sdata[i]);
+        }
+        LONG64 t1 = tk();
+        printf("nvn_vk: pipeline cache shards %s (%d/%d files): %llu KB, %s; vkGetPipelineCacheData %.0f ms; file written in %.0f ms\n",
+               ok ? "saved" : "NOT SAVED", saved, PCS_N, (unsigned long long)(w->n >> 10),
+               w->where == 0 ? "on the exit path" : "by the render thread",
+               (double)w->t_get * 1000.0 / (double)fq.QuadPart, (double)(t1 - t0) * 1000.0 / (double)fq.QuadPart);
+        if (ok && w->marker && !g_prep_limited && g_prep_marker[0]) {
+            FILE *mf = fopen(g_prep_marker, "wb");
+            if (mf) { fprintf(mf, "%d containers, %lld variations\n", g_prep_nfiles, (long long)g_prep_vars); fclose(mf); printf("nvn_vk_prep: marker %s written with the pipeline cache shards: the next start skips the preparation\n", g_prep_marker); }
+            DeleteFileA("../cache/vk/stage_library_refused.txt");
+        }
+        fflush(stdout);
+        InterlockedDecrement(&g_pcache_saving);
+        return;
+    }
+#endif
     snprintf(tmp, sizeof tmp, "%s.tmp", g_pcache_path);
     FILE *fp = fopen(tmp, "wb");
     {   /* (amd-fixes) TEST ONLY: SSBU_VK_PCSAVE_TEST_DELAY=<ms>: a slow disk / a 0.9 GB file, to see the end of the game wait for the write */
@@ -3239,6 +3349,9 @@ static void pcache_save_at(int where, int marker) {
         WIN32_FILE_ATTRIBUTE_DATA fa0;
         LONG64 added = g_pc_dirty - g_pc_dirty_saved;
         int have_file = GetFileAttributesExA(g_pcache_path, GetFileExInfoStandard, &fa0) && (fa0.nFileSizeLow || fa0.nFileSizeHigh);
+#ifdef __APPLE__
+        if (g_pcs_sharded) have_file = pcs_have_shards();
+#endif
         if (have_file && !marker && added < 8 && !(e && !strcmp(e, "always"))) {      /* under 8 new entries: not worth 0.9 GB of writing (run s14prep1: 1 entry = 11 s of exit); they are made again next time, a few ms */
             printf("nvn_vk: pipeline cache NOT rewritten at exit: %lld creations were added since %s (under 8: not worth rewriting the file; SSBU_VK_PCSAVE=always writes it anyway)\n", (long long)added, g_pc_dirty_saved ? "the last save of this run" : "it was read at start");
             fflush(stdout);
@@ -3254,6 +3367,28 @@ static void pcache_save_at(int where, int marker) {
     g_gap_max = 0;
     LONG64 t0 = tk();
 #ifdef __APPLE__
+    if (g_pcs_sharded) {
+        PcWrite *w = calloc(1, sizeof *w);
+        if (!w) { InterlockedDecrement(&g_pcache_saving); return; }
+        w->sharded = 1; w->marker = marker; w->where = where; w->prio = GetThreadPriority(GetCurrentThread());
+        LONG64 ts0 = tk();
+        size_t total = 0;
+        for (int i = 0; i < PCS_N; i++) {
+            if (!g_pcs[i]) continue;
+            AcquireSRWLockExclusive(&g_pcs_lk[i]);
+            size_t sn = 0;
+            if (vkGetPipelineCacheData(V.device, g_pcs[i], &sn, NULL) == VK_SUCCESS && sn > 0) {
+                void *sd = malloc(sn);
+                if (sd && vkGetPipelineCacheData(V.device, g_pcs[i], &sn, sd) == VK_SUCCESS) { w->sdata[i] = sd; w->sn[i] = sn; total += sn; }
+                else free(sd);
+            }
+            ReleaseSRWLockExclusive(&g_pcs_lk[i]);
+        }
+        w->n = total; w->t_get = tk() - ts0; w->t_q = tk();
+        if (where == 1 || where == 3) { g_pcw_thread = CreateThread(NULL, 0, pcw_main, w, 0, NULL); if (!g_pcw_thread) { pcache_write(w); free(w); } }
+        else { pcache_write(w); free(w); }
+        return;
+    }
     pcs_all();
 #endif
     if (where != 2) {                             /* one call: the buffer is sized from the file of the last save */
