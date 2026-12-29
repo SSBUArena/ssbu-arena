@@ -54,6 +54,7 @@ def text(p):
     return open(p, errors='replace').read() if os.path.exists(p) else ''
 
 
+# (SSBU_SHOW=0 on Windows: the window stands outside the screen. Its pictures are presented also when the monitor is off; those of a window on the screen are not then)
 def run(out, sysarg, build, exe, only, more={}):
     out = os.path.abspath(out)
     build = os.path.abspath(build or os.path.join(ROOT, {'--mac': 'build-macos', '--linux': 'build-linux'}.get(sysarg, 'build')))
@@ -67,7 +68,7 @@ def run(out, sysarg, build, exe, only, more={}):
         open(at('dlc_none.txt'), 'w').close()
         with open(at('match.txt'), 'w') as f:
             f.write(match + ',stock=9,items=off,hazards=off\n')
-        env = dict(QUIET, SSBU_SHOW='1', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
+        env = dict(QUIET, SSBU_SHOW='1' if sysarg else '0', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
                    SSBU_REPLAY_STATE='0', SSBU_DLC_LIST=at('dlc_none.txt'), SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_FIGHT_HEALTH='5',
                    SSBU_R1_LOG=at('r1.txt'), SSBU_RB_NET_LOG=at('rbn.txt'), SSBU_DEBUG_MATCH_LIST=at('match.txt'), SSBU_SEQ=SEQ,
                    SSBU_DEBUG_END=str(FRAMES), SSBU_RB='1', SSBU_RB_NET='loop,%d' % late, SSBU_RB_NET_DELAY='1', SSBU_RB_NET_BOT='7',
@@ -134,7 +135,7 @@ def net(who, out, sysarg, build, exe, only, seat=None):
         lobby = mode == 'lobby'
         port = port if lobby else str(int(port or 39561) + i)      # a port of its own for each fight; a lobby server: a code of its own
         p1, p2, stage = FIGHTS[i - 1][0].split(',')
-        env = dict(QUIET, SSBU_SHOW='1', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
+        env = dict(QUIET, SSBU_SHOW='1' if sysarg else '0', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
                    SSBU_REPLAY_STATE='0', SSBU_DLC_LIST=at('dlc_none.txt'), SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_FIGHT_HEALTH='5',
                    SSBU_R1_LOG=at('r1.txt'), SSBU_RB_NET_LOG=at('rbn.txt'), SSBU_DEBUG_MATCH='%s,%s,p2=human,%s,stock=9,items=off,hazards=off' % (p1, p2, stage),
                    SSBU_SEQ=SEQ, SSBU_DEBUG_END='90s', SSBU_RB='1', SSBU_RB_NET='net', SSBU_RB_NET_DELAY='1', SSBU_RB_NET_CHECK='1',
