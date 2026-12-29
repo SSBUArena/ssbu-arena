@@ -283,6 +283,11 @@ static int xprog_has(const SSrc *o) {               /* prep_main's thread only; 
 #ifdef _WIN32
 #include <psapi.h>
 #endif
+#ifdef __linux__
+/* The same on Linux: madvise takes the pages of the view out of the process; they stay in the system's file cache while memory is free. */
+#include <sys/mman.h>
+static void view_drop(const void *p, uint64_t n) { uintptr_t a = ((uintptr_t)p + 4095) & ~(uintptr_t)4095, b = ((uintptr_t)p + n) & ~(uintptr_t)4095; if (p && b > a) madvise((void *)a, b - a, MADV_DONTNEED); }
+#endif
 static volatile LONG g_trim_busy; static LONG64 g_trim_n;
 static DWORD WINAPI mem_trim_thread(LPVOID a) {
     (void)a;
@@ -299,6 +304,9 @@ static DWORD WINAPI mem_trim_thread(LPVOID a) {
     printf("nvn_vk: SSBU_MEM_TRIM %lld: the pack (%llu MB) and the pipeline binaries (%llu MB) out of the working set in %.1f ms: working set %llu -> %llu MB\n", (long long)++g_trim_n,
            (unsigned long long)(g_vkp_size >> 20), (unsigned long long)(g_pb_view_size >> 20), (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart,
            (unsigned long long)(pc0.WorkingSetSize >> 20), (unsigned long long)(pc1.WorkingSetSize >> 20)); fflush(stdout);
+#elif defined(__linux__)
+    view_drop(g_vkp_view, g_vkp_size);
+    printf("nvn_vk: SSBU_MEM_TRIM %lld: the pack (%llu MB) out of the process\n", (long long)++g_trim_n, (unsigned long long)(g_vkp_size >> 20)); fflush(stdout);
 #endif
     InterlockedExchange(&g_trim_busy, 0);
     return 0;
@@ -306,7 +314,7 @@ static DWORD WINAPI mem_trim_thread(LPVOID a) {
 static void mem_trim_frame(int fight) {             /* render thread, once per frame */
     static int on = -1, run, idle, done;
     if (on < 0) { const char *e = getenv("SSBU_MEM_TRIM"); on = e && e[0] ? e[0] == '1' : 1; }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
     on = 0;
 #endif
     if (!on) return;
@@ -394,6 +402,9 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
             if (g_pw_profile) { g_pw_profile->module_ticks += tk() - pm; g_pw_profile->modules++; }
 #ifdef __APPLE__
             free(open_);
+#endif
+#ifdef __linux__
+            view_drop(pw, pn);                     /* read once: 1.05 GB of the pack stayed in the process after a start */
 #endif
             return mod;
         }
