@@ -87,12 +87,82 @@ class Temp(unittest.TestCase):
         return str(e.exception)
 
 
+class SeedList(Temp):
+    """the Mac's pipeline list: tools/vk/seed_mac.py check"""
+    def record(self, first=0x64 << 16 | 0x32 << 8, **change):
+        """a draw's record; change: field name -> value, or (index, value)"""
+        f = dict(first=first, has_fs=1, vh=0x1122334455667788, vkey=[0] * 4, vfo=0, vst=0, fh=0x99aabbccddeeff01, fkey=[0] * 4, ffo=0, fst=1, ids=[0, 0], chan=0xffffffff,
+                 mask=0xffffffff, cfmt=[64] + [0] * 7, dfmt=130, b=[2, 1, 1, 2, 0, 0, 3, 0, 1, 0, 0, 0], blend=[5, 6, 2, 1, 1, 1, 0, 0] * 8,
+                 vl=[16, 2, 2], loc=list(range(16)), fmt=[106] + [109] * 15, bind=[0] + [1] * 15, off=[12] + [0] * 15, div=[0, 1] + [0] * 15)
+        for n, v in change.items():
+            if isinstance(v, tuple):
+                f[n][v[0]] = v[1]
+            else:
+                f[n] = v
+        flat = [x for v in f.values() for x in (v if isinstance(v, list) else [v])]
+        return struct.pack('<2I' + 'Q4IIi' * 2 + '4I8ii12B64B84I', *flat)
+
+    def compute(self, first=0x64 << 16 | 0x64 << 8 | 1, st=5, rest=bytes(496)):
+        return struct.pack('<2IQ4IIi', first, 0, 7, 0, 0, 0, 0, 0, st) + rest
+
+    def check(self, *records, head=(0x44454553, 1, 464, 0), more=b''):
+        return mrp.seed_mac.check(put(os.path.join(self.d, 'pipes_seed_mac.bin'), struct.pack('<4I', *head) + b''.join(records) + more))
+
+    def test_good(self):
+        self.assertEqual(len(self.record()), 536)
+        plain = self.record(has_fs=0, fh=0, fst=0, dfmt=0, vfo=8, vl=[0, 0, 0], **{n: [0] * 16 for n in ('loc', 'fmt', 'bind', 'off')}, div=[0] * 17)
+        self.assertEqual(self.check(self.compute(), self.record(), plain, self.record(0x64 << 16 | 0x46 << 8 | 2, dfmt=126)), [])
+        own = os.path.join(REPO, 'tools', 'vk', 'pipes_seed_mac.bin')
+        self.assertEqual(mrp.seed_mac.check(own), [])                   # the one that is shipped
+        with open(own, 'rb') as f:
+            self.assertGreater(len(f.read()), 16 + 536 * 1000)
+
+    def test_bad_file(self):
+        r = self.record()
+        for bad in (self.check(), self.check(more=b'text'), self.check(r, more=b'\0'), self.check(r[:-1]), self.check(r, head=(0x44454553, 1, 128, 0)), self.check(r, head=(0x44454553, 2, 464, 0)),
+                    self.check(r, head=(1, 1, 464, 0)), self.check(r, head=(0x44454553, 1, 464, 12)), mrp.seed_mac.check(put(os.path.join(self.d, 'short'), b'SEED'))):
+            self.assertEqual(len(bad), 1, bad)
+        for word, records in (('duplicate', (r, r)), ('duplicate', (r, self.record(0x64 << 16 | 0x32 << 8 | 2))), ('order', (self.record(vh=1, first=0x641402), self.record(vh=2))),
+                              ('order', (self.record(vh=1), self.record(vh=2, first=0x643300)))):
+            bad = self.check(*records)
+            self.assertTrue(len(bad) == 1 and word in bad[0], (word, bad))
+        self.assertIn('more not listed', self.check(*[bytes(536)] * 100)[-1])
+
+    def test_bad_record(self):
+        for change in (dict(first=0x643204), dict(first=0x1643200), dict(first=0x640000), dict(first=0x323300), dict(first=0x653200), dict(has_fs=2), dict(vh=0), dict(vst=1), dict(vkey=(2, 1)),
+                       dict(vfo=0x10000), dict(fh=0), dict(fst=0), dict(fst=5), dict(fkey=(0, 7)), dict(ffo=1), dict(has_fs=0), dict(ids=(0, 1)), dict(ids=(1, 9)), dict(chan=0x2fffffff), dict(mask=2),
+                       dict(cfmt=(0, 124)), dict(cfmt=(0, -1)), dict(cfmt=(0, 1000054000)), dict(cfmt=(1, 37)), dict(dfmt=64), dict(dfmt=131), dict(b=(0, 3)), dict(b=(1, 9)), dict(b=(2, 0)),
+                       dict(b=(2, 3)), dict(b=(3, 3)), dict(b=(4, 2)), dict(b=(5, 2)), dict(b=(6, 16)), dict(b=(7, 2)), dict(b=(9, 1)), dict(b=(10, 1)), dict(b=(11, 1)), dict(blend=(0, 12)),
+                       dict(blend=(59, 0x65)), dict(blend=(4, 6)), dict(blend=(6, 1)), dict(blend=(63, 1)), dict(vl=(0, 15)), dict(vl=(0, 0)), dict(vl=(1, 1)), dict(vl=(1, 3)), dict(vl=(1, 18)),
+                       dict(vl=(2, 6)), dict(vl=(2, 0)), dict(loc=(3, 4)), dict(fmt=(0, 0)), dict(fmt=(9, 124)), dict(bind=(0, 2)), dict(off=(2, 2048)), dict(off=(5, 6)), dict(div=(0, 1)), dict(div=(1, 0)),
+                       dict(div=(1, 17)), dict(div=(16, 1))):
+            bad = self.check(self.record(**change))
+            self.assertEqual(len(bad), 1, (change, bad))
+        for r in (self.compute(st=0), self.compute(rest=bytes(495) + b'x'), self.compute(rest=b'x' + bytes(495)), self.compute(first=0x646405)):
+            self.assertEqual(len(self.check(r)), 1)
+
+    def test_no_byte_is_free(self):
+        """how many values of each byte are taken: all 256 only in the two hashes and in two masks (16 outputs, 8 targets)"""
+        r, free, most = bytearray(self.record()), [], 0
+        for i in range(536):
+            was, n = r[i], 0
+            for v in range(256):
+                r[i] = v
+                n += not mrp.seed_mac.check_record(bytes(r))
+            r[i] = was
+            if n == 256:
+                free.append(i)
+            else:
+                most = max(most, n)
+        self.assertEqual(free, [*range(8, 16), 32, 33, *range(40, 48), 132])
+        self.assertLess(most, 128)
+
+
 class Audit(Temp):
     """what a package for players may hold"""
     def setUp(self):
         super().setUp()
         self.set(mrp.make_release, 'audit_skip', lambda p: [])
-        self.set(mrp.make_release, 'audit_seed', lambda p: ([], None))
 
     def package(self, target):
         d = os.path.join(self.d, target)
@@ -129,6 +199,8 @@ class Audit(Temp):
                 ('linux', 'notes.bin', b'', 'nobody named'),
                 ('macos', mrp.EXE, macho(['/opt/homebrew/lib/libSDL3.0.dylib', '@rpath/ssbu_game_eh_o1.dylib'], rpaths=['@executable_path']), 'libSDL3'),
                 ('macos', 'libopus.0.dylib', macho([], '@rpath/libopus.0.dylib', oldest=(15, 0)), 'macOS 15.0'),
+                ('macos', 'pipes_seed_mac.bin', b'anything', 'pipes_seed_mac.bin'),
+                ('linux', 'pipes_seed_mac.bin', b'', 'nobody named'),
                 ('macos', 'ssbu_glslang.dylib', elf([]), 'Mach-O')):
             d = self.package(t)
             put(os.path.join(d, n), data)

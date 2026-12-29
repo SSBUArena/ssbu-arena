@@ -34,8 +34,9 @@ import urllib.request
 import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO, 'scripts'))
-import make_release                                                                # noqa: E402  (audit_seed, audit_skip, git)
+sys.path[:0] = [os.path.join(REPO, 'scripts'), os.path.join(REPO, 'tools', 'vk')]
+import make_release                                                                # noqa: E402  (audit_skip, git)
+import seed_mac                                                                    # noqa: E402
 import setup                                                                       # noqa: E402
 
 MAC = sys.platform == 'darwin'
@@ -196,7 +197,7 @@ class Libraries:
                     sys.exit('SDL3 was built without %s: install its development package (SDL docs/README-linux.md), remove %s and run again' % (n, self.root))
 
     def freetype(self):
-        self.cmake(self.pinned('FreeType'), *['-DFT_DISABLE_%s=TRUE' % n for n in ('ZLIB', 'BZIP2', 'PNG', 'HARFBUZZ', 'BROTLI')])
+        self.cmake(self.pinned('FreeType'), *['-DFT_DISABLE_%s=TRUE' % n for n in ('ZLIB', 'BZIP2', 'PNG', 'HARFBUZZ', 'BROTLI', 'HVF')])
 
     def openssl(self):
         d = self.pinned('OpenSSL')
@@ -428,7 +429,7 @@ def audit(folder, target, mine=()):
     if make_release.SKIP in names:
         bad += make_release.audit_skip(os.path.join(folder, make_release.SKIP))
     for n in MAY[target] & names:
-        bad += make_release.audit_seed(os.path.join(folder, n))[0]
+        bad += seed_mac.check(os.path.join(folder, n))
     missing = [n for n in third_party(target) if 'LICENSE-%s.txt' % n not in names]
     if missing:
         bad.append('no licence text of %s' % ', '.join(missing))
