@@ -3032,6 +3032,25 @@ static int rg_refuse_max(void) { static int n = -1; if (n < 0) { const char *e =
 static int rg_force_load(void) { int n = rg_refuse_max(); return n > 0 && g_rg_refuse_run >= n; }
 static void rb_waits_init(void) { if (g_rb_run_wait < 0) { g_rb_run_wait = rb_wait_env("SSBU_RB_RUN_WAIT", 10); g_rb_sock_wait = rb_wait_env("SSBU_RB_SOCK_WAIT", 5); } }
 static double g_hr_net_ms;                            /* (29/12) ms that loads waited for a thread of the network (at a socket wait in the capture or now), in all: not this PC's rollback cost (rb_rollback.c, Auto) */
+/* (29/12, report) what the loads waited for: thread, its place in the capture, its place when asked (over 1 ms, or refused) */
+static struct { char name[32]; const char *cap, *ask; long long n, ref; double ms, max; } g_hw[24]; static long long g_hw_more;
+static void hold_wait_note(const Th *t, const char *ask, double w, int refused) {
+    if (w <= 1 && !refused) return;
+    char nm[32]; snprintf(nm, sizeof nm, "%s", t->name ? t->name : "?"); int i = 0;
+    for (; i < 24 && g_hw[i].n; i++) if (g_hw[i].cap == t->imp && g_hw[i].ask == ask && !strcmp(g_hw[i].name, nm)) break;
+    if (i == 24) { g_hw_more++; return; }
+    if (!g_hw[i].n) { memcpy(g_hw[i].name, nm, sizeof nm); g_hw[i].cap = t->imp; g_hw[i].ask = ask; }
+    g_hw[i].n++; g_hw[i].ref += refused; g_hw[i].ms += w; if (w > g_hw[i].max) g_hw[i].max = w;
+}
+static void hold_wait_report(void) {
+    extern long long g_net_gate_opened; const char *e = getenv("SSBU_RB_GATE_OPEN");
+    LOG("r1: RB NET report: network threads let out of their gate because a load waited for them (SSBU_RB_GATE_OPEN %s): %lld\n", e && e[0] == '0' ? "OFF" : "on", g_net_gate_opened);
+    for (int i = 0; i < 24 && g_hw[i].n; i++) LOG("r1: RB NET report: loads waited for thread %s, at %s in the capture, at %s when asked: %lld times, %.1f ms in all, longest %.1f ms, refused %lld\n",
+        g_hw[i].name, g_hw[i].cap ? g_hw[i].cap : "guest code", g_hw[i].ask ? g_hw[i].ask : "guest code", g_hw[i].n, g_hw[i].ms, g_hw[i].max, g_hw[i].ref);
+    if (g_hw_more) LOG("r1: RB NET report: loads waited for other threads or places: %lld times\n", g_hw_more);
+}
+int os_net_gate_open(Ctx *c);                         /* os_threads.c net_thread_gate */
+static int gate_open_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_GATE_OPEN"); v = !(e && e[0] == '0'); } return v && rgs_wanted(); }
 /* restore: each thread at the SAME wait as at the save (the audio threads were never let go) */
 TT_DEFV(ra_hold_restore, (void), (), 3)
 static void ra_hold_restore_tt(void) {
@@ -3049,12 +3068,13 @@ static void ra_hold_restore_tt(void) {
         int late = esc > 0 && g_rg_refuse_run >= esc, frc = rg_force_load();
         int swcap = rgs_wanted() && sock_wait_mark(t->imp), rw = late && g_rb_run_wait < 40 ? 40 : g_rb_run_wait, plim = 40;
         if (swcap && !late) { if (g_rb_sock_wait < rw) rw = g_rb_sock_wait; plim = rw; }
-        int net = sock_wait_mark(t->imp); const char *im0 = t->c->in_import; uint64_t fr0 = t->c->import_from;
+        int net = sock_wait_mark(t->imp), gated = 0, mis0 = g_th_mismatch; const char *im0 = t->c->in_import; uint64_t fr0 = t->c->import_from;
         for (;;) {
             if (!net && sock_wait_mark(t->c->in_import)) net = 1;
             if (ra_peek() && !waiting_import(t->c->in_import) && now_ms() - t0 <= plim) { SwitchToThread(); continue; }      /* (Arena perf) as in ra_hold_save */
             if (SuspendThread(t->h) == (DWORD)-1) break;
             if (t->c->import_from == t->from && t->c->in_import == t->imp && th_blocked(t->h)) { t->held = 1; t->same = 1; t->rsp = g_tb_rsp; t->rip = g_tb_rip; t->cok = 1; break; }
+            if ((t->c->import_from != t->from || t->c->in_import != t->imp) && gate_open_on() && os_net_gate_open(t->c)) gated = 1;      /* (29/12) it stands in the network threads' gate, not where the capture found it: it may go on, and is given up after RUN_WAIT like a running one */
             /* (R3 hs11) the sound thread sindou::update alternates SleepThread / WaitEvent; at a ring load it sometimes waits for an
              * event no held thread signals, and this loop waited the whole 500 ms (a half-second freeze, 2 in 10 normal-speed runs).
              * An audio thread blocked at another waiting import after 5 ms is taken as it is (what the 500 ms limit did anyway).
@@ -3069,10 +3089,10 @@ static void ra_hold_restore_tt(void) {
                  * RUN_WAIT ms: refused as a running one (without the marker that wait was "running guest code": the same refusal as
                  * before, not the 500 ms wait for a thread blocked at another wait) */
                 int sw = sock_wait_mark(t->imp) || sock_wait_mark(t->c->in_import);
-                if (!frc && rgs_wanted() && now_ms() - t0 > rw && (sw || !(waiting_import(t->c->in_import) && th_blocked(t->h)))) {
+                if (!frc && rgs_wanted() && now_ms() - t0 > rw && (sw || gated || !(waiting_import(t->c->in_import) && th_blocked(t->h)))) {
                     t->held = 1; g_th_mismatch++; g_th_running++; if (sw) g_sockwait_refused++; if (swcap) g_sockwait_short++;
                     static int said_rw; if (said_rw++ < 5) LOG("r1: hold for a load: thread %s %s after %d ms: the load is refused now\n", t->name ? t->name : "?",
-                        sw ? "not back at its place (a socket wait at the capture or now)" : "still running guest code", rw);
+                        sw ? "not back at its place (a socket wait at the capture or now)" : gated ? "not back at its place (let out of the network threads' gate)" : "still running guest code", rw);
                     break; } }
             if (now_ms() - t0 > 500) { t->held = 1; g_th_mismatch++; if (!(waiting_import(t->c->in_import) && th_blocked(t->h))) g_th_running++;
                 static int said; if (said++ < 20) LOG("r1: hold for a load: thread %s not back at its wait after 500 ms: held at %s @%llx then, now %s @%llx, blocked %d\n", t->name ? t->name : "?",
@@ -3082,6 +3102,7 @@ static void ra_hold_restore_tt(void) {
             SwitchToThread();
         }
         double w = now_ms() - t0; if (net) g_hr_net_ms += w;
+        if (rgs_wanted()) hold_wait_note(t, im0, w, g_th_mismatch != mis0);
         if (w > 4 && rgs_wanted()) { static int said_w; if (said_w++ < 60) LOG("r1: hold for a load: %.1f ms for thread %s: at %s @%llx in the capture, at %s @%llx when asked, at %s @%llx now: %s\n", w, t->name ? t->name : "?",
             t->imp ? t->imp : "guest code", (unsigned long long)t->from, im0 ? im0 : "guest code", (unsigned long long)fr0, t->c->in_import ? t->c->in_import : "guest code", (unsigned long long)t->c->import_from, t->same ? "back" : "NOT back"); }
     }

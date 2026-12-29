@@ -569,8 +569,17 @@ static void movie_preroll_diag(Ctx *c) {
  * (25/11) SSBU_RB_NET_GATE_NEX=1 (option, default 0): NEX's transport threads ("TransportBufferThread(recv)" / "(send)") too. Not
  * needed with SSBU_ONLINE_NEX_REPLAY=1 (nnldn.c gives a NEX stream's bytes back after a load); a test of the other way. */
 long long g_net_gate_n, g_net_gate_us, g_net_gate_to;
+/* (29/12, SSBU_RB_GATE_OPEN, default 1; 0 = as before) A load brings each thread back to where its capture found it. When that was not this
+ * sleep, the load waited for the thread and the thread, here, for a frame that cannot become final while the game stands in the load: both
+ * until the 100 ms were over (72-89 ms, eight times in two matches Linux-Mac). r1_state.c ra_hold_restore opens the gate for that one thread:
+ * what followed at the limit follows at once. */
+static struct { void *volatile c; volatile LONG open; } g_net_gate_at[4]; long long g_net_gate_opened;
+int os_net_gate_open(Ctx *c) {                     /* does this thread stand in the gate? Then it may go on */
+    for (int i = 0; i < 4; i++) if (g_net_gate_at[i].c == (void *)c) { InterlockedExchange(&g_net_gate_at[i].open, 1); return 1; }
+    return 0;
+}
 static Obj *obj_peek(uint64_t key);
-static void net_thread_gate(void) {
+static void net_thread_gate(Ctx *c) {
     static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_NET_GATE"); on = !(e && e[0] == '0'); }
     static __declspec(thread) int is = -1;
     if (!on) return;
@@ -580,15 +589,17 @@ static void net_thread_gate(void) {
     int rbg_net_thread_may_run(void);
     if (rbg_net_thread_may_run()) return;
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); double ms = 0;
-    while (!rbg_net_thread_may_run()) { Sleep(1); QueryPerformanceCounter(&t1); ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart; if (ms >= 100.0) break; }
+    int s = 0; while (s < 4 && InterlockedCompareExchangePointer((void *volatile *)&g_net_gate_at[s].c, (void *)c, NULL) != NULL) s++; if (s < 4) InterlockedExchange(&g_net_gate_at[s].open, 0);
+    while (!rbg_net_thread_may_run()) { if (s < 4 && g_net_gate_at[s].open) { InterlockedIncrement64(&g_net_gate_opened); break; } Sleep(1); QueryPerformanceCounter(&t1); ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart; if (ms >= 100.0) break; }
+    if (s < 4) InterlockedExchangePointer((void *volatile *)&g_net_gate_at[s].c, NULL);
     InterlockedIncrement64(&g_net_gate_n); InterlockedAdd64(&g_net_gate_us, (LONG64)(ms * 1000.0)); if (ms >= 100.0) InterlockedIncrement64(&g_net_gate_to);
 }
 int nnldn_pause_skip(void);                         /* nnldn.c (29/12, SSBU_RB_NEXPAUSE) */
 static void os_SleepThread(Ctx *c) {
     movie_preroll_diag(c);
     if ((int64_t)A0 > 0 && (int64_t)A0 <= 5000000 && nnldn_pause_skip()) {      /* NEX's receive thread, in a rollback match: no pause. Its import's name is not a wait's here: a hold does not take it at this place */
-        const char *imp = c->in_import; c->in_import = "a pause left out"; net_thread_gate(); c->in_import = imp; return; }
-    sleep_ns((int64_t)A0); net_thread_gate();
+        const char *imp = c->in_import; c->in_import = "a pause left out"; net_thread_gate(c); c->in_import = imp; return; }
+    sleep_ns((int64_t)A0); net_thread_gate(c);
 }
 static void os_GetCurrentStackInfo(Ctx *c) {
     Obj *o = t_thread ? obj(t_thread) : NULL;
