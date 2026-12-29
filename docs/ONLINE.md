@@ -1,8 +1,9 @@
 <!-- Online play in SSBU Arena: how it works, how to play, and the settings behind it. -->
 # Online play
 
-SSBU Arena plays online through **our relay server**: every packet between two players goes through it, so no player
-ever learns another player's internet address. Fights use **rollback netcode**: each game runs the match locally and
+SSBU Arena plays online through **our server**. **Online Ranked** goes through it from start to end, so your opponent never
+learns your internet address. In **Online Rooms** the players connect directly when they can, which lowers the delay, and
+through the server when they cannot; see [Direct rooms](#direct-rooms) for what that shows and how to turn it off. Fights use **rollback netcode**: each game runs the match locally and
 only the players' inputs travel; a late input rolls the game back a few frames and replays them, instead of slowing
 both players down.
 
@@ -24,9 +25,20 @@ pick a fighter and a stage, the server pairs you with another player searching, 
 competitive rules; its result moves the elo of the fighter you played (the launcher's Leaderboard). **Battle Arena** is
 coming: Arena lobbies with friends and invites ([roadmap](https://www.ssbuarena.com/project)).
 
+## Direct rooms
+
+In an online room every two players try to reach each other without the server in between. When it works, the delay is that
+of the road between the two of you; when it does not (some routers and mobile lines), or when it stops in the middle of a
+match, the server carries on and the match does not stop.
+
+A direct connection means that **the other player's PC knows your internet address (IP)**, as in any game that connects its
+players directly. If you do not want that, turn on **Always use the relay** (launcher: Settings > Online; also in the
+in-game Arena menu): everything then goes through the server, and nobody receives your address. It is enough that one of
+the two players has it on. Online Ranked never connects the players directly.
+
 ## Server region
 
-There is one Arena server per region, all ours, relay only, with the same accounts and results: one account plays on all
+There is one Arena server per region, all ours, with the same accounts and results: one account plays on all
 of them.
 
 | Region | Server |
@@ -80,8 +92,9 @@ with a friend, both pick the same region.
 
 ## Privacy
 
-The relay server sees your internet address (it has to, to send you the other player's packets) and the match traffic.
-It never sends your address to another player, and its log names players by their player name and an address inside
+The server sees your internet address (it has to, to send you the other player's packets) and the match traffic.
+It gives your address to another player only for a [direct room](#direct-rooms), never when one of the two has **Always use
+the relay** on, and never for Online Ranked. Its log names players by their player name and an address inside
 the room only. See the [privacy policy](https://www.ssbuarena.com/privacy).
 
 ---
@@ -101,7 +114,7 @@ environment variables or keys in `config\graphics.ini`; environment variables ar
 | `SSBU_ONLINE_SERVER` (launcher: also `online_server` in `launcher.ini`) | A server written by hand for the launcher: it wins over the region |
 | `SSBU_ONLINE_NAME` / `online_name` | Your name in the room and in the server's log |
 | `SSBU_ONLINE_CODE` / `online_code` | The server's pool of players; the launcher uses `public` |
-| `SSBU_ONLINE_DIRECT=0` / `online_direct = off` | Relay only: no direct connection between players. **The launcher always sets it** |
+| `SSBU_ONLINE_DIRECT=0` / `online_direct = off` | "Always use the relay": no direct connection between players in rooms. Default `on`; the launcher and the in-game menu write the key |
 | `SSBU_ONLINE_TICKET` | The signed ticket of the player's account (the launcher asks for it at sign-in) |
 | `SSBU_NET_PING=0/1` | The ping on screen in online matches |
 | `SSBU_NET_PENALTY=game` | The game's own online penalty and its temporary bans ("unsporting behaviour or disconnected"), as the game has them (tests). Unset (the default): off, nobody is banned, whatever happened in a match; the game's penalty records are dropped as soon as they are written, with a `[net] penalty:` line in the log (`SSBU_NET_PENALTY_LOG=0`: none). `runtime/online_penalty.c`, the same change as OpenSmash's |

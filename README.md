@@ -6,7 +6,7 @@
 
 **Super Smash Bros. Ultimate on PC, built for competitive online play.**
 
-Rollback netcode through a relay that never shows your address to anyone, a competitive 1v1 mode,
+Rollback netcode, Online Ranked through a relay that never shows your address to anyone, a competitive 1v1 mode,
 and one small launcher that sets everything up and keeps it up to date.
 
 [![Latest release](https://img.shields.io/github/v/release/ssbuarena/ssbu-arena?label=release&color=65c7ff)](https://github.com/ssbuarena/ssbu-arena/releases/latest)
