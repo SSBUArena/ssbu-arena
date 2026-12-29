@@ -205,6 +205,15 @@ def forget_window(root):
         pass
 
 
+def certificates(env):
+    """(macOS) a Python that has no list of trusted certificates of its own is given the system's, for the downloads of what it starts"""
+    if MAC and not env.get('SSL_CERT_FILE'):
+        import ssl
+        own = ssl.get_default_verify_paths()
+        if not own.cafile and not own.capath and os.path.isfile('/etc/ssl/cert.pem'):
+            env['SSL_CERT_FILE'] = '/etc/ssl/cert.pem'
+
+
 def open_files():
     """macOS gives a program 256 open files, the game needs more (play_mac.sh)"""
     if MAC:

@@ -280,6 +280,54 @@ def progress_of(log):
         return 0, 0
 
 
+class LoadingPicture(threading.Thread):
+    """build/work/loading_kirby.png, Kirby on the loading screen (runtime/loading_anim.c): made on this computer from Ultimate Frame Data's
+    GIF (tools/ui/loading_inhale.py), never in the repository or the download. It goes on beside the build and is never waited for longer
+    than LIMIT seconds from its start; without it the game shows the logo, and the next repair or update tries again. It is not in the
+    files' list, so a missing one is no fault of the install"""
+    NAME, LIMIT = 'loading_kirby.png', 30
+
+    def __init__(self, it, tools, note, nice):
+        super().__init__(daemon=True)
+        self.it, self.tools, self.note, self.nice = it, tools, note, nice
+        self.over, self.t0 = threading.Event(), time.time()
+
+    def __enter__(self):
+        if not os.path.isfile(os.path.join(self.it.work, self.NAME)):
+            self.start()
+        return self
+
+    def __exit__(self, kind, *_):
+        if self.ident:
+            self.join(0 if kind else max(0, self.t0 + self.LIMIT - time.time()))
+            self.over.set()
+            self.join(15)
+
+    def run(self):
+        part, played = os.path.join(self.it.build, 'loading_part'), self.it.link('current')
+        made = os.path.join(part, self.NAME)
+        try:
+            shutil.rmtree(part, ignore_errors=True)
+            os.makedirs(part)
+            before = os.path.join(played, 'build', 'work', self.NAME) if played else ''
+            if os.path.isfile(before):                                              # (an update: the one of the version played)
+                shutil.copyfile(before, made)
+            else:
+                env = self.tools.env()
+                host.certificates(env)
+                inst.run([self.tools.python, 'tools/ui/loading_inhale.py', '--download', '--timeout', '10', '--out', part], self.note, env=env,
+                         cwd=self.it.tree, nice=self.nice, until=self.over.is_set)
+            if os.path.isfile(made) and not self.over.is_set():
+                os.makedirs(self.it.work, exist_ok=True)
+                os.replace(made, os.path.join(self.it.work, self.NAME))
+            elif self.over.is_set():
+                self.note('Kirby loading animation: not made in time; the game shows the logo, the next repair or update tries again')
+        except Exception as e:                                                      # noqa: BLE001  (only a picture: never a reason to stop a setup)
+            self.note('Kirby loading animation: not made (%s: %s)' % (type(e).__name__, e))
+        finally:
+            shutil.rmtree(part, ignore_errors=True)
+
+
 class DeferredChecks(threading.Thread):
     """(POSIX only) pad and cxxrt self-tests run at low priority beside menu/shader preparation instead of blocking build."""
     def __init__(self, it, tools, note):
@@ -535,7 +583,8 @@ def setup(a, out, repair=False):
     linked = link_data(it, folder, out.note)
     whole = it.ready() and tree == played and not linked and not it.check_files()
     if whole and (it.shaders_ready() or it.info.get('shaders') == 'not_supported') and save.exists(it.settings.saves()):
-        result = 'up_to_date'
+        with LoadingPicture(it, tools, out.note, 0):
+            result = 'up_to_date'
     else:
         nice = {'low': 10, 'idle': 19, 'normal': 0}[a.priority]
         out.progress('tools', 'Preparing the build tools', 4)
@@ -553,7 +602,8 @@ def setup(a, out, repair=False):
         else:
             bar.skip('verify')
         it.save_info(built=False)
-        deferred = build(it, tools, out, bar, a.jobs, nice)
+        with LoadingPicture(it, tools, out.note, nice):
+            deferred = build(it, tools, out, bar, a.jobs, nice)
         checks = DeferredChecks(it, tools, out.note) if deferred else None
         if checks:
             checks.start()

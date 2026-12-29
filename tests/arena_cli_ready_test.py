@@ -11,6 +11,7 @@ import struct
 import sys
 import tarfile
 import tempfile
+import time
 import types
 import unittest
 import zipfile
@@ -170,11 +171,11 @@ class Audit(Temp):
         if target == 'linux':
             files = {mrp.EXE: elf([GAME, 'libGL.so.1', 'libm.so.6', 'libc.so.6'], rpath='$ORIGIN', more=b'/opt/homebrew/lib/'), 'ssbu_glslang.so': elf(['libc.so.6'], 'ssbu_glslang.so'),
                      'libopus.so.0': elf(['libm.so.6'], 'libopus.so.0', glibc='2.29'),
-                     'opt': elf(['libm.so.6', 'libc.so.6']), 'llc': elf(['libm.so.6', 'libc.so.6'])}
+                     'liblz4.so': elf(['libc.so.6'], 'liblz4.so'), 'opt': elf(['libm.so.6', 'libc.so.6']), 'llc': elf(['libm.so.6', 'libc.so.6'])}
         else:
             lib, rp = '/usr/lib/libSystem.B.dylib', '@rpath/'
             files = {mrp.EXE: macho([lib, rp + 'ssbu_game_eh_o1.dylib', rp + 'libopus.0.dylib'], rpaths=['@executable_path']), mrp.ICD: b'{}'}
-            files.update({n: macho([lib], rp + n) for n in ('ssbu_glslang.dylib', 'libopus.0.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib')})
+            files.update({n: macho([lib], rp + n) for n in ('ssbu_glslang.dylib', 'liblz4.dylib', 'libopus.0.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib')})
         files[mrp.make_release.SKIP] = b''
         files.update({'LICENSE-%s.txt' % n: b'x' for n in mrp.third_party(target)})
         for n, b in files.items():
@@ -248,6 +249,89 @@ class Runtime(Temp):
         self.refused('missing or damaged', change={'ssbu_native': b'other'})
         self.refused('runtime/new.c', tree_files=dict(self.m['tree_files'], **{'runtime/new.c': '0' * 64}))
         self.refused('ssbu_glslang.so is not in it', files={'ssbu_native': self.m['files']['ssbu_native']})
+
+
+class Loading(Temp):
+    """Kirby on the loading screen: made on the player's computer, never a reason to stop, delay or repair an install"""
+    def setUp(self):
+        super().setUp()
+        self.sr, self.said, self.asked = setup_run, [], []
+        self.root = os.path.join(self.d, 'SSBU Arena')
+        put(os.path.join(self.root, inst.MARK), b'{}')
+        self.it = self.version('new')
+        self.tools = type('T', (), dict(python='python', env=lambda s: {}))()
+        self.set(inst, 'run', self.run_it)
+        self.how = 'made'
+
+    def version(self, name):
+        tree = os.path.join(self.root, 'versions', name)
+        os.makedirs(os.path.join(tree, 'build', 'work'))
+        return inst.Install(self.root, tree)
+
+    def run_it(self, cmd, line, env=None, cwd=None, nice=0, until=None):
+        self.asked.append(cmd)
+        if self.how == 'made':
+            put(os.path.join(cmd[cmd.index('--out') + 1], 'loading_kirby.png'), b'picture')
+        elif self.how == 'offline':
+            line('Kirby loading animation: not made this time')
+        elif self.how == 'hangs':
+            while not until():
+                time.sleep(0.01)
+        else:
+            raise OSError('no such program')
+        return 0
+
+    def make(self, limit=30, fail=None):
+        self.set(self.sr.LoadingPicture, 'LIMIT', limit)
+        t0 = time.time()
+        with self.sr.LoadingPicture(self.it, self.tools, self.said.append, 0):
+            if fail:
+                raise fail
+        self.assertLess(time.time() - t0, 5)
+        p = os.path.join(self.it.work, 'loading_kirby.png')
+        self.assertEqual(os.listdir(self.it.build), ['work'])                      # nothing half made stays
+        return os.path.isfile(p)
+
+    def test_made_once(self):
+        self.assertTrue(self.make())
+        self.assertTrue(self.make())
+        self.assertEqual((len(self.asked), self.said), (1, []))
+
+    def test_not_made(self):
+        for how, limit in (('offline', 30), ('hangs', 0.1), ('no program', 30)):
+            self.how, self.said = how, []
+            self.assertFalse(self.make(limit), how)
+            self.assertEqual(len(self.said), 1, how)
+            self.assertIn('not made', self.said[0])
+        self.how = 'made'                                                          # the next repair or update
+        self.assertTrue(self.make())
+
+    def test_a_setup_that_stops(self):
+        self.how = 'hangs'
+        with self.assertRaises(proto.Stop):
+            self.make(fail=proto.Stop(31, 'the build stopped'))
+
+    def test_update_takes_the_played_one(self):
+        old = self.version('old')
+        put(os.path.join(old.work, 'loading_kirby.png'), b'the old one')
+        self.set(inst.Install, 'link', lambda s, name: old.tree)
+        self.assertTrue(self.make())
+        self.assertEqual(self.asked, [])
+
+    def test_no_fault_of_the_install(self):
+        self.assertTrue(self.make())
+        self.it.write_list()
+        os.remove(os.path.join(self.it.work, 'loading_kirby.png'))
+        self.assertEqual(self.it.check_files(full=True), [])
+        with open(os.path.join(self.it.build, 'files.sha256'), encoding='utf-8') as f:
+            self.assertNotIn('loading_kirby', f.read())
+
+    def test_script_leaves_the_sources_alone(self):
+        """--out: nothing is written into the sources (a version's name is made from them)"""
+        with open(os.path.join(REPO, 'tools', 'ui', 'loading_inhale.py'), encoding='utf-8') as f:
+            s = f.read()
+        self.assertIn("(a.out or REPO / 'media/sources') / 'KirbyInhale.gif'", s)
+        self.assertIn('if not a.out:\n        write_meta(source)', s)
 
 
 class Ready(Temp):

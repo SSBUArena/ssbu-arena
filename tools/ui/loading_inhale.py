@@ -154,11 +154,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--download', action='store_true')
     ap.add_argument('--preview', type=Path)
+    ap.add_argument('--out', type=Path, help='a folder for the GIF and the atlas (default: media/ of the sources, with loading_kirby.json)')
+    ap.add_argument('--timeout', type=float, default=30, help='seconds the download may stand still')
     a = ap.parse_args()
-    source = REPO / 'media/sources/KirbyInhale.gif'
+    source = (a.out or REPO / 'media/sources') / 'KirbyInhale.gif'
     if a.download and not source_ok(source):  # (0.2.93) a GIF already here is not downloaded again
         try:
-            data = urlopen(SOURCE_URL, timeout=30).read()
+            data = urlopen(SOURCE_URL, timeout=a.timeout).read()
         except Exception as e:  # noqa: BLE001  (0.2.93) offline / firewall: one line, no traceback in the install log
             print('Kirby loading animation: not made this time (%s could not be downloaded: %s); the loading screen goes '
                   'without it and the next update tries again' % (SOURCE_URL.split('/')[2], getattr(e, 'reason', None) or e))
@@ -175,7 +177,21 @@ def main():
     atlas = Image.new('RGBA', (SIZE[0] * COLS, SIZE[1] * (FRAMES // COLS)))
     for i, frame in enumerate(frames):
         atlas.alpha_composite(frame, ((i % COLS) * SIZE[0], (i // COLS) * SIZE[1]))
-    atlas.save(REPO / 'media/loading_kirby.png', optimize=True)
+    atlas.save((a.out or REPO / 'media') / 'loading_kirby.png', optimize=True)
+    if not a.out:
+        write_meta(source)
+    if a.preview:
+        a.preview.parent.mkdir(parents=True, exist_ok=True)
+        preview = []
+        for frame in frames:
+            bg = Image.new('RGB', SIZE, '#000000')
+            bg.paste(frame, mask=frame.getchannel('A'))
+            preview.append(bg)
+        preview[0].save(a.preview, save_all=True, append_images=preview[1:], duration=[30, 30, 40] * 20, loop=0)
+    print('Kirby Inhale: %d frames, %d FPS, %s' % (FRAMES, FPS, atlas.size))
+
+
+def write_meta(source):
     import json
     meta = (json.dumps({
         'source': SOURCE_URL, 'page': 'https://ultimateframedata.com/kirby',
@@ -190,15 +206,6 @@ def main():
     if not mj.is_file() or mj.read_text(encoding='utf-8') != meta:      # player's install must not see it as edited)
         with open(mj, 'w', encoding='utf-8', newline='\n') as f:
             f.write(meta)
-    if a.preview:
-        a.preview.parent.mkdir(parents=True, exist_ok=True)
-        preview = []
-        for frame in frames:
-            bg = Image.new('RGB', SIZE, '#000000')
-            bg.paste(frame, mask=frame.getchannel('A'))
-            preview.append(bg)
-        preview[0].save(a.preview, save_all=True, append_images=preview[1:], duration=[30, 30, 40] * 20, loop=0)
-    print('Kirby Inhale: %d frames, %d FPS, %s' % (FRAMES, FPS, atlas.size))
 
 
 if __name__ == '__main__':
