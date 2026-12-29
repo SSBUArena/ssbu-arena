@@ -405,7 +405,19 @@ static void oe_phase_hook(Ctx *c, void *user) {
     last = k;
     g_oe_orig_ph[k](c);
 }
+/* (29/12) no Elite Smash in Arena: one Ranked, ordered by its own rating. The game opens Elite (its select, warning, unlock message, icons)
+ * only when its online setting 9010 is 1 (the value in its own files) and the fighter's rating is setting 1201's 1700 or more. The settings are
+ * read with 0x71017392c0 (settings, u16 key) -> s32: 9010 reads as 0 here, whatever the server answered, late or not at all; every other key
+ * as before. SSBU_ELITE_SMASH=1: the game's own again. */
+static ImportFn g_oe_orig_setting;
+static void oe_setting_hook(Ctx *c, void *user) {
+    (void)user; unsigned key = (unsigned)(c->x[1] & 0xffff); g_oe_orig_setting(c);
+    if (key != 9010) return;
+    static int said; if (!said) { said = 1; printf("[elo] Elite Smash is off (setting 9010 read as 0, the game had %d; SSBU_ELITE_SMASH)\n", (int)(uint32_t)c->x[0]); fflush(stdout); }
+    c->x[0] = 0;
+}
 void online_elo_hooks(void) {                           /* debug_mode.c, with the other Online hooks (online_nex_on) */
+    if (!env_on("SSBU_ELITE_SMASH", 0) && !g_oe_orig_setting) { int id = hook_install(GA(0x71017392c0ULL), oe_setting_hook, NULL, &g_oe_orig_setting); printf("[elo] hook on the game's online settings 0x71017392c0 (id %d): no Elite Smash\n", id); fflush(stdout); }
     {   const char *e = getenv("SSBU_ONLINE_ELO_TRACE"); static int done;
         if (e && e[0] == '2' && !done) { done = 1; for (int k = 0; k < 5; k++) hook_install(GA(k_oe_ph[k]), oe_phase_hook, (void *)(intptr_t)k, &g_oe_orig_ph[k]); printf("[elo] TRACE: the result phases hooked\n"); fflush(stdout); } }
     if (!online_elo_ui_on() || g_oe_orig_conv) return;

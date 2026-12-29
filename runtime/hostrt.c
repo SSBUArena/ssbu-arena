@@ -87,6 +87,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x1705310, 0x1705170}, /* penalty record writer (online_penalty.c); 13.0.5 dump 2026-12-04: the code 0x1705000..0x1706400 the same at -0x1a0 (masked), its 8 callers line up; OpenSmash's main+0x1705170 */
     {0x1705d80, 0x1705be0}, /* online ban check (online_penalty.c); 13.0.5 dump 2026-12-04: OpenSmash's 16-word signature 48d077dac9b83857 at both, the 6 callers line up */
     {0x1705f00, 0x1705d60}, /* online ban's end (online_penalty.c); 13.0.5 dump 2026-12-04: OpenSmash's 16-word signature bceb56e125fe8cf1 at both, its 2 callers line up */
+    {0x17392c0, 0x1739120}, /* the game's online settings by key (online_elo.c, no Elite Smash); found on the 13.0.5 dump by its masked code (48 / 48 words, one place) */
     {0x17547f0, 0x1754650}, /* controls object's queue (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1754990, 0x17547f0}, /* controls object's queue pop (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1754d80, 0x1754be0}, /* controller slot set (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -340,6 +341,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x1705310, 0x1705310}, /* penalty record writer (online_penalty.c): NOT checked on a 13.0.2 dump (none at hand 2026-12-04): delta 0 as all code below 0x17f4ac0; online_penalty.c checks the fingerprint at run time (ga_code_check) and hooks nothing if it differs */
     {0x1705d80, 0x1705d80}, /* online ban check (online_penalty.c): the same, not checked on a 13.0.2 dump; ga_code_check at run time */
     {0x1705f00, 0x1705f00}, /* online ban's end (online_penalty.c): the same, not checked on a 13.0.2 dump; ga_code_check at run time */
+    {0x17392c0, 0x17392c0}, /* the game's online settings by key (online_elo.c, no Elite Smash): not checked on a 13.0.2 dump, delta 0 as all code around it */
     {0x17547f0, 0x17547f0}, /* controls object's queue (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1754990, 0x1754990}, /* controls object's queue pop (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1754d80, 0x1754d80}, /* controller slot set (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
