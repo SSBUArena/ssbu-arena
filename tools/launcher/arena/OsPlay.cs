@@ -381,7 +381,7 @@ namespace Arena
             oo.Emit(OsProtocol.Event2("progress", "phase", "shaders", "title", "Preparing the shaders", "percent", 0, "eta_s", null, "detail", null));
             int code = -1;
             // (a preparation that failed is tried once more: it goes on from where it was)
-            for (int tries = 0; tries < 2 && code != 0 && code != 3; tries++)
+            for (int tries = 0; tries < 2 && code != 0 && code != 3 && code != Core.PrepSilent; tries++)
             using (var ended = new ManualResetEventSlim(false))
             {
                 if (tries > 0) Updater.Log("shader preparation failed (OpenSmash): exit code " + code + ", tried again");
@@ -407,6 +407,12 @@ namespace Arena
             if (code == 0) { Core.ShaderStamp = Core.ShaderKey(); if (outp == null) Save(); else { Core.NoAccountFile = true; Core.Save(); } Updater.Log("shaders prepared (OpenSmash)"); return; }
             Core.ShadersNotMade(code == 3 ? "not_supported" : "failed");
             if (code == 3) { oo.Emit(OsProtocol.Event2("info", "msg", "this graphics card prepares its shaders while playing (no stage libraries): nothing to do here")); return; }
+            if (code == Core.PrepSilent)           // a hidden game that hangs never keeps the player from the match
+            {
+                if (!stopOnFail) throw new InvalidOperationException("The shader preparation did not answer any more and was closed: the shaders are made while playing");
+                oo.Emit(OsProtocol.Event2("info", "msg", "the shader preparation did not answer any more and was closed: the shaders are made while playing", "prepare_exit_code", code));
+                return;
+            }
             var tail = Core.PrepareLogTail(8);
             string help = MainWindow.GlslangHelp(tail);
             Updater.Log("shader preparation failed (OpenSmash): exit code " + code);

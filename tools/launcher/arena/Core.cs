@@ -1375,7 +1375,12 @@ namespace Arena
 
         /// <summary>the shader preparation without the game's window (runtime/nvn_vk_draw.c, SSBU_PREPARE_ONLY): the game
         /// boots hidden, prepares as on a first start, prints "##prep {json}" lines and ends once the pipeline cache and the
-        /// marker are written. Every line also goes to build\prepare.log. SSBU_ARENA_PREP_EXE names another exe (tests).</summary>
+        /// marker are written. Every line also goes to build\prepare.log. SSBU_ARENA_PREP_EXE names another exe (tests).
+        /// A hidden game that says nothing of its preparation any more ("##prep", twice a second while it lives; a percentage that stands
+        /// still is not silence) for 3 minutes is closed and ends with PrepSilent: the player plays, the shaders are made behind the menus.
+        /// Seconds this PC was awake. SSBU_ARENA_PREP_SILENCE=s, 0: waited for without a limit, as before.</summary>
+        public const int PrepSilent = 1006;
+        public static bool PrepWasSilent;          // in this run of the launcher: PLAY does not wait for it a second time
         public static Process StartPrepare(Action<string> line, Action<int> exited)
         {
             Directory.CreateDirectory(Path.Combine(Build, "cache"));
@@ -1388,7 +1393,8 @@ namespace Arena
             env["SSBU_PREPARE_ONLY"] = "1";
             var log = new StreamWriter(Path.Combine(Build, "prepare.log"), false, new UTF8Encoding(false)) { AutoFlush = true };
             var p = new Process { StartInfo = psi };
-            DataReceivedEventHandler h = (s, e) => { if (e.Data == null) return; lock (log) { try { log.WriteLine(e.Data); } catch { } } line(e.Data); };
+            int limit = int.TryParse(Environment.GetEnvironmentVariable("SSBU_ARENA_PREP_SILENCE"), out var ls) && ls >= 0 ? ls : 180, quiet = 0;
+            DataReceivedEventHandler h = (s, e) => { if (e.Data == null) return; if (e.Data.StartsWith("##prep ")) System.Threading.Interlocked.Exchange(ref quiet, 0); lock (log) { try { log.WriteLine(e.Data); } catch { } } line(e.Data); };
             p.OutputDataReceived += h;
             p.ErrorDataReceived += h;
             p.Start();
@@ -1396,9 +1402,18 @@ namespace Arena
             p.BeginErrorReadLine();
             System.Threading.Tasks.Task.Run(() =>
             {
+                bool silent = false;
+                while (limit > 0 && !p.WaitForExit(1000))
+                {
+                    if (System.Threading.Interlocked.Increment(ref quiet) < limit) continue;
+                    silent = PrepWasSilent = true;
+                    Updater.Log("shader preparation: the hidden game said nothing for " + limit + " s: closed, the game may be played");
+                    try { p.Kill(); } catch { }
+                    break;
+                }
                 p.WaitForExit();                    // without a timeout: also waits for the last output lines
                 int code = -1;
-                try { code = p.ExitCode; } catch { }
+                try { code = silent ? PrepSilent : p.ExitCode; } catch { }
                 lock (log) { try { log.Dispose(); } catch { } }
                 exited(code);
             });

@@ -735,7 +735,7 @@ namespace Arena
             if (checks == null) { Status("Still checking the game files...", "busy"); return; }
             Action go = () =>
             {
-                if (Core.CanPrepare() && Core.NeedsPrepare()) { StartPrep(true); return; }      // the shaders first, here, with progress: the game then starts without the long wait
+                if (Core.CanPrepare() && Core.NeedsPrepare() && !Core.PrepWasSilent) { StartPrep(true); return; }      // the shaders first, here, with progress: the game then starts without the long wait
                 Start();
             };
             var badFiles = checks.Where(c => !c.Ok).ToList();
@@ -1149,6 +1149,13 @@ namespace Arena
             RunChecks();
             if (prepCancelled) { Status("Shader preparation stopped: it goes on from where it was next time", "warn"); return; }
             if (code == 0) { Status("Shaders prepared", "good"); if (prepThenPlay) Start(); return; }
+            if (code == Core.PrepSilent)           // a hidden game that hangs never keeps the player from the match
+            {
+                Core.ShadersNotMade("failed");
+                Status("The shader preparation did not answer: the shaders are made while you play", "warn");
+                if (prepThenPlay) Start(); else Show("Shader preparation", "It stopped answering and was closed. You can play: the shaders are then made behind the menus.", null, ("OK", null, true));
+                return;
+            }
             if (code == 3) { if (prepThenPlay) Start(); else Show("Shaders", "This graphics card prepares its shaders while you play (no stage libraries): nothing to do here.", null, ("OK", null, true)); return; }
             var tail = Core.PrepareLogTail(8);
             string help = GlslangHelp(tail);
