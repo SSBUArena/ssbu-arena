@@ -5,7 +5,7 @@
     ... run with --env NAME=VALUE (may be repeated: a variable more for the game) and --frames <n> (shorter fights, for a check that is slow)
     ... run / cmp with --roster: 21 short fights of four fighters, the whole roster (no Mii Fighters), about 1 minute each
     ... run / cmp with --plain: fights 1 and 3 with the same bots and no rollback machinery at all (Linux)
-    python tools/dev/padfight.py run <out folder> --net host:<port> | join:<address>:<port> [--mac]    fights 1 and 3 as a real network match (3 with a delay made by the game itself)
+    python tools/dev/padfight.py run <out folder> --net host:<port> | join:<address>:<port> [--mac | --linux]    fights 1 and 3 as a real network match (3 with a delay made by the game itself)
     python tools/dev/padfight.py run <out folder> --net lobby:<address>:<port> --seat 1|2 [--mac | --linux]    the same through a lobby server of our own, as Arena plays online
     python tools/dev/padfight.py pairs <out folder>            one system against itself: fights 1 and 2, 3 and 4 are the same fight, two starts
 
@@ -120,7 +120,7 @@ def net(who, out, sysarg, build, exe, only, seat=None):
     game: no server. Or both lobby:<address>:<port>, with seat 1 and 2 (only the bots differ: the lobby pairs the two games and says who is
     player 1; both call out, so no firewall has to let anybody in). The two games must be told to trust each other (their code numbers differ on two systems): NETCODE, tests only."""
     out = os.path.abspath(out)
-    build = os.path.abspath(build or os.path.join(ROOT, 'build-macos' if sysarg == '--mac' else 'build'))
+    build = os.path.abspath(build or os.path.join(ROOT, {'--mac': 'build-macos', '--linux': 'build-linux'}.get(sysarg, 'build')))
     bad = 0
     for i in (1, 3):
         if only and i not in only:
