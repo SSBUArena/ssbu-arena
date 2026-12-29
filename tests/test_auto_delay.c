@@ -9,6 +9,7 @@
  * (0.2.85) also the v4 rule (rbad_v4_frames / rbad_v4_eff_us / rbad_p50_us): edges, bands, never under 0.2.81, and the table of
  * pings 20..200 ms x jitter 3 / 10 / 20 ms printed for HANDOFF_0285_DELAY_OVERLAY.md. */
 #include <stdio.h>
+#include <string.h>
 #include "../runtime/rb_autodelay.h"
 
 static int fails;
@@ -208,6 +209,36 @@ int main(void) {
         printf("v5 table (frames), covered RTT x this PC's rollback p99:\n   RTT   none  30ms  45ms  70ms\n");
         for (int rtt = 20; rtt <= 200; rtt += 20)
             printf("  %4d %5d %5d %5d %5d\n", rtt, rbad_v5_frames(rtt * 1000L, -1, 7), rbad_v5_frames(rtt * 1000L, 30, 7), rbad_v5_frames(rtt * 1000L, 45, 7), rbad_v5_frames(rtt * 1000L, 70, 7));
+    }
+    /* (28/12) one frame less (rb_autodelay.h rbad_less_*) */
+    {
+        RbadLess h; memset(&h, 0, sizeof h);
+        #define LESS(c, p50, p90, d) rbad_less_ok(&h, c, p50, p90, d)
+        for (int i = 0; i < 4; i++) rbad_less_add(&h, 1.0);
+        eq("less: 4 matches known: no", LESS(-1, 60000, 62000, 5), 0);
+        rbad_less_add(&h, 1.0);
+        eq("less: 5 good matches, steady: yes", LESS(-1, 60000, 62000, 5), 1);
+        eq("less: also with a cheap rollback", LESS(39.9, 60000, 62000, 5), 1);
+        eq("less: not with a dear one", LESS(40, 60000, 62000, 5), 0);
+        eq("less: spread 5.9 ms yes", LESS(-1, 60000, 65900, 5), 1);
+        eq("less: spread 6 ms no", LESS(-1, 60000, 66000, 5), 0);
+        eq("less: no median: no", LESS(-1, -1, 62000, 5), 0);
+        eq("less: never under 2", LESS(-1, 1000, 2000, 2), 0);
+        eq("less: 3 -> 2 allowed", LESS(-1, 1000, 2000, 3), 1);
+        rbad_less_add(&h, 9.0); eq("less: one of five at 9 %: yes", LESS(-1, 60000, 62000, 5), 1);
+        rbad_less_add(&h, 7.0); eq("less: two at 7 % and more: no", LESS(-1, 60000, 62000, 5), 0);
+        for (int i = 0; i < 5; i++) rbad_less_add(&h, 0.0);
+        eq("less: good again", LESS(-1, 60000, 62000, 5), 1);
+        rbad_less_add(&h, 10.1); eq("less: one bad match switches it off", LESS(-1, 60000, 62000, 5), 0);
+        for (int i = 0; i < 4; i++) { rbad_less_add(&h, 0.0); eq("less: still off", LESS(-1, 60000, 62000, 5), 0); }
+        rbad_less_add(&h, 0.0); eq("less: on after 5 others", LESS(-1, 60000, 62000, 5), 1);
+        /* the share: 1,000 pads of transit 4, 100 of transit 5, in 6,000 frames */
+        uint32_t c[3] = {50, 1000, 100};                /* transit 3, 4, 5 */
+        eq("less: at 5 as measured", (long)(rbad_less_pct(c, 3, 3, 5, 100, 6000, 5) * 1000 + 0.5), 1667);
+        eq("less: one frame less", (long)(rbad_less_pct(c, 3, 3, 5, 100, 6000, 4) * 1000 + 0.5), 20000);
+        eq("less: scaled by what was measured", (long)(rbad_less_pct(c, 3, 3, 5, 50, 6000, 4) * 1000 + 0.5), 10000);
+        eq("less: no rollback at the delay played: the histogram as it is", (long)(rbad_less_pct(c, 3, 3, 6, 0, 6000, 5) * 1000 + 0.5), 1667);
+        eq("less: no pads", (long)rbad_less_pct(c, 0, 0, 5, 0, 6000, 4), 0);
     }
     if (fails) { printf("%d FAILED\n", fails); return 1; }
     printf("all passed\n");

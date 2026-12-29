@@ -455,6 +455,10 @@ HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTIN
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, stack ? (stack < (1 << 20) ? (1 << 20) : stack) : (SIZE_T)8 << 20);   /* Windows default: 1 MB; ours: 8 MB */
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+#ifdef __APPLE__
+    /* On Apple silicon QoS selects performance vs efficiency cores; keep frame-paced threads on P-cores unless lowered in SetThreadPriority. */
+    pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     int e = pthread_create(&o->th, &a, thread_tramp, o);
     pthread_attr_destroy(&a);
     if (e) { free(o); t_lasterr = err_from_errno(e); return NULL; }
@@ -737,7 +741,21 @@ DWORD GetCurrentThreadId(void) { static __thread DWORD id; if (!id) id = (DWORD)
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 DWORD GetThreadId(HANDLE h) { if (h == PSEUDO_THREAD) return GetCurrentThreadId(); return is_obj(h) && ((PlatObj *)h)->kind == PO_THREAD ? (DWORD)((PlatObj *)h)->tid : 0; }
 BOOL GetExitCodeThread(HANDLE h, DWORD *code) { if (!is_obj(h)) return FALSE; *code = ((PlatObj *)h)->exit_code; return TRUE; }
-BOOL SetThreadPriority(HANDLE h, int prio) { (void)h; (void)prio; return TRUE; }   /* no real-time scheduling without privileges */
+BOOL SetThreadPriority(HANDLE h, int prio) {
+#ifdef __APPLE__
+    pthread_t th = h == PSEUDO_THREAD ? pthread_self() : is_obj(h) && ((PlatObj *)h)->kind == PO_THREAD ? ((PlatObj *)h)->th : 0;
+    if (!th || !pthread_equal(th, pthread_self())) return FALSE;
+    qos_class_t qos;
+    if (prio == THREAD_MODE_BACKGROUND_BEGIN) qos = QOS_CLASS_UTILITY;
+    else if (prio == THREAD_MODE_BACKGROUND_END) qos = QOS_CLASS_USER_INTERACTIVE;
+    else if (prio <= THREAD_PRIORITY_LOWEST) qos = QOS_CLASS_UTILITY;
+    else if (prio == THREAD_PRIORITY_BELOW_NORMAL) qos = QOS_CLASS_USER_INITIATED;
+    else qos = QOS_CLASS_USER_INTERACTIVE;
+    return pthread_set_qos_class_self_np(qos, 0) == 0;
+#else
+    (void)h; (void)prio; return TRUE;   /* no real-time scheduling without privileges */
+#endif
+}
 int GetThreadPriority(HANDLE h) { (void)h; return THREAD_PRIORITY_NORMAL; }
 DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask) {
     pthread_t th = h == PSEUDO_THREAD ? pthread_self() : is_obj(h) ? ((PlatObj *)h)->th : 0;
@@ -883,6 +901,9 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
             if (!o->due_ns) left = INT64_MAX / 2;
             if (ms != INFINITE && left > (int64_t)ms * 1000000LL) { pthread_mutex_unlock(&o->m); Sleep(ms); return WAIT_TIMEOUT; }
             pthread_mutex_unlock(&o->m);
+#ifdef __APPLE__
+            if (left > 1000000LL) left = 1000000LL; /* cap at 1 ms to avoid macOS ~4 ms timer coalescing (as wait_timer_or) */
+#endif
             struct timespec ts = {left / 1000000000LL, left % 1000000000LL};
             wait_in();
             if (left > 0) while (nanosleep(&ts, &ts) && errno == EINTR) {}

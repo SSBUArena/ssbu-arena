@@ -54,6 +54,17 @@ def text(p):
     return open(p, errors='replace').read() if os.path.exists(p) else ''
 
 
+# (SSBU_SHOW=0 on Windows: the window stands outside the screen. Its pictures are presented also when the monitor is off; those of a window on the screen are not then)
+def overlay(y):
+    """The ping text's cost (SSBU_OVL_TIME: drawn in every fight, measured every 600 presents): (what to print, too slow?). 29/12: on Windows it took
+    13 ms a frame and nobody saw it, because the pictures of these fights were not presented. The limit: 0.3 ms a frame, processor + graphics card."""
+    c = [(float(a), float(b)) for a, b in re.findall(r'^overlay text .*recording mean ([\d.]+) ms.*graphics card mean (-?[\d.]+) ms', y, re.M)]
+    if not c:
+        return 'ping text: NOT MEASURED (no picture presented, or fewer than 600)', False
+    a, b = max(c, key=lambda k: k[0] + max(k[1], 0))
+    return 'ping text, the worst of %d stretches of 600 presents: %.3f ms to record, %s; limit 0.3 together' % (len(c), a, '%.3f ms on the graphics card' % b if b >= 0 else 'the graphics card has no clock'), a + max(b, 0) > 0.3
+
+
 def run(out, sysarg, build, exe, only, more={}):
     out = os.path.abspath(out)
     build = os.path.abspath(build or os.path.join(ROOT, {'--mac': 'build-macos', '--linux': 'build-linux'}.get(sysarg, 'build')))
@@ -67,7 +78,7 @@ def run(out, sysarg, build, exe, only, more={}):
         open(at('dlc_none.txt'), 'w').close()
         with open(at('match.txt'), 'w') as f:
             f.write(match + ',stock=9,items=off,hazards=off\n')
-        env = dict(QUIET, SSBU_SHOW='1', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
+        env = dict(QUIET, SSBU_SHOW='1' if sysarg else '0', SSBU_OVL_TIME='12,133', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
                    SSBU_REPLAY_STATE='0', SSBU_DLC_LIST=at('dlc_none.txt'), SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_FIGHT_HEALTH='5',
                    SSBU_R1_LOG=at('r1.txt'), SSBU_RB_NET_LOG=at('rbn.txt'), SSBU_DEBUG_MATCH_LIST=at('match.txt'), SSBU_SEQ=SEQ,
                    SSBU_DEBUG_END=str(FRAMES), SSBU_RB='1', SSBU_RB_NET='loop,%d' % late, SSBU_RB_NET_DELAY='1', SSBU_RB_NET_BOT='7',
@@ -94,11 +105,13 @@ def run(out, sysarg, build, exe, only, more={}):
         crash = [k for k in ('HOST EXCEPTION', 'GUEST TRAP', 'r1: CRASH') if k in y or k in x]
         impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
         seeded = '[loopseed] fight set-up: seed' in y      # without it the fight hangs on what this system's menus drew: not to be compared with another system
-        ok = n >= FRAMES - 60 and not crash and not any(map(int, impossible)) and seeded
+        cost, slow = overlay(y)
+        ok = n >= FRAMES - 60 and not crash and not any(map(int, impossible)) and seeded and not slow
         bad += not ok
         print('fight %d (%s, pads %d late): %s: %d frames, exit %s, %.0f s%s; rollbacks %s, impossible %s' % (
-            i, match, late, 'ok' if ok else 'NOT OK', n, r, time.time() - t, ''.join(', ' + k for k in crash) + ('' if seeded else ', THE FIXED SEED WAS NOT SET'),
+            i, match, late, 'ok' if ok else 'NOT OK', n, r, time.time() - t, ''.join(', ' + k for k in crash) + ('' if seeded else ', THE FIXED SEED WAS NOT SET') + (', THE PING TEXT IS TOO SLOW' if slow else ''),
             re.findall(r'RB NET report: \d+ real frames, (\d+) rollbacks', x), impossible), flush=True)
+        print('   ', cost)
         for w in re.findall(r'^.*(?:game code:|floating point mode|PAD CHECK|pad check of).*$', y, re.M)[:6]:
             print('   ', w[:240])
         for k in ('RB NET TIMING work per tick without rollback', 'RB NET TIMING work per tick with rollback', 'captures, .*planted', 'marks OFF|MARK: the game|MARK AUDIT: (?:needs|the learned)'):
@@ -134,7 +147,7 @@ def net(who, out, sysarg, build, exe, only, seat=None):
         lobby = mode == 'lobby'
         port = port if lobby else str(int(port or 39561) + i)      # a port of its own for each fight; a lobby server: a code of its own
         p1, p2, stage = FIGHTS[i - 1][0].split(',')
-        env = dict(QUIET, SSBU_SHOW='1', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
+        env = dict(QUIET, SSBU_SHOW='1' if sysarg else '0', SSBU_OVL_TIME='12,133', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
                    SSBU_REPLAY_STATE='0', SSBU_DLC_LIST=at('dlc_none.txt'), SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_FIGHT_HEALTH='5',
                    SSBU_R1_LOG=at('r1.txt'), SSBU_RB_NET_LOG=at('rbn.txt'), SSBU_DEBUG_MATCH='%s,%s,p2=human,%s,stock=9,items=off,hazards=off' % (p1, p2, stage),
                    SSBU_SEQ=SEQ, SSBU_DEBUG_END='90s', SSBU_RB='1', SSBU_RB_NET='net', SSBU_RB_NET_DELAY='1', SSBU_RB_NET_CHECK='1',
@@ -158,10 +171,12 @@ def net(who, out, sysarg, build, exe, only, seat=None):
         crash = [k for k in ('HOST EXCEPTION', 'GUEST TRAP', 'r1: CRASH', 'DESYNC:', 'RESYNC') if k in y or k in x]
         impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
         back = [int(k) for k in re.findall(r'RB NET: frame \d+: (\d+) rollbacks', x + y)][-1:]
-        ok = n >= 5000 and not crash and not any(map(int, impossible)) and (i == 1 or sum(back) >= 100)
+        cost, slow = overlay(y)
+        ok = n >= 5000 and not crash and not any(map(int, impossible)) and (i == 1 or sum(back) >= 100) and not slow
         bad += not ok
         print('network fight %d, %s: %s: %d final frames, exit %s%s; rollbacks %s, impossible %s' % (i, mode + (' seat ' + seat if lobby else ''), 'ok' if ok else 'NOT OK', n, r, ', ' + ', '.join(crash) if crash else '',
               back, impossible[-1:]), flush=True)
+        print('   ', cost)
         for w in re.findall(r'^.*(?:game code:|floating point mode|DESYNC|\[online\] on|the lobby refused|stage: the host picked|handshake \d+ FAILED|the lobby found|join: no answer).*$', y, re.M)[:12]:
             print('   ', re.sub(r'\d+\.\d+\.\d+\.\d+', '<address>', w)[:240])
     print('RESULT:', 'ok' if not bad else '%d NOT OK' % bad)

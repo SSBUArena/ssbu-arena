@@ -1313,6 +1313,9 @@ static DWORD WINAPI tq_thread(LPVOID u) {                /* (0.2.38) the present
     (void)u;
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002, TIMER_ALL_ACCESS);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+#ifdef __APPLE__
+    mac_realtime_60hz();
+#endif
     for (;;) {
         LONG64 t = g_defer_target;
         if (!(t & TQ_FLAG)) { WaitForSingleObject(g_tq_ev, 20); continue; }

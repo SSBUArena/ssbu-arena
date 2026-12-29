@@ -87,7 +87,7 @@ static void rbg_tw_move(int out);                     /* (round 14, below) */
 /* (29/12) 8 = 7, and in a rollback of SSBU_RB_NET_RECAP_MIN frames or more (default 4) also the state of the newest frame with both pads
  * known: with 7 a second wrong guess soon after such a rollback finds no state between the one just loaded and the newest, and goes back
  * to the first: 6 frames late became 9 to 12 frames again in half of the rollbacks. */
-static int g_rbg_recap = -1, g_rbg_recap_min = 4, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first;
+static int g_rbg_recap = -1, g_rbg_recap_min = 4, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first, g_rbg_ldrop_n;
 static double g_rbg_t_pre, g_rbg_t_load, g_rbg_t_rerun, g_rbg_t_recap, g_rbg_t_pass0; static long long g_rbg_n_rerun, g_rbg_n_recap;
 
 /* (hs14) every capture of the match tells the ring the oldest frame a rollback may still need (r1_ring.c g_rg_need): the
@@ -206,7 +206,7 @@ static double g_gl_work, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra; sta
 static float *g_rbg_olv; static unsigned char *g_rbg_olkind, *g_rbg_olk; static int g_rbg_nol, g_rbg_ol_have, g_rbg_ol_pk, g_rbg_tick_go, g_rbg_olon = -1; static double g_rbg_ol_part, g_rbg_wrb_t0;
 static long long g_rbg_tpart_n;      /* (round 13, TEST) SSBU_RB_TEST_PART injections made */
 static long long g_rbg_n_wmis, g_rbg_n_wpeek; static double g_rbg_wm_t0, g_rbg_wm_hold_ms; static long long g_rbg_wm_frame = -1;     /* (v2) */
-HANDLE rbn_rx_event(void);
+HANDLE rbn_rx_event(void); int rbn_hint_on(void); void rbn_hint_look(double left, int final);
 static void rbg_sleep_until_i(double t, HANDLE ev);
 static void rbg_sleep_until(double t, HANDLE ev) {      /* (SSBU_PMCMARK: the pacing wait as part 7) */
     if (g_pmk_on <= 1) { rbg_sleep_until_i(t, ev); return; }
@@ -1216,6 +1216,10 @@ static void rbg_step_body(Ctx *c) {
         else if (g_rbg_recap == 3 || g_rbg_recap == 7) want = 0;           /* (3: the last one only; a later rollback may load the state this one loaded; 7: the last one, in the wait) */
         else if (r4) want = i == g_rbg_recap_first;
         else want = i == g_rbg_recap_first;
+        /* (29/12, option) SSBU_RB_NET_LASTDROP=<k>: a rollback of k frames or more does not keep its last frame's state: it serves only a wrong
+         * guess at the very next frame, and the next real pass's save, made in any case, takes the same pages. 0 = kept */
+        static int ldrop = -1; if (ldrop < 0) { const char *e = getenv("SSBU_RB_NET_LASTDROP"); ldrop = e ? atoi(e) : 0; }
+        if (want && ldrop > 0 && g_rgs_left <= 1 && g_rbg_cur_k >= ldrop && !g_rg_short && g_rbg_recap_first >= 0 && g_rbg_recap_first != i) { want = 0; g_rbg_dcfit_force = 1; g_rbg_ldrop_n++; }
         if (want && g_rbg_recap >= 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
             int fit = rbg_dcfit_mode(); double left = g_rbg_next > 0 ? g_rbg_next - now_ms() : 1e9;
             if (fit && left < g_rbg_dcfit_ms && (g_rbg_wrb_pend || g_rbg_gorb || g_rbg_dcfit_all)) {      /* (rb-lowdelay, SSBU_RB_NET_DCFIT) too little of the wait left: not deferred */
@@ -1396,6 +1400,14 @@ static void rbg_step_body(Ctx *c) {
                 int m = rbg_take_mm();
                 double wake = g_rbg_next - 0.3 - (g_rbg_gc_want == i ? rbg_gc_lead() - 0.3 : 0.0) - (g_rbg_defcap == i ? g_rbg_dc_lead : 0.0);
                 if (g_rbg_wpad_at > 0 && g_rbg_wpad_frame == i + 1 && g_rbg_wpad_at < wake) wake = g_rbg_wpad_at;
+                if (rbn_hint_on()) {
+                    /* (rb_net.c THE HINT) the controller looked at every ms of this wait; the last look 1.9 ms before the frame, none in its last
+                     * 1.1 ms: the frame's own poll reads the devices again only when the last reading is 1 ms old (nnpad_sdl.c nnpad_poll) */
+                    static double look; double last = g_rbg_next - 1.9 < wake - 0.2 ? g_rbg_next - 1.9 : wake - 0.2;
+                    if (look > t) look = 0;
+                    if (t <= g_rbg_next - 1.1 && (t - look >= 0.9 || t >= last)) { rbn_hint_look(g_rbg_next - t, t >= last); look = t; }
+                    if (t < last) { double w = look + 1.0 < last ? look + 1.0 : last; if (w < wake) wake = w; }
+                }
                 if (m > 0 && m <= i) {
                     if (g_rbg_wm_frame != i) { g_rbg_wm_frame = i; g_rbg_n_wmis++; g_rbg_wm_t0 = t; }      /* a wrong guess known inside this wait */
                     int held = 0;
@@ -1416,9 +1428,9 @@ static void rbg_step_body(Ctx *c) {
             if (g_rbg_dc_lead < 0) { const char *e = getenv("SSBU_RB_NET_DEFCAP_MS"); g_rbg_dc_lead = e ? atof(e) : 1.8; }
             rbg_wait_until(g_rbg_next - g_rbg_dc_lead); if (now_ms() > g_rbg_next - g_rbg_dc_lead + 0.5) g_rbg_dc_late++;
             static int dcfar = -1; if (dcfar < 0) { const char *e = getenv("SSBU_RB_DCFAR"); dcfar = e && atoi(e) > 0; }      /* (rb-8ms, option: r1_ring.c g_rg_cap_far) */
-            g_rg_cap_far = dcfar;
+            g_rg_cap_far = dcfar; g_rg_capkind = 1;
             double tc = now_ms(); if (!rbg_capture(i, c)) g_rbg_capfail++; g_rbg_dc_ms += now_ms() - tc; g_gl_dc += now_ms() - tc; g_rbg_dc_n++; g_rbg_defcap = -1;
-            g_rg_cap_far = 0;
+            g_rg_cap_far = 0; g_rg_capkind = 0;
         }
         if (g_rbg_gc_want == i) { rbg_wait_until(g_rbg_next - rbg_gc_lead()); double tg = now_ms(); rbg_gc_late_run(c, i); g_gl_gc += now_ms() - tg; }
         g_gl_extra = extra;
@@ -1738,6 +1750,7 @@ static void rbg_dist(const char *what, const float *v, int n, const unsigned cha
 }
 #include "rb_tel.h"
 void rbn_tel_write(RbTelRb *r);                        /* rb_net.c */
+void rbn_less_note(long long frames, long long again);
 void rbn_cost_note(double p99_ms, long long n_ticks);  /* rb_net.c (12/12, Auto v5) */
 /* (10/12, rb-delay-telemetry) the match's rollbacks, their depth, the stalls and the stutters (time between real passes) for its
  * telemetry line (rb_net.c rbn_tel_write, rb_tel.h); before the counters are reset. Nothing measured anew: the report's numbers. */
@@ -1761,6 +1774,7 @@ static void rbg_telemetry(void) {
             r.work_rb_n = n; free(v); }
     }
     rbn_cost_note(r.work_rb_p99, r.work_rb_n);          /* (12/12) Auto v5: this PC's rollback cost for the next matches */
+    rbn_less_note(r.real_frames, r.frames_again);       /* (28/12) Auto: was this match's delay a frame more than needed */
     rbn_tel_write(&r);
 }
 static void rbg_report(void) {
@@ -1774,6 +1788,7 @@ static void rbg_report(void) {
         g_rbg_stalls, g_rbg_stall_ms, g_rbg_short_waits, g_rbg_capfail, g_rbg_capskip, g_rbg_rb ? g_rbg_load_ms / g_rbg_rb : 0.0, g_rbg_gone);
     LOG("r1: RB NET report: real-pass captures not needed (next frame's pads already here, SSBU_RB_CAPSKIP %d) %lld of %lld real frames\n", g_rbg_capskip_on, g_rbg_capskip_real, g_rbg_real);
     if (g_rbg_twm > 0) LOG("r1: RB NET report: SSBU_RB_TWMOVE: the task workers moved for %lld rollbacks\n", g_rbg_twm_n);
+    if (g_rbg_ldrop_n) LOG("r1: RB NET report: last re-run frames whose state was not kept (SSBU_RB_NET_LASTDROP) %lld\n", g_rbg_ldrop_n);
     LOG("r1: RB NET report: deferred recaptures (SSBU_RB_NET_RECAP=7) %lld, mean %.3f ms (made in the wait: not in the rollback tick), started late %lld, dropped by a rollback in the wait %lld\n", g_rbg_dc_n, g_rbg_dc_n ? g_rbg_dc_ms / g_rbg_dc_n : 0.0, g_rbg_dc_late, g_rbg_dc_drop);
     LOG("r1: RB NET report: deferred recaptures that did not fit (SSBU_RB_NET_DCFIT %d, under %.1f ms left): made at once %lld, not made %lld (%.2f ms left mean)\n",
         g_rbg_dcfit, g_rbg_dcfit_ms, g_rbg_dcfit_now, g_rbg_dcfit_drop, g_rbg_dcfit_now + g_rbg_dcfit_drop ? g_rbg_dcfit_left / (double)(g_rbg_dcfit_now + g_rbg_dcfit_drop) : 0.0);

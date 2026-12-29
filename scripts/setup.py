@@ -1527,9 +1527,11 @@ def step_check(cx):
     main_elf = os.path.join(cx.bin, 'main.elf')
     scratch = os.path.join(cx.build, 'selftest_userdata')
     # (os-light-fast fase 3) SSBU_CHECK_PARALLEL (default 1; 0 = one after the other, as before): the PAD and C++ runtime
-    # self-tests run beside the SDK one (~13 s less), each game in its own save folder (selftest_userdata_pad), own log
-    par = os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
-    scratch2 = os.path.join(cx.build, 'selftest_userdata_pad') if par else scratch
+    # self-tests run beside the SDK one (~13 s less), each game in its own save folder (selftest_userdata_pad), own log.
+    # On POSIX, tools/arena_cli may set SSBU_CHECK_DEFER_OTHERS=1 to run pad/cxxrt beside shader preparation instead.
+    defer = sys.platform != 'win32' and os.environ.get('SSBU_CHECK_DEFER_OTHERS', '0').strip() == '1'
+    par = (not defer) and os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
+    scratch2 = os.path.join(cx.build, 'selftest_userdata_pad') if (par or defer) else scratch
     for d in {scratch, scratch2}:
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -1562,7 +1564,9 @@ def step_check(cx):
     finally:
         if th is not None:
             th.join()                            # never a game left running when the step ends, also after a failure
-    if th is None:
+    if defer:
+        say('  SSBU_PAD_SELFTEST / SSBU_CXXRT_SELFTEST: deferred')
+    elif th is None:
         run_others()
     for name, var, pick, out in others:
         if isinstance(out, TimedOut):

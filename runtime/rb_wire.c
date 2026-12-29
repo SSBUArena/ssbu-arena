@@ -3,6 +3,7 @@
  *   ACK   type 2 | frame i32
  *   PING  type 3 | frame i32 | time_us u64
  *   PONG  type 4 | frame i32 | time_us u64 | echo_us u64
+ *   HINT  type 5 | player u8 | number u16 | frame i32 | pad
  *   pad   buttons u64 | lx i16 | ly i16 | rx i16 | ry i16
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <string.h>
@@ -35,6 +36,11 @@ size_t rb_msg_build(uint8_t *b, size_t cap, const RbMsg *m) {
     case RB_MSG_ACK: if (cap < 5) return 0; b[0] = RB_MSG_ACK; put32(b + 1, (uint32_t)m->frame); return 5;
     case RB_MSG_PING: if (cap < 13) return 0; b[0] = RB_MSG_PING; put32(b + 1, (uint32_t)m->frame); put64(b + 5, m->time_us); return 13;
     case RB_MSG_PONG: if (cap < 21) return 0; b[0] = RB_MSG_PONG; put32(b + 1, (uint32_t)m->frame); put64(b + 5, m->time_us); put64(b + 13, m->echo_us); return 21;
+    case RB_MSG_HINT:
+        if (cap < RB_HINT_LEN) return 0;
+        b[0] = RB_MSG_HINT; b[1] = (uint8_t)m->player; put16(b + 2, (uint16_t)m->count); put32(b + 4, (uint32_t)m->newest); put64(b + 8, m->pads[0].buttons);
+        put16(b + 16, (uint16_t)m->pads[0].lx); put16(b + 18, (uint16_t)m->pads[0].ly); put16(b + 20, (uint16_t)m->pads[0].rx); put16(b + 22, (uint16_t)m->pads[0].ry);
+        return RB_HINT_LEN;
     }
     return 0;
 }
@@ -62,6 +68,11 @@ int rb_msg_parse(const uint8_t *b, size_t len, RbMsg *m) {
     case RB_MSG_ACK: if (len != 5) return 0; m->frame = (int32_t)get32(b + 1); return 1;
     case RB_MSG_PING: if (len != 13) return 0; m->frame = (int32_t)get32(b + 1); m->time_us = get64(b + 5); return 1;
     case RB_MSG_PONG: if (len != 21) return 0; m->frame = (int32_t)get32(b + 1); m->time_us = get64(b + 5); m->echo_us = get64(b + 13); return 1;
+    case RB_MSG_HINT:
+        if (len != RB_HINT_LEN || b[1] >= RB_MAX_PLAYERS) return 0;
+        m->player = b[1]; m->count = get16(b + 2); m->newest = (int32_t)get32(b + 4); m->pads[0].buttons = get64(b + 8);
+        m->pads[0].lx = (int16_t)get16(b + 16); m->pads[0].ly = (int16_t)get16(b + 18); m->pads[0].rx = (int16_t)get16(b + 20); m->pads[0].ry = (int16_t)get16(b + 22);
+        return m->newest >= 1;
     }
     return 0;
 }

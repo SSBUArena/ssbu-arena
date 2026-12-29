@@ -36,6 +36,7 @@ void fp_odd_text(char *out, size_t cap);                /* hostrt.c: the floatin
 #include "rb_wire.c"
 #include "rb_timesync.c"
 #include "rb_pace.c"
+#include "rb_stick.h"                                   /* the stick as the steps the game reads */
 #include "rb_autodelay.h"                               /* (0.2.80) the Auto delay rule v3 */
 #include "rb_tel.h"                                     /* (10/12) one telemetry line per match (rb-delay-telemetry) */
 #undef M
@@ -1208,6 +1209,7 @@ static volatile LONG g_rq_head, g_rq_tail; static SRWLOCK g_rq_lock = SRWLOCK_IN
 static HANDLE g_rq_ev;                                   /* (phase 3) set for every queued message: the pacing wait wakes at once */
 HANDLE rbn_rx_event(void) { if (!g_rq_ev) { HANDLE e = CreateEventW(NULL, FALSE, FALSE, NULL); if (InterlockedCompareExchangePointer((PVOID *)&g_rq_ev, e, NULL)) CloseHandle(e); } return g_rq_ev; }
 static volatile LONG64 g_rx_pkts, g_rx_bad, g_rx_drop, g_tx_pkts, g_tx_fail, g_rx_last_ms, g_rx_oldmatch;
+static volatile LONG64 g_tx_bytes;                      /* of all rollback messages sent (report) */
 static volatile LONG64 g_rx_pads_ms;                    /* (SSBU_ONLINE_PEER_GONE_S) the last PADS message of this match from the other game */
 static volatile LONG g_rtt_us = -1, g_rtt_min_us = -1;
 static volatile LONG g_rtt_hist[5], g_rtt_hist_n;      /* (0.2.47) the last 5 round trips, for the ping shown (rbn_rtt_ms) */
@@ -1238,7 +1240,9 @@ static void send_msg(const RbMsg *m) {
     uint8_t b[RB_PADS_HEAD + RB_MAX_PADS_PER_MSG * RB_PAD_WIRE + 2];
     size_t n = rb_msg_build(b, sizeof b - 2, m);
     if (!n || g_loop || test_norb() == 1) return;       /* (0.2.89, TEST: SSBU_RB_NET_TEST_NORB=1) */
+    if (m->type == RB_MSG_HINT) b[n++] = pads_tag();
     if (m->type == RB_MSG_PADS) { b[n++] = pads_tag(); b[n++] = my_mode(); }      /* (hs12) the match these pads belong to: pads of another match are dropped; (hs14) this game's mode byte */
+    InterlockedExchangeAdd64(&g_tx_bytes, (LONG64)n);
     if (net_rb_send(b, (int)n)) InterlockedIncrement64(&g_tx_pkts); else InterlockedIncrement64(&g_tx_fail);
 }
 /* net_relay.c's receive thread: one rollback message from the other player */
@@ -1252,6 +1256,7 @@ void rbn_rx(const uint8_t *p, int n) {
         n -= 2;
         InterlockedExchange64(&g_rx_pads_ms, (LONG64)GetTickCount64());      /* (SSBU_ONLINE_PEER_GONE_S) the other game's pads of this match */
     }
+    if (p[0] == RB_MSG_HINT) { if (n != RB_HINT_LEN + 1 || !g_started || p[n - 1] != pads_tag()) return; n--; }      /* a hint: this match's only */
     InterlockedIncrement64(&g_rx_pkts); InterlockedExchange64(&g_rx_last_ms, (LONG64)GetTickCount64());
     if (p[0] == RB_MSG_PING) {                          /* answered at once on this thread (the round trip excludes the frame wait) */
         RbMsg m, r; if (!rb_msg_parse(p, (size_t)n, &m)) { InterlockedIncrement64(&g_rx_bad); return; }
@@ -1421,6 +1426,7 @@ static int auto_v5_on(void) {
     return on && auto_v4_on();
 }
 static double g_v5_cost = -1; static int g_v5_age, g_v5_loaded;
+static RbadLess g_less; static int g_less_took;         /* the last matches at one frame less; this match's wish was lowered by it */
 static const char *auto_cost_path(void) { const char *p = getenv("SSBU_RB_AUTO_COST_FILE"); return p && *p ? p : "rb_autodelay_cost.txt"; }
 static double auto_v5_cost(void) {                       /* this PC's remembered rollback cost (ms, -1: none) */
     const char *e = getenv("SSBU_RB_AUTO_COST_MS");
@@ -1428,9 +1434,39 @@ static double auto_v5_cost(void) {                       /* this PC's remembered
     if (!g_v5_loaded) {
         g_v5_loaded = 1;
         FILE *f = fopen(auto_cost_path(), "rb");
-        if (f) { double c = -1; int a = 0; if (fscanf(f, "v5cost %lf %d", &c, &a) == 2 && c >= 0 && c < 100000 && a >= 0) { g_v5_cost = c; g_v5_age = a; } fclose(f); }
+        if (f) {
+            char l[200];
+            while (fgets(l, sizeof l, f)) {
+                double c = -1, x[RBAD_LESS_N]; int a = 0;
+                if (sscanf(l, "v5cost %lf %d", &c, &a) == 2 && c >= 0 && c < 100000 && a >= 0) { g_v5_cost = c; g_v5_age = a; }
+                int n = sscanf(l, "less1 %lf %lf %lf %lf %lf", &x[0], &x[1], &x[2], &x[3], &x[4]);
+                for (int i = 0; i < n; i++) if (x[i] >= 0 && x[i] < 100000) rbad_less_add(&g_less, x[i]);
+            }
+            fclose(f);
+        }
     }
     return g_v5_cost;
+}
+static void auto_cost_save(void) {                       /* "v5cost <ms> <age>" (none known: no such line), then "less1" and up to 5 shares */
+    FILE *f = fopen(auto_cost_path(), "wb");
+    if (!f) return;
+    if (g_v5_cost >= 0) fprintf(f, "v5cost %.2f %d\n", g_v5_cost, g_v5_age);
+    if (g_less.n) { fprintf(f, "less1"); for (int i = 0; i < g_less.n; i++) fprintf(f, " %.2f", g_less.x[i]); fprintf(f, "\n"); }
+    fclose(f);
+}
+/* (28/12, SSBU_RB_AUTO_LESS, default 1; 0 = v5 exactly) one frame less for a player whose last matches show it is enough (rb_autodelay.h rbad_less_ok) */
+static int auto_less_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_LESS"); on = !(e && e[0] == '0'); } return on && auto_v5_on(); }
+/* rb_rollback.c at the end of a rollback match (before its telemetry line): what one frame less than Auto's v5 would have given in it */
+void rbn_less_note(long long frames, long long again) {
+    if (g_loop || !g_tel_live || frames <= RBAD_LESS_FRAMES || g_tel_d.auto_would < 1) return;
+    auto_v5_cost();
+    static RbTelHist h; AcquireSRWLockShared(&g_rq_lock); h = g_tel; ReleaseSRWLockShared(&g_rq_lock);
+    int w = g_tel_d.auto_would; double x = rbad_less_pct(h.chg, RBT_NB, RBT_LO, g_delay, again, frames, w - 1);
+    rbad_less_add(&g_less, x); auto_cost_save();
+    char l[80]; int o = 0; l[0] = 0; for (int i = 0; i < g_less.n; i++) o += snprintf(l + o, sizeof l - (size_t)o, " %.1f", g_less.x[i]);
+    printf("[rbnet] input delay Auto: this match at %d frames (Auto's rule %d) had %.1f %% of its frames run again; at %d: %.1f %%. The last %d matches at one frame less:%s %%%s\n",
+           g_delay, w, 100.0 * (double)again / (double)frames, w - 1 < 1 ? 1 : w - 1, x, g_less.n, l, auto_less_on() ? "" : " (not used: SSBU_RB_AUTO_LESS=0)");
+    fflush(stdout);
 }
 /* rb_rollback.c at the end of a rollback match: the 99th percentile of the work of its ticks with a rollback (ms) and how many there
  * were; the remembered cost updated (rbad_v5_cost_update) and saved. Always (also with SSBU_RB_TELEMETRY=0 or the v4 rule). */
@@ -1439,8 +1475,7 @@ void rbn_cost_note(double p99_ms, long long n_ticks) {
     auto_v5_cost();
     double before = g_v5_cost;
     rbad_v5_cost_update(&g_v5_cost, &g_v5_age, p99_ms, n_ticks);
-    FILE *f = fopen(auto_cost_path(), "wb");
-    if (f) { if (g_v5_cost >= 0) fprintf(f, "v5cost %.2f %d\n", g_v5_cost, g_v5_age); fclose(f); }
+    auto_cost_save();
     printf("[rbnet] input delay Auto v5: this PC's rollback cost: this match p99 %.1f ms over %lld ticks with a rollback; remembered %.1f -> %.1f ms (age %d) -> +%d frame(s) on the next Auto match%s\n",
            p99_ms, n_ticks, before, g_v5_cost, g_v5_age, rbad_v5_cost_frames(g_v5_cost), auto_v5_on() ? "" : " (v5 off: SSBU_RB_AUTO_DELAY_V5=0)");
     fflush(stdout);
@@ -1464,7 +1499,8 @@ static int auto_v3_rule(int final, int mx) {
     int d = auto_v5_on() ? rbad_v5_frames(rbad_v4_eff_us(p50, p90), auto_v5_cost(), mx)      /* (12/12) v5: v4 + this PC's rollback cost */
           : auto_v4_on() ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), mx)      /* (0.2.85) v4 */
           : auto_less1_on() ? rbad_v3_frames(p90, mx) : rbad_v3_0280_frames(p90, mx);      /* (0.2.81) v3 less one; 0.2.80: v3 */
-    if (final) { g_v3_frozen = d; g_v3_snap_n = k; g_v3_snap_p90 = p90; g_v3_snap_p50 = p50; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
+    int less = auto_less_on() && k >= RBAD_V3_MIN && rbad_less_ok(&g_less, auto_v5_cost(), p50, p90, d); d -= less;
+    if (final) { g_v3_frozen = d; g_less_took = less; g_v3_snap_n = k; g_v3_snap_p90 = p90; g_v3_snap_p50 = p50; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
     return d;
 }
 /* (0.2.80) one log line per match: the round trips the v3 rule looked at, their p90, this game's wish and the delay played */
@@ -1475,10 +1511,10 @@ static void auto_v3_note(const char *when) {
     const long *v = g_v3_snap; int k = g_v3_snap_n; long p90 = g_v3_snap_p90;      /* the round trips the decision was made from */
     char list[RBAD_V3_WINDOW * 8 + 8]; int o = 0; list[0] = 0;
     for (int i = 0; i < k && o < (int)sizeof list - 8; i++) o += snprintf(list + o, sizeof list - o, "%s%.1f", i ? " " : "", v[i] / 1000.0);
-    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms (p50 %.1f, covered %.1f) -> %d frames (this game's wish); this match plays %d (%s)\n",
+    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms (p50 %.1f, covered %.1f) -> %d frames (this game's wish%s); this match plays %d (%s)\n",
            auto_v5_on() ? (rbad_v5_cost_frames(auto_v5_cost()) == 2 ? "v5: one-way + 2 frames, +2 for this PC's rollback cost" : rbad_v5_cost_frames(auto_v5_cost()) == 1 ? "v5: one-way + 2 frames, +1 for this PC's rollback cost" : "v5: one-way + 2 frames (this PC's rollback cost adds nothing)")
            : auto_v4_on() ? "0.2.85 v4: one-way + 2 frames" : auto_less1_on() ? "0.2.81 less one frame" : "0.2.80 rule", when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0,
-           g_v3_snap_p50 > 0 ? g_v3_snap_p50 / 1000.0 : -1.0, p90 > 0 ? rbad_v4_eff_us(g_v3_snap_p50, p90) / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
+           g_v3_snap_p50 > 0 ? g_v3_snap_p50 / 1000.0 : -1.0, p90 > 0 ? rbad_v4_eff_us(g_v3_snap_p50, p90) / 1000.0 : -1.0, own, g_less_took ? ", one less: the last 5 matches did not need it" : "", g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
            g_delay_agreed > 0 ? "agreed with the other game: the larger wish" : "not agreed: this game's own");
     fflush(stdout);
 }
@@ -1548,7 +1584,7 @@ static int auto_delay(void) {
 }
 static void tel_start(void) {                           /* (10/12) rb-delay-telemetry: rbn_start, the delay already chosen */
     g_tel_live = 0;
-    if (!tel_on() || g_loop) return;
+    if (g_loop) return;                                 /* (28/12) collected also with SSBU_RB_TELEMETRY=0 (nothing written then): rbn_less_note looks at it */
     AcquireSRWLockExclusive(&g_rq_lock); memset(&g_tel, 0, sizeof g_tel); ReleaseSRWLockExclusive(&g_rq_lock);
     RbTelDelay *d = &g_tel_d; memset(d, 0, sizeof *d);
     d->setting = g_delay_auto ? 1 : g_delay_cfg >= 0 ? 2 : 0; d->fixed = g_delay_cfg >= 0 && !g_delay_auto ? g_delay_cfg : -1;
@@ -1558,7 +1594,7 @@ static void tel_start(void) {                           /* (10/12) rb-delay-tele
     long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v); long p90 = -1, p50 = -1;
     if (g_delay_auto && g_v3_frozen > 0) { k = g_v3_snap_n; p90 = g_v3_snap_p90; p50 = g_v3_snap_p50; }
     else if (k > 0) { p90 = rbad_p90_us(v, k); p50 = rbad_p50_us(v, k); }
-    d->auto_would = g_delay_auto && g_v3_frozen > 0 ? g_v3_frozen : p90 < 0 ? -1
+    d->auto_would = g_delay_auto && g_v3_frozen > 0 ? g_v3_frozen + g_less_took : p90 < 0 ? -1      /* (28/12) the rule alone; the wish is a frame less when the last matches allow it */
                   : auto_v5_on() ? rbad_v5_frames(rbad_v4_eff_us(p50, p90), auto_v5_cost(), RBAD_V4_MAX) : rbad_v4_frames(rbad_v4_eff_us(p50, p90), RBAD_V4_MAX);
     d->rule = auto_v5_on() ? 5 : 4;
     d->pre_n = k; d->pre_p50 = p50 >= 0 ? p50 / 1000.0 : -1; d->pre_p90 = p90 >= 0 ? p90 / 1000.0 : -1;
@@ -1566,10 +1602,12 @@ static void tel_start(void) {                           /* (10/12) rb-delay-tele
     if (g_local == 0 && g_hs_have_peer) { int pw = g_hs_peer.m.pad0 >> 4; d->peer_wish = pw > 0 ? pw : -1; d->peer_auto = (g_hs_peer.m.pad0 & 0x08) ? 1 : 0; }
     g_tel_t0 = GetTickCount64(); g_tel_live = 1;
 }
+static void hint_match(void);
 void rbn_start(long long f0) {
     {   /* (test) SSBU_RB_NET_TEST_MATCHN=<n>: this game counts as having played n matches, as after the other one was restarted */
         static int once; const char *e = once ? NULL : getenv("SSBU_RB_NET_TEST_MATCHN"); once = 1; if (e) g_match_n = atoi(e); }
     g_f0 = f0; g_started = 1; g_match_n++; g_hs_pending = 0;
+    hint_match();
     if (g_hlog) { fprintf(g_hlog, "m %d id %08x\n", g_match_n, g_match_id); fflush(g_hlog); }      /* (rbn_cmp.py: frames are per match) */
     g_remote = 1 - g_local;
     if (g_peerdelay < 0) { const char *e = getenv("SSBU_RB_NET_PEERDELAY"); g_peerdelay = !(e && e[0] == '0'); }
@@ -1619,16 +1657,56 @@ static int16_t hyst1(int16_t v, int16_t *last, int h) {
     if (v == 32767 || v == -32767 || abs((int)v - (int)*last) > h) *last = v;
     return *last;
 }
-static RbPad stick_hyst(RbPad p, int16_t st[4]) {        /* (Arena) SSBU_RB_NET_STICK_HYST, default 600 (0: off) */
+/* SSBU_RB_NET_STICK_STEPS (default on; 0: the threshold alone, as 0.2.94): the sticks are sent as the steps the game itself reads,
+ * and all of them true whenever the pad changes (rb_stick.h). Only this game's own pad before it is sent: both games play what
+ * was sent, so the two settings can meet. The steps are those of the controller the game is shown for this player: GameCube or Pro. */
+static int stick_steps(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_NET_STICK_STEPS"); on = !(e && e[0] == '0'); } return on; }
+int nnhid_npad_gc(int player);                          /* nnhid.c */
+static RbStick g_stick[2]; static int16_t g_stick0[4];  /* the sticks as last sent: with the steps [who]; without them, this game's pad */
+static RbPad stick_hyst(RbPad p, int16_t st[4], int who) {        /* who: 0 this game's pad, 1 the loop test's other player; (Arena) SSBU_RB_NET_STICK_HYST, default 600 (0: off) */
     static int h = -1; if (h < 0) { const char *e = getenv("SSBU_RB_NET_STICK_HYST"); h = e ? atoi(e) : 600; }
     if (h <= 0) return p;
+    if (stick_steps()) return rbst_send(&g_stick[who], p, nnhid_npad_gc(who ? g_remote : g_local), h);
     p.lx = hyst1(p.lx, &st[0], h); p.ly = hyst1(p.ly, &st[1], h); p.rx = hyst1(p.rx, &st[2], h); p.ry = hyst1(p.ry, &st[3], h);
     return p;
+}
+/* THE HINT (SSBU_RB_NET_HINT, default on; 0: nothing sent, nothing taken). A pad is read once per frame, so a press waits up to a whole
+ * frame before it leaves this PC. In the pacing wait (rb_rollback.c) the controller is looked at about every ms: a press, or a stick that
+ * has arrived, goes to the other game at once as "this will probably be my pad of the next frame" (RB_MSG_HINT). The other game only
+ * guesses better with it (rb_input_get) while the real pad is on its way: the pads played, their frames and the input delay are the same
+ * with and without it, a lost, late or wrong hint costs nothing but a wrong guess. */
+static int hint_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_NET_HINT"); v = !(e && e[0] == '0'); } return v; }
+static long long g_ht_sent, g_ht_looks, g_ht_frames; static double g_ht_ms, g_ht_max;
+int nnhid_look(uint64_t *b, int st[4]);                 /* nnhid.c */
+/* the test bot's controller `left` ms before the poll of frame f: each new pad begins at some moment of the frame before it, the sticks take 5 ms */
+static RbPad bot_look(long long f, double left) {
+    RbPad a = bot_pad(g_bot_seed, f - 1), b = bot_pad(g_bot_seed, f), r = b;
+    double u = (mix32(g_bot_seed * 77u ^ (uint32_t)f) % 1000) / 1000.0 * (1000.0 / 60), k = (u - left) / 5.0;
+    if (u < left) return a;
+    if (k < 1) { r.lx = (int16_t)(a.lx + (b.lx - a.lx) * k); r.ly = (int16_t)(a.ly + (b.ly - a.ly) * k); r.rx = (int16_t)(a.rx + (b.rx - a.rx) * k); r.ry = (int16_t)(a.ry + (b.ry - a.ry) * k); }
+    return r;
+}
+static void hint_match(void) { g_ht_sent = g_ht_looks = g_ht_frames = 0; g_ht_ms = g_ht_max = 0; }
+int rbn_hint_on(void) { return hint_on() && g_started && !g_loop && !g_lockstep; }
+void rbn_hint_look(double left, int final) {            /* main thread, in the pacing wait; left: ms until the frame begins */
+    long long f = rb_input_local_latest() + 1; RbPad p, sent; LARGE_INTEGER t0, t1;
+    if (f <= g_delay + 1 || !rb_input_local_get((int)f - 1, &sent)) return;
+    QueryPerformanceCounter(&t0);
+    static RbHinter h; if (h.frame != f) g_ht_frames++;
+    if (g_bot) p = bot_look(f - g_delay, left);
+    else { uint64_t b; int st[4]; if (!nnhid_look(&b, st)) return; p.buttons = b & 0xffffull; p.lx = (int16_t)st[0]; p.ly = (int16_t)st[1]; p.rx = (int16_t)st[2]; p.ry = (int16_t)st[3]; }
+    { RbStick s = g_stick[0]; int16_t s0[4]; memcpy(s0, g_stick0, sizeof s0); p = rb_pad_rest(stick_hyst(p, s0, 0)); g_stick[0] = s; }      /* as the frame's poll will treat it; the state stays as the last pad sent left it */
+    if (rbst_hint(&h, f, &sent, &p, final)) {
+        static uint16_t seq; RbMsg m; memset(&m, 0, sizeof m); m.type = RB_MSG_HINT; m.player = g_local; m.count = ++seq; m.newest = (int32_t)f; m.pads[0] = p;
+        send_msg(&m); g_ht_sent++;
+    }
+    QueryPerformanceCounter(&t1); double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)(g_qpf.QuadPart ? g_qpf.QuadPart : 10000000);
+    g_ht_looks++; g_ht_ms += ms; if (ms > g_ht_max) g_ht_max = ms;
 }
 /* the local player's pad of a real pass (frame f): kept for f + delay and sent */
 void rbn_local_pad(long long f, RbPad now) {
     if (g_bot) now = bot_pad(g_bot_seed, f);
-    { static int16_t st[4]; now = stick_hyst(now, st); }
+    now = stick_hyst(now, g_stick0, 0);
     rb_input_local((int)f, now);
     send_pads();
 }
@@ -1675,9 +1753,9 @@ static unsigned loop_bot2(void) {
     if (on < 0) { const char *e = getenv("SSBU_RB_NET_LOOP_BOT2"); on = e && *e; if (on) seed = (unsigned)strtoul(e, NULL, 0); }
     return on ? seed : g_bot_seed ^ 0x5bd1e995u;
 }
-static RbPad stick_hyst(RbPad p, int16_t st[4]);
+static RbPad stick_hyst(RbPad p, int16_t st[4], int who);
 static RbPad loop_remote_pad(long long f) {             /* with SSBU_RB_NET_LOOP_BOT2: exactly what that bot sends as a pair's other game (its input delay applied) */
-    if (!getenv("SSBU_RB_NET_LOOP_BOT2")) { static int16_t st[4]; g_bp_remote = 1; RbPad r = bot_pad(loop_bot2(), f); g_bp_remote = 0; return stick_hyst(r, st); }      /* (frames come in order) */
+    if (!getenv("SSBU_RB_NET_LOOP_BOT2")) { static int16_t st[4]; g_bp_remote = 1; RbPad r = bot_pad(loop_bot2(), f); g_bp_remote = 0; return stick_hyst(r, st, 1); }      /* (frames come in order) */
     RbPad z; memset(&z, 0, sizeof z);
     if (f <= g_delay) return z;
     g_bp_remote = 1; RbPad r = bot_pad(loop_bot2(), f - g_delay); g_bp_remote = 0;
@@ -1728,6 +1806,7 @@ void rbn_drain(long long cur) {
         if (!n) break;
         RbMsg m;
         if (!rb_msg_parse(b, (size_t)n, &m)) { g_rx_bad++; continue; }
+        if (m.type == RB_MSG_HINT && g_started && m.player == g_remote) { if (hint_on()) rb_input_remote_hint(g_remote, m.newest, m.count, m.pads[0]); continue; }
         if (m.type != RB_MSG_PADS || !g_started || m.player != g_remote) continue;
         g_peer_started = 1;
         if (g_tel_live) {                               /* (10/12, telemetry) oldest first: the pad of the frame before is known */
@@ -2019,6 +2098,7 @@ void rbn_result_info(uint32_t *fin_f, uint32_t *fin_ck, uint32_t *agree_f, uint3
 void rbn_tel_write(RbTelRb *r) {
     if (!g_tel_live) return;
     g_tel_live = 0;
+    if (!tel_on()) return;
     RbTelDelay d = g_tel_d;
     d.played = g_delay; d.agreed = g_delay_agreed > 0;
     d.lockd = g_my_lockd; d.noring = g_lockstep != 0;
@@ -2050,5 +2130,8 @@ void rbn_report(FILE *o, long long frames) {
     fprintf(o, "[rbnet] report: pad check of the final simulations: %lld pad values differ from the final ones (first frame %lld)\n", g_padcheck_bad, g_padcheck_first);
     fprintf(o, "[rbnet] report: packets sent %lld (failed %lld), received %lld (bad %lld, queue full %lld); remote pads up to %d, local up to %d\n",
             (long long)g_tx_pkts, (long long)g_tx_fail, (long long)g_rx_pkts, (long long)g_rx_bad, (long long)g_rx_drop, rb_input_remote_latest(g_remote), rb_input_local_latest());
+    RbHintStat hs; rb_input_hint_stat(&hs);
+    fprintf(o, "[rbnet] report: hints %s: sent %lld of %lld packets (%lld bytes in all); %lld looks in %lld frames, %.1f us each, longest %.0f us; received %lld (%lld after the real pad); frames run on a guess %lld, the guess changed by a hint %lld: put right %lld, made wrong %lld\n",
+            hint_on() ? "on" : "off", g_ht_sent, (long long)g_tx_pkts, (long long)g_tx_bytes, g_ht_looks, g_ht_frames, g_ht_looks ? g_ht_ms * 1000 / (double)g_ht_looks : 0.0, g_ht_max * 1000, hs.got, hs.late, hs.frames, hs.other, hs.saved, hs.harmed);
     fflush(o);
 }
