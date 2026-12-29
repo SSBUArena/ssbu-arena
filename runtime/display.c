@@ -1671,6 +1671,11 @@ void display_title_note(const char *note) {
     char t[400];
     if (note && note[0]) snprintf(t, sizeof t, "%s - %s", g_title, note); else snprintf(t, sizeof t, "%s", g_title);
     SetWindowTextA(g_hwnd, title_stats() ? t : g_title);
+#elif defined(__APPLE__)                                   /* no Kirby GDI+ loading screen on macOS: show progress in the title bar */
+    if (!g_hwnd) return;
+    char t[400];
+    if (note && note[0]) snprintf(t, sizeof t, "%s - %s", g_title, note); else snprintf(t, sizeof t, "%s", g_title);
+    SetWindowTextA(g_hwnd, t);
 #else
     (void)note;
 #endif
