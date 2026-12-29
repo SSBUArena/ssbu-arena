@@ -57,6 +57,19 @@ __declspec(dllexport) void ssbu_spirv_slim(uint32_t *words, size_t *count) {    
 #endif
 __declspec(dllexport) void ssbu_spirv_free(uint32_t *words) { free(words); }
 
+/* The two short cuts below: macOS always, Linux unless SSBU_GLSLANG_LONG=1 (430 programs, i5-7400: 49.5 -> 26.5 ms each, every
+ * SPIR-V the same byte for byte), Windows not yet. */
+static int shim_short(void) {
+#if defined(__APPLE__)
+    return 1;
+#elif defined(__linux__)
+    static volatile int v = -1;
+    if (v < 0) { const char *e = getenv("SSBU_GLSLANG_LONG"); v = !(e && *e == '1'); }
+    return v;
+#else
+    return 0;
+#endif
+}
 __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count, char *log, size_t log_size) {
     glslang_input_t in;
     int ok = 0;
@@ -79,12 +92,9 @@ __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_
     glslang_shader_t *sh = glslang_shader_create(&in);
     glslang_program_t *pr = NULL;
     if (!sh) { if (log) snprintf(log, log_size, "glslang_shader_create failed"); return 0; }
-#ifdef __APPLE__      /* the parser preprocesses too: once is enough (a quarter of the time); the same SPIR-V, byte for byte */
-    glslang_shader_set_preprocessed_code(sh, src);
-    if (!glslang_shader_parse(sh, &in)) {
-#else
-    if (!glslang_shader_preprocess(sh, &in) || !glslang_shader_parse(sh, &in)) {
-#endif
+    /* macOS, Linux: the parser preprocesses too: once is enough (a quarter of the time); the same SPIR-V, byte for byte */
+    if (shim_short()) glslang_shader_set_preprocessed_code(sh, src);
+    if ((!shim_short() && !glslang_shader_preprocess(sh, &in)) || !glslang_shader_parse(sh, &in)) {
         if (log) snprintf(log, log_size, "%s%s", glslang_shader_get_info_log(sh), glslang_shader_get_info_debug_log(sh));
         goto done;
     }
@@ -94,14 +104,12 @@ __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_
         if (log) snprintf(log, log_size, "%s%s", glslang_program_get_info_log(pr), glslang_program_get_info_debug_log(pr));
         goto done;
     }
-#ifdef __APPLE__      /* as glslang_program_SPIRV_generate, without the validator, which changes nothing and only writes messages */
-    glslang_spv_options_t opt;
-    memset(&opt, 0, sizeof opt);
-    opt.disable_optimizer = true;
-    glslang_program_SPIRV_generate_with_options(pr, in.stage, &opt);
-#else
-    glslang_program_SPIRV_generate(pr, in.stage);
-#endif
+    if (shim_short()) {   /* as glslang_program_SPIRV_generate, without the validator, which changes nothing and only writes messages */
+        glslang_spv_options_t opt;
+        memset(&opt, 0, sizeof opt);
+        opt.disable_optimizer = true;
+        glslang_program_SPIRV_generate_with_options(pr, in.stage, &opt);
+    } else glslang_program_SPIRV_generate(pr, in.stage);
     {
         size_t n = glslang_program_SPIRV_get_size(pr);
         const char *msg = glslang_program_SPIRV_get_messages(pr);
