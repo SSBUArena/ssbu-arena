@@ -1473,6 +1473,8 @@ def link_posix_runtime(cx):
             raise Fail('%s does not match the runtime package after copying' % name)
     if not os.path.exists(os.path.join(cx.work, game_lib(cx))):
         raise Fail('%s was not produced' % game_lib(cx))
+    if cx.linux:
+        copy_logo(cx)                                             # the window's icon, the loading picture and the menu's fonts (display.c, loading_anim.c, menu.cpp)
     say('  %s from the runtime package; %s %.0f MB linked here' % (', '.join(names), game_lib(cx), os.path.getsize(os.path.join(cx.work, game_lib(cx))) / 1048576.0))
 
 
