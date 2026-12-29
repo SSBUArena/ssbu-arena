@@ -45,6 +45,49 @@ static inline int plat_setsockopt(int s, int level, int name, const void *v, soc
     return setsockopt(s, level, name, v, n);
 }
 #define setsockopt plat_setsockopt
+#ifdef __linux__
+/* Calls with a time limit come back with EINTR when a signal stops the thread for a moment (SuspendThread on Linux), in spite of
+ * SA_RESTART: they go on here for the time left. */
+#include <poll.h>
+#include <time.h>
+static inline long long plat_sock_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000LL + t.tv_nsec / 1000; }
+/* ms of the limit left since t0, rounded up; -1 = no limit */
+static inline int plat_sock_left(long long t0, long long lim_us) { long long l = lim_us - (plat_sock_us() - t0); return lim_us < 0 ? -1 : l <= 0 ? 0 : (int)((l + 999) / 1000); }
+static inline ssize_t plat_recvfrom(int s, void *b, size_t n, int flags, struct sockaddr *from, socklen_t *fl) {
+    long long t0 = plat_sock_us();
+    ssize_t k = recvfrom(s, b, n, flags, from, fl);
+    if (k >= 0 || errno != EINTR) return k;
+    struct timeval tv = {0, 0}; socklen_t l = sizeof tv;
+    getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, &l);
+    long long lim = tv.tv_sec * 1000000LL + tv.tv_usec;
+    for (;;) {
+        struct pollfd p = {s, POLLIN, 0};
+        int e = poll(&p, 1, plat_sock_left(t0, lim ? lim : -1));
+        if (e < 0 && errno == EINTR) continue;
+        if (e == 0) { errno = EAGAIN; return -1; }
+        if (e < 0) return -1;
+        k = recvfrom(s, b, n, flags | MSG_DONTWAIT, from, fl);
+        if (k >= 0 || (errno != EAGAIN && errno != EINTR)) return k;
+    }
+}
+static inline int plat_select(int n, fd_set *r, fd_set *w, fd_set *x, struct timeval *tv) {
+    struct timeval left = tv ? *tv : (struct timeval){0, 0};      /* (Linux writes the time left there) */
+    int k;
+    while ((k = select(n, r, w, x, tv ? &left : NULL)) < 0 && errno == EINTR) {}      /* (the sets are untouched then) */
+    return k;
+}
+static inline int plat_poll(struct pollfd *p, nfds_t n, int ms) {
+    long long t0 = plat_sock_us();
+    int k = poll(p, n, ms);
+    while (k < 0 && errno == EINTR) k = poll(p, n, plat_sock_left(t0, ms < 0 ? -1 : ms * 1000LL));
+    return k;
+}
+#undef WSAPoll
+#define WSAPoll plat_poll
+#define recvfrom(s, b, n, f, a, l) plat_recvfrom(s, b, n, f, a, (socklen_t *)(l))
+#define recv(s, b, n, f) plat_recvfrom(s, b, n, f, NULL, NULL)
+#define select plat_select
+#endif
 #define WSAGetLastError() errno
 #define WSASetLastError(e) (errno = (e))
 #define SD_RECEIVE SHUT_RD

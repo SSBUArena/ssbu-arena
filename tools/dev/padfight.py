@@ -76,6 +76,8 @@ def run(out, sysarg, build, exe, only, more={}):
         if PLAIN:                                         # the same bots without the rollback machinery (Linux has none yet): the fighters' lines of game.log
             env = {k: v for k, v in env.items() if not k.startswith('SSBU_RB')}
             env.update(SSBU_RB='0', SSBU_PADFIX='7', SSBU_RB_NET_BOT_RICH='1', SSBU_RB_NET_LOOP_SEED='0x5353425531')
+            if os.environ.get('SSBU_HOLD_TEST'):          # Linux: every so many ms all the game's threads held and let go (plat_posix.c): the fight must stay equal
+                env['SSBU_HOLD_TEST'] = os.environ['SSBU_HOLD_TEST']
         elif FRAMES < 5400:
             env['SSBU_RB_NET_PACE'] = '0'
         if not sysarg:

@@ -254,7 +254,7 @@ BOOL CreateTimerQueueTimer(HANDLE *out, HANDLE queue, WAITORTIMERCALLBACK fn, vo
 BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done);
 HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid);
 DWORD ResumeThread(HANDLE h);
-DWORD SuspendThread(HANDLE h);                           /* not possible here: (DWORD)-1 */
+DWORD SuspendThread(HANDLE h);                           /* the thread stands still until as many ResumeThread; (DWORD)-1: it ended, or it is the caller */
 HANDLE GetCurrentThread(void);
 HANDLE GetCurrentProcess(void);
 DWORD GetCurrentThreadId(void);

@@ -182,11 +182,23 @@ BOOL GetProcessTimes(HANDLE p, FILETIME *create, FILETIME *exit_, FILETIME *kern
     if (user) ft_set(user, (uint64_t)ru.ru_utime.tv_sec * 10000000ULL + (uint64_t)ru.ru_utime.tv_usec * 10);
     return TRUE;
 }
+#ifdef __linux__
+#define HOLD_IN 0x80000000u
+#define HOLD_WAIT 0x40000000u
+#define HOLD_COUNT 0x3fffffffu
+static void wait_in(void), wait_out(void); static int wait_leave(void);            /* a wait of ours in the kernel, no lock owned (SuspendThread) */
+#else
+static inline void wait_in(void) {}
+static inline void wait_out(void) {}
+static inline int wait_leave(void) { return 1; }
+#endif
 /* Sleep(0) gives up the processor (sched_yield) as on Windows; other times are not rounded to a timer period (timeBeginPeriod is a no-op here). */
 void Sleep(DWORD ms) {
     if (!ms) { sched_yield(); return; }
     struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    wait_in();
     while (nanosleep(&ts, &ts) && errno == EINTR) {}
+    wait_out();
 }
 
 /* ================================================================ condition variables, init-once */
@@ -199,9 +211,20 @@ static BOOL cv_wait(CONDITION_VARIABLE *cv, DWORD ms, void (*unlock)(void *), vo
     uint32_t seq = __atomic_load_n(&cv->seq, __ATOMIC_SEQ_CST);
     unlock(l);
     long r;
+    wait_in();
+#ifdef __linux__
+    if (ms == INFINITE) while ((r = futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, NULL)) == -1 && errno == EINTR) {}
+    else {                                         /* to a time, not for a time: a thread held meanwhile (SuspendThread) comes back with EINTR and waits for the rest */
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_sec += ms / 1000; ts.tv_nsec += (long)(ms % 1000) * 1000000L; if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+        while ((r = syscall(SYS_futex, &cv->seq, FUTEX_WAIT_BITSET_PRIVATE, seq, &ts, NULL, FUTEX_BITSET_MATCH_ANY)) == -1 && errno == EINTR) {}
+    }
+#else
     if (ms == INFINITE) r = futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, NULL);
     else { struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L}; r = futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, &ts); }
+#endif
     int e = errno;
+    wait_out();
     lock(l);
     if (r == -1 && e == ETIMEDOUT) { t_lasterr = 1460; return FALSE; }      /* ERROR_TIMEOUT */
     return TRUE;
@@ -285,6 +308,8 @@ typedef struct PlatObj {
     struct PlatTeb *teb;             /* the thread block (below) */
 #ifdef __APPLE__
     mach_port_t port; volatile LONG held;      /* SuspendThread / GetThreadContext */
+#else
+    volatile uint32_t hold; volatile int ready; uint64_t held_pc, held_sp;     /* the same (below, at SuspendThread) */
 #endif
     /* files, finds, mappings */
     int fd;
@@ -332,7 +357,18 @@ static void sigstack_drop(void) {
     stack_t n = {.ss_flags = SS_DISABLE};
     if (t_sigstack && !sigaltstack(&n, NULL)) { munmap(t_sigstack, SIG_STACK); t_sigstack = NULL; }
 }
-__attribute__((constructor)) static void sigstack_main(void) { sigstack_make(); }
+static void hold_signal(int sig, siginfo_t *si, void *uc);
+static DWORD WINAPI hold_test(LPVOID every);
+struct Ctx;
+int guest_thread_info(int i, struct Ctx **c, const char **name, HANDLE *h) __attribute__((weak));
+#define HOLD_SIGNAL (SIGRTMIN + 7)
+__attribute__((constructor)) static void sigstack_main(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = hold_signal; sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigemptyset(&sa.sa_mask); sigaction(HOLD_SIGNAL, &sa, NULL);
+    sigstack_make();
+}
 #else
 static void sigstack_make(void) {}
 static void sigstack_drop(void) {}
@@ -362,6 +398,10 @@ static void thread_known(PlatObj *o) {             /* called by the thread itsel
     sigstack_make();
 #ifdef __APPLE__
     o->port = pthread_mach_thread_np(o->th);
+#else
+    sigset_t s; sigemptyset(&s); sigaddset(&s, HOLD_SIGNAL); pthread_sigmask(SIG_UNBLOCK, &s, NULL);      /* (made by a library's thread that blocks them all) */
+    o->tid = os_tid();
+    __atomic_store_n(&o->ready, 1, __ATOMIC_RELEASE);
 #endif
 }
 static void obj_release(PlatObj *o) {
@@ -392,10 +432,16 @@ static void *thread_tramp(void *p) {
     while (!o->started) pthread_cond_wait(&o->cv, &o->m);     /* CREATE_SUSPENDED: held until ResumeThread */
     pthread_mutex_unlock(&o->m);
     DWORD r = o->fn(o->arg);
+#ifdef __linux__
+    if (o->teb) o->teb->busy++;                    /* from here on it cannot be held: SuspendThread fails as soon as it is signaled */
+#endif
     pthread_mutex_lock(&o->m);
     o->exit_code = r; o->signaled = 1;
     pthread_cond_broadcast(&o->cv);
     pthread_mutex_unlock(&o->m);
+#ifdef __linux__
+    t_self = NULL; __atomic_signal_fence(__ATOMIC_SEQ_CST);
+#endif
     obj_release(o);
     sigstack_drop();
     return NULL;
@@ -412,6 +458,10 @@ HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTIN
     pthread_attr_destroy(&a);
     if (e) { free(o); t_lasterr = err_from_errno(e); return NULL; }
     if (tid) { while (!__atomic_load_n(&o->tid, __ATOMIC_ACQUIRE)) sched_yield(); *tid = (DWORD)o->tid; }
+#ifdef __linux__
+    static int test;                               /* (the first thread anybody makes) */
+    if (!__atomic_exchange_n(&test, 1, __ATOMIC_RELAXED)) { const char *e = getenv("SSBU_HOLD_TEST"); if (e && atoi(e) > 0 && guest_thread_info) CreateThread(NULL, 0, hold_test, (void *)(uintptr_t)atoi(e), 0, NULL); }
+#endif
     return o;
 }
 /* Timer queue: the default queue's one-shot timers, each a thread that waits for its time or for the delete. Two owners
@@ -443,9 +493,83 @@ BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done) {
     timer_release(t);
     return TRUE;
 }
+#ifdef __linux__
+/* Holding another thread. Linux has no call for it: the thread is sent a signal, its handler (on the signal stack, so nothing is
+ * written on the stack it was on) notes pc and sp and waits there until the last holder lets it go. PlatObj.hold: how many hold it,
+ * and two bits. HOLD_IN: it stands in hold_park. HOLD_WAIT: it sleeps in one of our waits (wait_in .. wait_out); it is not woken for
+ * a hold (25 threads: 0.5 ms), counted is enough: when its wait ends it stands in wait_out, before it takes a lock or looks at
+ * anything. No lock anywhere here: the held thread might own it. A wait the signal interrupts goes on by itself (SA_RESTART) or in
+ * our wrappers (EINTR). */
+static void hold_park(PlatObj *o, uint32_t clear) {          /* the calling thread, until nobody holds it; then these bits off */
+    uint32_t v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (!(v & HOLD_COUNT)) { if (__atomic_compare_exchange_n(&o->hold, &v, v & ~clear, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return; continue; }
+        if (!(v & HOLD_IN)) {
+            if (!__atomic_compare_exchange_n(&o->hold, &v, v | HOLD_IN, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+            v |= HOLD_IN; syscall(SYS_futex, &o->hold, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+        }
+        syscall(SYS_futex, &o->hold, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0);
+        v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    }
+}
+static void hold_signal(int sig, siginfo_t *si, void *uc) {
+    (void)sig; (void)si;
+    PlatObj *o = t_self;
+    int err = errno;
+    if (!o || !(__atomic_load_n(&o->hold, __ATOMIC_ACQUIRE) & HOLD_COUNT)) return;      /* let go before it arrived, or the thread is ending */
+#ifdef __x86_64__
+    o->held_pc = (uint64_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP]; o->held_sp = (uint64_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RSP];
+#else
+    (void)uc;
+#endif
+    hold_park(o, HOLD_IN);
+    errno = err;
+}
+static DWORD hold_drop(PlatObj *o) {               /* one holder less; how many there were */
+    uint32_t v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    while (v & HOLD_COUNT)
+        if (__atomic_compare_exchange_n(&o->hold, &v, v - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if ((v & HOLD_IN) && (v & HOLD_COUNT) == 1) syscall(SYS_futex, &o->hold, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+            return v & HOLD_COUNT;
+        }
+    return 0;
+}
+#endif
+#ifdef __linux__
+static uint64_t g_wait_pc;                         /* right after the C library's `syscall` instruction: what plat_pc_after_syscall wants to see */
+__attribute__((constructor)) static void wait_pc_find(void) {
+    const uint8_t *c = (const uint8_t *)dlsym(RTLD_DEFAULT, "syscall");
+    for (int i = 0; c && i < 64; i++) if (c[i] == 0x0f && c[i + 1] == 0x05) { g_wait_pc = (uint64_t)(uintptr_t)(c + i + 2); break; }
+}
+static void wait_in(void) {
+    PlatObj *o = t_self;
+    if (!o || !g_wait_pc) return;
+    o->held_pc = g_wait_pc; o->held_sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    __atomic_or_fetch(&o->hold, HOLD_WAIT, __ATOMIC_ACQ_REL);
+}
+static int wait_leave(void) {                      /* wait_out if nobody holds the thread; 0 = somebody does */
+    PlatObj *o = t_self;
+    uint32_t v = o ? __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE) : 0;
+    while (v & HOLD_WAIT) {
+        if (v & HOLD_COUNT) return 0;
+        if (__atomic_compare_exchange_n(&o->hold, &v, v & ~HOLD_WAIT, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
+    }
+    return 1;
+}
+static void wait_out(void) {
+    PlatObj *o = t_self;
+    if (!o || !(__atomic_load_n(&o->hold, __ATOMIC_ACQUIRE) & HOLD_WAIT)) return;
+    int err = errno;
+    hold_park(o, HOLD_IN | HOLD_WAIT);
+    errno = err;
+}
+#endif
 DWORD ResumeThread(HANDLE h) {
     if (!is_obj(h)) return (DWORD)-1;
     PlatObj *o = h;
+#ifdef __linux__
+    if (o->kind == PO_THREAD) { DWORD n = hold_drop(o); if (n) return n; }      /* held by SuspendThread (below) */
+#endif
 #ifdef __APPLE__
     for (LONG n = __atomic_load_n(&o->held, __ATOMIC_ACQUIRE); n > 0;)       /* held by SuspendThread (below) */
         if (__atomic_compare_exchange_n(&o->held, &n, n - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { thread_resume(o->port); return (DWORD)n; }
@@ -489,9 +613,53 @@ int plat_pc_after_syscall(uint64_t pc) {                   /* svc #0x80, in the 
     return pc >= lo + 4 && pc < hi && !(pc & 3) && *(const uint32_t *)(uintptr_t)(pc - 4) == 0xd4001001u;
 }
 #else
-DWORD SuspendThread(HANDLE h) { (void)h; return (DWORD)-1; }      /* pthreads cannot stop another thread: failure, which every caller (diagnostics) handles */
+DWORD SuspendThread(HANDLE h) {
+    if (!is_obj(h) || ((PlatObj *)h)->kind != PO_THREAD || h == t_self) return (DWORD)-1;
+    PlatObj *o = h;
+    while (!__atomic_load_n(&o->ready, __ATOMIC_ACQUIRE)) { if (__atomic_load_n(&o->signaled, __ATOMIC_ACQUIRE)) return (DWORD)-1; sched_yield(); }      /* (just made) */
+    for (;;) {
+        if (__atomic_load_n(&o->signaled, __ATOMIC_ACQUIRE)) return (DWORD)-1;
+        uint32_t v = __atomic_fetch_add(&o->hold, 1, __ATOMIC_ACQ_REL);
+        if (!v && syscall(SYS_tgkill, getpid(), o->tid, HOLD_SIGNAL)) { hold_drop(o); return (DWORD)-1; }
+        for (int k = 0; !((v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE)) & (HOLD_IN | HOLD_WAIT)); k++) {
+            if (__atomic_load_n(&o->signaled, __ATOMIC_ACQUIRE)) { hold_drop(o); return (DWORD)-1; }
+            if (k < 256) { YieldProcessor(); continue; }
+            struct timespec ts = {0, 2000000};             /* (the time only for a thread that ends meanwhile) */
+            syscall(SYS_futex, &o->hold, FUTEX_WAIT_PRIVATE, v, &ts, NULL, 0);
+        }
+        if (!o->teb->busy) return (v & HOLD_COUNT) - 1;
+        hold_drop(o); sched_yield();                       /* inside vm_lock or page_open: a moment later */
+    }
+}
+/* a thread that is not held is held for the question */
+BOOL GetThreadContext(HANDLE h, CONTEXT *c) {
+    if (!is_obj(h) || ((PlatObj *)h)->kind != PO_THREAD) return FALSE;
+    PlatObj *o = h;
+    uint32_t v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    int in = (v & HOLD_COUNT) && (v & (HOLD_IN | HOLD_WAIT));
+    if (!in && SuspendThread(h) == (DWORD)-1) return FALSE;
+    c->Rip = o->held_pc; c->Rsp = o->held_sp; c->Rcx = c->Rdx = 0; c->EFlags = 0;
+    if (!in) hold_drop(o);
+    return TRUE;
+}
 #endif
 #ifdef __linux__
+/* SSBU_HOLD_TEST=<ms> (test): all guest threads are held and let go every so many ms, with no rollback: a fight must come out equal */
+static DWORD WINAPI hold_test(LPVOID every) {
+    static HANDLE h[512]; struct Ctx *c; const char *nm; CONTEXT x;
+    long long rounds = 0, held = 0, waits = 0; int64_t sum = 0, top = 0; int most = 0;
+    for (;;) {
+        Sleep((DWORD)(uintptr_t)every);
+        int n = 0;
+        int64_t t0 = mono_ns();
+        for (int i = 0; n < 512 && guest_thread_info(i, &c, &nm, &h[n]); i++) if (h[n] && SuspendThread(h[n]) != (DWORD)-1) n++;
+        int64_t t = mono_ns() - t0;
+        for (int i = 0; i < n; i++) if (GetThreadContext(h[i], &x) && plat_pc_after_syscall(x.Rip)) waits++;
+        for (int i = n; i-- > 0;) ResumeThread(h[i]);
+        rounds++; held += n; sum += t; if (t > top) top = t; if (n > most) most = n;
+        if (rounds % 500 == 0) { fprintf(stderr, "hold test: %lld rounds, %.1f threads each (most %d), %.1f%% waiting in the kernel; %.4f ms to hold them all, longest %.3f\n", rounds, (double)held / rounds, most, 100.0 * waits / (held ? held : 1), sum / 1e6 / rounds, top / 1e6); top = 0; }
+    }
+}
 /* A held thread's pc stands right after a system call, or at one that will be started again (after a signal the kernel puts the
  * pc back on the instruction): it waits in the kernel. Only the C library's code counts: every wait of ours goes through it, and
  * the two bytes can be part of another instruction elsewhere. */
@@ -697,12 +865,16 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
             if (ms != INFINITE && left > (int64_t)ms * 1000000LL) { pthread_mutex_unlock(&o->m); Sleep(ms); return WAIT_TIMEOUT; }
             pthread_mutex_unlock(&o->m);
             struct timespec ts = {left / 1000000000LL, left % 1000000000LL};
+            wait_in();
             if (left > 0) while (nanosleep(&ts, &ts) && errno == EINTR) {}
+            wait_out();
             pthread_mutex_lock(&o->m);
             continue;
         }
-        if (ms == INFINITE) pthread_cond_wait(&o->cv, &o->m);
-        else if (pthread_cond_timedwait(&o->cv, &o->m, &dl) == ETIMEDOUT) { if (!ready_locked(o, 1)) r = WAIT_TIMEOUT; break; }
+        wait_in();
+        int late = ms == INFINITE ? pthread_cond_wait(&o->cv, &o->m) : pthread_cond_timedwait(&o->cv, &o->m, &dl);
+        if (!wait_leave()) { pthread_mutex_unlock(&o->m); wait_out(); pthread_mutex_lock(&o->m); }      /* never held with this lock */
+        if (ms != INFINITE && late == ETIMEDOUT) { if (!ready_locked(o, 1)) r = WAIT_TIMEOUT; break; }
     }
     pthread_mutex_unlock(&o->m);
     return r;
@@ -975,15 +1147,10 @@ typedef struct { uintptr_t lo, hi, alloc_base; DWORD state, prot, alloc_prot; } 
 static Seg *g_seg;
 static int g_nseg, g_capseg;
 static pthread_mutex_t g_vm_lock = PTHREAD_MUTEX_INITIALIZER;
-#ifdef __APPLE__
 /* A thread with the address space's lock or inside page_open is not one SuspendThread may leave stopped: the caller would wait for
  * it at its own next VirtualAlloc or first write (in Windows this work is the kernel's, which a stopped thread finishes first). */
 static inline void busy_in(void) { PlatTeb *t = t_teb; if (t) { t->busy++; __atomic_signal_fence(__ATOMIC_SEQ_CST); } }
 static inline void busy_out(void) { PlatTeb *t = t_teb; if (t) { __atomic_signal_fence(__ATOMIC_SEQ_CST); t->busy--; } }
-#else
-static inline void busy_in(void) {}
-static inline void busy_out(void) {}
-#endif
 static void vm_lock(void) { busy_in(); pthread_mutex_lock(&g_vm_lock); }
 static void vm_unlock(void) { pthread_mutex_unlock(&g_vm_lock); busy_out(); }
 #define PAGE 4096u
