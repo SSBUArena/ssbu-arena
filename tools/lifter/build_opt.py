@@ -695,6 +695,10 @@ PIPE_PASSES2 = os.environ.get('RECOMP_PIPE_PASSES2', 'function(early-cse<memssa>
 # (LLVM's defaults stop the dead-store and redundant-load walks early in the long lifted functions). Empty = as before.
 if LINUX_TARGET and PIPE == 'llvm19' and 'no-scalar-pre' in subprocess.run([os.path.join(LLVM19, TOOL_OPT), '--print-passes'], capture_output=True, text=True).stdout:
     PIPE_PASSES2 = PIPE_PASSES2.replace('gvn<no-pre>', 'gvn<no-scalar-pre>')      # (a newer LLVM's name for it)
+    # (29/12) GVN's load PRE off: in the largest functions it alone was 34 of the 50 s of a unit (and 19 % more code there).
+    # RECOMP_LOAD_PRE=1: on, as before.
+    if os.environ.get('RECOMP_LOAD_PRE', '0') in ('', '0'):
+        PIPE_PASSES2 = PIPE_PASSES2.replace('gvn<no-scalar-pre>', 'gvn<no-scalar-pre;no-load-pre>')
 PIPE_OPT2 = os.environ.get('RECOMP_OPT2_FLAGS', '').split()
 if PIPE_SCOPE:
     import ctxscope
