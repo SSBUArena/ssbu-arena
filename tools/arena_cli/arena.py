@@ -219,7 +219,7 @@ def play(a, out):
             pipe.first.wait(10)
         pipe.current()
     # Kirby of the loading screen, when no setup could make it (no internet then) or it was taken away: made beside what follows, never a reason not to play
-    with setup_run.LoadingPicture(it, setup_run.Tools(it, a.tools), out.note, 0):
+    with setup_run.LoadingPicture(it, setup_run.Tools(it, a.tools), out.note, 0, play=True):
         # the launcher has them prepared before it offers Play; another caller, or a driver changed since: now, hidden. Never a reason not to play
         if it.shaders_state() == 'needed':
             try:

@@ -285,24 +285,45 @@ class LoadingPicture(threading.Thread):
     GIF (tools/ui/loading_inhale.py), never in the repository or the download. It goes on beside the build and is never waited for longer
     than LIMIT seconds from its start; without it the loading screen has only the bar and the text, and the next Play, repair or update tries
     again. It is not in the files' list, so a missing one is no fault of the install. (16 s on a fast computer: 30 could be too few on a slow one,
-    and it would never be there. Without internet the script ends by itself, after 10 s at most for each address)"""
-    NAME, LIMIT = 'loading_kirby.png', 90
+    and it would never be there. Without internet the script ends by itself, after 10 s at most for each address)
+    play: before a Play the site has ANSWER seconds to answer, and a day it was not made is not tried again by Play"""
+    NAME, LIMIT, ANSWER = 'loading_kirby.png', 90, 5
 
-    def __init__(self, it, tools, note, nice):
+    def __init__(self, it, tools, note, nice, play=False):
         super().__init__(daemon=True)
-        self.it, self.tools, self.note, self.nice = it, tools, note, nice
-        self.over, self.t0 = threading.Event(), time.time()
+        self.it, self.tools, self.note, self.nice, self.play = it, tools, note, nice, play
+        self.tried, self.asked = os.path.join(it.build, 'cache', 'loading_tried.txt'), None
+        self.over, self.t0, self.stopped = threading.Event(), time.time(), False
 
     def __enter__(self):
-        if not os.path.isfile(os.path.join(self.it.work, self.NAME)):
+        if not os.path.isfile(os.path.join(self.it.work, self.NAME)) and not (self.play and self.tried_today()):
             self.start()
         return self
 
     def __exit__(self, kind, *_):
         if self.ident:
+            self.stopped = kind is not None
             self.join(0 if kind else max(0, self.t0 + self.LIMIT - time.time()))
             self.over.set()
             self.join(15)
+
+    def tried_today(self):
+        try:
+            with open(self.tried, encoding='utf-8') as f:
+                return f.read().strip() == time.strftime('%Y-%m-%d')
+        except (OSError, ValueError):
+            return False
+
+    def line(self, s):
+        if s.endswith(': asking'):
+            self.asked = time.time()
+        elif s.endswith(': answered'):
+            self.asked = None
+        else:
+            self.note(s)
+
+    def no_answer(self):
+        return self.play and self.asked is not None and time.time() - self.asked > self.ANSWER
 
     def run(self):
         part, played = os.path.join(self.it.build, 'loading_part'), self.it.link('current')
@@ -316,17 +337,25 @@ class LoadingPicture(threading.Thread):
             else:
                 env = self.tools.env()
                 host.certificates(env)
-                inst.run([self.tools.python, 'tools/ui/loading_inhale.py', '--download', '--timeout', '10', '--out', part], self.note, env=env,
-                         cwd=self.it.tree, nice=self.nice, until=self.over.is_set)
+                inst.run([self.tools.python, 'tools/ui/loading_inhale.py', '--download', '--timeout', '5' if self.play else '10', '--out', part], self.line,
+                         env=env, cwd=self.it.tree, nice=self.nice, until=lambda: self.over.is_set() or self.no_answer())
             if os.path.isfile(made) and not self.over.is_set():
                 os.makedirs(self.it.work, exist_ok=True)
                 os.replace(made, os.path.join(self.it.work, self.NAME))
+            elif self.no_answer():
+                self.note('Kirby loading animation: not made (no answer in %d s)' % self.ANSWER)
             elif self.over.is_set():
                 self.note('Kirby loading animation: not made in time; the loading screen goes without it, the next Play, repair or update tries again')
         except Exception as e:                                                      # noqa: BLE001  (only a picture: never a reason to stop a setup)
             self.note('Kirby loading animation: not made (%s: %s)' % (type(e).__name__, e))
         finally:
             shutil.rmtree(part, ignore_errors=True)
+            if self.play and not self.stopped and not os.path.isfile(os.path.join(self.it.work, self.NAME)):
+                try:
+                    os.makedirs(os.path.dirname(self.tried), exist_ok=True)
+                    inst.write_text(self.tried, time.strftime('%Y-%m-%d') + '\n')
+                except OSError:
+                    pass
 
 
 class DeferredChecks(threading.Thread):

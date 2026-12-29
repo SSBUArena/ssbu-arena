@@ -279,23 +279,48 @@ class Play(unittest.TestCase):
             self.assertNotIn(e['SSBU_ONLINE'].split(':')[0], t)
 
     def test_missing_loading_picture(self):
-        """Kirby of the loading screen taken away, or never made: made before the game starts; without internet the game starts all the same"""
+        """Kirby of the loading screen taken away, or never made: made before the game starts. A site that does not answer holds the game back
+        for ANSWER seconds and is not asked again by Play that day; Check and the updates ask it every time"""
         asked = []
 
-        def run(cmd, line, **how):
-            asked.append(cmd)
+        def run(cmd, line, until=None, **how):
+            asked.append(cmd[cmd.index('--timeout') + 1])
+            line('Kirby loading animation: asking')
+            t = time.time()
+            while not self.online_now and not until():
+                self.assertLess(time.time() - t, 3)
+                time.sleep(0.01)
             if self.online_now:
+                line('Kirby loading animation: answered')
                 with open(os.path.join(cmd[cmd.index('--out') + 1], 'loading_kirby.png'), 'wb') as f:
                     f.write(b'made')
             return 0
         self.addCleanup(setattr, inst, 'run', inst.run)
         inst.run, there, plays = run, [], self.game
         self.game = lambda *a, **k: (there.append(os.path.isfile(self.kirby)), plays(*a, **k))[1]
-        for self.online_now in (True, False, True, True):
-            if len(there) < 3:
-                os.remove(self.kirby) if os.path.exists(self.kirby) else None
+        P = arena.setup_run.LoadingPicture
+        self.addCleanup(setattr, P, 'ANSWER', P.ANSWER)
+        P.ANSWER, tried = 0.2, os.path.join(self.d, 'build', 'cache', 'loading_tried.txt')
+
+        def play(online_now, gone=False):
+            self.online_now = online_now
+            if gone:
+                os.remove(self.kirby)
+            t = time.time()
             self.assertEqual(self.run_play('--offline')[0], 0)
-        self.assertEqual((there, len(asked)), ([True, False, True, True], 3))
+            self.assertLess(time.time() - t, 2)
+            return there[-1], len(asked)
+        self.assertEqual(play(True, True), (True, 1))
+        self.assertFalse(os.path.exists(tried))
+        self.assertEqual(play(False, True), (False, 2))
+        self.assertEqual(play(True), (False, 2))                                   # the same day: not asked
+        with open(tried, 'w') as f:
+            f.write('2026-01-01')                                                  # another day
+        self.assertEqual(play(False), (False, 3))
+        with P(self.it, arena.setup_run.Tools(self.it, None), print, 0):           # Check, an update: always, with their own time
+            self.online_now = True
+        self.assertTrue(os.path.isfile(self.kirby))
+        self.assertEqual(asked, ['5', '5', '5', '10'])
 
     def test_rooms_relay(self):
         """no answer yet: relayed and "asked": false; the first answer is written whatever it is"""

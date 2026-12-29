@@ -160,7 +160,12 @@ def main():
     source = (a.out or REPO / 'media/sources') / 'KirbyInhale.gif'
     if a.download and not source_ok(source):  # (0.2.93) a GIF already here is not downloaded again
         try:
-            data = urlopen(SOURCE_URL, timeout=a.timeout).read()
+            if a.out:      # (tools/arena_cli/setup_run.py: how long the site takes to answer)
+                print('Kirby loading animation: asking', flush=True)
+            with urlopen(SOURCE_URL, timeout=a.timeout) as r:
+                if a.out:
+                    print('Kirby loading animation: answered', flush=True)
+                data = r.read()
         except Exception as e:  # noqa: BLE001  (0.2.93) offline / firewall: one line, no traceback in the install log
             print('Kirby loading animation: not made this time (%s could not be downloaded: %s); the loading screen goes '
                   'without it and the next update tries again' % (SOURCE_URL.split('/')[2], getattr(e, 'reason', None) or e))
