@@ -366,13 +366,13 @@ exit 40
 '''
 
 
-def drop_old_versions(it, keep):
+def drop_old_versions(it, *keep):
     """the other versions removed (never one whose game runs)"""
     if it.game_pids():
         return
-    folder = it.path('versions')
-    for n in os.listdir(folder):
-        if os.path.join(folder, n) != keep:
+    folder, keep = it.path('versions'), [os.path.basename(k) for k in keep if k]
+    for n in os.listdir(folder) if os.path.isdir(folder) else ():
+        if n not in keep:
             shutil.rmtree(os.path.join(folder, n), ignore_errors=True)
 
 
@@ -409,7 +409,9 @@ def setup(a, out, repair=False):
         old = inst.Install(root)
         if old.game_pids():
             raise Stop(4, "SSBU Arena's game is running: close it, then retry")
-        want_space(root, NEED_AGAIN if repair or os.path.basename(old.tree or '') == tree_id or old.link('pending') else NEED_UPDATE)
+        if not a.dry_run:                                       # an interrupted setup of other sources: never played, nothing goes on with it
+            drop_old_versions(old, old.link('current'), old.path('versions', tree_id))
+        want_space(root, NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE)
     else:
         want_space(root, NEED_NEW)
     if a.dry_run:

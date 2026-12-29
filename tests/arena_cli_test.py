@@ -182,9 +182,12 @@ class Folders(unittest.TestCase):
             self.assertTrue(st['ready'] and st['update_pending'] and st['shaders'], st)
             self.assertEqual(self.played(), 'a')
             self.assertEqual((self.cli('--play', '--offline')[1]['result']), 'played')
+        inst.TREE = self.tree('c')                              # the interrupted one is of other sources: its space comes back at the start
+        self.assertEqual(self.install()[0], 130)
+        self.assertEqual((len(os.listdir(self.root + '/versions')), self.played()), (2, 'a'))
         self.fail_at = None
         code, last = self.install()
-        self.assertEqual((code, last['result'], self.played()), (0, 'updated', 'b'), last)
+        self.assertEqual((code, last['result'], self.played()), (0, 'updated', 'c'), last)
         self.assertEqual(len(os.listdir(self.root + '/versions')), 1)
         self.assertFalse(os.path.lexists(self.root + '/pending'))
         self.assertEqual(self.cli('--play')[1]['code'], 50)
