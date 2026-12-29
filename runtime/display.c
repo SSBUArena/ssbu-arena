@@ -740,6 +740,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
  * is SDL's, which this thread's event pumping keeps current; nnpad_sdl.c flushes the queue on its own thread, so the
  * close request is caught by an event watch rather than read from the queue. */
 #include <SDL3/SDL.h>
+#include <signal.h>
 #include "plat/mac_main.h"
 /* U3: no loading animation in the SDL window yet (the Windows one is loading_anim.c) */
 static volatile LONG g_la_first = 1;
@@ -764,6 +765,17 @@ static int g_win_w, g_win_h;                          /* the windowed size, for 
 void display_set_window_mode(int mode) { InterlockedExchange(&g_mode_req, mode < 0 ? 0 : mode > 2 ? 2 : mode); }
 void display_set_client_size(int w, int h) { InterlockedExchange(&g_size_w, w); InterlockedExchange(&g_size_h, h); InterlockedExchange(&g_size_req, 1); }
 int display_window_mode(void) { return g_mode_now; }
+/* SSBU_SHOW=0 (the launcher's hidden starts: the shader preparation, the first save): on Windows that window stays outside the
+ * screen; here SDL's window is never shown, the Mac gets no Dock icon, and nothing is presented (a window that is not shown may
+ * never give a picture back: nvn_vk.c swapchain_create). */
+int display_hidden(void) {
+    static int h = -1;
+    if (h < 0) { const char *e = getenv("SSBU_SHOW"); h = e && *e && !atoi(e); }
+    return h;
+}
+/* The preparation is ended with SIGTERM (Cancel, or the launcher gone): the hold ends (nvn_vk_draw.c prep_first_hold) and saves
+ * what was made. A second SIGTERM, or 60 s, end it at once. */
+static void prep_term(int sig) { (void)sig; InterlockedExchange(&g_display_close, 1); alarm(60); }
 /* Wayland: a program cannot place its window, and a window without a frame stays as large as it was: borderless over the screen
  * is the desktop's fullscreen there (nothing is topmost, no mode change). */
 static int mode_is_full(LONG m) {
@@ -796,6 +808,12 @@ void menu_sdl_attach(void *window); void menu_sdl_service(void);      /* menu.cp
 extern void objc_msgSend(void);
 extern void *objc_getClass(const char *name);
 extern void *sel_registerName(const char *name);
+static void mac_no_dock(void) {                       /* NSApplicationActivationPolicyProhibited: no Dock icon, no menu bar, also when started from the .app */
+    typedef void *(*fn_o)(void *, void *);
+    typedef signed char (*fn_l)(void *, void *, long);
+    void *cls = objc_getClass("NSApplication"), *app = cls ? ((fn_o)objc_msgSend)(cls, sel_registerName("sharedApplication")) : NULL;
+    if (app) ((fn_l)objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 2);
+}
 static void mac_set_app_icon(void) {
     char ico[MAX_PATH];
     DWORD n = GetModuleFileNameA(NULL, ico, MAX_PATH);
@@ -875,24 +893,39 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     if (!access(own, R_OK)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, own);
     else if (!access("/opt/homebrew/lib/libvulkan.1.dylib", R_OK)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "/opt/homebrew/lib/libvulkan.1.dylib");
 #endif
+    const char *only = getenv("SSBU_PREPARE_ONLY");
+    if (display_hidden() && only && atoi(only)) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = prep_term; sa.sa_flags = (int)(SA_RESTART | SA_RESETHAND | SA_ONSTACK);
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGTERM, &sa, NULL);
+    }
+#ifdef __APPLE__
+    if (display_hidden()) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+#endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { printf("display: SDL video cannot start: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
+#ifdef __APPLE__
+    if (display_hidden()) mac_no_dock();                /* after SDL made its own NSApplication */
+#endif
     keep_awake_request();      /* after video starts: the posix shim calls SDL_DisableScreenSaver, which fails before it */
     const GfxOptions *go = gfx_options();
     int cw = go->width, ch = go->height;
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
-    if (go->window_mode) {
+    if (display_hidden()) flags |= SDL_WINDOW_HIDDEN;
+    else if (go->window_mode) {
         const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
         if (dm) { cw = dm->w; ch = dm->h; }
         flags |= mode_is_full(go->window_mode) ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_BORDERLESS;
     }
-    printf("display: window %s, client %dx%d (graphics.ini), SDL video driver %s\n", go->window_mode == 2 ? "fullscreen" : go->window_mode ? "borderless" : "windowed", cw, ch, SDL_GetCurrentVideoDriver());
+    printf("display: window %s, client %dx%d (graphics.ini), SDL video driver %s\n", display_hidden() ? "not shown (SSBU_SHOW=0)" : go->window_mode == 2 ? "fullscreen" : go->window_mode ? "borderless" : "windowed", cw, ch, SDL_GetCurrentVideoDriver());
     SDL_Window *w = SDL_CreateWindow(g_title, cw, ch, flags);
     if (!w) { printf("display: SDL_CreateWindow failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
 #ifdef __APPLE__
-    mac_set_app_icon();
+    if (!display_hidden()) mac_set_app_icon();
 #endif
 #ifdef __linux__
-    window_icon(w);
+    if (!display_hidden()) window_icon(w);
 #endif
     SDL_AddEventWatch(close_watch, NULL);
     g_win_w = go->width; g_win_h = go->height; g_mode_now = go->window_mode;
@@ -904,7 +937,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 8)) { while (SDL_PollEvent(&e)) {} }       /* the watch saw them; the keyboard state is current */
         plat_window_service();
-        window_mode_service(w);
+        if (!display_hidden()) window_mode_service(w);
         menu_sdl_service();
     }
     return 0;

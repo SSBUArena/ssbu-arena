@@ -302,6 +302,9 @@ static int g_inst_caps2;                              /* (M105) VK_KHR_get_surfa
 /* Returns 0 when there is nothing to present to (a minimised window has a zero-sized surface). */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
+#ifndef _WIN32
+    { int display_hidden(void); if (display_hidden()) return 0; }             /* display.c: a window that is never shown */
+#endif
     if (g_surf_retry_at && GetTickCount64() < g_surf_retry_at) return 0;      /* (amd-0279) SSBU_VK_SURFACE_SOFT: not asked again before 0.5 s */
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.gpu, V.surface, &caps);
     if (r != VK_SUCCESS) { if (vk_surface_soft(r)) return 0; vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r); }
@@ -740,7 +743,7 @@ int nvn_vk_init(void *hwnd) {
 
     int ok = swapchain_create();
     printf("nvn_vk: swapchain %ux%u, %u images, format %d, present mode %s%s\n", (unsigned)V.extent.width, (unsigned)V.extent.height, (unsigned)V.image_count, (int)V.format.format, k_mode[V.mode],
-           ok ? "" : " (the window has no area yet: created at the first present)");
+           ok ? "" : " (none now: the window has no area, or is not shown)");
     fflush(stdout);
     V.alive = 1;
     vkd_init();

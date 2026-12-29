@@ -4710,6 +4710,7 @@ static void prep_first_hold(LONG64 frame) {
         if (InterlockedExchange(&g_pcsave_want, 0)) pcache_save_at(1, 1);
     }
     fflush(stdout);
+    if (only && stopped == 1) pcache_save_at(0, 0);     /* Cancel: this process ends here, not on the exit path */
     if (only) prep_only_end(1, "stopped");
 }
 static void vk_present(void *arg) { vk_present2(arg, 0); }

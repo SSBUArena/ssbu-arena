@@ -3425,6 +3425,7 @@ static void pcache_save_at(int where, int marker) {
     if (!data) {
         n = 0;
         if (vkGetPipelineCacheData(V.device, g_pcache, &n, NULL) != VK_SUCCESS || !n) { InterlockedDecrement(&g_pcache_saving); return; }
+        n += n / 8 + (16u << 20);                 /* the workers may add to it between the two calls (a preparation that was stopped) */
         if (!(data = malloc(n))) { InterlockedDecrement(&g_pcache_saving); return; }
         if (vkGetPipelineCacheData(V.device, g_pcache, &n, data) != VK_SUCCESS) { free(data); InterlockedDecrement(&g_pcache_saving); return; }
     }

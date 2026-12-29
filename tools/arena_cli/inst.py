@@ -147,8 +147,8 @@ def run(cmd, line, env=None, cwd=None, nice=0, tied=True, until=None, started=No
 
 
 def end(p):
-    """the program and what it started: asked to end, then ended"""
-    for sig, secs in ((signal.SIGTERM, 5), (signal.SIGKILL, 10)):
+    """the program and what it started: asked to end, then ended (a shader preparation saves what it made first)"""
+    for sig, secs in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
         try:
             os.killpg(p.pid, sig)
         except OSError:
@@ -354,7 +354,8 @@ class Install:
         os.makedirs(self.settings.saves(), exist_ok=True)
         host.open_files()
         self.show_logs()
-        return run([host.window(self, version_of(self.tree), env, line), self.main_elf, '0'], line, env=env, cwd=self.work, **how)
+        exe = self.exe if env.get('SSBU_SHOW') == '0' else host.window(self, version_of(self.tree), env, line)     # hidden: no .app, no .desktop entry
+        return run([exe, self.main_elf, '0'], line, env=env, cwd=self.work, **how)
 
     def show_logs(self):
         """the game's own logs too in the folder a player opens: a link logs/game that follows the version played"""
