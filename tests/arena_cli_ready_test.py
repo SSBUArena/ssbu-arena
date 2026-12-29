@@ -407,6 +407,89 @@ class Ready(Temp):
         self.assertEqual(env, {'VK_DRIVER_FILES': icd})
 
 
+class Window(Temp):
+    """the name and the icon a desktop shows for the game's window"""
+    def setUp(self):
+        super().setUp()
+        self.root, self.said = os.path.join(self.d, 'SSBU $Arena 100%'), []
+        self.tree = os.path.join(self.root, 'versions', 'v1')
+        work = os.path.join(self.tree, 'build', 'work')
+        self.png = {px: b'\x89PNG' + bytes([px & 255]) * px for px in (16, 32, 64, 128, 256)}
+        at, table, body = 6 + 16 * len(self.png), b'', b''
+        for px, d in self.png.items():
+            table += struct.pack('<BB6xII', px & 255, px & 255, len(d), at + len(body))
+            body += d
+        put(os.path.join(self.tree, 'media', 'arena.ico'), struct.pack('<3H', 0, 1, len(self.png)) + table + body)
+        for n in (host.GAME_EXE, 'libopus.0.dylib', 'prog_skip.bin'):
+            put(os.path.join(work, n), b'x')
+        self.it = types.SimpleNamespace(tree=self.tree, build=os.path.join(self.tree, 'build'), exe=os.path.join(work, host.GAME_EXE), path=lambda *p: os.path.join(self.root, *p))
+        self.set(host, 'data_home', lambda: os.path.join(self.d, 'share'))
+        self.set(host, 'LIB_EXT', '.dylib')
+
+    def test_mac(self):
+        links = {}
+        self.set(host, 'MAC', True)
+        self.set(host.os, 'symlink', lambda to, link: links.__setitem__(os.path.basename(link), os.path.normpath(os.path.join(os.path.dirname(link), to))))
+        env = {}
+        exe = host.window(self.it, '0.2.95', env, self.said.append)
+        app = os.path.join(self.tree, 'build', 'SSBU Arena.app', 'Contents')
+        self.assertEqual((exe, env, self.said), (os.path.join(app, 'MacOS', host.GAME_EXE), {}, []))
+        work = os.path.dirname(self.it.exe)
+        self.assertEqual(links, {n: os.path.normpath(os.path.join(work, n)) for n in (host.GAME_EXE, 'libopus.0.dylib')})
+        with open(os.path.join(app, 'Info.plist'), 'rb') as f:
+            info = host.plistlib.load(f)
+        self.assertEqual((info['CFBundleName'], info['CFBundleExecutable'], info['CFBundleShortVersionString'], info['CFBundleIconFile']), ('SSBU Arena', host.GAME_EXE, '0.2.95', 'arena'))
+        with open(os.path.join(app, 'Resources', 'arena.icns'), 'rb') as f:
+            d = f.read()
+        self.assertEqual(struct.unpack_from('>4sI', d), (b'icns', len(d)))
+        at, found = 8, []
+        while at < len(d):
+            kind, size = struct.unpack_from('>4sI', d, at)
+            found.append((kind, d[at + 8:at + size]))
+            at += size
+        self.assertEqual(found, [(b'ic11', self.png[32]), (b'ic12', self.png[64]), (b'ic07', self.png[128]), (b'ic08', self.png[256])])
+
+    def test_linux(self):
+        self.set(host, 'MAC', False)
+        env = {}
+        self.assertEqual(host.window(self.it, '0.2.95', env, self.said.append), self.it.exe)
+        self.assertEqual((env['SDL_APP_ID'], self.said), ('ssbu-arena', []))
+        with open(host.desktop_file(), encoding='utf-8') as f:
+            lines = f.read().splitlines()
+        icon = os.path.join(self.root, 'deps', 'ssbu-arena.png')
+        self.assertEqual(lines[0], '[Desktop Entry]')
+        for want in ('Name=SSBU Arena', 'StartupWMClass=ssbu-arena', 'NoDisplay=true', 'Icon=' + icon.replace('\\', '\\\\')):
+            self.assertIn(want, lines)
+        self.assertIn('\\\\$Arena 100%%', [x for x in lines if x.startswith('Exec=')][0])
+        with open(icon, 'rb') as f:
+            self.assertEqual(f.read(), self.png[256])
+        when = os.stat(icon).st_mtime_ns
+        host.window(self.it, '0.2.95', env, self.said.append)
+        self.assertEqual(os.stat(icon).st_mtime_ns, when)                  # (written once)
+        host.forget_window(self.root + ' 2')
+        self.assertTrue(os.path.isfile(host.desktop_file()))                # another install's
+        host.forget_window(self.root)
+        self.assertFalse(os.path.exists(host.desktop_file()))
+        host.forget_window(self.root)
+
+    def test_without(self):
+        """no icon file, no place to write: the game starts all the same"""
+        os.remove(os.path.join(self.tree, 'media', 'arena.ico'))
+        self.set(host, 'MAC', False)
+        self.assertEqual(host.window(self.it, '1', {}, self.said.append), self.it.exe)
+        put(os.path.join(self.d, 'file'), b'')
+        self.set(host, 'data_home', lambda: os.path.join(self.d, 'file'))
+        self.assertEqual(host.window(self.it, '1', {}, self.said.append), self.it.exe)
+        self.assertEqual(len(self.said), 1)
+
+    def test_processes(self):
+        it = inst.Install(self.root)
+        base = it.path('versions') + '/'
+        self.set(host, 'processes', lambda: [(1, base + 'v1/build/work/' + host.GAME_EXE), (2, base + 'v1/build/SSBU Arena.app/Contents/MacOS/' + host.GAME_EXE), (3, base + 'v1/prebuilt/' + host.GAME_EXE),
+                                             (4, '/elsewhere/versions/v1/build/work/' + host.GAME_EXE), (5, base + 'v1/build/work/other')])
+        self.assertEqual(it.game_pids(), [1, 2])
+
+
 class Package(Temp):
     """scripts/make_cli_package.py: one archive per system"""
     def runtime(self, target, **change):

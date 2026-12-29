@@ -378,6 +378,8 @@ def uninstall(a, out):
         os.rmdir(it.root)
     if remembered and not left:
         os.unlink(names)
+    if host.LINUX:
+        host.forget_window(it.root)
     out.emit('done', ok=True, code=0, result='removed', removed=[it.root], removed_entries=mine, left=left, **kv)
     return 0
 

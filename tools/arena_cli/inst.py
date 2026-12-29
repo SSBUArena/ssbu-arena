@@ -260,8 +260,8 @@ class Install:
 
     def game_pids(self):
         base = self.path('versions') + '/'
-        return [pid for pid, exe in host.processes() if exe.startswith(base) and os.path.basename(os.path.dirname(exe)) == 'work'
-                and os.path.basename(exe) == host.GAME_EXE]
+        folders = '/build/work/', '/build/%s.app/Contents/MacOS/' % host.NAME            # (a Mac says the path it was started by)
+        return [pid for pid, exe in host.processes() if exe.startswith(base) and exe.endswith(tuple(f + host.GAME_EXE for f in folders))]
 
     # -------------------------------------------------------------------------------------------------- the files' list
     def write_list(self):
@@ -353,7 +353,7 @@ class Install:
         os.makedirs(os.path.join(self.build, 'cache'), exist_ok=True)
         os.makedirs(self.settings.saves(), exist_ok=True)
         host.open_files()
-        return run([self.exe, self.main_elf, '0'], line, env=env, cwd=self.work, **how)
+        return run([host.window(self, version_of(self.tree), env, line), self.main_elf, '0'], line, env=env, cwd=self.work, **how)
 
     def menu_missing(self):
         return not os.path.isdir(os.path.join(self.build, 'characters', 'arena_menu', 'ui'))

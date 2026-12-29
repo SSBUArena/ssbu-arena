@@ -4,9 +4,11 @@ import glob
 import hashlib
 import os
 import platform
+import plistlib
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 
@@ -103,6 +105,104 @@ def game_env(env, work):
             if os.path.isfile(p):
                 env['VK_DRIVER_FILES'] = p
                 break
+
+
+# ------------------------------------------------------------------------------------------ the game's name and icon on the desktop
+NAME, APP_ID = 'SSBU Arena', 'ssbu-arena'
+
+
+def pictures(ico):
+    """{pixels: PNG} of an .ico file ({}: there is none)"""
+    try:
+        with open(ico, 'rb') as f:
+            d = f.read()
+        out = {}
+        for i in range(struct.unpack_from('<H', d, 4)[0]):
+            w, size, at = struct.unpack_from('<B7xII', d, 6 + 16 * i)
+            if d[at:at + 4] == b'\x89PNG':
+                out[w or 256] = d[at:at + size]
+        return out
+    except (OSError, struct.error):
+        return {}
+
+
+def same(path, data):
+    """the file has this content; it is written when it had not"""
+    try:
+        with open(path, 'rb') as f:
+            if f.read() == data:
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.tmp', 'wb') as f:
+        f.write(data)
+    os.replace(path + '.tmp', path)
+
+
+def icns(of):
+    """a macOS icon file from PNG pictures"""
+    parts = b''.join(kind + struct.pack('>I', 8 + len(of[px])) + of[px] for kind, px in ((b'ic11', 32), (b'ic12', 64), (b'ic07', 128), (b'ic08', 256)) if px in of)
+    return b'icns' + struct.pack('>I', 8 + len(parts)) + parts
+
+
+def mac_app(exe, app, version, ico):
+    """(macOS) an app around the game's program -> the path to start it by: the Dock shows an app's name, and a bare program's file name
+    ("ssbu_native"). The program and the libraries beside it stay where they are, the app has links to them."""
+    work, contents = os.path.dirname(exe), os.path.join(app, 'Contents')
+    info = dict(CFBundleDevelopmentRegion='en', CFBundleDisplayName=NAME, CFBundleName=NAME, CFBundleExecutable=os.path.basename(exe), CFBundleIconFile='arena',
+                CFBundleIdentifier='com.ssbuarena.game', CFBundleInfoDictionaryVersion='6.0', CFBundlePackageType='APPL', CFBundleShortVersionString=version,
+                CFBundleVersion=version, LSApplicationCategoryType='public.app-category.action-games', LSSupportsGameMode=True, NSHighResolutionCapable=True,
+                NSLocalNetworkUsageDescription=NAME + ' finds the players of local and online matches on your network.')
+    for n in [os.path.basename(exe)] + sorted(n for n in os.listdir(work) if n.endswith(LIB_EXT)):
+        link, to = os.path.join(contents, 'MacOS', n), os.path.relpath(os.path.join(work, n), os.path.join(contents, 'MacOS'))
+        if not os.path.islink(link) or os.readlink(link) != to:
+            os.makedirs(os.path.dirname(link), exist_ok=True)
+            if os.path.lexists(link):
+                os.unlink(link)
+            os.symlink(to, link)
+    same(os.path.join(contents, 'Resources', 'arena.icns'), icns(pictures(ico)))
+    same(os.path.join(contents, 'Info.plist'), plistlib.dumps(info))
+    return os.path.join(contents, 'MacOS', os.path.basename(exe))
+
+
+def desktop_file():
+    return os.path.join(data_home(), 'applications', APP_ID + '.desktop')
+
+
+def desktop_entry(start, icon, ico):
+    """(Linux) the name and the icon a desktop shows for the game's window: the window says APP_ID (its class on X11, its app id on
+    Wayland), the desktop looks for the .desktop file of that name. Not in the menus: the game is started from OpenSmash's launcher."""
+    of = pictures(ico)
+    if of:
+        same(icon, of[max(of)])
+    quoted = re.sub(r'(["`$\\])', r'\\\\\1', start).replace('%', '%%')
+    same(desktop_file(), ('[Desktop Entry]\nType=Application\nName=%s\nExec="%s" --play --offline\nIcon=%s\nStartupWMClass=%s\nTerminal=false\nNoDisplay=true\n'
+                          'Categories=Game;\n' % (NAME, quoted, icon.replace('\\', '\\\\'), APP_ID)).encode())
+
+
+def window(it, version, env, note):
+    """the game's window with its own name and icon -> the program to start; without them it is started all the same"""
+    ico = os.path.join(it.tree, 'media', 'arena.ico')
+    try:
+        if MAC:
+            return mac_app(it.exe, os.path.join(it.build, NAME + '.app'), version, ico)
+        env.update(SDL_APP_ID=APP_ID, SDL_APP_NAME=NAME)
+        desktop_entry(it.path('SSBU-Arena'), it.path('deps', APP_ID + '.png'), ico)
+    except OSError as e:
+        note("the window's name and icon: %s" % e)
+    return it.exe
+
+
+def forget_window(root):
+    """(uninstall, Linux) the .desktop file, when it is this install's"""
+    try:
+        with open(desktop_file(), encoding='utf-8') as f:
+            mine = '\nIcon=' + os.path.join(root, '').replace('\\', '\\\\') in f.read()
+        if mine:
+            os.unlink(desktop_file())
+    except OSError:
+        pass
 
 
 def open_files():
