@@ -169,16 +169,16 @@ static void mu_shot_write(void) {
     vkDestroyBuffer(V.device, g_mu.shot, NULL); vmem_free(g_mu.shot_mem); g_mu.shot = NULL;
     menu_shot_done(g_mu.shot_path, w, h, ok);
 }
-static void menu_vk_draw(uint32_t index) {
-    if (!menu_enabled() || g_mu.failed) return;
+static int menu_vk_draw(uint32_t index) {
+    if ((!menu_enabled() && !menu_loading_active()) || g_mu.failed) return 0;
     mu_shot_write();
     MenuDraw d;
-    if (!menu_frame((int)V.extent.width, (int)V.extent.height, &d) || !d.nidx || !d.nvtx) return;
+    if (!menu_frame((int)V.extent.width, (int)V.extent.height, &d) || !d.nidx || !d.nvtx) return 0;
     VkFormat fmt = V.format.format;
     mu_pipeline(fmt);
     mu_font();
     VkImageView view = mu_view(index);
-    if (!g_mu.font_ok || !view) return;
+    if (!g_mu.font_ok || !view) return 0;
     int r = g_mu.ring = (g_mu.ring + 1) % MU_RING;
     mu_buf(&g_mu.vb[r], &g_mu.vbm[r], &g_mu.vcap[r], (uint64_t)d.nvtx * 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     mu_buf(&g_mu.ib[r], &g_mu.ibm[r], &g_mu.icap[r], (uint64_t)d.nidx * 2, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
@@ -228,4 +228,5 @@ static void menu_vk_draw(uint32_t index) {
         }
     }
     g_mu.frames++;
+    return 1;
 }

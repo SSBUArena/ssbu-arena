@@ -2366,11 +2366,13 @@ static const char *exe_dir(void) {
     if (!dir[0]) { ssize_t k = self_exe_path(dir, sizeof dir - 1); if (k > 0) { dir[k] = 0; char *s = strrchr(dir, '/'); if (s) *s = 0; } else strcpy(dir, "."); }
     return dir;
 }
-static void *sys_dlopen(const char *name) {        /* a system library by its plain name */
-    void *h = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+static void *sys_dlopen(const char *name) {        /* a system library by its plain name: the prebuilt runtime's own copy beside the exe first */
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%s/%s", exe_dir(), name);
+    void *h = name[0] != '/' && !access(p, R_OK) ? dlopen(p, RTLD_NOW | RTLD_LOCAL) : NULL;
+    if (!h) h = dlopen(name, RTLD_NOW | RTLD_LOCAL);
 #ifdef __APPLE__                                  /* dyld does not search Homebrew's folders by itself */
     static const char *const dirs[] = {"/opt/homebrew/lib/", "/usr/local/lib/"};
-    char p[PATH_MAX];
     for (int i = 0; !h && name[0] != '/' && i < 2; i++) { snprintf(p, sizeof p, "%s%s", dirs[i], name); h = dlopen(p, RTLD_NOW | RTLD_LOCAL); }
 #endif
     return h;
@@ -2932,6 +2934,83 @@ void plat_print_build_identity(const char *exe, size_t dir_len) {
     for (char *q = dir; *q; q++) if (*q == '\\') *q = '/';
     BuildIdArg a = {dir, strlen(dir)};
     dl_iterate_phdr(build_identity_one, &a);
+}
+
+/* SSBU_HUGE_CODE: the game library's code in 2 MB pages (off by default). A frame run again spends 13 % of its cycles waiting for the
+ * translation of code addresses (4,200 pages of 4 KB; measured on a Core i5-7400). The library's file cannot be mapped in 2 MB pages, so
+ * the blocks are copied to anonymous memory (MADV_HUGEPAGE: works with the system's setting at "madvise" or "always") and the copy is
+ * moved onto the same addresses with mremap, in one step. Same bytes, same addresses: hooks, dladdr and the crash report's names work as
+ * before. Called before the game's threads start; where a step fails the file's own pages stay.
+ *   0 = off, 1 = every whole 2 MB block of the code, a list of block numbers and ranges ("3,7-9") = those (tests) */
+#define HC_2M ((uintptr_t)2 << 20)
+static struct { uintptr_t text, text_end; } g_hc;       /* the library's code segment */
+static uint8_t g_hc_in[512];                            /* per 2 MB block from g_hc.text's first whole one: 1 = our copy */
+static uintptr_t g_hc_first;
+static int hc_find(struct dl_phdr_info *in, size_t size, void *arg) {
+    (void)size; (void)arg;
+    const char *b = in->dlpi_name ? strrchr(in->dlpi_name, '/') : NULL;
+    if (!b || strncmp(b + 1, "ssbu_game", 9)) return 0;
+    for (int i = 0; i < in->dlpi_phnum; i++)
+        if (in->dlpi_phdr[i].p_type == PT_LOAD && (in->dlpi_phdr[i].p_flags & PF_X)) { g_hc.text = in->dlpi_addr + in->dlpi_phdr[i].p_vaddr; g_hc.text_end = g_hc.text + in->dlpi_phdr[i].p_memsz; return 1; }
+    return 0;
+}
+static int hc_wanted(const char *e, int k) {
+    if (!strcmp(e, "1")) return 1;
+    for (const char *p = e; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL) {
+        char *q; long a = strtol(p, &q, 10), b = *q == '-' ? strtol(q + 1, NULL, 10) : a;
+        if (k >= a && k <= b) return 1;
+    }
+    return 0;
+}
+void plat_huge_code(void) {
+    const char *e = getenv("SSBU_HUGE_CODE");
+    if (!e || !*e || !strcmp(e, "0")) return;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (!dl_iterate_phdr(hc_find, NULL)) return;
+    uintptr_t lo = (g_hc.text + HC_2M - 1) & ~(HC_2M - 1), hi = g_hc.text_end & ~(HC_2M - 1);
+    int n = hi > lo ? (int)((hi - lo) / HC_2M) : 0, done = 0, bad = 0;
+    if (n > (int)sizeof g_hc_in) n = sizeof g_hc_in;
+    g_hc_first = lo;
+    for (int k = 0; k < n && !bad; k++) {
+        if (!hc_wanted(e, k)) continue;
+        uint8_t *r = mmap(NULL, 2 * HC_2M, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (r == MAP_FAILED) { bad = errno; break; }
+        uintptr_t c = ((uintptr_t)r + HC_2M - 1) & ~(HC_2M - 1), at = lo + k * HC_2M;
+        if (c > (uintptr_t)r) munmap(r, c - (uintptr_t)r);
+        if ((uintptr_t)r + 2 * HC_2M > c + HC_2M) munmap((void *)(c + HC_2M), (uintptr_t)r + HC_2M - c);
+        if (madvise((void *)c, HC_2M, MADV_HUGEPAGE)) bad = errno;
+        else {
+            memcpy((void *)c, (const void *)at, HC_2M);
+            if (mprotect((void *)c, HC_2M, PROT_READ | PROT_EXEC) || mremap((void *)c, HC_2M, HC_2M, MREMAP_MAYMOVE | MREMAP_FIXED, (void *)at) == MAP_FAILED) bad = errno;
+        }
+        if (bad) munmap((void *)c, HC_2M);
+        else { g_hc_in[k] = 1; done++; }
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long huge = -1;                                     /* how many the system really gave: AnonHugePages over the code */
+    FILE *f = fopen("/proc/self/smaps", "r");
+    if (f) {
+        char l[600]; int in = 0; unsigned long a, b, kb; huge = 0;
+        while (fgets(l, sizeof l, f)) {
+            if (sscanf(l, "%lx-%lx ", &a, &b) == 2) in = a < hi && b > lo;
+            else if (in && sscanf(l, "AnonHugePages: %lu", &kb) == 1) huge += (long)kb / 2048;
+        }
+        fclose(f);
+    }
+    printf("huge code pages: %d of the %d blocks of 2 MB of the game library's code copied, %ld in 2 MB pages, %.0f ms%s%s (SSBU_HUGE_CODE)\n", done, n, huge,
+           (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6, bad ? "; stopped: " : "", bad ? strerror(bad) : "");
+}
+/* hook_host.c: n bytes of code written at `at`. Inside a copied block through /proc/self/mem: a change of the rights of 4 KB would split
+ * the 2 MB page. 0 = not one of ours, or not written: the caller does it the usual way */
+int plat_code_write(void *at, const void *src, size_t n) {
+    uintptr_t a = (uintptr_t)at;
+    if (!g_hc_first || a < g_hc_first || (a + n - 1 - g_hc_first) / HC_2M >= sizeof g_hc_in || !g_hc_in[(a - g_hc_first) / HC_2M] || !g_hc_in[(a + n - 1 - g_hc_first) / HC_2M]) return 0;
+    int fd = open("/proc/self/mem", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t k = pwrite(fd, src, n, (off_t)a);
+    close(fd);
+    return k == (ssize_t)n && !memcmp(at, src, n);
 }
 #else
 /* macOS: each loaded image of the exe's folder with its modification time, size and the linker's UUID (LC_UUID) */

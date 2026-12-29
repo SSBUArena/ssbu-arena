@@ -259,6 +259,10 @@ static HkSite *hk_site_make(uint64_t addr, uint8_t *target) {
     int32_t rel = (int32_t)(mem - (target + 5));
     memcpy(patch + 1, &rel, 4);
     DWORD old;
+#ifdef __linux__
+    int plat_code_write(void *, const void *, size_t);  /* (code in 2 MB pages, SSBU_HUGE_CODE: plat_posix.c) */
+    if (plat_code_write(target, patch, 5)) { *hk_site_slot(addr) = s; return s; }
+#endif
     if (!VirtualProtect(target, 5, PAGE_EXECUTE_READWRITE, &old)) { snprintf(g_hk_error, sizeof g_hk_error, "cannot write the code page of %llx", (unsigned long long)addr); free(s); return NULL; }
     memcpy(target, patch, 5);
     VirtualProtect(target, 5, old, &old);

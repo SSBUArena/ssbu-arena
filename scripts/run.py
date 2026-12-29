@@ -146,7 +146,7 @@ def main():
     # ones after an update are copied at once (the build copies them only at link)
     for name in ('arena.ico', 'loading_kirby.png'):
         logo = os.path.join(REPO, 'media', name)
-        if os.path.isfile(logo) and not (a.linux or a.mac):
+        if os.path.isfile(logo) and not a.linux:
             dst = os.path.join(work, name)
             try:
                 if not os.path.isfile(dst) or open(dst, 'rb').read() != open(logo, 'rb').read():

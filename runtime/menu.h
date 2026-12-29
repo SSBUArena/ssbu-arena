@@ -33,6 +33,10 @@ typedef struct {
     int nvtx, nidx, ncmd;
     float disp_w, disp_h;
 } MenuDraw;
+/* Mac/Linux shader loading / preparation screen (ImGui + Arena logo, no GDI+ / Kirby asset) */
+void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note);
+int  menu_loading_active(void);
+
 int  menu_frame(int width, int height, MenuDraw *out);      /* 1 = something to draw this frame (out filled, valid until the next call) */
 const unsigned char *menu_font_rgba(int *w, int *h);         /* the font atlas, after the first menu_frame that returned 1 */
 int  menu_shot_wanted(char *path, int n);                    /* SSBU_MENU_TEST: 1 = read the swapchain image back after drawing this frame, into path */

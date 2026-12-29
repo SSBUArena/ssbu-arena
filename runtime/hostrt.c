@@ -63,6 +63,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x157c100, 0x157c100},     /* squad init (debug_mode.c); found on the 13.0.5 dump */
     {0x1589830, 0x1589830},     /* squad step (debug_mode.c); found on the 13.0.5 dump */
     {0x158a360, 0x158a360},     /* squad hook 4 (debug_mode.c); found on the 13.0.5 dump */
+    {0x167ebf0, 0x167ebf0}, /* network error queue (debug_mode.c errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
     {0x1685520, 0x1685520}, /* step counter call (competitive.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1685cb0, 0x1685cb0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x1698160, 0x1698160}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
@@ -71,9 +72,14 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x16ad190, 0x16acff0}, /* result phase 2 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16adb80, 0x16ad9e0}, /* result phase 3 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16adf70, 0x16addd0}, /* result phase 4 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x16cbe3c, 0x16cbc9c}, /* fight netcode, the peer-loss error queued, return address (errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
     {0x16ccae0, 0x16cc940},     /* input delay of a local-wireless match (ldn_online.inc), starts; 400 bytes in both */
     {0x16cd000, 0x16cce60}, /* fight netcode's clock reads, start of the range (debug_mode.c, SSBU_ONLINE_RB_CLOCK); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x16cd070, 0x16cced0}, /* fight netcode, session stop, start of the range (errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
+    {0x16cd774, 0x16cd5d4}, /* fight netcode, session stop, end of the range (errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
     {0x16ce960, 0x16ce7c0}, /* fight netcode's end (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x16cfdac, 0x16cfc0c}, /* fight netcode, error queued, return address (errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
+    {0x16cfde4, 0x16cfc44}, /* fight netcode, error queued, return address (errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
     {0x16d5ff0, 0x16d5e50}, /* fight netcode (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16d78d0, 0x16d7730}, /* fight netcode (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16e0000, 0x16dfe60}, /* fight netcode's clock reads, end of the range (debug_mode.c), inside a function; 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -100,18 +106,21 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x17e4940, 0x17e4900}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x197c2f0, 0x197c2f0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x197d5f0, 0x197d5f0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
-    {0x1a19c48, 0x1a19c48}, /* select panel, row 1 call site (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a19cf4, 0x1a19cf4}, /* select panel icon call site (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1b4a0, 0x1a1b4a0}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1ba90, 0x1a1ba90}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1bc20, 0x1a1bc20}, /* select panel icon (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1be30, 0x1a1be30}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1c070, 0x1a1c070}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1c140, 0x1a1c140}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a292d8, 0x1a292d8}, /* select panel build, row 2 call site (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a292ec, 0x1a292ec}, /* select panel build icon call site (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a29334, 0x1a29334}, /* select panel build, row 3 call site (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x1a29350, 0x1a29350}, /* select panel build call site (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a028b0, 0x1a028b0}, /* player type set (nnapplet.c, the amiibo panel); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
+    {0x1a19c48, 0x1a19c48}, /* select panel, row 1 call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a19cf4, 0x1a19cf4}, /* select panel icon call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1b4a0, 0x1a1b4a0}, /* select panel number setter (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1ba90, 0x1a1ba90}, /* select panel number setter (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1bc20, 0x1a1bc20}, /* select panel icon (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1be30, 0x1a1be30}, /* select panel number setter (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1c070, 0x1a1c070}, /* select panel number setter (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1c140, 0x1a1c140}, /* select panel number setter (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1dbf0, 0x1a1dbf0}, /* player type change (nnapplet.c, the amiibo panel); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
+    {0x1a1fa30, 0x1a1fa30}, /* player type request (nnapplet.c, the amiibo panel); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
+    {0x1a292d8, 0x1a292d8}, /* select panel build, row 2 call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a292ec, 0x1a292ec}, /* select panel build icon call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a29334, 0x1a29334}, /* select panel build, row 3 call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x1a29350, 0x1a29350}, /* select panel build call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1af97f0, 0x1af97f0},     /* PalletMenu layout controller (competitive.c comp_pallet_ready, and a function pointer comp_pallet checks), starts */
     {0x1af9ee0, 0x1af9ee0},     /* the other function pointer comp_pallet checks (competitive.c), starts */
     {0x1bccfc0, 0x1bccfc0}, /* waiting room's plate layout (debug_mode.c, Online); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -227,12 +236,12 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x3777d50, 0x3778300}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x37781b0, 0x3778760}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x3779b70, 0x377a120}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x3779cd0, 0x377a280}, /* number formatter (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x3779cd0, 0x377a280}, /* number formatter (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x37857f0, 0x3785da0}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
-    {0x37a1cc0, 0x37a2270}, /* text pane set (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x37a1cc0, 0x37a2270}, /* text pane set (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x37a3ea0, 0x37a4450}, /* message text (newmodule_host.c) */
     {0x37a3fc0, 0x37a4570}, /* message label exists (newmodule_host.c) */
-    {0x37ad390, 0x37ad940}, /* panels' number (online_mastery.c, 13.0.4 only); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x37ad390, 0x37ad940}, /* panels' number (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x37cc810, 0x37ccdc0}, /* job worker make (os_threads.c, SSBU_JOB_WORKERS); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x37df7e0, 0x37dfd90},     /* SRV destructor (r1_ring.c SRVDIAG); found on the 13.0.5 dump */
     {0x37df8b0, 0x37dfe60},     /* SRV destructor 2 (r1_ring.c SRVDIAG); found on the 13.0.5 dump */
@@ -307,6 +316,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x157c100, 0x157c100},     /* squad init (debug_mode.c) */
     {0x1589830, 0x1589830},     /* squad step (debug_mode.c) */
     {0x158a360, 0x158a360},     /* squad hook 4 (debug_mode.c) */
+    {0x167ebf0, 0x167ebf0}, /* network error queue (debug_mode.c errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
     {0x1685520, 0x1685520}, /* step counter call (competitive.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1685cb0, 0x1685cb0},     /* Battle Arena squad (debug_mode.c) */
     {0x1698160, 0x1698160},     /* Battle Arena squad (debug_mode.c) */
@@ -315,9 +325,14 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x16ad190, 0x16ad190}, /* result phase 2 (online_elo.c, trace); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16adb80, 0x16adb80}, /* result phase 3 (online_elo.c, trace); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16adf70, 0x16adf70}, /* result phase 4 (online_elo.c, trace); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x16cbe3c, 0x16cbe3c}, /* fight netcode, the peer-loss error queued, return address (errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
     {0x16ccae0, 0x16ccae0},     /* input delay of a local-wireless match (ldn_online.inc) */
     {0x16cd000, 0x16cd000}, /* fight netcode's clock reads, start of the range (debug_mode.c, SSBU_ONLINE_RB_CLOCK); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x16cd070, 0x16cd070}, /* fight netcode, session stop, start of the range (errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
+    {0x16cd774, 0x16cd774}, /* fight netcode, session stop, end of the range (errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
     {0x16ce960, 0x16ce960}, /* fight netcode's end (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x16cfdac, 0x16cfdac}, /* fight netcode, error queued, return address (errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
+    {0x16cfde4, 0x16cfde4}, /* fight netcode, error queued, return address (errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
     {0x16d5ff0, 0x16d5ff0}, /* fight netcode (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16d78d0, 0x16d78d0}, /* fight netcode (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16e0000, 0x16e0000}, /* fight netcode's clock reads, end of the range (debug_mode.c), inside a function; 13.0.2 dump: fingerprint, own function same size (issue #10) */
@@ -344,18 +359,21 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x17e4940, 0x17e4940},     /* Battle Arena squad (debug_mode.c) */
     {0x197c2f0, 0x197c2d0},     /* Battle Arena squad (debug_mode.c) */
     {0x197d5f0, 0x197d5d0},     /* Battle Arena squad (debug_mode.c) */
-    {0x1a19c48, 0x1a19c28}, /* select panel, row 1 call site (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a19cf4, 0x1a19cd4}, /* select panel icon call site (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1b4a0, 0x1a1b480}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1ba90, 0x1a1ba70}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1bc20, 0x1a1bc00}, /* select panel icon (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1be30, 0x1a1be10}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1c070, 0x1a1c050}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a1c140, 0x1a1c120}, /* select panel number setter (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a292d8, 0x1a292b8}, /* select panel build, row 2 call site (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a292ec, 0x1a292cc}, /* select panel build icon call site (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a29334, 0x1a29314}, /* select panel build, row 3 call site (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x1a29350, 0x1a29330}, /* select panel build call site (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a028b0, 0x1a02890}, /* player type set (nnapplet.c, the amiibo panel); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
+    {0x1a19c48, 0x1a19c28}, /* select panel, row 1 call site (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a19cf4, 0x1a19cd4}, /* select panel icon call site (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1b4a0, 0x1a1b480}, /* select panel number setter (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1ba90, 0x1a1ba70}, /* select panel number setter (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1bc20, 0x1a1bc00}, /* select panel icon (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1be30, 0x1a1be10}, /* select panel number setter (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1c070, 0x1a1c050}, /* select panel number setter (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1c140, 0x1a1c120}, /* select panel number setter (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a1dbf0, 0x1a1dbd0}, /* player type change (nnapplet.c, the amiibo panel); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
+    {0x1a1fa30, 0x1a1fa10}, /* player type request (nnapplet.c, the amiibo panel); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
+    {0x1a292d8, 0x1a292b8}, /* select panel build, row 2 call site (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a292ec, 0x1a292cc}, /* select panel build icon call site (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a29334, 0x1a29314}, /* select panel build, row 3 call site (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x1a29350, 0x1a29330}, /* select panel build call site (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1af97f0, 0x1af97d0},     /* PalletMenu layout controller (competitive.c comp_pallet_ready, and a function pointer comp_pallet checks) */
     {0x1af9ee0, 0x1af9ec0},     /* the other function pointer comp_pallet checks (competitive.c) */
     {0x1bccfc0, 0x1bccfa0}, /* waiting room's plate layout (debug_mode.c, Online); 13.0.2 dump: fingerprint, own function same size (issue #10) */
@@ -466,12 +484,12 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x3777d50, 0x3777950}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x37781b0, 0x3777db0}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x3779b70, 0x3779770}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.2 dump: fingerprint, own function same size (issue #10) */
-    {0x3779cd0, 0x37798d0}, /* number formatter (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x3779cd0, 0x37798d0}, /* number formatter (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x37857f0, 0x37853f0},     /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
-    {0x37a1cc0, 0x37a18c0}, /* text pane set (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x37a1cc0, 0x37a18c0}, /* text pane set (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x37a3ea0, 0x37a3aa0},     /* message text (newmodule_host.c) */
     {0x37a3fc0, 0x37a3bc0},     /* message label exists (newmodule_host.c) */
-    {0x37ad390, 0x37acf90}, /* panels' number (online_mastery.c, 13.0.4 only); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x37ad390, 0x37acf90}, /* panels' number (online_mastery.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x37cc810, 0x37cc410}, /* job worker make (os_threads.c, SSBU_JOB_WORKERS); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x37df7e0, 0x37df3e0},     /* SRV destructor (r1_ring.c SRVDIAG) */
     {0x37df8b0, 0x37df4b0},     /* SRV destructor 2 (r1_ring.c SRVDIAG) */
@@ -516,7 +534,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
 /* 13.0.2's read-only data starts where 13.0.4's does but parts of it moved by different amounts (0 before 0x452ac40,
  * then +0x190..+0x1c0, +0x140 at the end): each address is listed, found by its bytes and by the code that forms it */
 static const uint64_t g_ro_13_0_2[][2] = {
-    {0x42b2d67, 0x42b2d67},     /* "set_parts_score_0" (online_mastery.c SSBU_MASTERY_PROBE, 13.0.4 only): the same bytes, formed by 13.0.2's code (issue #10) */
+    {0x42b2d67, 0x42b2d67},     /* "set_parts_score_0" (online_mastery.c SSBU_MASTERY_PROBE): the same bytes, formed by 13.0.2's code (issue #10) */
     {0x4328a08, 0x4328a08},     /* "set_parts_score_2" (the same) */
     {0x436acbd, 0x436acbd},     /* "set_parts_score_1" (the same) */
     {0x4470aa8, 0x4470aa8},     /* shader stage offsets table (nvn_vk_m4.c) */
@@ -1497,7 +1515,7 @@ void report_and_exit(int code) {
     os_thread_report(stdout);
     module_coverage_report(stdout);
     if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fclose(g_trace); }
-    fflush(stdout);
+    log_drain();
     ExitProcess((UINT)code);
 }
 
@@ -1762,7 +1780,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     LONG me = (LONG)GetCurrentThreadId(), was = InterlockedCompareExchange(&owner, me, 0);
     if (was == me) {                                /* a fault inside the report itself ends the process */
         static volatile LONG flushed;               /* (0.2.85, stdout buffered) what the report printed so far, once (a fault inside this flush ends it at once) */
-        if (!InterlockedExchange(&flushed, 1)) fflush(stdout);
+        if (!InterlockedExchange(&flushed, 1)) log_drain();
         TerminateProcess(GetCurrentProcess(), 4);
     }
     if (was) {                                      /* not for ever: this thread may hold a lock that the report needs */
@@ -1828,15 +1846,18 @@ static void diag_modules(FILE *f) {
     FILE *m = fopen("/proc/self/maps", "r");
     if (!m) return;
     char line[600], last[300] = "";
+    unsigned long lo = 0, hi = 0;
     fprintf(f, "modules:\n");
     while (fgets(line, sizeof line, m)) {
         unsigned long a, b, off; char perm[8], path[512] = "";
         if (sscanf(line, "%lx-%lx %7s %lx %*s %*s %511s", &a, &b, perm, &off, path) < 4 || path[0] != '/' || perm[2] != 'x') continue;
         const char *bn = base_name(path);
-        if (!strcmp(bn, last)) continue;
+        if (!strcmp(bn, last)) { hi = b; continue; }    /* (one library in pieces: hooks change the rights of a page, SSBU_HUGE_CODE puts copies between) */
+        if (last[0]) fprintf(f, "  %016lx-%016lx  %s\n", lo, hi, last);
         snprintf(last, sizeof last, "%s", bn);
-        fprintf(f, "  %016lx-%016lx  %s\n", a - off, b, bn);
+        lo = a - off; hi = b;
     }
+    if (last[0]) fprintf(f, "  %016lx-%016lx  %s\n", lo, hi, last);
     fclose(m);
 }
 /* The crash report also goes to <exe name>_crash.txt next to the exe (appended; SSBU_REPORT_DIR: there), as on Windows.

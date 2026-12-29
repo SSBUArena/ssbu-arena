@@ -476,7 +476,7 @@ static void configure(void) {
     } else {                                        /* no online_mode: ON through a lobby, the file's or the public one (2026-10-20) */
         if (ini_value("online_server", v, sizeof v)) { if (is_off(v)) return; }
         else {
-#ifndef _WIN32                                          /* macOS: online play is new there: only when asked for, never the public lobby by itself */
+#ifndef _WIN32                                          /* macOS, Linux: online play is new there: only when asked for, never the public lobby by itself */
             return;
 #endif
             /* scripted test runs (key script, debug match, deterministic mode) stay offline unless they ask */
@@ -1816,6 +1816,23 @@ static int own_side_shown(int rt) {                        /* the number shown f
     return own;
 }
 
+/* the launcher's renewed pass: read into g_ticket_new, taken over by client_thread (g_ticket_new_n 1: there is one to take) */
+#include "file_look.h"
+static char g_ticket_new[sizeof g_ticket]; static volatile LONG g_ticket_new_n;
+static void ticket_look(void) {
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (g_ticket_new_n) return;
+    file_look_slow();
+    if (GetFileAttributesExA(g_ticket_file, GetFileExInfoStandard, &fa) && memcmp(&fa.ftLastWriteTime, &g_ticket_ft, sizeof g_ticket_ft) != 0) {
+        char nt[sizeof g_ticket] = ""; FILE *f = fopen(g_ticket_file, "rb");
+        if (f) { size_t r = fread(nt, 1, sizeof nt - 1, f); nt[r] = 0; fclose(f); }
+        nt[strcspn(nt, "\r\n \t")] = 0;
+        int ok = nt[0] && strchr(nt, '|') && strchr(nt, '.');
+        for (const char *q = nt; ok && *q; q++) if (*q < 0x20 || *q > 0x7e) ok = 0;
+        if (ok) { g_ticket_ft = fa.ftLastWriteTime; memcpy(g_ticket_new, nt, sizeof nt); InterlockedExchange(&g_ticket_new_n, 1); }
+    }
+}
+static DWORD WINAPI ticket_thread(void *p) { (void)p; for (;;) { ticket_look(); Sleep(2000); } }
 static DWORD WINAPI client_thread(LPVOID unused) {
     (void)unused;
     /* (0.2.47) the receive thread: it blocks in recvfrom and works for microseconds, but at normal priority it waited behind
@@ -1852,21 +1869,16 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                         "The lobby ends this game's online session 5 minutes after the pass", left > 0 ? "ends in less than 5 minutes" : "ended");
                 }
             }
-            WIN32_FILE_ATTRIBUTE_DATA fa;
-            if (GetFileAttributesExA(g_ticket_file, GetFileExInfoStandard, &fa) && memcmp(&fa.ftLastWriteTime, &g_ticket_ft, sizeof g_ticket_ft) != 0) {
-                char nt[sizeof g_ticket] = ""; FILE *f = fopen(g_ticket_file, "rb");
-                if (f) { size_t r = fread(nt, 1, sizeof nt - 1, f); nt[r] = 0; fclose(f); }
-                nt[strcspn(nt, "\r\n \t")] = 0;
-                int ok = nt[0] && strchr(nt, '|') && strchr(nt, '.');
-                for (const char *q = nt; ok && *q; q++) if (*q < 0x20 || *q > 0x7e) ok = 0;
-                if (ok) {
-                    g_ticket_ft = fa.ftLastWriteTime;
-                    if (strcmp(nt, g_ticket)) {
-                        snprintf(g_ticket, sizeof g_ticket, "%s", nt);
-                        say("lobby pass renewed by the launcher");
-                        if (g_joined) send_join();         /* the same nonce: the lobby renews the pass of this game */
-                    }
+            static int looks = -1;                         /* the file is read on a thread of its own (file_look.h): this one brings the other player's inputs */
+            if (looks < 0) { HANDLE th = file_look_on(2) ? CreateThread(NULL, 0, ticket_thread, NULL, 0, NULL) : NULL; looks = th != NULL; if (th) CloseHandle(th); }
+            if (!looks) ticket_look();
+            if (g_ticket_new_n) {
+                if (strcmp(g_ticket_new, g_ticket)) {
+                    snprintf(g_ticket, sizeof g_ticket, "%s", g_ticket_new);
+                    say("lobby pass renewed by the launcher");
+                    if (g_joined) send_join();             /* the same nonce: the lobby renews the pass of this game */
                 }
+                InterlockedExchange(&g_ticket_new_n, 0);
             }
         }
         if (g_joined && t - last_ping >= 1000) {

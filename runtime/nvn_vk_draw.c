@@ -4136,18 +4136,71 @@ static int g_isem;
  *     presented frame, NOT near a fight.
  * SSBU_VK_PROGRESS=0 turns it off. The image: 8x8, two layers (bar colour, track colour), cleared once; drawn by two blits. */
 static struct { VkImage img; VMem mem; int made, on; float frac; int thick; void *bar_arg; int screen; char text[4][48]; } g_ovl = {.on = -1};
-/* Single-pass overlay drawing (ldn_ping_draw + overlay_draw): collect all solid rectangles (outline + fills) and draw them
- * in one dynamic-rendering pass with LOAD and vkCmdClearAttachments instead of one vkCmdBlitImage per pixel run (which on
- * MoltenVK opens ~1,000 MTLRenderCommandEncoders per frame and stalls IOGPUCommandQueueSubmitCommandBuffers at ~20-30 fps).
- * SSBU_VK_OVL_BLIT=1 restores the old vkCmdBlitImage path for comparison testing. */
-enum { OVL_QMAX = 4096 };
+/* The overlay's rectangles (ldn_ping_draw + overlay_draw: some 1,200 for the pings of two players, runs of lit dots seven or
+ * eleven times over each other) are collected and drawn at the end of the present, in one pass that loads the picture.
+ * SSBU_VK_OVL_BLIT: 0 (default) ONE instanced draw, an instance for each; 2 vkCmdClearAttachments, 256 at a time (29/12, first
+ * mend for macOS, where a blit is a pass of its own: 18 fps); 1 the first way, one vkCmdBlitImage each. The three give the same
+ * picture (a blit rounds twice: at most one step of 255 away). The pipeline is made at the first present, never in a fight. */
+#include "ovl_spv.h"
+enum { OVL_QMAX = 4096, OVL_BUF = 3 * OVL_QMAX };   /* OVL_BUF: instances one command buffer can hold (more: way 2) */
 typedef struct { int x0, y0, x1, y1, layer; } OvlRect;
+typedef struct { float rect[4], col[4]; } OvlInst;
 static OvlRect g_ovl_q[OVL_QMAX];
 static int g_ovl_qn;
-static int ovl_blit_old(void) {
-    static int old = -1;
-    if (old < 0) old = getenv("SSBU_VK_OVL_BLIT") && atoi(getenv("SSBU_VK_OVL_BLIT")) != 0;
-    return old;
+static struct { VkFormat fmt; VkPipelineLayout layout; VkPipeline pipe; VkBuffer buf; VMem mem; uint64_t serial; int used; } g_oq;
+static int ovl_way(void) {
+    static int w = -1;
+    if (w < 0) { const char *e = getenv("SSBU_VK_OVL_BLIT"); w = e && *e ? atoi(e) : 0; if (w < 0 || w > 2) w = 0; }
+    return w;
+}
+static int ovl_blit_old(void) { return ovl_way() == 1; }
+static VkShaderModule mu_module(const uint32_t *code, size_t bytes);
+static void ovl_pipe(void) {                       /* for the swapchain's format of now */
+    VkFormat fmt = V.format.format;
+    if (g_oq.pipe && g_oq.fmt == fmt) return;
+    if (g_oq.pipe) { vkDeviceWaitIdle(V.device); vkDestroyPipeline(V.device, g_oq.pipe, NULL); g_oq.pipe = NULL; }
+    if (!g_oq.layout) {
+        VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT, 0, 8};
+        VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        li.pushConstantRangeCount = 1; li.pPushConstantRanges = &pc;
+        VKC(vkCreatePipelineLayout(V.device, &li, NULL, &g_oq.layout));
+        g_oq.buf = vbuf_new((uint64_t)NSLOT * OVL_BUF * sizeof(OvlInst), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &g_oq.mem);
+    }
+    VkPipelineShaderStageCreateInfo st[2];
+    memset(st, 0, sizeof st);
+    st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = mu_module(k_ovl_vert_spv, sizeof k_ovl_vert_spv); st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = mu_module(k_ovl_frag_spv, sizeof k_ovl_frag_spv); st[1].pName = "main";
+    VkVertexInputBindingDescription vb = {0, sizeof(OvlInst), VK_VERTEX_INPUT_RATE_INSTANCE};
+    VkVertexInputAttributeDescription va[2] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}};
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &vb; vi.vertexAttributeDescriptionCount = 2; vi.pVertexAttributeDescriptions = va;
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1; vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState ba;
+    memset(&ba, 0, sizeof ba);
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1; cb.pAttachments = &ba;
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo rinfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rinfo.colorAttachmentCount = 1; rinfo.pColorAttachmentFormats = &fmt;
+    VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gi.pNext = &rinfo; gi.stageCount = 2; gi.pStages = st; gi.pVertexInputState = &vi; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs; gi.pMultisampleState = &ms; gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = g_oq.layout;
+    VKC(vkCreateGraphicsPipelines(V.device, NULL, 1, &gi, NULL, &g_oq.pipe));
+    vkDestroyShaderModule(V.device, st[0].module, NULL);
+    vkDestroyShaderModule(V.device, st[1].module, NULL);
+    g_oq.fmt = fmt;
 }
 static VkImageView mu_view(uint32_t index);
 static void ovl_flush(uint32_t index) {
@@ -4160,6 +4213,8 @@ static void ovl_flush(uint32_t index) {
         {0.42f, 0.42f, 0.45f, 1.0f},   /* 5 unlit bars */
     };
     static const int k_order[6] = {1, 5, 2, 3, 4, 0};   /* all outlines first, then fills */
+    int way = ovl_way(), first = 0;
+    if (!way) ovl_pipe();                               /* (also with nothing to draw: made at the first present) */
     if (!g_ovl_qn) return;
     VkImageView view = mu_view(index);
     if (!view) { g_ovl_qn = 0; return; }
@@ -4169,7 +4224,33 @@ static void ovl_flush(uint32_t index) {
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent = V.extent; ri.layerCount = 1; ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
     CKPT_OP("overlay rects pass (swapchain image, index, count)", V.images[index], index, g_ovl_qn, 0);
+    if (!way) {                                         /* this command buffer's part of the buffer: free since cmd_begin waited for its slot */
+        if (g_oq.serial != R.serial + 1) { g_oq.serial = R.serial + 1; g_oq.used = 0; }
+        if (g_oq.used + g_ovl_qn > OVL_BUF) way = 2;
+        else {
+            OvlInst *o = (OvlInst *)g_oq.mem.map + (first = R.cur * OVL_BUF + g_oq.used);
+            for (int oi = 0; oi < 6; oi++) for (int i = 0; i < g_ovl_qn; i++) {
+                const OvlRect *q = &g_ovl_q[i];
+                if (q->layer != k_order[oi]) continue;
+                o->rect[0] = (float)q->x0; o->rect[1] = (float)q->y0; o->rect[2] = (float)q->x1; o->rect[3] = (float)q->y1;
+                memcpy(o->col, k_col[q->layer], sizeof o->col); o++;
+            }
+            g_oq.used += g_ovl_qn;
+        }
+    }
     vkCmdBeginRendering(R.cmd, &ri);
+    if (!way) {
+        VkDeviceSize zero = 0;
+        VkViewport vp = {0, 0, (float)V.extent.width, (float)V.extent.height, 0, 1};
+        VkRect2D sc = {{0, 0}, V.extent};
+        float pc[2] = {2.0f / (float)V.extent.width, 2.0f / (float)V.extent.height};
+        vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_oq.pipe);
+        vkCmdBindVertexBuffers(R.cmd, 0, 1, &g_oq.buf, &zero);
+        vkCmdSetViewport(R.cmd, 0, 1, &vp);
+        vkCmdSetScissor(R.cmd, 0, 1, &sc);
+        vkCmdPushConstants(R.cmd, g_oq.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+        vkCmdDraw(R.cmd, 4, (uint32_t)g_ovl_qn, 0, (uint32_t)first);
+    } else
     for (int oi = 0; oi < 6; oi++) {
         int lay = k_order[oi];
         VkClearAttachment att;
@@ -4295,7 +4376,8 @@ static void osk_draw(uint32_t index) {
     b.dstOffsets[0].x = d4[0]; b.dstOffsets[0].y = d4[1]; b.dstOffsets[1].x = d4[0] + d4[2]; b.dstOffsets[1].y = d4[1] + d4[3]; b.dstOffsets[1].z = 1;
     vkCmdBlitImage(R.cmd, g_osk.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
 }
-static void menu_vk_draw(uint32_t index);          /* U1: the settings menu (nvn_vk_menu.c, included below) */
+static int menu_vk_draw(uint32_t index);           /* U1: the settings menu (nvn_vk_menu.c, included below) */
+void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note);
 static void ovl_make(void) {                       /* the 8x8 two-layer image the bar and the text are blitted from */
     VkImageSubresourceRange sr2 = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (!g_ovl.made) {
@@ -4327,7 +4409,15 @@ static void ovl_make(void) {                       /* the 8x8 two-layer image th
 }
 static void overlay_draw(uint32_t index) {
     osk_draw(index);
+#ifdef _WIN32
     menu_vk_draw(index);                           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on */
+#else
+    int load_ovl = g_ovl.screen && g_ovl.thick > 0;      /* (Windows has the window's own loading picture, display.c, and the bar and text below after it) */
+    if (load_ovl) menu_loading_set(1, g_ovl.frac, g_ovl.text[0], g_ovl.text[1], g_ovl.text[2], g_ovl.text[3]);
+    else menu_loading_set(0, 0, NULL, NULL, NULL, NULL);
+    int drew_menu = menu_vk_draw(index);           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on or loading screen */
+    if (load_ovl && drew_menu) return;             /* Mac/Linux ImGui Arena loading screen already drew bar and text */
+#endif
     if (g_ovl.on < 0) g_ovl.on = !(getenv("SSBU_VK_PROGRESS") && !atoi(getenv("SSBU_VK_PROGRESS")));
     if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0) return;
     if (g_ovl.thick < 8) g_ovl_frames++;
@@ -4411,10 +4501,47 @@ static void ldn_ping_item(uint32_t index, int x, int y, int dot, int ms) {    /*
     if (ms < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%d", ms > 999 ? 999 : ms);
     ldn_ping_text(index, x + 4 * bw + 3 * gap + dot * 2, y, dot, t, layer);
 }
+/* (tests) SSBU_OVL_TIME=<ms>,<ms>: the pings of two players drawn with these numbers whatever the game is doing, and what drawing
+ * them costs told every 600 presents: the processor's time to record it, and the graphics card's between two marks around it.
+ * SSBU_OVL_TIME=1: the real pings, measured. */
+static int g_ot_on = -1, g_ot_ms[2] = {-2, -2};
+static struct { VkQueryPool q; int made, open[NSLOT]; long long n, gn; double cpu, gpu, cpu_max, gpu_max; } g_ot;
+static int ovl_time_on(void) {
+    if (g_ot_on < 0) { const char *e = getenv("SSBU_OVL_TIME"); g_ot_on = e && *e && strcmp(e, "0") != 0; if (g_ot_on && sscanf(e, "%d,%d", &g_ot_ms[0], &g_ot_ms[1]) != 2) g_ot_ms[0] = g_ot_ms[1] = -2; }
+    return g_ot_on;
+}
+static LONG64 ovl_time_begin(void) {
+    if (!g_ot.made) {
+        g_ot.made = 1;
+        if (V.props.limits.timestampComputeAndGraphics) { VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = NSLOT * 2; VKC(vkCreateQueryPool(V.device, &qi, NULL, &g_ot.q)); }
+    }
+    if (g_ot.q) {
+        uint32_t k = (uint32_t)R.cur * 2; uint64_t t[2];
+        if (g_ot.open[R.cur] && vkGetQueryPoolResults(V.device, g_ot.q, k, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] >= t[0]) {      /* (the slot was waited for: finished) */
+            double g = (double)(t[1] - t[0]) * V.props.limits.timestampPeriod / 1e6; g_ot.gpu += g; g_ot.gn++; if (g > g_ot.gpu_max) g_ot.gpu_max = g;
+        }
+        g_ot.open[R.cur] = 1;
+        vkCmdResetQueryPool(R.cmd, g_ot.q, k, 2); vkCmdWriteTimestamp(R.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_ot.q, k);
+    }
+    return tk();
+}
+static void ovl_time_end(LONG64 t0) {
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    double c = (double)(tk() - t0) * 1000.0 / (double)f.QuadPart;
+    if (g_ot.q) vkCmdWriteTimestamp(R.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_ot.q, (uint32_t)R.cur * 2 + 1);
+    g_ot.cpu += c; g_ot.n++; if (c > g_ot.cpu_max) g_ot.cpu_max = c;
+    if (g_ot.n % 600) return;
+    printf("overlay text (SSBU_OVL_TIME, way %d): the last 600 presents: recording mean %.4f ms, longest %.3f; graphics card mean %.4f ms, longest %.3f (%lld measured)\n",
+           ovl_way(), g_ot.cpu / 600, g_ot.cpu_max, g_ot.gn ? g_ot.gpu / (double)g_ot.gn : -1.0, g_ot.gpu_max, g_ot.gn);
+    fflush(stdout);
+    g_ot.cpu = g_ot.gpu = g_ot.cpu_max = g_ot.gpu_max = 0; g_ot.gn = 0;
+}
 static void ldn_ping_draw(uint32_t index) {
     int net_ping_on(void);                             /* net_relay.c: the launcher's and the in-game menu's switch */
-    if (!net_ping_on()) return;
-    int ms[8], n = ldn_ping_overlay(ms, 8);
+    int forced = ovl_time_on() && g_ot_ms[0] != -2;
+    if (!forced && !net_ping_on()) return;
+    int ms[8], n = forced ? 2 : ldn_ping_overlay(ms, 8);
+    if (forced) { ms[0] = g_ot_ms[0]; ms[1] = g_ot_ms[1]; }
     if (n <= 0) n = net_ping_overlay(ms, 8);
     if (n <= 0) return;
     if (ovl_blit_old()) ovl_make();
@@ -4422,7 +4549,7 @@ static void ldn_ping_draw(uint32_t index) {
     int dot = H / 540 > 1 ? H / 540 : 1;              /* 2 px at 1080 (the owner: half the first size) */
     if (g_in_fight && n == 2) {                        /* measured at 1280x720: stock icons P1 x 318-350, P2 x 812-860, row y 692-704: left of them, as under the portrait */
         static const float fx[2] = {0.243f, 0.628f};
-        int dl = net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) "<n>f" after the ping, in the light text */
+        int dl = forced ? 3 : net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) "<n>f" after the ping, in the light text */
         {   static int said = -1; if (dl != said) { said = dl; printf("ping overlay: in the fight: pings %d / %d, input delay %s%s\n", ms[0], ms[1], df[0] ? df : "not shown", df[0] ? " shown next to each" : ""); fflush(stdout); } }
         for (int i = 0; i < 2; i++) {
             if (ms[i] == -2) continue;
@@ -4438,7 +4565,7 @@ static void ldn_ping_draw(uint32_t index) {
         if (ms[i] == -2) continue;
         char p[8], t[16]; snprintf(p, sizeof p, "P%d", i + 1);
         if (ms[i] < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%d", ms[i] > 999 ? 999 : ms[i]);
-        int dl = net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) as in the fight */
+        int dl = forced ? 3 : net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) as in the fight */
         int dw = df[0] ? 3 * dot + (int)strlen(df) * 6 * dot : 0;
         int w = 3 * 6 * dot + ldn_ping_width(dot, t) + dw, x = X0 + W - w - W / 90, y = Y0 + H / 60 + row++ * 11 * dot;
         ldn_ping_text(index, x, y, dot, p, 0);
@@ -4500,7 +4627,7 @@ int display_splash_prep(int pct, int eta_s, int loading);      /* display.c: the
  * driver never came back from a pipeline, which is left out from now on: start it again (nvn_vk_m4.c making_watch). */
 static void prep_only_end(int code, const char *state) {
     printf("##prep {\"state\":\"%s\"}\n", state);
-    fflush(stdout);
+    { void log_drain(void); log_drain(); }
     TerminateProcess(GetCurrentProcess(), (UINT)code);
 }
 static void prep_first_hold(LONG64 frame) {
@@ -4555,9 +4682,14 @@ static void prep_first_hold(LONG64 frame) {
         else snprintf(g_ovl.text[1], sizeof g_ovl.text[1], "%lld / %lld", (long long)dn, (long long)(qd + left_files * 90));
         if (eta >= 0) snprintf(g_ovl.text[2], sizeof g_ovl.text[2], "ABOUT %d:%02d LEFT", eta / 60, eta % 60); else snprintf(g_ovl.text[2], sizeof g_ovl.text[2], "TIME LEFT: ...");
         snprintf(g_ovl.text[3], sizeof g_ovl.text[3], loadall ? "NO SHADER LOADING BEFORE A FIGHT" : "FIRST START ONLY");
-        if (!display_splash_prep(pct, eta, loadall)) present_progress((float)f);      /* before the first frame the window's loading screen shows it */
+        int painted = display_splash_prep(pct, eta, loadall);
+        if (!painted) present_progress((float)f);      /* before the first frame the window's loading screen shows it */
         if (tk() - tlog > 10 * fq.QuadPart) { tlog = tk(); printf("nvn_vk_prep: %s screen: %d %%, %lld of about %lld stages, %.0f s so far, about %d s left\n", loadall ? "loading" : "first-run", pct, (long long)dn, (long long)(qd + left_files * 90), el, eta); fflush(stdout); }
+#ifdef _WIN32
         Sleep(100);
+#else
+        Sleep(painted ? 100 : 33);
+#endif
     }
     g_prep_urgent = 0;
     g_ovl.screen = 0;
@@ -4793,8 +4925,10 @@ swap: ;
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
         fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(index);
+        LONG64 ot = !progress && ovl_time_on() ? ovl_time_begin() : 0;
         if (!progress) ldn_ping_draw(index);
         ovl_flush(index);
+        if (ot) ovl_time_end(ot);
         image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         tp[3] = tk();
         cmd_submit(acq, rend);

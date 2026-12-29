@@ -4,6 +4,7 @@ A new version is made beside the one played (inst.py says the folders); the link
 and its shaders are prepared. A setup that stops anywhere leaves the old version as it was, and the next one goes on."""
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import time
 
 import host
 import inst
+import ready
 import save
 from proto import Stop
 
@@ -180,10 +182,17 @@ class Verify(threading.Thread):
 # ------------------------------------------------------------------------------------------------------------- the tools
 class Tools:
     """the build's programs: a tools folder with kit.json (its paths may be relative to it), else this system's own and
-    <install>/deps, filled by scripts/linux/install_deps.sh --no-system or scripts/macos/install_mac.sh"""
+    <install>/deps, filled by scripts/linux/install_deps.sh --no-system or scripts/macos/install_mac.sh.
+    With SSBU Arena's program in the download (ready.py) and no --tools: the Python that runs this and the few packages it lacks"""
     def __init__(self, it, folder):
-        self.it, self.kit, self.folder = it, {}, None
-        for d in (folder, os.environ.get('SSBU_ARENA_TOOLS'), it.mark.get('tools'), it.path('deps', 'kit')):
+        self.it, self.kit, self.folder, self.ready, self.llvm = it, {}, None, None, None
+        given = folder or os.environ.get('SSBU_ARENA_TOOLS')
+        if not given:
+            self.ready = ready.folder()
+        if self.ready:
+            self.python, self.folder_py = sys.executable, it.path('deps', 'python')
+            return
+        for d in (given, it.mark.get('tools'), it.path('deps', 'kit')):
             if d and os.path.isfile(os.path.join(d, 'kit.json')):
                 self.folder, self.kit = os.path.abspath(d), inst.read_json(os.path.join(d, 'kit.json'))
                 break
@@ -196,6 +205,8 @@ class Tools:
         return os.path.join(self.folder, v) if v else None
 
     def dirs(self, key):
+        if self.ready:
+            return [self.folder_py] if key == 'pythonpath' else []
         return [os.path.join(self.folder, p) for p in self.kit.get(key) or []]
 
     def env(self):
@@ -209,17 +220,21 @@ class Tools:
 
     def fetch(self, tree, note):
         """(without a kit) the private parts, once; they are kept over the versions"""
+        if self.ready:
+            return ready.packages(self.python, self.env(), self.folder_py, note)
         link = os.path.join(tree, 'deps')
         if not os.path.lexists(link):
             os.makedirs(self.it.path('deps'), exist_ok=True)
             os.symlink(os.path.relpath(self.it.path('deps'), tree), link)
         if self.kit or os.path.isfile(self.it.path('deps', 'ready.txt')):
             return
-        if inst.run(host.fetch_deps(tree), note, env=self.env(), cwd=tree) != 0:
+        if inst.run(host.fetch_deps(tree), note, env=dict(self.env(), PYTHON=sys.executable), cwd=tree) != 0:
             raise Stop(21, "SSBU Arena's private build tools could not be prepared (see logs/os_setup.log)")
         inst.write_text(self.it.path('deps', 'ready.txt'), 'ok\n')
 
-    def options(self):
+    def options(self, tree):
+        if self.ready:
+            return ['--runtime', os.path.join(tree, ready.FOLDER)] + (['--llvm', self.llvm] if self.llvm else [])
         out = []
         for opt in ('llvm', 'llvm19', 'vulkan_headers', 'suyu', 'imgui'):
             if self.at(opt):
@@ -247,7 +262,7 @@ class Bar:
         before, here = sum(s[2] for s in STEPS[:i] if s[0] in self.todo), STEPS[i][2]
         after = sum(s[2] for s in STEPS[i + 1:] if s[0] in self.todo)
         left = (eta if eta is not None else here * (1 - part)) + after
-        phase = phase or ('build' if i < self.names.index('menu') else 'finish')
+        phase = phase or ('build' if i < self.names.index('menu') else 'shaders' if self.step == 'shaders' else 'finish')
         self.out.progress(phase, STEPS[i][1], self.first + (99 - self.first) * (before + here * part) / total, int(left), detail, self.step)
 
 
@@ -265,19 +280,92 @@ def progress_of(log):
         return 0, 0
 
 
+class DeferredChecks(threading.Thread):
+    """(POSIX only) pad and cxxrt self-tests run at low priority beside menu/shader preparation instead of blocking build."""
+    def __init__(self, it, tools, note):
+        super().__init__(daemon=True)
+        self.it, self.tools, self.note = it, tools, note
+        self.stop_ev = threading.Event()
+        self.why = None
+        self.secs = 0.0
+
+    def stop(self):
+        self.stop_ev.set()
+
+    def _env(self, var, scratch):
+        e = self.tools.env()
+        e.update(SSBU_ROMFS=os.path.join(self.it.dump, 'romfs'), SSBU_ONLINE='off', SSBU_USERDATA=scratch, **{var: '1'})
+        fonts = os.path.join(self.it.build, 'sysdata', 'fonts')
+        if os.path.isdir(fonts):
+            e['SSBU_FONTS'] = fonts
+        tz = os.path.join(self.it.build, 'sysdata', 'zoneinfo')
+        if os.path.isdir(tz):
+            e['SSBU_TZDIR'] = tz
+        host.game_env(e, self.it.work)
+        return e
+
+    def run(self):
+        try:
+            self.checks()
+        except Exception as e:                                                      # noqa: BLE001  (never a check that quietly did not run)
+            self.why = 'they could not be run: %s: %s' % (type(e).__name__, e)
+
+    def checks(self):
+        t_all = time.time()
+        scratch = os.path.join(self.it.build, 'selftest_userdata_pad')
+        logs = os.path.join(self.it.build, 'logs')
+        os.makedirs(logs, exist_ok=True)
+        shutil.rmtree(scratch, ignore_errors=True)
+        os.makedirs(scratch, exist_ok=True)
+        host.open_files()
+        for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
+            if self.stop_ev.is_set():
+                return
+            lines = []
+            t0 = time.time()
+            log_path = os.path.join(logs, 'check_' + name + '.log')
+            with open(log_path, 'w', encoding='utf-8', errors='replace') as f:
+                def emit(s):
+                    lines.append(s)
+                    f.write(s + '\n')
+                code = inst.run([self.it.exe, self.it.main_elf, '5'], emit, env=self._env(var, scratch), cwd=self.it.work,
+                                nice=19, until=lambda: self.stop_ev.is_set() or time.time() - t0 > 600)
+            if self.stop_ev.is_set():
+                return
+            if time.time() - t0 > 600:
+                self.why = '%s timed out after 600 s (logs/check_%s.log)' % (var, name)
+                break
+            if code != 0:
+                self.why = '%s failed with exit code %d (logs/check_%s.log)' % (var, code, name)
+                break
+            if pick is None:
+                line = next((x for x in reversed(lines) if 'pad' in x.lower() and '/' in x), lines[-1] if lines else '')
+                self.note('  %s: %s (deferred, %.1fs)' % (var, line.strip(), time.time() - t0))
+            else:
+                line = next((x for x in reversed(lines) if x.startswith(pick)), '')
+                self.note('  %s: %s (deferred, %.1fs)' % (var, line.strip() or 'no result line (logs/check_cxxrt.log)', time.time() - t0))
+                if not line.rstrip().endswith(' 0 failed'):
+                    self.why = '%s reported failures (logs/check_cxxrt.log)' % var
+                    break
+        self.secs = time.time() - t_all
+
+
 def build(it, tools, out, bar, jobs, nice):
-    """scripts/setup.py on the version's sources: only what is missing or changed is made"""
+    """scripts/setup.py on the version's sources: only what is missing or changed is made.
+    Returns whether pad/cxxrt checks were deferred to run beside shader preparation."""
     tree = it.tree
     os.makedirs(it.work, exist_ok=True)
     inst.write_text(os.path.join(it.work, 'gen_cleanup.txt'), 'A\n(tools/arena_cli: the lifted C is removed after each build, the objects are kept)\n')
     cmd = [tools.python, '-u', 'scripts/setup.py', '--target', host.TARGET, '--build', it.build, '--dump', it.dump,
-           '--sdk-roots', os.path.join(tree, 'tools', 'lifter', 'sdklift_roots.txt')] + tools.options()
+           '--sdk-roots', os.path.join(tree, 'tools', 'lifter', 'sdklift_roots.txt')] + tools.options(tree)
     if jobs:
         cmd += ['--jobs', str(jobs)]
-    state = {'step': 'deps', 'said': 0.0, 'why': ''}
+    state = {'step': 'deps', 'said': 0.0, 'why': '', 'deferred': False}
 
     def line(s):
         out.note(s)
+        if 'SSBU_PAD_SELFTEST / SSBU_CXXRT_SELFTEST: deferred' in s:
+            state['deferred'] = True
         m = re.match(r'\[\d+/\d+\] (\w+)( \.\.\.|: ok|: done earlier)?', s)
         if m and m[1] in bar.names and m[2]:
             if m[2] == ' ...':
@@ -299,7 +387,9 @@ def build(it, tools, out, bar, jobs, nice):
         part = min(0.95, (time.time() - bar.t0) / dict((n, x) for n, _t, x in STEPS)[state['step']])
         bar.show(max(done / of, part) if of else part, detail='%d/%d' % (done, of) if of else None)
         return False
-    code = inst.run(cmd, line, env=tools.env(), cwd=tree, nice=nice, until=tick)
+    env = tools.env()
+    env['SSBU_CHECK_DEFER_OTHERS'] = '1'
+    code = inst.run(cmd, line, env=env, cwd=tree, nice=nice, until=tick)
     if code != 0:
         why = state['why'] or 'scripts/setup.py ended with code %d' % code
         if state['step'] == 'deps':
@@ -307,6 +397,7 @@ def build(it, tools, out, bar, jobs, nice):
         raise Stop(31, 'The build stopped: %s. Install again: it goes on from there' % why, step=state['step'])
     if not (os.path.isfile(it.exe) and os.path.isfile(os.path.join(it.work, host.GAME_LIB))):
         raise Stop(31, 'The build ended without the game (see logs/os_setup.log)', step='link')
+    return state['deferred']
 
 
 def make_menu(it, tools, note, nice=0):
@@ -357,7 +448,8 @@ START = '''#!/bin/sh
 # starts SSBU Arena's command line program (tools/arena_cli/arena.py, --help) of the version installed here
 here=$(cd "$(dirname "$0")" && pwd -P)
 python="$here/deps/venv/bin/python"
-[ -x "$python" ] || python=python3
+[ -x "$python" ] || python=%s
+[ -x "$python" ] || python=${SSBU_ARENA_PYTHON:-python3}
 for v in current pending; do
     [ -f "$here/$v/tools/arena_cli/arena.py" ] && exec "$python" -B "$here/$v/tools/arena_cli/arena.py" "$@"
 done
@@ -405,22 +497,26 @@ def setup(a, out, repair=False):
     out.info('install folder: %s (%s)' % (root, why), install_dir=root)
     files = inst.tree_files(inst.TREE)
     tree_id = inst.tree_id(inst.TREE, files)
+    how = ready.compiler(folder, root) if not a.tools and not os.environ.get('SSBU_ARENA_TOOLS') and ready.folder() else None
+    more = ready.KIT_GB if how and how[0] == 'download' else 0
     if not fresh:
         old = inst.Install(root)
         if old.game_pids():
             raise Stop(4, "SSBU Arena's game is running: close it, then retry")
         if not a.dry_run:                                       # an interrupted setup of other sources: never played, nothing goes on with it
             drop_old_versions(old, old.link('current'), old.path('versions', tree_id))
-        want_space(root, NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE)
+        want_space(root, (NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE) + more)
     else:
-        want_space(root, NEED_NEW)
+        want_space(root, NEED_NEW + more)
     if a.dry_run:
-        if not info:
+        if not info and not how:                                # (how: the packages come with the setup, which then looks at the game data)
             again_with(Tools(inst.Install(root), a.tools))
         return dict(result='dry_run', install_dir=root, version=inst.version_of(inst.TREE))
     os.makedirs(root, exist_ok=True)
     it = inst.Install(root)
     out.open_log(it.path('logs', 'os_setup.log'))
+    if how:
+        out.note('compiler: %s; the program in the download: %s' % (how, ready.describe(ready.folder())))
     it.save_mark(format=1, shared_from=folder)
     tools = Tools(it, a.tools)
     it.save_mark(tools=tools.folder)
@@ -429,7 +525,7 @@ def setup(a, out, repair=False):
     if tree != played:
         it.set_link('pending', tree)
     start = it.path('SSBU-Arena')
-    inst.write_text(start, START)
+    inst.write_text(start, START.replace('%s', shlex.quote(sys.executable)))            # (OpenSmash's own Python: a Mac may have no other)
     os.chmod(start, 0o755)
 
     if not info:
@@ -444,6 +540,8 @@ def setup(a, out, repair=False):
         nice = {'low': 10, 'idle': 19, 'normal': 0}[a.priority]
         out.progress('tools', 'Preparing the build tools', 4)
         tools.fetch(tree, out.note)
+        if how:
+            tools.llvm = ready.llvm(how, root, out.note, lambda detail: out.progress('tools', 'Preparing the build tools', 4, detail=detail))
         bar = Bar(out)
         verify = Verify(it) if unread(it) else None
         if it.shaders_ready():
@@ -455,19 +553,40 @@ def setup(a, out, repair=False):
         else:
             bar.skip('verify')
         it.save_info(built=False)
-        build(it, tools, out, bar, a.jobs, nice)
-        bar.begin('menu')
-        bar.show()
-        make_menu(it, tools, out.note, nice)
-        if verify:
-            bar.begin('verify')
+        deferred = build(it, tools, out, bar, a.jobs, nice)
+        checks = DeferredChecks(it, tools, out.note) if deferred else None
+        if checks:
+            checks.start()
+        try:
+            bar.begin('menu')
             bar.show()
-            verify.join()
-            if isinstance(verify.why, shared.Damaged):
-                raise damaged(verify.why)
-            if verify.why:
-                raise Stop(11, "OpenSmash Ultimate's game data cannot be shared: %s" % verify.why)
-        shaders = prepare(it, out, bar, nice)
+            make_menu(it, tools, out.note, nice)
+            if verify:
+                bar.begin('verify')
+                bar.show()
+                verify.join()
+                if isinstance(verify.why, shared.Damaged):
+                    raise damaged(verify.why)
+                if verify.why:
+                    raise Stop(11, "OpenSmash Ultimate's game data cannot be shared: %s" % verify.why)
+            shaders = prepare(it, out, bar, nice)
+            if checks:
+                t_wait = time.time()
+                checks.join()
+                if time.time() - t_wait >= 0.5:
+                    out.note('deferred self-tests waited %.1fs after prepare' % (time.time() - t_wait))
+                if checks.why:
+                    sp = os.path.join(it.build, 'state.json')
+                    st = inst.read_json(sp)
+                    if st.get('done'):
+                        st['done'].pop('check', None)
+                        inst.write_json(sp, st)
+                    raise Stop(31, 'The self-tests failed: %s. Install again to retry them' % checks.why, step='check')
+        except BaseException:
+            if checks:
+                checks.stop()
+                checks.join(15)
+            raise
         bar.begin('files')
         bar.show()
         it.write_list()

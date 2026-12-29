@@ -237,7 +237,7 @@ class Ctx:
             self.lift_jobs = self.jobs
         self.tools = {}                          # located tools, filled by deps
         self.runtime_dir = None                  # the checked runtime package (load_runtime), or None: the exe is built here
-        self.nocrt = bool(a.nocrt or a.runtime)  # the game libraries with LLVM alone (tools/lifter/build.py RECOMP_NOCRT)
+        self.nocrt = bool(a.nocrt or a.runtime) and not self.posix  # the game libraries with LLVM alone (tools/lifter/build.py RECOMP_NOCRT)
 
     @property
     def bin(self):                               # the converted dump of the build found by the convert step
@@ -275,6 +275,8 @@ class Ctx:
             env['PKG_CONFIG_PATH'] = t['pkg_config_path']
         if self.nocrt:
             env['RECOMP_NOCRT'] = '1'
+        if self.posix and self.runtime_dir:
+            env['RECOMP_PREBUILT'] = '1'             # (build.py: the exe's libraries are not looked for)
         env.update(extra)
         return env
 
@@ -479,7 +481,10 @@ def load_runtime(cx, where):
         if not os.path.isfile(p) or sha256_file(p) != info['sha256']:
             raise Fail('runtime package refused: %s is missing or damaged in it (an antivirus may have removed or changed '
                        'it; allow the project folder in the antivirus and start the installer again)' % name)
-    for need in (EXE, 'SDL3.dll', 'ssbu_glslang.dll'):
+    target = 'linux' if cx.linux else 'macos' if cx.mac else 'windows'
+    if m.get('target', 'windows') != target:
+        raise Fail('runtime package refused: it is for %s, this build is for %s' % (m.get('target', 'windows'), target))
+    for need in (LINUX_EXE, 'ssbu_glslang' + lib_ext(cx)) if cx.posix else (EXE, 'SDL3.dll', 'ssbu_glslang.dll'):
         if need not in m.get('files', {}):
             raise Fail('runtime package refused: %s is not in it' % need)
     # every refusal below says "runtime package refused:" (scripts/install.py looks for it) and what to do, in plain words
@@ -506,10 +511,11 @@ def find_first(cands, probe):
 def step_deps(cx):
     a = cx.a
     say('  python %s' % sys.version.split()[0])
-    if cx.linux:
-        return deps_linux(cx)
-    if cx.mac:
-        return deps_mac(cx)
+    if cx.posix and not a.runtime:
+        if any([cx.state.pop('mode', None), cx.state.pop('runtime_exe', None)]):         # the last build used the prebuilt exe
+            for s in ('link', 'check'):
+                cx.state.setdefault('done', {}).pop(s, None)
+        return deps_linux(cx) if cx.linux else deps_mac(cx)
     if a.runtime:
         m = load_runtime(cx, a.runtime)
         say('  runtime package: %s (commit %s, built %s): the exe is not built here' % (cx.runtime_dir, str(m.get('source_commit'))[:10], m.get('built')))
@@ -519,11 +525,13 @@ def step_deps(cx):
             cx.state.setdefault('done', {}).pop(s, None)
     cx.state['mode'] = mode
     if a.runtime:                                         # another package than the one linked last time (an update): link and check again
-        exe_sha = m.get('files', {}).get(EXE, {}).get('sha256')
+        exe_sha = m.get('files', {}).get(exe_name(cx), {}).get('sha256')
         if cx.state.get('runtime_exe') != exe_sha:
             for s in ('link', 'check'):
                 cx.state.setdefault('done', {}).pop(s, None)
         cx.state['runtime_exe'] = exe_sha
+    if cx.posix:
+        return deps_posix_runtime(cx)
     missing = []
     # Pillow (gen_sdktest.py) and unicorn (the differential test) are needed only when the exe is built here
     for mod, pkg in (('numpy', 'numpy'), ('lz4.block', 'lz4'), ('zstandard', 'zstandard')) + ((('PIL', 'Pillow'), ('unicorn', 'unicorn')) if not a.runtime else ()):
@@ -719,19 +727,9 @@ GLSLANG_LIBS = (['-lglslang', '-lglslang-default-resource-limits'],          # s
 LINUX_HINT = '\n(scripts/linux/install_deps.sh installs everything the Linux build needs; see BUILDING_LINUX.md)'
 
 
-def deps_linux(cx):
-    """--target linux: the system's clang and the development packages of SDL3, FreeType, OpenSSL, FFmpeg, glslang, Vulkan
-    and OpenGL; the Opus and Vulkan libraries the game loads at run time. scripts/linux/install_deps.sh installs them."""
+def linux_clang(cx):
+    """clang 19 or newer (--llvm, else the PATH's), and opt and llc of the same LLVM"""
     a = cx.a
-    missing = []
-    for mod, pkg in (('numpy', 'numpy'), ('lz4.block', 'lz4'), ('zstandard', 'zstandard'), ('PIL', 'Pillow'), ('unicorn', 'unicorn')):
-        try:
-            __import__(mod)
-        except ImportError:
-            missing.append(pkg)
-    if missing:
-        raise Fail('missing Python packages: %s (run setup.py with deps/venv/bin/python)%s' % (', '.join(missing), LINUX_HINT))
-    say('  python packages: numpy lz4 zstandard Pillow unicorn: ok')
     clang = os.path.join(a.llvm, 'bin', 'clang') if a.llvm else shutil.which('clang')
     if not clang or not os.path.exists(clang):
         raise Fail('clang not found (install clang, or --llvm <folder with bin/clang>)' + LINUX_HINT)
@@ -752,12 +750,85 @@ def deps_linux(cx):
                 [os.path.join(d, n), '--version'], capture_output=True, text=True).stdout for n in ('opt', 'llc'))
         except OSError:
             return False
-    llvm = find_first([a.llvm19, os.path.dirname(os.path.realpath(clang)), '/usr/lib/llvm-%d/bin' % major, '/usr/bin'], is_llvm)
+    if cx.runtime_dir:                               # the package's own (make_release_posix.py), for a compiler that comes without them
+        for n in ('opt', 'llc'):
+            p = os.path.join(cx.runtime_dir, n)
+            if os.path.isfile(p) and not os.access(p, os.X_OK):      # (a zip unpacked by Python)
+                os.chmod(p, 0o755)
+    llvm = find_first([a.llvm19, os.path.dirname(os.path.realpath(clang)), '/usr/lib/llvm-%d/bin' % major, '/usr/bin', cx.runtime_dir], is_llvm)
     if llvm:
         cx.tools['llvm19'] = llvm
         say('  opt / llc (LLVM %d): %s' % (major, llvm))
     else:
         say('  opt / llc of LLVM %d not found (the package llvm, or --llvm19 <folder with opt and llc>): the game is compiled with clang -O1, a longer build and slower code' % major)
+
+
+def mac_clang(cx):
+    """Apple's clang (or --llvm's)"""
+    a = cx.a
+    clang = os.path.join(a.llvm, 'bin', 'clang') if a.llvm else None
+    if not clang:          # /usr/bin/clang: Apple's wrapper, which finds the macOS SDK (the toolchain's own clang does not)
+        clang = '/usr/bin/clang' if os.path.exists('/usr/bin/clang') else shutil.which('clang')
+    if not clang or not os.path.exists(clang):
+        raise Fail('clang not found (install the Xcode Command Line Tools: xcode-select --install; or --llvm <folder with bin/clang>)' + MAC_HINT)
+    r = subprocess.run([clang, '--version'], capture_output=True, text=True)
+    if r.returncode or not r.stdout.strip():         # (/usr/bin/clang without the Command Line Tools only says that they are missing)
+        raise Fail('clang does not run: install the Xcode Command Line Tools (xcode-select --install)')
+    ver = r.stdout.splitlines()[0]
+    say('  clang: %s   [%s]' % (ver, clang))
+    try:
+        major = int(ver.split('version ')[1].split('.')[0])
+    except (IndexError, ValueError):
+        major = 0
+    if major and major < 15:
+        raise Fail('clang %d is too old: Apple clang 15 (Xcode 15 / Command Line Tools 15) or newer is needed' % major)
+    cx.tools['clang'] = clang
+
+
+def deps_posix_runtime(cx):
+    """--target linux / macos with --runtime: the exe and its libraries come from the package (scripts/make_release_posix.py), so
+    only the compiler of the game's code and three Python packages are needed: no Homebrew, no development packages"""
+    missing = []
+    for mod, pkg in (('numpy', 'numpy'), ('lz4.block', 'lz4'), ('zstandard', 'zstandard')):
+        try:
+            __import__(mod)
+        except ImportError:
+            missing.append(pkg)
+    if missing:
+        raise Fail('missing Python packages: %s   (%s -m pip install %s)' % (', '.join(missing), sys.executable, ' '.join(missing)))
+    say('  python packages: numpy lz4 zstandard: ok')
+    linux_clang(cx) if cx.linux else mac_clang(cx)
+    # each library of the package is loaded once by a program of its own: one that this system is too old for shows here, not after the build
+    libs = sorted(n for n in os.listdir(cx.runtime_dir) if n.endswith(('.dylib', '.so')) or '.so.' in n)
+    if cx.linux:
+        libs = ['libGL.so.1', 'libvulkan.so.1'] + libs
+    for n in libs:
+        p = os.path.join(cx.runtime_dir, n)
+        r = subprocess.run([sys.executable, '-c', 'import ctypes, sys; ctypes.CDLL(sys.argv[1])', p if os.path.exists(p) else n], capture_output=True, text=True)
+        if r.returncode:
+            raise Fail('%s cannot be loaded on this system: %s' % (n, (r.stderr.strip().splitlines() or ['no reason given'])[-1]))
+    say('  libraries: %s: ok' % ', '.join(libs))
+    if cx.mac:
+        cx.tools['moltenvk_icd'] = os.path.join(cx.work, 'MoltenVK_icd.json')
+    if not cx.a.tools_only:
+        check_dump(cx)
+
+
+def deps_linux(cx):
+    """--target linux: the system's clang and the development packages of SDL3, FreeType, OpenSSL, FFmpeg, glslang, Vulkan
+    and OpenGL; the Opus and Vulkan libraries the game loads at run time. scripts/linux/install_deps.sh installs them."""
+    a = cx.a
+    missing = []
+    for mod, pkg in (('numpy', 'numpy'), ('lz4.block', 'lz4'), ('zstandard', 'zstandard'), ('PIL', 'Pillow'), ('unicorn', 'unicorn')):
+        try:
+            __import__(mod)
+        except ImportError:
+            missing.append(pkg)
+    if missing:
+        raise Fail('missing Python packages: %s (run setup.py with deps/venv/bin/python)%s' % (', '.join(missing), LINUX_HINT))
+    say('  python packages: numpy lz4 zstandard Pillow unicorn: ok')
+    linux_clang(cx)
+    clang = cx.tools['clang']
     if not shutil.which('pkg-config'):
         raise Fail('pkg-config not found' + LINUX_HINT)
     for pc, name in LINUX_PKGS:
@@ -879,20 +950,8 @@ def deps_mac(cx):
     if not prefix:
         raise Fail('Homebrew not found (https://brew.sh)' + MAC_HINT)
     cx.tools['brew_prefix'] = prefix
-    clang = os.path.join(a.llvm, 'bin', 'clang') if a.llvm else None
-    if not clang:          # /usr/bin/clang: Apple's wrapper, which finds the macOS SDK (the toolchain's own clang does not)
-        clang = '/usr/bin/clang' if os.path.exists('/usr/bin/clang') else shutil.which('clang')
-    if not clang or not os.path.exists(clang):
-        raise Fail('clang not found (install the Xcode Command Line Tools: xcode-select --install; or --llvm <folder with bin/clang>)' + MAC_HINT)
-    ver = subprocess.run([clang, '--version'], capture_output=True, text=True).stdout.splitlines()[0]
-    say('  clang: %s   [%s]' % (ver, clang))
-    try:
-        major = int(ver.split('version ')[1].split('.')[0])
-    except (IndexError, ValueError):
-        major = 0
-    if major and major < 15:
-        raise Fail('clang %d is too old: Apple clang 15 (Xcode 15 / Command Line Tools 15) or newer is needed' % major)
-    cx.tools['clang'] = clang
+    mac_clang(cx)
+    clang = cx.tools['clang']
     if not shutil.which('pkg-config'):
         raise Fail('pkg-config not found (brew install pkgconf)' + MAC_HINT)
 
@@ -1200,9 +1259,9 @@ def marks_env(on, gamedll=False):
 
 
 def build_env(cx):
-    if cx.linux:                 # (RECOMP_LINUX_MARKS: off until the rollback engine runs there, r1_state.c; nothing reads the marks before)
+    if cx.linux:                 # (RECOMP_LINUX_MARKS=0: a game without the marks, so without the rollback, r1_state.c)
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='linux', RECOMP_INLINE=inline_flag(cx),
-                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_LINUX_MARKS', '0') != '0', gamedll=True), **occ_env(cx))
+                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_LINUX_MARKS') != '0', gamedll=True), **occ_env(cx))
     if cx.mac:
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='macos', RECOMP_INLINE=inline_flag(cx),
                       RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_MAC_MARKS') != '0'))      # (0: the rollback finds the pages by their protection)
@@ -1398,7 +1457,28 @@ def host_headers(cx):
             cx.run('link', [sys.executable, script])
 
 
+def link_posix_runtime(cx):
+    """the game library linked here, the exe and its libraries copied from the prebuilt runtime"""
+    cx.run('link', [sys.executable, 'build.py', 'gamedll'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}))
+    with open(os.path.join(cx.runtime_dir, 'manifest.json')) as f:
+        files = json.load(f)['files']
+    names = [n for n in files if not n.startswith(('LICENSE', 'README', 'THIRD')) and n not in ('opt', 'llc')]
+    for name in names:
+        dst = os.path.join(cx.work, name)
+        if os.path.lexists(dst):                                  # (a new file, never written over: a running program or library keeps the old one)
+            os.remove(dst)
+        shutil.copyfile(os.path.join(cx.runtime_dir, name), dst)
+        os.chmod(dst, 0o755 if name == LINUX_EXE else 0o644)
+        if sha256_file(dst) != files[name]['sha256']:
+            raise Fail('%s does not match the runtime package after copying' % name)
+    if not os.path.exists(os.path.join(cx.work, game_lib(cx))):
+        raise Fail('%s was not produced' % game_lib(cx))
+    say('  %s from the runtime package; %s %.0f MB linked here' % (', '.join(names), game_lib(cx), os.path.getsize(os.path.join(cx.work, game_lib(cx))) / 1048576.0))
+
+
 def step_link(cx):
+    if cx.posix and cx.runtime_dir:
+        return link_posix_runtime(cx)
     if cx.linux:
         return link_linux(cx)
     if cx.mac:
@@ -1483,6 +1563,7 @@ def link_mac(cx):
     for f in (LINUX_EXE, 'ssbu_glslang.dylib', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
+    copy_logo(cx)
     say('  %s %.1f MB, ssbu_glslang.dylib, %s beside it' % (LINUX_EXE, os.path.getsize(os.path.join(cx.work, LINUX_EXE)) / 1048576.0, game_lib(cx)))
 
 
@@ -1527,9 +1608,11 @@ def step_check(cx):
     main_elf = os.path.join(cx.bin, 'main.elf')
     scratch = os.path.join(cx.build, 'selftest_userdata')
     # (os-light-fast fase 3) SSBU_CHECK_PARALLEL (default 1; 0 = one after the other, as before): the PAD and C++ runtime
-    # self-tests run beside the SDK one (~13 s less), each game in its own save folder (selftest_userdata_pad), own log
-    par = os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
-    scratch2 = os.path.join(cx.build, 'selftest_userdata_pad') if par else scratch
+    # self-tests run beside the SDK one (~13 s less), each game in its own save folder (selftest_userdata_pad), own log.
+    # On POSIX, tools/arena_cli may set SSBU_CHECK_DEFER_OTHERS=1 to run pad/cxxrt beside shader preparation instead.
+    defer = sys.platform != 'win32' and os.environ.get('SSBU_CHECK_DEFER_OTHERS', '0').strip() == '1'
+    par = (not defer) and os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
+    scratch2 = os.path.join(cx.build, 'selftest_userdata_pad') if (par or defer) else scratch
     for d in {scratch, scratch2}:
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -1562,7 +1645,9 @@ def step_check(cx):
     finally:
         if th is not None:
             th.join()                            # never a game left running when the step ends, also after a failure
-    if th is None:
+    if defer:
+        say('  SSBU_PAD_SELFTEST / SSBU_CXXRT_SELFTEST: deferred')
+    elif th is None:
         run_others()
     for name, var, pick, out in others:
         if isinstance(out, TimedOut):
@@ -1813,7 +1898,7 @@ def main():
     ap.add_argument('--ldn-online', choices=('on', 'off'), help='local wireless over the internet through a room server (runtime/ldn_online.inc) '
                     'compiled into the exe: on / off (default off; kept for later runs; BUILDING.md)')
     ap.add_argument('--modules', help='script modules to build: all (default) or a comma list, e.g. lua2cpp_common,lua2cpp_mario')
-    ap.add_argument('--runtime', help='prebuilt runtime package (zip or folder, scripts/make_release.py): the exe is not built here, '
+    ap.add_argument('--runtime', help='prebuilt runtime package (zip or folder, scripts/make_release.py; Linux and macOS: make_release_posix.py): the exe is not built here, '
                                       'and neither MSVC, the Windows SDK, SDL3, Vulkan-Headers, glslang nor suyu is needed')
     ap.add_argument('--runtime-any-tree', action='store_true', help='use a runtime package made from another version of the sources')
     ap.add_argument('--nocrt', action='store_true', help='build the game libraries with LLVM alone (the exe is still built here)')

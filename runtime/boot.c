@@ -12,6 +12,10 @@ void code_prefetch(HMODULE m);
 #include <time.h>
 #include "runtime.h"
 #include "hostrt.h"
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#endif
 #include "upper_halves.h"                             /* the C library's copies without 32-byte registers (once in the exe) */
 
 #define NNINIT_STARTUP GA(GUEST_BASE + 0x2c55e0ULL)
@@ -561,10 +565,56 @@ void boot_data_fail(const char *msg) { fflush(stdout); romfs_fail(msg); }
 #ifdef _WIN32
 static DWORD WINAPI stdout_flusher(void *p) { DWORD ms = (DWORD)(uintptr_t)p; for (;;) { Sleep(ms); fflush(stdout); } }
 #endif
+#ifdef _WIN32
+/* (29/12) SSBU_LOG_THREAD (default 1; 0 = as before): the game log's file is written by one thread of its own. A write of one line takes
+ * microseconds until another program keeps the disk busy, then up to a second (measured 29/12: 1.3 s; the same wait as in file_look.h), and
+ * the lines of a fight are printed and flushed on the game's thread too; one that only prints waits as well, for the lock of the helper that
+ * is writing. Now stdout is a pipe in memory (1 MB) and log_writer takes it to the file as soon as something is in it. What is still in the
+ * pipe at an end of the process is written first: log_drain where the game ends itself, log_at_exit for every other ExitProcess. A death that
+ * runs none of our code (fast-fail, a kill from outside) loses what was printed in the last instant, more only while the disk stands still.
+ * Children get the file itself as their stdout. SSBU_TEST_SLOW_LOG=<ms> (TEST ONLY): every write of the file takes that long. */
+static HANDLE g_lw_pipe, g_lw_file; static CRITICAL_SECTION g_lw_cs; static char g_lw_buf[65536]; static volatile DWORD g_lw_have; static int g_lw_slow;
+static DWORD lw_read(HANDLE ev, void *p, DWORD n) {      /* (overlapped: a plain waiting read would hold the pipe's end, and log_drain and the exit would wait for it) */
+    OVERLAPPED o = {0}; DWORD got = 0; o.hEvent = ev;
+    return (ReadFile(g_lw_pipe, p, n, NULL, &o) || GetLastError() == ERROR_IO_PENDING) && GetOverlappedResult(g_lw_pipe, &o, &got, TRUE) ? got + 1 : 0;
+}
+static HANDLE g_lw_ev[2];
+static void log_take(void) {                             /* what is in the pipe now, to the file */
+    DWORD w, n;
+    if (g_lw_have) { WriteFile(g_lw_file, g_lw_buf, g_lw_have, &w, NULL); g_lw_have = 0; }      /* (only at an exit that ended log_writer in the middle of a write) */
+    while (PeekNamedPipe(g_lw_pipe, NULL, 0, NULL, &n, NULL) && n && (n = lw_read(g_lw_ev[0], g_lw_buf, sizeof g_lw_buf)) > 1) {
+        g_lw_have = --n; if (g_lw_slow) Sleep((DWORD)g_lw_slow);
+        WriteFile(g_lw_file, g_lw_buf, n, &w, NULL); g_lw_have = 0;
+    }
+}
+static DWORD WINAPI log_writer(void *p) { char c; (void)p; while (lw_read(g_lw_ev[1], &c, 0)) { EnterCriticalSection(&g_lw_cs); log_take(); LeaveCriticalSection(&g_lw_cs); } return 0; }      /* (a read of 0 bytes waits until there is something) */
+void log_drain(void) { fflush(stdout); if (g_lw_pipe) { EnterCriticalSection(&g_lw_cs); log_take(); LeaveCriticalSection(&g_lw_cs); } }
+static void NTAPI log_at_exit(PVOID m, DWORD why, PVOID r) { (void)m; (void)r; if (why == DLL_PROCESS_DETACH && g_lw_pipe) log_take(); }      /* (the other threads are gone, their locks too) */
+#pragma section(".CRT$XLY", long, read)
+__declspec(allocate(".CRT$XLY")) __attribute__((used)) static const PIMAGE_TLS_CALLBACK log_at_exit_entry = log_at_exit;
+extern const IMAGE_TLS_DIRECTORY64 _tls_used; __attribute__((used)) static const void *const log_tls_used = &_tls_used;      /* (the linker keeps the callbacks' table) */
+static void log_thread_start(void) {
+    const char *e = getenv("SSBU_LOG_THREAD"), *s = getenv("SSBU_TEST_SLOW_LOG"); HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE), me = GetCurrentProcess(), file = NULL, r = NULL, w = NULL, th; int fd = -1;
+    if ((e && *e == '0') || !so || so == INVALID_HANDLE_VALUE || GetFileType(so) != FILE_TYPE_DISK) return;
+    g_lw_slow = s ? atoi(s) : 0; fflush(stdout);
+    if (!DuplicateHandle(me, so, me, &file, 0, TRUE, DUPLICATE_SAME_ACCESS)) return;
+    char nm[80]; snprintf(nm, sizeof nm, "\\\\.\\pipe\\ssbu-log-%lu-%llu", GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+    r = CreateNamedPipeA(nm, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 1 << 20, 0, NULL);
+    w = r != INVALID_HANDLE_VALUE ? CreateFileA(nm, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+    g_lw_ev[0] = CreateEventA(NULL, TRUE, FALSE, NULL); g_lw_ev[1] = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (w == INVALID_HANDLE_VALUE || !g_lw_ev[0] || !g_lw_ev[1] || (fd = _open_osfhandle((intptr_t)w, _O_TEXT)) < 0) { if (w != INVALID_HANDLE_VALUE) CloseHandle(w); if (r != INVALID_HANDLE_VALUE) CloseHandle(r); CloseHandle(file); return; }
+    InitializeCriticalSection(&g_lw_cs); g_lw_file = file; g_lw_pipe = r;
+    if (!(th = CreateThread(NULL, 64 << 10, log_writer, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL))) { g_lw_pipe = NULL; _close(fd); CloseHandle(r); CloseHandle(file); return; }
+    CloseHandle(th); _dup2(fd, 1); _close(fd); SetStdHandle(STD_OUTPUT_HANDLE, file);      /* (_dup2 closed the first handle; log_flush_tick and the children take this one) */
+}
+#else
+void log_drain(void) { fflush(stdout); }
+#endif
 static void stdout_setup(void) {
     const char *e = getenv("SSBU_STDOUT_BUF");
     int kb = e && *e ? atoi(e) : 64;
 #ifdef _WIN32
+    log_thread_start();
     if (kb > 0) {
         const char *f = getenv("SSBU_STDOUT_FLUSH_MS");
         int ms = f && *f ? atoi(f) : 50; if (ms < 5) ms = 5; if (ms > 1000) ms = 1000;
@@ -607,6 +657,9 @@ int main(int argc, char **argv) {
     g_elf = argc > 1 ? argv[1] : "..\\binaries\\13.0.4\\main.elf";
     stdout_setup();                                      /* (0.2.85) buffered + flushed every 50 ms by a helper (above); SSBU_STDOUT_BUF=0: unbuffered */
     print_build_identity();
+#ifdef __linux__
+    { void plat_huge_code(void); plat_huge_code(); }     /* SSBU_HUGE_CODE (plat_posix.c): before the first thread that runs the game's code */
+#endif
     { int r1_marks_start(void); if (!r1_marks_start()) { fprintf(stderr, "the place in memory of the game's write marks (0x%llx, %llu MB) is taken: the game cannot run\n", (unsigned long long)R1_BT, (unsigned long long)(R1_BT_BYTES >> 20)); return 1; } }      /* r1_table.h: before any code of the game */
     launch_defaults();
     { void hwwatch_start(void); hwwatch_start(); }      /* TEST ONLY: SSBU_HWWATCH (nvn_vk_wd.c) */

@@ -86,7 +86,7 @@ static void rbg_tw_move(int out);                     /* (round 14, below) */
  * held (the old way), 2 = the threads held without a capture (default; the capture was thrown away by the load), 0 = neither. */
 /* (29/12) 8 = 7, and in a rollback of SSBU_RB_NET_RECAP_MIN frames or more (default 4) also the state of the newest frame with both pads
  * known: with 7 a second wrong guess soon after such a rollback finds no state between the one just loaded and the newest, and goes back
- * to the first: 6 frames late became 9 to 12 frames again in half of the rollbacks. */
+ * to the first: 6 frames late became 9 to 12 frames again in half of the rollbacks. The default since 29/12. */
 static int g_rbg_recap = -1, g_rbg_recap_min = 4, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first, g_rbg_ldrop_n;
 static double g_rbg_t_pre, g_rbg_t_load, g_rbg_t_rerun, g_rbg_t_recap, g_rbg_t_pass0; static long long g_rbg_n_rerun, g_rbg_n_recap;
 
@@ -1034,7 +1034,7 @@ static void rbg_step_body(Ctx *c) {
     if (g_rbg_ad_active) rbg_adapt_step();               /* (round 17, SSBU_RB_PIN_ADAPT) */
     if (g_rbg_defcap >= 0 && g_rbg_defcap != i) { g_rbg_defcap = -1; g_rbg_dc_drop++; }      /* (rb-8ms, RECAP=7) never made (no wait came): dropped */
     if (g_rbg_wdfix < 0) { const char *e = getenv("SSBU_RB_NET_WDFIX"); g_rbg_wdfix = !e || atoi(e) != 0; e = getenv("SSBU_RB_NET_DETAIL"); g_rbg_detail = e && atoi(e) > 0;
-        e = getenv("SSBU_RB_NET_RECAP"); g_rbg_recap = e ? atoi(e) : 7;      /* (rb-8ms: 7, the last re-run pass captured in the wait; =3 at once as before) */ { const char *m = getenv("SSBU_RB_NET_RECAP_MIN"); if (m && *m) g_rbg_recap_min = atoi(m); } e = getenv("SSBU_RB_NET_KEEP"); g_rbg_keep = e ? atoi(e) : 2; }
+        e = getenv("SSBU_RB_NET_RECAP"); g_rbg_recap = e ? atoi(e) : 8;      /* (29/12: 8, also the newest confirmed frame; 7: only the last re-run pass, captured in the wait; =3 at once as before) */ { const char *m = getenv("SSBU_RB_NET_RECAP_MIN"); if (m && *m) g_rbg_recap_min = atoi(m); } e = getenv("SSBU_RB_NET_KEEP"); g_rbg_keep = e ? atoi(e) : 2; }
     if (g_rbg_wdfix) g_ra_wd_pause = 1;                 /* (until H2 lets the workers go: r1_state.c ra_kick2) */
     if (g_rbg_wd_before != g_ra_wd_fired) { if (g_rg_ready) LOG("r1: RB NET: the task-worker watchdog let them go before the safe point of frame %lld (%lld times so far)\n", i, g_ra_wd_fired); g_rbg_wd_before = g_ra_wd_fired; }
     if (g_rbg_in_match == 3) return;                    /* (R3 lwr, run lwr2: both games crashed here) a room fight already running stays one until its fight-off:
@@ -1216,9 +1216,15 @@ static void rbg_step_body(Ctx *c) {
         else if (g_rbg_recap == 3 || g_rbg_recap == 7) want = 0;           /* (3: the last one only; a later rollback may load the state this one loaded; 7: the last one, in the wait) */
         else if (r4) want = i == g_rbg_recap_first;
         else want = i == g_rbg_recap_first;
-        /* (29/12, option) SSBU_RB_NET_LASTDROP=<k>: a rollback of k frames or more does not keep its last frame's state: it serves only a wrong
-         * guess at the very next frame, and the next real pass's save, made in any case, takes the same pages. 0 = kept */
-        static int ldrop = -1; if (ldrop < 0) { const char *e = getenv("SSBU_RB_NET_LASTDROP"); ldrop = e ? atoi(e) : 0; }
+        /* (29/12) SSBU_RB_NET_LASTDROP=<k>: a rollback of k frames or more does not keep its last frame's state: it serves only a wrong
+         * guess at the very next frame, and the next real pass's save, made in any case, takes the same pages. 0 = kept.
+         * Default 4 with SSBU_RB_NET_RECAP=8 (that state in the middle must be there); on Linux 0 until it is measured there */
+#ifdef __linux__
+        enum { LDROP_DEF = 0 };
+#else
+        enum { LDROP_DEF = 4 };
+#endif
+        static int ldrop = -1; if (ldrop < 0) { const char *e = getenv("SSBU_RB_NET_LASTDROP"); ldrop = e ? atoi(e) : g_rbg_recap == 8 ? LDROP_DEF : 0; }
         if (want && ldrop > 0 && g_rgs_left <= 1 && g_rbg_cur_k >= ldrop && !g_rg_short && g_rbg_recap_first >= 0 && g_rbg_recap_first != i) { want = 0; g_rbg_dcfit_force = 1; g_rbg_ldrop_n++; }
         if (want && g_rbg_recap >= 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
             int fit = rbg_dcfit_mode(); double left = g_rbg_next > 0 ? g_rbg_next - now_ms() : 1e9;
@@ -1597,7 +1603,7 @@ static void rbg_fight_off(void) {
     if (!g_rbg_in_match) return;
     if (g_rbg_in_match == 1) { const char *q = getenv("SSBU_TEST_QUIT_AT_END");      /* (10/12, TEST only, default off) this game closes at the fight's normal end, before its RESULT (the opponent-quit case of SSBU_QUIT_NOTICE / SSBU_QUIT_NOERR) */
         int ms = q && *q ? atoi(q) : 0;                 /* 1 (or 0): now, before the RESULT; more: that many ms later (after it) */
-        if (q && *q && ms <= 1) { printf("[rbnet] TEST: this game ends itself at the fight's end, before its RESULT (SSBU_TEST_QUIT_AT_END)\n"); fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); }
+        if (q && *q && ms <= 1) { printf("[rbnet] TEST: this game ends itself at the fight's end, before its RESULT (SSBU_TEST_QUIT_AT_END)\n"); { void log_drain(void); log_drain(); } TerminateProcess(GetCurrentProcess(), 0); }
         if (ms > 1) { static int once; if (!once++) { HANDLE h = CreateThread(NULL, 0, rbg_quit_later, (LPVOID)(INT_PTR)ms, 0, NULL); if (h) CloseHandle(h);
             printf("[rbnet] TEST: this game ends itself %d ms after the fight's end (SSBU_TEST_QUIT_AT_END)\n", ms); fflush(stdout); } } }
     if (g_rbg_in_match == 1) { void online_elo_fight_end(long long real_frames); online_elo_fight_end(g_rbg_real); }      /* (0.2.53) the ranked RESULT, before the session forgets the match */

@@ -4,7 +4,8 @@ Windows (docs_for_opensmash/ARENA.md, protocol 2), with the same JSON lines and 
 
     arena.py --setup-from-opensmash <OpenSmash folder> [--install-dir <folder>] [--jobs N] [--priority low|idle|normal]
              [--tools <folder>] [--dry-run]      installs, updates or resumes SSBU Arena; uses OpenSmash's own game files (13.0.5)
-    arena.py --play [--offline]                  plays (this version has no online yet: --offline)
+    arena.py --play --ticket-stdin               plays online, with the pass from OpenSmash's launcher on standard input (online.py)
+    arena.py --play --offline                    plays without the lobby
     arena.py --os-status                         what is installed, one line
     arena.py --settings-get | --settings-set     the settings, one line (set: a JSON object on standard input)
     arena.py --action repair-files|repair-code [--full] | prepare-shaders | delete-shaders | make-stages
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import host                                                                        # noqa: E402
 import inst                                                                        # noqa: E402
+import online                                                                      # noqa: E402
 import settings                                                                    # noqa: E402
 import setup_run                                                                   # noqa: E402
 from proto import COMMANDS, MIN_PROTOCOL, PROTOCOL, Out, Stop                      # noqa: E402
@@ -145,19 +147,20 @@ def crash_report(it, out, code, crash, before, log):
     except OSError:
         pass
     home = os.path.expanduser('~')
-    clean = lambda s: s.replace(os.path.realpath(home), '~').replace(home, '~')                                 # noqa: E731
+    clean = lambda s: online.scrub(s.replace(os.path.realpath(home), '~').replace(home, '~'))                   # noqa: E731
     lines = clean(text).splitlines()
     kv = dict(kind='crash' if text else 'exit', send=it.settings.get('crash_reports') == 'true', product='arena', stamp=time.strftime('%Y%m%d-%H%M%S'),
               crash_file=None, log_file=None, exception=next((x for x in lines if x.startswith('===')), None),
               stack='\n'.join([x for x in lines if re.match(r'\s+(f_|\S+\+0x)', x)][:12]) or None, version=it.info.get('version'), commit=it.info.get('commit'),
-              os='%s %s' % (host.TARGET, os.uname().release), exit_code=code)
+              windows='%s %s' % (host.TARGET, os.uname().release), exit_code=code)         # (the field's name in the contract: the system)
     if kv['send']:
         folder = os.path.join(it.build, 'crash_reports')
         os.makedirs(folder, exist_ok=True)
         base = os.path.join(folder, kv['stamp'])
-        if text:
-            kv['crash_file'] = base + '-crash.txt'
-            inst.write_text(kv['crash_file'], clean(text))
+        # (a game that died without a word, a signal: the report says that much, for without a crash file OpenSmash sends nothing)
+        kv['crash_file'] = base + '-crash.txt'
+        inst.write_text(kv['crash_file'], clean(text) or '=== %s  the game ended with exit code %d and wrote no crash report\n%s, SSBU Arena %s %s\n'
+                        % (kv['stamp'], code, kv['windows'], kv['version'], kv['commit']))
         try:
             with open(log, 'rb') as f:
                 f.seek(max(0, os.path.getsize(log) - (4 << 20)))
@@ -181,8 +184,6 @@ def play(a, out):
     out.emit('start', op='play', arena=it.info.get('version'), pid=os.getpid())
     if not a.offline and not it.has_online():
         raise Stop(50, 'SSBU Arena on %s has no online play yet: start it with --offline' % ('Linux' if host.LINUX else 'macOS'), action=None)
-    if not a.offline:
-        raise Stop(56, 'online needs a pass from the launcher, which this version does not take yet: start it with --offline')
     out.progress('check', 'Checking the game files')
     bad = it.check_files() or []
     menu = [b for b in bad if b[0].startswith('characters/')]
@@ -200,6 +201,17 @@ def play(a, out):
             raise e if e.code == 15 else Stop(55, "OpenSmash Ultimate's game files cannot be used any more (moved or removed?): %s" % e)
         except OSError as e:
             raise Stop(55, "OpenSmash Ultimate's game files cannot be used any more: %s" % e)
+    pipe = online.Pipe(out.note)                                                    # (not before: the link above may start this program again)
+    if a.offline:
+        os.environ.pop(online.ENV, None)
+    else:
+        pipe.from_environment()
+    if a.ticket_stdin:
+        pipe.read()
+    if not a.offline:
+        if a.ticket_stdin:
+            pipe.first.wait(10)
+        pipe.current()
     if it.info.get('shaders') != 'not_supported' and not it.shaders_ready():
         out.progress('shaders', 'Preparing the shaders', 0)
         done = it.prepare_shaders(lambda pct, eta, detail: out.progress('shaders', 'Preparing the shaders', pct or 0, eta, detail), out.note)
@@ -211,6 +223,15 @@ def play(a, out):
     if not it.make_save(out.note):
         out.info('the save file could not be made before the start: the game makes it now')
     ui = {} if menu or it.menu_missing() else {'SSBU_COMPETITIVE_UI': '1', 'SSBU_MENU': '1'}
+    passes = online.PassFile(os.path.join(it.build, 'cache', 'online_pass.txt'), pipe, out)
+    passes.remove()
+    if not a.offline:
+        out.progress('ticket', 'Getting your online pass')
+        online.write_mastery(it, pipe.mastery, out.note)
+        where, auto, name = online.server(it.tree, it.settings, out.note)
+        out.note('online: ' + name)
+    if pipe.avatar:
+        online.profile_icon(it, pipe.avatar, setup_run.Tools(it, a.tools), out.note)
     crash, log = it.exe + '_crash.txt', os.path.join(it.build, 'game.log')
     before = os.path.getsize(crash) if os.path.exists(crash) else 0
     t0 = time.time()
@@ -218,8 +239,13 @@ def play(a, out):
         def line(s):
             f.write(s + '\n')
             f.flush()
-        code = it.start(it.game_env(True, **ui), line, tied=False,
-                        started=lambda pid: out.emit('play', state='game_started', online=False, pid=pid))
+        try:
+            if not a.offline:
+                ui.update(online.game_env(it, pipe, passes, where, auto))
+            code = it.start(it.game_env(True, **ui), line, tied=False, until=None if a.offline else passes.renew,
+                            started=lambda pid: out.emit('play', state='game_started', online=not a.offline, pid=pid))
+        finally:
+            passes.remove()
     if code == 127:
         raise Stop(41, 'the game could not be started (see %s)' % log)
     out.emit('play', state='game_exited', exit_code=code)
@@ -363,6 +389,8 @@ def main(argv):
     try:
         a = parse(argv)
         out.status = a.status_file and os.path.abspath(a.status_file)
+        if not a.play:
+            os.environ.pop(online.ENV, None)
         inst.CHOSEN = os.path.abspath(a.install_dir) if a.install_dir and a.folder is None else None      # a setup chooses by itself (setup_run)
 
         def stop(sig, _frame):
