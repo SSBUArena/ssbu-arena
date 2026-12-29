@@ -34,6 +34,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef RB_AUTODELAY_H
 #define RB_AUTODELAY_H
+#include <stdint.h>
 
 #define RBAD_V3_MIN 10                                  /* round trips needed before the rule decides (about 1 s of pings) */
 #define RBAD_V3_WINDOW 20                               /* the newest round trips it looks at (about 2 s of pings) */
@@ -136,5 +137,41 @@ static void rbad_v5_cost_update(double *cost, int *age, double p99_ms, long long
         return;
     }
     if (*cost >= 0 && ++*age >= RBAD_V5_COST_KEEP) { *cost = -1; *age = 0; }
+}
+/* (28/12) ONE FRAME LESS (SSBU_RB_AUTO_LESS, default 1; 0 = v5 above exactly): this player's last 5 matches decide whether v5 is a frame
+ * more than the line needs. After every match rbad_less_pct says which share of its frames would have been run again with one frame less
+ * than v5 chose, from the match's own transit histogram (rb_tel.h chg: the other player's changed pads), scaled by what the match really
+ * had at the delay played. rbad_less_ok: v5 - 1 when 4 of the last 5 are under 7 % and none over 10 % (so one bad match switches it off
+ * until 5 others have followed), the rollback cost is under 40 ms (or not known), tonight's round trips are steady (p90 - p50 under
+ * 6 ms) and v5 is over 2. One frame at most. Both games still play the larger wish: a match is shorter only when both players' rules
+ * say so.
+ * Why (34,348 matches of 640 players, 11..28/12; limits chosen on the older 60 %, judged on the newer 40 %, 1,202 matches seen from both
+ * sides): 27.8 % of the matches a frame shorter; in them frames again 0.85 -> 1.62 % (all matches 3.02 -> 3.24 %, today's line: 5 %),
+ * over 50 % 1.58 -> 1.62 % of the matches. Really played a frame under Auto (fixed delays) where the rule says yes: 1.5-2.1 %. */
+#define RBAD_LESS_N 5
+#define RBAD_LESS_MIN 4
+#define RBAD_LESS_PCT 7.0
+#define RBAD_LESS_BAD 10.0
+#define RBAD_LESS_SPREAD_US 6000
+#define RBAD_LESS_FRAMES 600                            /* a match of no more frames says nothing */
+typedef struct { double x[RBAD_LESS_N]; int n; } RbadLess;      /* oldest first */
+static void rbad_less_add(RbadLess *h, double pct) {
+    if (h->n >= RBAD_LESS_N) { for (int i = 1; i < RBAD_LESS_N; i++) h->x[i - 1] = h->x[i]; h->n = RBAD_LESS_N - 1; }
+    h->x[h->n++] = pct;
+}
+static int rbad_less_ok(const RbadLess *h, double cost_p99_ms, long p50_us, long p90_us, int d) {
+    int good = 0;
+    if (h->n < RBAD_LESS_N || d <= 2 || cost_p99_ms >= RBAD_V5_COST1_MS || p50_us < 0 || p90_us - p50_us >= RBAD_LESS_SPREAD_US) return 0;
+    for (int i = 0; i < RBAD_LESS_N; i++) { if (!(h->x[i] <= RBAD_LESS_BAD)) return 0; good += h->x[i] < RBAD_LESS_PCT; }
+    return good >= RBAD_LESS_MIN;
+}
+/* the frames again (%) of a match at delay d: chg[i] changed pads with a transit of lo + i frames; played / again / frames as the match was */
+static double rbad_less_pct(const uint32_t *chg, int n, int lo, int played, long long again, long long frames, int d) {
+    double sp = 0, sd = 0;
+    if (frames <= 0) return 0;
+    if (d < 1) d = 1;
+    for (int i = 0; i < n; i++) { int x = lo + i; if (x - played + 1 > 0) sp += (double)chg[i] * (x - played + 1); if (x - d + 1 > 0) sd += (double)chg[i] * (x - d + 1); }
+    double k = sp > 0 ? (double)again / sp : 1; if (k < 0.3) k = 0.3; if (k > 1.5) k = 1.5;
+    return 100.0 * sd * k / (double)frames;
 }
 #endif

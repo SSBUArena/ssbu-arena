@@ -1426,6 +1426,7 @@ static int auto_v5_on(void) {
     return on && auto_v4_on();
 }
 static double g_v5_cost = -1; static int g_v5_age, g_v5_loaded;
+static RbadLess g_less; static int g_less_took;         /* the last matches at one frame less; this match's wish was lowered by it */
 static const char *auto_cost_path(void) { const char *p = getenv("SSBU_RB_AUTO_COST_FILE"); return p && *p ? p : "rb_autodelay_cost.txt"; }
 static double auto_v5_cost(void) {                       /* this PC's remembered rollback cost (ms, -1: none) */
     const char *e = getenv("SSBU_RB_AUTO_COST_MS");
@@ -1433,9 +1434,39 @@ static double auto_v5_cost(void) {                       /* this PC's remembered
     if (!g_v5_loaded) {
         g_v5_loaded = 1;
         FILE *f = fopen(auto_cost_path(), "rb");
-        if (f) { double c = -1; int a = 0; if (fscanf(f, "v5cost %lf %d", &c, &a) == 2 && c >= 0 && c < 100000 && a >= 0) { g_v5_cost = c; g_v5_age = a; } fclose(f); }
+        if (f) {
+            char l[200];
+            while (fgets(l, sizeof l, f)) {
+                double c = -1, x[RBAD_LESS_N]; int a = 0;
+                if (sscanf(l, "v5cost %lf %d", &c, &a) == 2 && c >= 0 && c < 100000 && a >= 0) { g_v5_cost = c; g_v5_age = a; }
+                int n = sscanf(l, "less1 %lf %lf %lf %lf %lf", &x[0], &x[1], &x[2], &x[3], &x[4]);
+                for (int i = 0; i < n; i++) if (x[i] >= 0 && x[i] < 100000) rbad_less_add(&g_less, x[i]);
+            }
+            fclose(f);
+        }
     }
     return g_v5_cost;
+}
+static void auto_cost_save(void) {                       /* "v5cost <ms> <age>" (none known: no such line), then "less1" and up to 5 shares */
+    FILE *f = fopen(auto_cost_path(), "wb");
+    if (!f) return;
+    if (g_v5_cost >= 0) fprintf(f, "v5cost %.2f %d\n", g_v5_cost, g_v5_age);
+    if (g_less.n) { fprintf(f, "less1"); for (int i = 0; i < g_less.n; i++) fprintf(f, " %.2f", g_less.x[i]); fprintf(f, "\n"); }
+    fclose(f);
+}
+/* (28/12, SSBU_RB_AUTO_LESS, default 1; 0 = v5 exactly) one frame less for a player whose last matches show it is enough (rb_autodelay.h rbad_less_ok) */
+static int auto_less_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUTO_LESS"); on = !(e && e[0] == '0'); } return on && auto_v5_on(); }
+/* rb_rollback.c at the end of a rollback match (before its telemetry line): what one frame less than Auto's v5 would have given in it */
+void rbn_less_note(long long frames, long long again) {
+    if (g_loop || !g_tel_live || frames <= RBAD_LESS_FRAMES || g_tel_d.auto_would < 1) return;
+    auto_v5_cost();
+    static RbTelHist h; AcquireSRWLockShared(&g_rq_lock); h = g_tel; ReleaseSRWLockShared(&g_rq_lock);
+    int w = g_tel_d.auto_would; double x = rbad_less_pct(h.chg, RBT_NB, RBT_LO, g_delay, again, frames, w - 1);
+    rbad_less_add(&g_less, x); auto_cost_save();
+    char l[80]; int o = 0; l[0] = 0; for (int i = 0; i < g_less.n; i++) o += snprintf(l + o, sizeof l - (size_t)o, " %.1f", g_less.x[i]);
+    printf("[rbnet] input delay Auto: this match at %d frames (Auto's rule %d) had %.1f %% of its frames run again; at %d: %.1f %%. The last %d matches at one frame less:%s %%%s\n",
+           g_delay, w, 100.0 * (double)again / (double)frames, w - 1 < 1 ? 1 : w - 1, x, g_less.n, l, auto_less_on() ? "" : " (not used: SSBU_RB_AUTO_LESS=0)");
+    fflush(stdout);
 }
 /* rb_rollback.c at the end of a rollback match: the 99th percentile of the work of its ticks with a rollback (ms) and how many there
  * were; the remembered cost updated (rbad_v5_cost_update) and saved. Always (also with SSBU_RB_TELEMETRY=0 or the v4 rule). */
@@ -1444,8 +1475,7 @@ void rbn_cost_note(double p99_ms, long long n_ticks) {
     auto_v5_cost();
     double before = g_v5_cost;
     rbad_v5_cost_update(&g_v5_cost, &g_v5_age, p99_ms, n_ticks);
-    FILE *f = fopen(auto_cost_path(), "wb");
-    if (f) { if (g_v5_cost >= 0) fprintf(f, "v5cost %.2f %d\n", g_v5_cost, g_v5_age); fclose(f); }
+    auto_cost_save();
     printf("[rbnet] input delay Auto v5: this PC's rollback cost: this match p99 %.1f ms over %lld ticks with a rollback; remembered %.1f -> %.1f ms (age %d) -> +%d frame(s) on the next Auto match%s\n",
            p99_ms, n_ticks, before, g_v5_cost, g_v5_age, rbad_v5_cost_frames(g_v5_cost), auto_v5_on() ? "" : " (v5 off: SSBU_RB_AUTO_DELAY_V5=0)");
     fflush(stdout);
@@ -1469,7 +1499,8 @@ static int auto_v3_rule(int final, int mx) {
     int d = auto_v5_on() ? rbad_v5_frames(rbad_v4_eff_us(p50, p90), auto_v5_cost(), mx)      /* (12/12) v5: v4 + this PC's rollback cost */
           : auto_v4_on() ? rbad_v4_frames(rbad_v4_eff_us(p50, p90), mx)      /* (0.2.85) v4 */
           : auto_less1_on() ? rbad_v3_frames(p90, mx) : rbad_v3_0280_frames(p90, mx);      /* (0.2.81) v3 less one; 0.2.80: v3 */
-    if (final) { g_v3_frozen = d; g_v3_snap_n = k; g_v3_snap_p90 = p90; g_v3_snap_p50 = p50; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
+    int less = auto_less_on() && k >= RBAD_V3_MIN && rbad_less_ok(&g_less, auto_v5_cost(), p50, p90, d); d -= less;
+    if (final) { g_v3_frozen = d; g_less_took = less; g_v3_snap_n = k; g_v3_snap_p90 = p90; g_v3_snap_p50 = p50; for (int i = 0; i < k; i++) g_v3_snap[i] = v[i]; }      /* (the log shows these) */
     return d;
 }
 /* (0.2.80) one log line per match: the round trips the v3 rule looked at, their p90, this game's wish and the delay played */
@@ -1483,7 +1514,7 @@ static void auto_v3_note(const char *when) {
     printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms (p50 %.1f, covered %.1f) -> %d frames (this game's wish%s); this match plays %d (%s)\n",
            auto_v5_on() ? (rbad_v5_cost_frames(auto_v5_cost()) == 2 ? "v5: one-way + 2 frames, +2 for this PC's rollback cost" : rbad_v5_cost_frames(auto_v5_cost()) == 1 ? "v5: one-way + 2 frames, +1 for this PC's rollback cost" : "v5: one-way + 2 frames (this PC's rollback cost adds nothing)")
            : auto_v4_on() ? "0.2.85 v4: one-way + 2 frames" : auto_less1_on() ? "0.2.81 less one frame" : "0.2.80 rule", when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0,
-           g_v3_snap_p50 > 0 ? g_v3_snap_p50 / 1000.0 : -1.0, p90 > 0 ? rbad_v4_eff_us(g_v3_snap_p50, p90) / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
+           g_v3_snap_p50 > 0 ? g_v3_snap_p50 / 1000.0 : -1.0, p90 > 0 ? rbad_v4_eff_us(g_v3_snap_p50, p90) / 1000.0 : -1.0, own, g_less_took ? ", one less: the last 5 matches did not need it" : "", g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
            g_delay_agreed > 0 ? "agreed with the other game: the larger wish" : "not agreed: this game's own");
     fflush(stdout);
 }
@@ -1553,7 +1584,7 @@ static int auto_delay(void) {
 }
 static void tel_start(void) {                           /* (10/12) rb-delay-telemetry: rbn_start, the delay already chosen */
     g_tel_live = 0;
-    if (!tel_on() || g_loop) return;
+    if (g_loop) return;                                 /* (28/12) collected also with SSBU_RB_TELEMETRY=0 (nothing written then): rbn_less_note looks at it */
     AcquireSRWLockExclusive(&g_rq_lock); memset(&g_tel, 0, sizeof g_tel); ReleaseSRWLockExclusive(&g_rq_lock);
     RbTelDelay *d = &g_tel_d; memset(d, 0, sizeof *d);
     d->setting = g_delay_auto ? 1 : g_delay_cfg >= 0 ? 2 : 0; d->fixed = g_delay_cfg >= 0 && !g_delay_auto ? g_delay_cfg : -1;
@@ -1563,7 +1594,7 @@ static void tel_start(void) {                           /* (10/12) rb-delay-tele
     long v[RBAD_V3_WINDOW]; int k = auto_v3_samples(v); long p90 = -1, p50 = -1;
     if (g_delay_auto && g_v3_frozen > 0) { k = g_v3_snap_n; p90 = g_v3_snap_p90; p50 = g_v3_snap_p50; }
     else if (k > 0) { p90 = rbad_p90_us(v, k); p50 = rbad_p50_us(v, k); }
-    d->auto_would = g_delay_auto && g_v3_frozen > 0 ? g_v3_frozen : p90 < 0 ? -1
+    d->auto_would = g_delay_auto && g_v3_frozen > 0 ? g_v3_frozen + g_less_took : p90 < 0 ? -1      /* (28/12) the rule alone; the wish is a frame less when the last matches allow it */
                   : auto_v5_on() ? rbad_v5_frames(rbad_v4_eff_us(p50, p90), auto_v5_cost(), RBAD_V4_MAX) : rbad_v4_frames(rbad_v4_eff_us(p50, p90), RBAD_V4_MAX);
     d->rule = auto_v5_on() ? 5 : 4;
     d->pre_n = k; d->pre_p50 = p50 >= 0 ? p50 / 1000.0 : -1; d->pre_p90 = p90 >= 0 ? p90 / 1000.0 : -1;
@@ -2067,6 +2098,7 @@ void rbn_result_info(uint32_t *fin_f, uint32_t *fin_ck, uint32_t *agree_f, uint3
 void rbn_tel_write(RbTelRb *r) {
     if (!g_tel_live) return;
     g_tel_live = 0;
+    if (!tel_on()) return;
     RbTelDelay d = g_tel_d;
     d.played = g_delay; d.agreed = g_delay_agreed > 0;
     d.lockd = g_my_lockd; d.noring = g_lockstep != 0;
