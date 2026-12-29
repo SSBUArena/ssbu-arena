@@ -19,6 +19,7 @@
 #endif
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
+#include "spirv_simplify.h"
 
 #ifdef _WIN32
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
@@ -70,6 +71,19 @@ static int shim_short(void) {
     return 0;
 #endif
 }
+/* The SPIR-V made smaller (spirv_simplify.h). Linux: on, SSBU_SPV_SIMPLE=0 off; elsewhere only with SSBU_SPV_SIMPLE=1. */
+static int shim_simple(void) {
+    static volatile int v = -1;
+    if (v < 0) {
+        const char *e = getenv("SSBU_SPV_SIMPLE");
+#ifdef __linux__
+        v = !(e && *e == '0');
+#else
+        v = e && *e == '1';
+#endif
+    }
+    return v;
+}
 __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count, char *log, size_t log_size) {
     glslang_input_t in;
     int ok = 0;
@@ -117,6 +131,10 @@ __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_
         if (n) {
             *words = malloc(n * sizeof(uint32_t));
             if (*words) { glslang_program_SPIRV_get(pr, *words); *count = n; ok = 1; }
+            if (ok && shim_simple()) {     /* registers made values: the driver has less than half to read. One it does not know stays as it is */
+                uint32_t *w; size_t k;
+                if (spirv_simplify(*words, n, &w, &k)) { free(*words); *words = w; *count = k; }
+            }
         }
     }
 done:
