@@ -31,6 +31,22 @@
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
 #include <linux/fs.h>
+/* The kernel's names of the asynchronous write protection (Linux 6.7), for a build on a system with older headers (Ubuntu 22.04: 5.15).
+ * The kernel that runs is asked as before (ww_init). */
+#ifndef UFFD_FEATURE_WP_UNPOPULATED
+#define UFFD_FEATURE_WP_UNPOPULATED (1 << 13)
+#endif
+#ifndef UFFD_FEATURE_WP_ASYNC
+#define UFFD_FEATURE_WP_ASYNC (1 << 15)
+#endif
+#ifndef PAGEMAP_SCAN
+struct page_region { __u64 start, end, categories; };
+struct pm_scan_arg { __u64 size, flags, start, end, walk_end, vec, vec_len, max_pages, category_inverted, category_mask, category_anyof_mask, return_mask; };
+#define PAGEMAP_SCAN _IOWR('f', 16, struct pm_scan_arg)
+#define PAGE_IS_WRITTEN (1 << 1)
+#define PM_SCAN_WP_MATCHING (1 << 0)
+#define PM_SCAN_CHECK_WPASYNC (1 << 1)
+#endif
 #endif
 #include <sys/ioctl.h>
 #include <SDL3/SDL.h>

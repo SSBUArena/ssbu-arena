@@ -260,7 +260,7 @@ if TARGET_POSIX:
         LIBS += ['-lc++'] if TARGET_MACOS else ['-lstdc++']
     if PACKAGE:
         HOST_FLAGS, CXX_FLAGS = ([f for f in l if f != '-g'] + ['-ffile-prefix-map=%s=.' % HERE, '-ffile-prefix-map=%s=imgui' % IMGUI] for l in (HOST_FLAGS, CXX_FLAGS))
-        LIBS = LIBS + ['-Wl,-S,-x'] if TARGET_MACOS else [l for l in LIBS if l != '-lstdc++'] + ['-Wl,-Bstatic', '-lstdc++', '-Wl,-Bdynamic', '-static-libgcc', '-Wl,-s']
+        LIBS = LIBS + ['-Wl,-S,-x'] if TARGET_MACOS else [l for l in LIBS if l not in ('-lstdc++', '-latomic')] + ['-Wl,-Bstatic', '-lstdc++', '-Wl,-Bdynamic', '-static-libgcc', '-Wl,-s']
 
 
 def debug_link_flags(out):
