@@ -1907,10 +1907,8 @@ static void crash_file_report(int sig, siginfo_t *si, ucontext_t *u) {
 static void install_crash_handler(void);
 static void crash_signal(int sig, siginfo_t *si, void *uc) {
     int plat_fault(int, siginfo_t *, void *);
-    if (plat_fault(sig, si, uc)) {                  /* the write watch, or a page the rollback engine holds: a first write, resolved */
-        return;
-    }
-    signal(sig, SIG_DFL);                           /* a real crash: a fault inside the report ends the process */
+    if (plat_fault(sig, si, uc)) return;            /* the write watch, the mark table, or a page the rollback engine holds */
+    signal(sig, SIG_DFL);                           /* a real crash: no SA_RESETHAND, so keep a fault in the report from looping */
     ucontext_t *u = uc;
     uintptr_t rip = UC_PC(u), rsp = UC_SP(u), bad = (uintptr_t)si->si_addr;
     printf("\nHOST SIGNAL %d (%s) at address %p\n", sig, sig == SIGSEGV ? "segmentation fault" : sig == SIGBUS ? "bus error" : sig == SIGILL ? "illegal instruction" : sig == SIGFPE ? "arithmetic" : "?", si->si_addr);
@@ -1948,7 +1946,12 @@ static void install_crash_handler(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = crash_signal;
-    sa.sa_flags = SA_SIGINFO;                       /* it stays in place: with SA_RESETHAND a second thread that faults while the first one's page is opened finds no handler and ends the game */
+    /* no SA_RESETHAND: faults to resolve (write watch, mark table) arrive on many threads at once, and the second one found no handler */
+#ifdef __APPLE__
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+#else
+    sa.sa_flags = SA_SIGINFO;
+#endif
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL);
 }
