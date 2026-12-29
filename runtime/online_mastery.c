@@ -731,6 +731,7 @@ void online_mastery_hooks(void) {                      /* debug_mode.c, with the
 /* (29/12) the fighter the player has chosen on the Online select (player 1's panel, as mastery_css_get): 0 outside the Online modes, before
  * the game's memory is there, or for a choice that is no fighter (none, random). net_relay.c tells the lobby (Ranked search by rating). */
 uint64_t online_search_fighter(void) {
+    if (!g_ms_online_css) return 0;                    /* only on the select itself: when a match is set up panel 1 is player 1, who may be the opponent */
     uint32_t seq = 0; uint64_t ch = 0; SIZE_T got;
     if (!ReadProcessMemory(GetCurrentProcess(), (void *)(uintptr_t)GA(0x71053040f0ULL), &seq, 4, &got) || seq >> 24 != 0x07) return 0;
     if (!ReadProcessMemory(GetCurrentProcess(), (void *)(uintptr_t)(GA(0x7105307770ULL) + 0x38), &ch, 8, &got)) return 0;
