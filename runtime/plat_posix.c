@@ -506,6 +506,31 @@ BOOL K32QueryWorkingSetEx(HANDLE p, void *out, DWORD cb) {
 #else
 DWORD SuspendThread(HANDLE h) { (void)h; return (DWORD)-1; }      /* pthreads cannot stop another thread: failure, which every caller (diagnostics) handles */
 #endif
+#ifdef __linux__
+/* A held thread's pc stands right after a system call, or at one that will be started again (after a signal the kernel puts the
+ * pc back on the instruction): it waits in the kernel. Only the C library's code counts: every wait of ours goes through it, and
+ * the two bytes can be part of another instruction elsewhere. */
+static int libc_text(struct dl_phdr_info *d, size_t n, void *p) {
+    uintptr_t *t = p; (void)n;
+    for (int i = 0; i < d->dlpi_phnum; i++) {
+        const ElfW(Phdr) *h = &d->dlpi_phdr[i];
+        uintptr_t lo = d->dlpi_addr + h->p_vaddr;
+        if (h->p_type == PT_LOAD && (h->p_flags & PF_X) && t[2] >= lo && t[2] < lo + h->p_memsz) { t[0] = lo; t[1] = lo + h->p_memsz; return 1; }
+    }
+    return 0;
+}
+int plat_pc_after_syscall(uint64_t pc) {
+    static uintptr_t lo, hi;
+    if (!__atomic_load_n(&hi, __ATOMIC_ACQUIRE)) {           /* (first asked at the engine's start: r1 looks before it holds anybody) */
+        uintptr_t t[3] = {0, 0, (uintptr_t)dlsym(RTLD_DEFAULT, "syscall")};
+        if (!t[2] || !dl_iterate_phdr(libc_text, t)) return 0;
+        lo = t[0]; __atomic_store_n(&hi, t[1], __ATOMIC_RELEASE);
+    }
+    if (pc < lo + 2 || pc + 2 > hi) return 0;
+    const uint8_t *c = (const uint8_t *)(uintptr_t)pc;
+    return (c[-2] == 0x0f && c[-1] == 0x05) || (c[0] == 0x0f && c[1] == 0x05);
+}
+#endif
 /* the part of ntdll's NtQueryInformationThread(ThreadBasicInformation) the engine reads: where the thread block is */
 static LONG plat_query_thread(HANDLE h, int cls, void *out, ULONG n, ULONG *got) {
     PlatTeb *t = h == PSEUDO_THREAD ? teb_get() : is_obj(h) && ((PlatObj *)h)->kind == PO_THREAD && !((PlatObj *)h)->signaled ? ((PlatObj *)h)->teb : NULL;
