@@ -4087,6 +4087,72 @@ static int g_isem;
  *     presented frame, NOT near a fight.
  * SSBU_VK_PROGRESS=0 turns it off. The image: 8x8, two layers (bar colour, track colour), cleared once; drawn by two blits. */
 static struct { VkImage img; VMem mem; int made, on; float frac; int thick; void *bar_arg; int screen; char text[4][48]; } g_ovl = {.on = -1};
+/* Single-pass overlay drawing (ldn_ping_draw + overlay_draw): collect all solid rectangles (outline + fills) and draw them
+ * in one dynamic-rendering pass with LOAD and vkCmdClearAttachments instead of one vkCmdBlitImage per pixel run (which on
+ * MoltenVK opens ~1,000 MTLRenderCommandEncoders per frame and stalls IOGPUCommandQueueSubmitCommandBuffers at ~20-30 fps).
+ * SSBU_VK_OVL_BLIT=1 restores the old vkCmdBlitImage path for comparison testing. */
+enum { OVL_QMAX = 4096 };
+typedef struct { int x0, y0, x1, y1, layer; } OvlRect;
+static OvlRect g_ovl_q[OVL_QMAX];
+static int g_ovl_qn;
+static int ovl_blit_old(void) {
+    static int old = -1;
+    if (old < 0) old = getenv("SSBU_VK_OVL_BLIT") && atoi(getenv("SSBU_VK_OVL_BLIT")) != 0;
+    return old;
+}
+static VkImageView mu_view(uint32_t index);
+static void ovl_flush(uint32_t index) {
+    static const float k_col[6][4] = {
+        {0.92f, 0.92f, 0.92f, 1.0f},   /* 0 light text / progress bar */
+        {0.06f, 0.06f, 0.06f, 1.0f},   /* 1 dark outline / progress track */
+        {0.30f, 0.86f, 0.35f, 1.0f},   /* 2 green */
+        {0.98f, 0.80f, 0.18f, 1.0f},   /* 3 yellow */
+        {0.95f, 0.26f, 0.22f, 1.0f},   /* 4 red */
+        {0.42f, 0.42f, 0.45f, 1.0f},   /* 5 unlit bars */
+    };
+    static const int k_order[6] = {1, 5, 2, 3, 4, 0};   /* all outlines first, then fills */
+    if (!g_ovl_qn) return;
+    VkImageView view = mu_view(index);
+    if (!view) { g_ovl_qn = 0; return; }
+    image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = view; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea.extent = V.extent; ri.layerCount = 1; ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
+    CKPT_OP("overlay rects pass (swapchain image, index, count)", V.images[index], index, g_ovl_qn, 0);
+    vkCmdBeginRendering(R.cmd, &ri);
+    for (int oi = 0; oi < 6; oi++) {
+        int lay = k_order[oi];
+        VkClearAttachment att;
+        memset(&att, 0, sizeof att);
+        att.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        memcpy(att.clearValue.color.float32, k_col[lay], sizeof att.clearValue.color.float32);
+        VkClearRect cr[256];
+        uint32_t n = 0;
+        for (int i = 0; i < g_ovl_qn; i++) {
+            if (g_ovl_q[i].layer != lay) continue;
+            VkClearRect *r = &cr[n++];
+            r->rect.offset.x = g_ovl_q[i].x0;
+            r->rect.offset.y = g_ovl_q[i].y0;
+            r->rect.extent.width = (uint32_t)(g_ovl_q[i].x1 - g_ovl_q[i].x0);
+            r->rect.extent.height = (uint32_t)(g_ovl_q[i].y1 - g_ovl_q[i].y0);
+            r->baseArrayLayer = 0;
+            r->layerCount = 1;
+            if (n == 256) { vkCmdClearAttachments(R.cmd, 1, &att, n, cr); n = 0; }
+        }
+        if (n) vkCmdClearAttachments(R.cmd, 1, &att, n, cr);
+    }
+    vkCmdEndRendering(R.cmd);
+    image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    g_ovl_qn = 0;
+}
+static void ovl_q_push(uint32_t index, int x0, int y0, int x1, int y1, int layer) {
+    int W = (int)V.extent.width, H = (int)V.extent.height;
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > W) x1 = W; if (y1 > H) y1 = H;
+    if (x1 <= x0 || y1 <= y0 || layer < 0 || layer > 5) return;
+    if (g_ovl_qn >= OVL_QMAX) ovl_flush(index);
+    g_ovl_q[g_ovl_qn++] = (OvlRect){x0, y0, x1, y1, layer};
+}
 /* Session 14: text of the first-run preparation screen. A built-in 5x7 dot font (digits, capitals, % / : . -), each lit dot
  * one blit of the overlay's light layer; no game asset. */
 static int g_ovl_text_layer;                       /* 0 light dots (default), 1 dark dots (the ping text's shadow) */
@@ -4111,14 +4177,19 @@ static void ovl_text(uint32_t index, int x, int y, int dot, const char *s) {
             if (!(g[r] >> (4 - c) & 1)) continue;
             int run = 1;
             while (c + run < 5 && (g[r] >> (4 - c - run) & 1)) run++;      /* one blit per run of lit dots */
-            VkImageBlit b;
-            memset(&b, 0, sizeof b);
-            b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
-            b.srcSubresource.baseArrayLayer = (uint32_t)g_ovl_text_layer;
-            b.srcOffsets[1].x = 8; b.srcOffsets[1].y = 8; b.srcOffsets[1].z = 1;
-            b.dstOffsets[0].x = x + c * dot; b.dstOffsets[0].y = y + r * dot; b.dstOffsets[1].x = x + (c + run) * dot; b.dstOffsets[1].y = y + (r + 1) * dot; b.dstOffsets[1].z = 1;
-            if (b.dstOffsets[0].x >= 0 && b.dstOffsets[0].y >= 0 && b.dstOffsets[1].x <= W && b.dstOffsets[1].y <= H)
-                vkCmdBlitImage(R.cmd, g_ovl.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+            int x0 = x + c * dot, y0 = y + r * dot, x1 = x + (c + run) * dot, y1 = y + (r + 1) * dot;
+            if (x0 >= 0 && y0 >= 0 && x1 <= W && y1 <= H) {
+                if (!ovl_blit_old()) ovl_q_push(index, x0, y0, x1, y1, g_ovl_text_layer);
+                else {
+                    VkImageBlit b;
+                    memset(&b, 0, sizeof b);
+                    b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
+                    b.srcSubresource.baseArrayLayer = (uint32_t)g_ovl_text_layer;
+                    b.srcOffsets[1].x = 8; b.srcOffsets[1].y = 8; b.srcOffsets[1].z = 1;
+                    b.dstOffsets[0].x = x0; b.dstOffsets[0].y = y0; b.dstOffsets[1].x = x1; b.dstOffsets[1].y = y1; b.dstOffsets[1].z = 1;
+                    vkCmdBlitImage(R.cmd, g_ovl.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+                }
+            }
             c += run - 1;
         }
     }
@@ -4211,23 +4282,27 @@ static void overlay_draw(uint32_t index) {
     if (g_ovl.on < 0) g_ovl.on = !(getenv("SSBU_VK_PROGRESS") && !atoi(getenv("SSBU_VK_PROGRESS")));
     if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0) return;
     if (g_ovl.thick < 8) g_ovl_frames++;
-    ovl_make();
+    if (ovl_blit_old()) ovl_make();
     int W = (int)V.extent.width, H = (int)V.extent.height, th = g_ovl.thick * H / 720, x0 = W / 10, x1 = W - W / 10, y1 = H - H / 40, y0;
     float f = g_ovl.frac < 0 ? 0 : g_ovl.frac > 1 ? 1 : g_ovl.frac;
     if (th < 2) th = 2;
     y0 = y1 - th;
     if (x1 - x0 < 8 || y0 < 0) return;
     for (int pass = 0; pass < 2; pass++) {          /* the track, then the bar over it */
-        VkImageBlit b;
         int xe = pass ? x0 + (int)((float)(x1 - x0) * f) : x1;
         if (xe <= x0) continue;
-        memset(&b, 0, sizeof b);
-        b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.srcSubresource.baseArrayLayer = pass ? 0 : 1;
-        b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.dstSubresource.layerCount = 1;
-        b.srcOffsets[1].x = 8; b.srcOffsets[1].y = 8; b.srcOffsets[1].z = 1;
-        b.dstOffsets[0].x = pass ? x0 : x0 - 2; b.dstOffsets[0].y = pass ? y0 : y0 - 2; b.dstOffsets[1].x = pass ? xe : x1 + 2; b.dstOffsets[1].y = pass ? y1 : y1 + 2; b.dstOffsets[1].z = 1;
-        CKPT_OP("progress bar blit (swapchain image, index)", V.images[index], index, 0, 0);
-        vkCmdBlitImage(R.cmd, g_ovl.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+        int rx0 = pass ? x0 : x0 - 2, ry0 = pass ? y0 : y0 - 2, rx1 = pass ? xe : x1 + 2, ry1 = pass ? y1 : y1 + 2;
+        if (!ovl_blit_old()) ovl_q_push(index, rx0, ry0, rx1, ry1, pass ? 0 : 1);
+        else {
+            VkImageBlit b;
+            memset(&b, 0, sizeof b);
+            b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.srcSubresource.baseArrayLayer = pass ? 0 : 1;
+            b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.dstSubresource.layerCount = 1;
+            b.srcOffsets[1].x = 8; b.srcOffsets[1].y = 8; b.srcOffsets[1].z = 1;
+            b.dstOffsets[0].x = rx0; b.dstOffsets[0].y = ry0; b.dstOffsets[1].x = rx1; b.dstOffsets[1].y = ry1; b.dstOffsets[1].z = 1;
+            CKPT_OP("progress bar blit (swapchain image, index)", V.images[index], index, 0, 0);
+            vkCmdBlitImage(R.cmd, g_ovl.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+        }
     }
     if (g_ovl.screen) {                             /* session 14: the first-run preparation screen: four lines of text over the bar */
         int dot = H / 180 > 1 ? H / 180 : 2;
@@ -4255,6 +4330,7 @@ static void ovl_rect(uint32_t index, int x0, int y0, int x1, int y1, int layer) 
     int W = (int)V.extent.width, H = (int)V.extent.height;
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > W) x1 = W; if (y1 > H) y1 = H;
     if (x1 <= x0 || y1 <= y0) return;
+    if (!ovl_blit_old()) { ovl_q_push(index, x0, y0, x1, y1, layer); return; }
     VkImageBlit b;
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
@@ -4292,7 +4368,7 @@ static void ldn_ping_draw(uint32_t index) {
     int ms[8], n = ldn_ping_overlay(ms, 8);
     if (n <= 0) n = net_ping_overlay(ms, 8);
     if (n <= 0) return;
-    ovl_make();
+    if (ovl_blit_old()) ovl_make();
     int X0 = g_pic[0], Y0 = g_pic[1], W = g_pic[2] > 0 ? g_pic[2] : (int)V.extent.width, H = g_pic[3] > 0 ? g_pic[3] : (int)V.extent.height;
     int dot = H / 540 > 1 ? H / 540 : 1;              /* 2 px at 1080 (the owner: half the first size) */
     if (g_in_fight && n == 2) {                        /* measured at 1280x720: stock icons P1 x 318-350, P2 x 812-860, row y 692-704: left of them, as under the portrait */
@@ -4666,6 +4742,7 @@ swap: ;
         fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(index);
         if (!progress) ldn_ping_draw(index);
+        ovl_flush(index);
         image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         tp[3] = tk();
         cmd_submit(acq, rend);
