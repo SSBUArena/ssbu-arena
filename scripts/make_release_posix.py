@@ -13,7 +13,7 @@ names: it finds those libraries when the game runs. On x86-64, nasm too (FFmpeg)
 
 Linked into the program, from the sources in SOURCES (each checked by its SHA-256): SDL3, FreeType, OpenSSL's libcrypto, FFmpeg (the
 VP9 and Vorbis decoders and the Matroska reader alone, under the LGPL), Dear ImGui. Beside it: ssbu_glslang (glslang and
-SPIRV-Tools), libopus and, on macOS, the Vulkan loader and MoltenVK (Linux has its own Vulkan loader, with its drivers); on
+SPIRV-Tools), libopus, lz4 (for the install) and, on macOS, the Vulkan loader and MoltenVK (Linux has its own Vulkan loader, with its drivers); on
 Linux LLVM's opt and llc, for the players whose compiler has not them.
 
 Everything is built in --work, outside of anybody's home folder: FFmpeg and OpenSSL write their folder into their libraries. The
@@ -59,6 +59,8 @@ SOURCES = {
                '7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3', ['COPYING.LGPLv2.1', 'LICENSE.md'], 'LGPL-2.1-or-later', 'the movies: VP9 and Vorbis only, no GPL part'),
     'Opus': ('1.6.1', 'https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz',
              '6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1', ['COPYING'], 'BSD-3-Clause', 'music and sounds'),
+    'lz4': ('1.10.0', 'https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz',
+            '537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b', ['lib/LICENSE'], 'BSD-2-Clause', "opens the game's program files at the install (tools/arena_cli/own_lz4)"),
     'glslang': ('16.6.0', GLSLANG[0][1], GLSLANG[0][2], ['LICENSE.txt'], 'BSD-3-Clause and others (LICENSE-glslang.txt)', 'shaders'),
     'SPIRV-Tools': (GLSLANG[1][1].split('/')[-1][:10], GLSLANG[1][1], GLSLANG[1][2], ['LICENSE'], 'Apache-2.0', 'shaders'),
 }
@@ -82,8 +84,8 @@ ICD = 'MoltenVK_icd.json'
 # what a program of the package may ask of the system it runs on
 SYSTEM = {'linux': re.compile(r'^(libc|libm|libdl|libpthread|librt|libGL)\.so\.\d$|^ld-linux-x86-64\.so\.2$'),
           'macos': re.compile(r'^(/usr/lib/|/System/Library/Frameworks/)')}
-NAMES = {'linux': {EXE, 'ssbu_glslang.so', 'libopus.so.0', make_release.SKIP, *LLVM_TOOLS},
-         'macos': {EXE, 'ssbu_glslang.dylib', 'libopus.0.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib', ICD, make_release.SKIP}}
+NAMES = {'linux': {EXE, 'ssbu_glslang.so', 'libopus.so.0', 'liblz4.so', make_release.SKIP, *LLVM_TOOLS},
+         'macos': {EXE, 'ssbu_glslang.dylib', 'libopus.0.dylib', 'liblz4.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib', ICD, make_release.SKIP}}
 MAY = {'linux': set(), 'macos': {'pipes_seed_mac.bin'}}
 TEXTS = re.compile(r'^(manifest\.json|README\.txt|THIRD-PARTY\.txt|LICENSE-[A-Za-z0-9_.-]+\.txt)$')
 
@@ -179,7 +181,7 @@ class Libraries:
     def build(self):
         os.makedirs(self.root, exist_ok=True)
         for name, make in (('headers', self.headers), ('SDL3', self.sdl), ('FreeType', self.freetype), ('OpenSSL', self.openssl), ('FFmpeg', self.ffmpeg),
-                           ('Opus', self.opus), ('glslang', self.glslang)) + ((('Vulkan-Loader', self.loader), ('MoltenVK', self.moltenvk)) if MAC else (('LLVM', self.llvm),)):
+                           ('Opus', self.opus), ('lz4', self.lz4), ('glslang', self.glslang)) + ((('Vulkan-Loader', self.loader), ('MoltenVK', self.moltenvk)) if MAC else (('LLVM', self.llvm),)):
             self.once(name, make)
 
     def headers(self):
@@ -192,7 +194,7 @@ class Libraries:
             with open(os.path.join(self.work, 'src', 'SDL3.build', 'include-config-release', 'build_config', 'SDL_build_config.h')) as f:
                 have = f.read()
             for n in ('SDL_VIDEO_DRIVER_X11', 'SDL_VIDEO_DRIVER_WAYLAND', 'SDL_VIDEO_VULKAN', 'SDL_AUDIO_DRIVER_PIPEWIRE', 'SDL_AUDIO_DRIVER_PULSEAUDIO', 'SDL_AUDIO_DRIVER_ALSA',
-                      'SDL_JOYSTICK_HIDAPI', 'SDL_USE_LIBUDEV'):
+                      'SDL_JOYSTICK_HIDAPI', 'HAVE_LIBUDEV_H'):
                 if not re.search(r'(?m)^#define %s\b' % n, have):
                     sys.exit('SDL3 was built without %s: install its development package (SDL docs/README-linux.md), remove %s and run again' % (n, self.root))
 
@@ -224,6 +226,12 @@ class Libraries:
 
     def opus(self):
         self.cmake(self.pinned('Opus'), '-DOPUS_BUILD_SHARED_LIBRARY=ON', '-DBUILD_SHARED_LIBS=ON', '-DCMAKE_INSTALL_NAME_DIR=@rpath')
+
+    def lz4(self):
+        """its one file of the block format, as a shared library for tools/arena_cli/own_lz4: no player needs a system's or PyPI's"""
+        d, name = os.path.join(self.pinned('lz4'), 'lib'), 'liblz4' + ('.dylib' if MAC else '.so')
+        how = ['-dynamiclib', '-arch', 'arm64', '-Wl,-install_name,@rpath/' + name] if MAC else ['-shared', '-Wl,-soname,' + name, '-Wl,-s']
+        run([self.clang] + self.env['CFLAGS'].split() + how + ['lz4.c', '-o', os.path.join(self.root, 'lib', name)], cwd=d, env=self.env, log=self.log)
 
     def glslang(self):
         d = self.pinned('glslang')

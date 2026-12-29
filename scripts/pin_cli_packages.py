@@ -7,8 +7,8 @@ import os
 import re
 import urllib.request
 
-# (package, version, for which Python)
-PINS = [('numpy', '2.2.6', 'python_version < "3.12"'), ('numpy', '2.6.0', 'python_version >= "3.12"'), ('lz4', '4.4.5', ''),
+# (package, version, for which Python); lz4 is not here: it has no wheel for 3.15, so the download brings its own (own_lz4)
+PINS = [('numpy', '2.2.6', 'python_version < "3.12"'), ('numpy', '2.6.0', 'python_version >= "3.12"'),
         ('zstandard', '0.25.0', 'python_version < "3.11"'), ('zstandard', '0.26.0', 'python_version >= "3.11"'),
         ('Pillow', '11.3.0', 'python_version < "3.11"'), ('Pillow', '13.0.0', 'python_version >= "3.11"'), ('pycryptodome', '3.23.0', '')]
 WHEEL = re.compile(r'-(cp310-cp310|cp311-cp311|cp312-cp312|cp313-cp313|cp314-cp314|cp315-cp315|cp3\d-abi3)-(macosx_\d+_\d+_(arm64|universal2)|.*manylinux.*_x86_64)\.whl$')

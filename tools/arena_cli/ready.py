@@ -16,7 +16,8 @@ from proto import Stop
 
 FOLDER = 'prebuilt'
 # (module, package): the build's, the menu's (Pillow) and the one that reads a "Save disk space" install (pycryptodome). OpenSmash
-# Ultimate's own Python runs all of it: what it has is not installed again. Versions and SHA-256: requirements.txt beside this file
+# Ultimate's own Python runs all of it: what it has is not installed again. Versions and SHA-256: requirements.txt beside this file; lz4,
+# which PyPI does not have ready-made for every Python, is the download's own (own_lz4)
 PACKAGES = (('numpy', 'numpy'), ('lz4.block', 'lz4'), ('zstandard', 'zstandard'), ('PIL.Image', 'Pillow'), ('Crypto.Cipher.AES', 'pycryptodome'))
 PINS = os.path.join(inst.HERE, 'requirements.txt')
 KIT = os.path.join('deps', 'linux-kit')                                              # OpenSmash's build kit, the same place in its folder and in ours
@@ -55,6 +56,21 @@ def pins(names):
     return ''.join(e.rstrip('\n') + '\n' for e in entries if e.split('==')[0] in names)
 
 
+def own_lz4(to):
+    """own_lz4/lz4 and the library of the download put into the folder to: a whole new folder in the place of any other lz4 there"""
+    lib, part = 'liblz4' + host.LIB_EXT, os.path.join(to, 'lz4.part')
+    src = os.path.join(inst.TREE, FOLDER, lib)
+    if not os.path.isfile(src):
+        raise Stop(21, 'this download of SSBU Arena is not whole: %s is missing. Install it again' % lib)
+    shutil.rmtree(part, ignore_errors=True)
+    os.makedirs(part)
+    for n in ('__init__.py', 'block.py'):
+        shutil.copyfile(os.path.join(inst.HERE, 'own_lz4', 'lz4', n), os.path.join(part, n))
+    shutil.copyfile(src, os.path.join(part, lib))
+    shutil.rmtree(os.path.join(to, 'lz4'), ignore_errors=True)
+    os.replace(part, os.path.join(to, 'lz4'))
+
+
 def packages(python, env, to, note):
     """what is missing installed into the folder to (it is on env's PYTHONPATH), nothing else touched"""
     need = missing(python, env)
@@ -62,6 +78,13 @@ def packages(python, env, to, note):
         return
     note('Python packages: ' + ', '.join(need))
     os.makedirs(to, exist_ok=True)
+    if 'lz4' in need:
+        own_lz4(to)
+        need = missing(python, env)
+        if not need:
+            return
+        if 'lz4' in need:
+            raise Stop(21, "SSBU Arena's lz4 library does not load with OpenSmash Ultimate's Python (%s)" % python)
     wanted = to + '_missing.txt'
     inst.write_text(wanted, pins(need))
     code = inst.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary', ':all:', '--no-deps', '--require-hashes', '--upgrade', '--target', to,

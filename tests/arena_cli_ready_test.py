@@ -343,7 +343,7 @@ class Ready(Temp):
         self.assertEqual(tools.options('/v/1'), ['--runtime', os.path.join('/v/1', 'prebuilt')])
         tools.llvm = '/k'
         self.assertEqual(tools.options('/v/1')[2:], ['--llvm', '/k'])
-        self.set(ready, 'PACKAGES', (('json', 'numpy'), ('arena_ready_test_a.b', 'lz4'), ('arena_ready_test_c', 'Pillow')))
+        self.set(ready, 'PACKAGES', (('json', 'numpy'), ('arena_ready_test_a.b', 'zstandard'), ('arena_ready_test_c', 'Pillow')))
         ran, does = [], [True]
 
         def run(cmd, line, env=None, **_kw):
@@ -354,18 +354,38 @@ class Ready(Temp):
             return 0 if does[0] else 1
         self.set(inst, 'run', run)
         does[0] = False
-        self.assertIn('lz4, Pillow', self.stops(21, tools.fetch, '/v/1', self.said.append))
+        self.assertIn('zstandard, Pillow', self.stops(21, tools.fetch, '/v/1', self.said.append))
         does[0] = True
         tools.fetch('/v/1', self.said.append)
         tools.fetch('/v/1', self.said.append)                                       # they are there: nothing is run
         self.assertEqual(len(ran), 2)
         cmd, text = ran[1]
         self.assertEqual((cmd[0], '--require-hashes' in cmd, cmd[cmd.index('--target') + 1]), (sys.executable, True, to))
-        self.assertTrue('lz4==' in text and 'Pillow==' in text and '--hash=sha256:' in text and 'numpy' not in text and 'zstandard' not in text, text)
+        self.assertTrue('zstandard==' in text and 'Pillow==' in text and '--hash=sha256:' in text and 'numpy' not in text and 'pycryptodome' not in text, text)
         self.assertEqual(os.listdir(os.path.dirname(to)), ['python'])
+
+    def test_lz4(self):
+        """lz4 is the download's own: never asked of pip, in the place of a half one, and an error that says what is wrong"""
+        to = os.path.join(self.root, 'deps', 'python')
+        lib = 'liblz4' + host.LIB_EXT
+        self.set(inst, 'TREE', self.tree)
+        self.set(inst, 'run', lambda *_a, **_k: self.fail('pip was run'))
+        block = os.path.join(to, 'lz4', 'block.py')
+        self.set(ready, 'missing', lambda _p, _e: [] if os.path.isfile(block) else ['lz4'])
+        self.assertIn(lib, self.stops(21, ready.packages, 'py', {}, to, self.said.append))      # a download without it
+        put(os.path.join(self.tree, 'prebuilt', lib), b'the library')
+        put(os.path.join(to, 'lz4', '_version.so'), b'half of another'), put(os.path.join(to, 'lz4.part', 'x'), b'')
+        ready.packages('py', {}, to, self.said.append)
+        ready.packages('py', {}, to, self.said.append)
+        self.assertEqual((os.listdir(to), sorted(os.listdir(os.path.dirname(block)))), (['lz4'], sorted(['__init__.py', 'block.py', lib])))
+        self.set(ready, 'missing', lambda _p, _e: ['lz4', 'numpy'])
+        self.assertIn('does not load', self.stops(21, ready.packages, 'py', {}, to, self.said.append))
+        self.assertNotIn('lz4', ready.pins([p for _m, p in ready.PACKAGES]))
 
     def test_pins(self):
         for _m, name in ready.PACKAGES:
+            if name == 'lz4':
+                continue
             t = ready.pins([name])
             self.assertRegex(t, r'^%s==[\d.]+( ; python_version (<|>=) "3\.\d+")? \\\n' % name)
             for part in t.split(name + '==')[1:]:
