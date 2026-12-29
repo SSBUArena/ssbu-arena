@@ -1867,6 +1867,9 @@ static void draw_arena(int cw, int ch) {
 enum { Q_RESUME, Q_VOLUME, Q_WINDOW, Q_FPS, Q_PING, Q_EXIT, Q_N };
 static int g_q_sel, g_q_confirm;                   /* the chosen row; the exit question: 0 none, 1 from the Exit row, 2 from the main menu's tile */
 static int g_q_yes;                                /* the exit question's chosen answer: 1 Yes, 0 No */
+#ifdef __linux__
+static int g_kb_ab;                                /* the keyboard's A and B that are down (BIT) */
+#endif
 static uint64_t g_q_down, g_q_held;                /* this frame's new pad buttons and the held ones (menu_frame) */
 static float g_q_y = -1;                           /* the highlight's position, eased toward the chosen row */
 static const char *const k_q_win[] = {"Window", "Borderless", "Fullscreen"};
@@ -2729,7 +2732,11 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (!g_open && in_options && (down & BIT(B_PLUS))) menu_request_toggle();      /* + in the game's options: the Arena settings */
     if (InterlockedExchange(&g_exit_req, 0)) { if (!g_open) menu_request_toggle(); g_exit_popup = 1; }
     for (LONG t = InterlockedExchange(&g_toggle_req, 0); t > 0; t--) set_open(!g_open);
-    if (!g_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
+    int kb = 0;
+#ifdef __linux__                                    /* B on the keyboard closed the menu: the game sees it again once it is released */
+    if (!g_open) { g_kb_ab = 0; int vk = nnpad_kb_vk(B_B); kb = g_guard && vk && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+#endif
+    if (!g_open && g_guard && b == 0 && !kb && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
     for (LONG t = InterlockedExchange(&g_stats_req, 0); t > 0; t--) apply_stats(!S.stats);
 #ifndef _WIN32
     if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off */
@@ -2763,6 +2770,15 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
 #endif
         case EV_KEY:
             if (e.a == VK_ESCAPE && e.b && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(NULL, ImGuiPopupFlags_AnyPopupId)) { menu_request_toggle(); break; }
+#ifdef __linux__                                    /* the keyboard's own A and B do in Arena's quick menu what its hints say (Enter and Esc as before) */
+            if (arena_ui()) {
+                int q = e.a == nnpad_kb_vk(B_A) ? BIT(B_A) : e.a == nnpad_kb_vk(B_B) ? BIT(B_B) : 0;
+                if (e.a == VK_RETURN || e.a == VK_SPACE || e.a == VK_LEFT || e.a == VK_RIGHT || e.a == VK_UP || e.a == VK_DOWN) q = 0;      /* bound to a key the menu reads itself */
+                int again = q & g_kb_ab;                 /* a key that repeats counts once */
+                if (e.b) g_kb_ab |= q; else g_kb_ab &= ~q;
+                if (e.b && q && !again) { if (q == (int)BIT(B_B) && g_q_confirm != 1) { menu_request_toggle(); break; } down |= (uint64_t)q; }
+            }
+#endif
             if (e.a == VK_CONTROL) io.AddKeyEvent(ImGuiMod_Ctrl, e.b != 0);
             if (e.a == VK_SHIFT) io.AddKeyEvent(ImGuiMod_Shift, e.b != 0);
             if (e.a == VK_MENU) io.AddKeyEvent(ImGuiMod_Alt, e.b != 0);
