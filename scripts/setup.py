@@ -1472,6 +1472,7 @@ def link_mac(cx):
     seed = os.path.join(REPO, 'tools', 'vk', 'pipes_seed_mac.bin')      # the pipelines a fight uses (nvn_vk_m4.c "THE MAC'S LIST")
     if os.path.isfile(seed):
         shutil.copy2(seed, os.path.join(cx.work, 'pipes_seed_mac.bin'))
+    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out (as on Windows and Linux)
     for f in (LINUX_EXE, 'ssbu_glslang.dylib', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
