@@ -316,7 +316,9 @@ static void bt_fold_pages(const uint32_t *more, long a, long b) {      /* the li
     InterlockedExchangeAdd64(&g_bt_k[0], marked); InterlockedExchangeAdd64(&g_bt_k[1], blocks); InterlockedExchangeAdd64(&g_bt_k[2], spills);
 }
 static void bt_fold_part(int k) { bt_fold_pages(NULL, g_bt_now * k / g_bt_parts, g_bt_now * (k + 1) / g_bt_parts); }
+static int g_bt_early; static double g_bt_early_ms; static long long g_bt_early_n;      /* a load empties the table before its helpers are busy (SSBU_RB_LOADFOLD): the sweep after it does not again */
 static void bt_fold(void) {
+    if (g_bt_early) { g_bt_early = 0; return; }
     double t0 = now_ms(); long n = g_bt_n; if (n > (long)BT_PAGES) n = BT_PAGES;
     g_bt_now = n; g_bt_parts = g_ncp > 0 ? g_ncp + 1 : 1;
     if (!cp_par(bt_fold_part)) { g_bt_parts = 1; bt_fold_part(0); }
@@ -1516,6 +1518,7 @@ int r1_ring_capture(long long frame, Ctx *c) {      /* (SSBU_PMCMARK: the captur
     if (!g_pmk_on) return r1_ring_capture_i(frame, c);
     pmk_mark(4); int r = r1_ring_capture_i(frame, c); pmk_note(); return r;
 }
+static int g_rg_capkind; static double g_ck_t[2][10], g_ck_hm[2]; static long long g_ck_n[2], g_ck_h1[2], g_ck_b[2][4];      /* rb_rollback.c sets the kind: 1 = the save put off after a rollback */
 static int r1_ring_capture_i(long long frame, Ctx *c) {
     { extern void (*g_os_wait_extra)(void (*pr)(const char *fmt, ...)); g_os_wait_extra = rg_loader_print; }
     R1_CTR("capture (frame)", frame, 0);
@@ -1632,6 +1635,9 @@ static int r1_ring_capture_i(long long frame, Ctx *c) {
         while (g_rg_count > 1) { rg_slot_drop(rg_slot(0), 1); g_rg_head = (g_rg_head + 1) % g_rg_cap; g_rg_count--; }
     }
     g_tt[0] += t5 - t0; g_ttn[0]++; g_rg_last[0] = t5 - t0; g_rgp_seg = seg_was;
+    {   double v[11] = {t5 - t0, t1 - t0, tq1 - tq0 + (tq0 - t1), tq2 - tq1, tq3 - tq2, t3 - t2, t3a - t3, t3b - t3a, t4 - t3b, t5 - t4, 0}; int q = g_rg_capkind != 0;      /* (30/12) a save after a rollback beside the others */
+        for (int i = 0; i < 10; i++) g_ck_t[q][i] += v[i]; g_ck_n[q]++; if (v[1] > g_ck_hm[q]) g_ck_hm[q] = v[1]; g_ck_h1[q] += v[1] > 0.5;
+        if (g_bu) { static long long was[4]; long long x[4] = {0}; for (int k = 0; k < 9; k++) { x[0] += g_bu_st[k].pages; x[1] += g_bu_st[k].blocks; x[2] += g_bu_st[k].kept; x[3] += g_bu_st[k].same; } for (int i = 0; i < 4; i++) { g_ck_b[q][i] += x[i] - was[i]; was[i] = x[i]; } } }
     if (g_rgc_n < RG_NST) { int i = g_rgc_n++; g_rgc[0][i] = t5 - t0; g_rgc[1][i] = t1 - t0; g_rgc[2][i] = t2 - t1; g_rgc[3][i] = t3 - t2; g_rgc[4][i] = (t4 - t3) + (t5 - t4); g_rgc_pg[i] = s->pages; g_rgc_xp[i] = s->xpages; }
     return 1;
 }
@@ -1698,7 +1704,17 @@ static int lb_id(const uint8_t *a, uint32_t *id) {
  * plat_ro_*). The first write to one takes the base value of its pages that are still pending, then it is writable; the copy threads let
  * go of a host page when none of its pages is pending any more. */
 static int g_lb_holds;
-static void lb_host_open(uintptr_t h, uint64_t pc) { uint32_t id; if (lb_id((const uint8_t *)h, &id)) for (uint32_t i = 0; i < PLAT_HOST_PAGE / PG; i++) lb_first_write(id + i, pc != 0); }
+static void lb_flt_time(double us) {                     /* one write into a held page: its time in the report, by time after the base (as lb_veh) */
+    LONG64 d = (LONG64)us; InterlockedAdd64(&g_lbs_flt_us, d); InterlockedIncrement64(&g_lbs_flt_n);
+    if (g_lb_cowrun) { double ms = now_ms() - g_lb_t0; int b = ms < 1000 ? 0 : ms < 5000 ? 1 : ms < 30000 ? 2 : 3; InterlockedIncrement64(&g_lbs_tb_n[b]); InterlockedAdd64(&g_lbs_tb_us[b], d); }
+    for (LONG64 m = g_lbs_flt_max_us; d > m && InterlockedCompareExchange64(&g_lbs_flt_max_us, d, m) != m; m = g_lbs_flt_max_us) {}
+}
+static void lb_host_open(uintptr_t h, uint64_t pc) {     /* (timed: the copies only, not the signal nor the page's opening, which are the caller's) */
+    uint32_t id; if (!lb_id((const uint8_t *)h, &id)) return;
+    double t0 = pc ? lb_us() : 0;
+    for (uint32_t i = 0; i < PLAT_HOST_PAGE / PG; i++) lb_first_write(id + i, pc != 0);
+    if (pc) lb_flt_time(lb_us() - t0);
+}
 static void lb_host_let_go(uint32_t id, size_t n) {      /* pages id .. id + n - 1 are done (in one window) */
     const uintptr_t H = PLAT_HOST_PAGE; uintptr_t a = (uintptr_t)lb_page(id), e = a + n * PG, run = 0; int in = 0;
     for (uintptr_t h = a & ~(H - 1); ; h += H) {
@@ -3020,6 +3036,10 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
     static int lpww = -1; if (lpww < 0) { const char *e = getenv("SSBU_RB_LOADPWW"); lpww = e && atoi(e) > 0; }
     int pww_early = 0;
     if (lpww && !piped && lsnap == 3 && lpipe <= 0 && !lsynced) { rg_pww(1); pww_early = 1; }
+    /* (30/12, block marks) SSBU_RB_LOADFOLD=0: off. The table emptied here by main and the helpers together: after the snapshot's start
+     * the helpers are busy (cp_par refuses) and main read all of it alone, ~0.27 ms of each load. The threads are held: no mark comes between. */
+    static int lfold = -1; if (lfold < 0) { const char *e = getenv("SSBU_RB_LOADFOLD"); lfold = !(e && e[0] == '0'); }
+    if (lfold && g_blocks && !piped && !g_ls_active) { double t = now_ms(); g_bt_early = 0; bt_fold(); g_bt_early = 1; g_bt_early_ms += now_ms() - t; g_bt_early_n++; }
     int snap3 = 0; size_t snap_n1 = 0; double tsn0 = 0;
     if (lsnap == 3 && !piped && lpipe <= 0 && !lsynced) {
         tsn0 = now_ms(); snap3 = nvn_r1_snap_start();
@@ -4003,6 +4023,9 @@ static void rgs_report(void) {
         (long long)g_lb_copied, g_lb_copied * (double)PG / 1048576.0, (long long)g_lb_by_fault, (long long)g_lb_by_hook, g_lb_kept, (long long)g_lbs_flt_n, g_lbs_flt_us / 1000.0, g_lbs_flt_max_us / 1000.0,
         (long long)g_lbs_tb_n[0], g_lbs_tb_us[0] / 1000.0, (long long)g_lbs_tb_n[1], g_lbs_tb_us[1] / 1000.0, (long long)g_lbs_tb_n[2], g_lbs_tb_us[2] / 1000.0, (long long)g_lbs_tb_n[3], g_lbs_tb_us[3] / 1000.0);
     { void cxxrt_readable_report(FILE *out); if (g_log) cxxrt_readable_report(g_log); }      /* (rb-8ms) the C++ runtime's VirtualQuery count */
+    for (int q = 0; q < 2; q++) if (g_ck_n[q]) { double m = (double)g_ck_n[q], *t = g_ck_t[q]; long long *b = g_ck_b[q];
+        LOG("r1: RING saves %s: %lld, mean %.3f ms: hold %.3f (longest %.2f, over 0.5 ms %lld), questions + extras %.3f, stacks %.3f, marks %.3f, copy %.3f, fibers %.3f, command buffers %.3f, registers %.3f, let go %.3f; each: %.0f pages looked at (%.0f unchanged), %.0f blocks compared, %.0f kept\n",
+            q ? "after a rollback" : "of a normal frame", g_ck_n[q], t[0] / m, t[1] / m, g_ck_hm[q], g_ck_h1[q], t[2] / m, t[3] / m, t[4] / m, t[5] / m, t[6] / m, t[7] / m, t[8] / m, t[9] / m, b[0] / m, b[3] / m, b[1] / m, b[2] / m); }
     LOG("r1: RING capture sweep part (means ms): extras + write watch questions %.4f, stack write watch %.4f, sweep + undo log + queue %.4f (%lld captures)\n", g_cqn ? g_cq[0] / g_cqn : 0.0, g_cqn ? g_cq[1] / g_cqn : 0.0, g_cqn ? g_cq[2] / g_cqn : 0.0, g_cqn);
     LOG("r1: RING sweeps on the copy threads (SSBU_RB_PSWEEP): %lld, a list full (rest swept on main) %lld\n", g_psw_runs, g_psw_fallback);
     LOG("r1: RING loads right after a capture with the threads kept held: %lld (threads kept at the same wait: %lld); fibers %d (last); stale fiber-block notes refused %lld\n", g_rg_kept_n, g_rg_kept_same, g_nfib, g_r1_fls_stale);
@@ -4041,6 +4064,7 @@ static void rgs_report(void) {
     if (g_ln_check) LOG("r1: RING LINES CHECK (SSBU_RB_LINES_CHECK): %lld pages checked, %lld with a line that differed and had no mark (%lld lines)\n", (long long)g_ln_chk_pg, (long long)g_ln_chk_bad, (long long)g_ln_chk_badl);
     rg_ldclass_report();
     rg_trap_report();
+    if (g_bt_early_n) LOG("r1: RING load: the table emptied before the snapshot (SSBU_RB_LOADFOLD), %lld loads, %.4f ms each (in \"up to the questions\")\n", g_bt_early_n, g_bt_early_ms / (double)g_bt_early_n);
     if (g_lsw_n) LOG("r1: RING load sweep parts (means ms, %lld loads): up to the questions (snapshot start) %.4f, write-watch questions (rg_pww) %.4f, line-load set-up %.4f, stack write watch %.4f, mark sweep %.4f, extras %.4f\n",
         g_lsw_n, g_lsw[0] / g_lsw_n, g_lsw[1] / g_lsw_n, g_lsw[2] / g_lsw_n, g_lsw[3] / g_lsw_n, g_lsw[4] / g_lsw_n, g_lsw[5] / g_lsw_n);
     if (g_ldp_n) LOG("r1: RING load parts (means ms): sweep (write watch questions, marks, extras) %.3f, page list %.3f, copy %.3f (%lld loads; SSBU_RB_LOADPIPE: %lld piped, main waited %.3f ms for their first part after its sweep; SSBU_RB_LOADSYNC: %lld waits for the render thread, %.3f ms mean)\n", g_ldp[0] / g_ldp_n, g_ldp[1] / g_ldp_n, g_ldp[2] / g_ldp_n, g_ldp_n, g_rg_lp_n, g_rg_lp_n ? g_rg_lp_wait / g_rg_lp_n : 0.0, g_rg_ls_n, g_rg_ls_n ? g_rg_ls_ms / g_rg_ls_n : 0.0);
