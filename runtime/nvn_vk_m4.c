@@ -4575,8 +4575,10 @@ static void prep_start(void) {
     /* session 14: VK_KEYS_VERSION = the version of what feeds the driver's keys besides the shader text: the library layout
      * (the one-layout sets: 66 buffers, 128 samplers) and the dynamic-state list. RAISE IT when either changes: every stage
      * library then misses in the driver's cache, and without a new marker name the old marker would suppress the preparation.
-     * Version 1 keeps the marker name of sessions 10-13 (no "_k" part), so a PC prepared before today is not prepared again. */
-#define VK_KEYS_VERSION 1
+     * Version 1 keeps the marker name of sessions 10-13 (no "_k" part), so a PC prepared before today is not prepared again.
+     * (29/12) 2: the driver's keys are the same, the PACK is made anew: up to 0.2.92 it held every program unpacked (2.3 GB) and stayed as
+     * it was beside what a new list adds. The next SSBU_PREPARE_ONLY removes it first (cache_wipe_stale), then writes the small one. */
+#define VK_KEYS_VERSION 2
     char kv[16] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, kv, RS_ON ? 1 : 0, D.has_gpl && gpl_sep() ? "lib" : D.has_vids ? "nolib" : "novi" /* a pass without libraries (SSBU_VK_PREP=1, run s10n0) must not make a later run with libraries skip theirs */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
