@@ -5,6 +5,7 @@
     ... run / cmp with --roster: 21 short fights of four fighters, the whole roster (no Mii Fighters), about 1 minute each
     ... run / cmp with --plain: fights 1 and 3 with the same bots and no rollback machinery at all (Linux)
     python tools/dev/padfight.py run <out folder> --net host:<port> | join:<address>:<port> [--mac]    fights 1 and 3 as a real network match (3 with a delay made by the game itself)
+    python tools/dev/padfight.py run <out folder> --net lobby:<address>:<port> --seat 1|2 [--mac | --linux]    the same through a lobby server of our own, as Arena plays online
     python tools/dev/padfight.py pairs <out folder>            one system against itself: fights 1 and 2, 3 and 4 are the same fight, two starts
 
 Each fight: both players are bots of a fixed seed (the pads depend on the frame's number alone), fixed seeds and clocks for the
@@ -106,9 +107,10 @@ def run(out, sysarg, build, exe, only):
     return bool(bad)
 
 
-def net(who, out, sysarg, build, exe, only):
+def net(who, out, sysarg, build, exe, only, seat=None):
     """One side of a real match over the network with rollback: who = host[:<port>] or join:<address>:<port>. The lobby is inside the host's
-    game: no server. The two games must be told to trust each other (their code numbers differ on two systems): NETCODE, tests only."""
+    game: no server. Or both lobby:<address>:<port>, with seat 1 and 2 (only the bots differ: the lobby pairs the two games and says who is
+    player 1; both call out, so no firewall has to let anybody in). The two games must be told to trust each other (their code numbers differ on two systems): NETCODE, tests only."""
     out = os.path.abspath(out)
     build = os.path.abspath(build or os.path.join(ROOT, 'build-macos' if sysarg == '--mac' else 'build'))
     bad = 0
@@ -121,15 +123,18 @@ def net(who, out, sysarg, build, exe, only):
         open(at('dlc_none.txt'), 'w').close()
         mode, _, rest = who.partition(':')
         addr, _, port = rest.rpartition(':')
-        port = str(int(port or 39561) + i)                  # a port of its own for each fight
+        lobby = mode == 'lobby'
+        port = port if lobby else str(int(port or 39561) + i)      # a port of its own for each fight; a lobby server: a code of its own
         p1, p2, stage = FIGHTS[i - 1][0].split(',')
         env = dict(QUIET, SSBU_SHOW='1', SSBU_LOOSE_FILES='0', SSBU_COMPETITIVE='1', SSBU_COMPETITIVE_UI='1', SSBU_MENU='1', SSBU_REPLAY_MODES='',
                    SSBU_REPLAY_STATE='0', SSBU_DLC_LIST=at('dlc_none.txt'), SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_FIGHT_HEALTH='5',
                    SSBU_R1_LOG=at('r1.txt'), SSBU_RB_NET_LOG=at('rbn.txt'), SSBU_DEBUG_MATCH='%s,%s,p2=human,%s,stock=9,items=off,hazards=off' % (p1, p2, stage),
                    SSBU_SEQ=SEQ, SSBU_DEBUG_END='90s', SSBU_RB='1', SSBU_RB_NET='net', SSBU_RB_NET_DELAY='1', SSBU_RB_NET_CHECK='1',
-                   SSBU_RB_NET_BOT='7' if mode == 'host' else '11', SSBU_RB_NET_BOT_RICH='1', SSBU_RB_NET_DETAIL='1', SSBU_FIGHT_HASH='1',
+                   SSBU_RB_NET_BOT='7' if mode == 'host' or seat == '1' else '11', SSBU_RB_NET_BOT_RICH='1', SSBU_RB_NET_DETAIL='1', SSBU_FIGHT_HASH='1',
                    SSBU_ONLINE='host:' + port if mode == 'host' else 'join:%s:%s' % (addr, port), SSBU_ONLINE_STUN='off', SSBU_ONLINE_UPNP='off',
-                   SSBU_GAME_CODE_TEST='padfight-net')
+                   SSBU_GAME_CODE_TEST='padfight-net', SSBU_RB_NET_HS_WAIT='1200')      # (without it a game waits 120 s for the other one and then plays alone)
+        if lobby:
+            env.update(SSBU_ONLINE='%s:%s' % (addr, port), SSBU_ONLINE_CODE='padfight-%d' % i, SSBU_ONLINE_DIRECT='off', SSBU_RB_NET_FIND='1')
         if os.environ.get('SSBU_ONLINE_LOOPBACK') == '1':  # both games on this computer
             env['SSBU_ONLINE_LOOPBACK'] = '1'
         if i == 3:                                        # a home network alone hardly makes a rollback: 40 ms each way, 1 % lost, up to 5 ms of jitter, on both sides
@@ -137,7 +142,7 @@ def net(who, out, sysarg, build, exe, only):
         if not sysarg:
             env.update(SSBU_R1_GAMEDLL='ssbu_game_r1.dll', SSBU_NRO_BIN='nro_bin_eh_o2r1', SSBU_RB_TLS='2')
         cmd = [sys.executable, os.path.join(ROOT, 'scripts', 'run.py'), '--build', build, '--userdata', at('userdata'), '--log', at('game.log'),
-               '--seconds', '1200'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
+               '--seconds', '1500'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
         with open(at('run.txt'), 'w') as f:
             r = subprocess.run(cmd + [x for k, v in env.items() for x in ('--env', k + '=' + v)], cwd=o, env=dict(os.environ, **QUIET), stdout=f, stderr=subprocess.STDOUT).returncode
         y, x, z = text(at('game.log')), text(at('r1.txt')), text(at('rbn.txt'))
@@ -147,9 +152,9 @@ def net(who, out, sysarg, build, exe, only):
         back = [int(k) for k in re.findall(r'RB NET: frame \d+: (\d+) rollbacks', x + y)][-1:]
         ok = n >= 5000 and not crash and not any(map(int, impossible)) and (i == 1 or sum(back) >= 100)
         bad += not ok
-        print('network fight %d, %s: %s: %d final frames, exit %s%s; rollbacks %s, impossible %s' % (i, mode, 'ok' if ok else 'NOT OK', n, r, ', ' + ', '.join(crash) if crash else '',
+        print('network fight %d, %s: %s: %d final frames, exit %s%s; rollbacks %s, impossible %s' % (i, mode + (' seat ' + seat if lobby else ''), 'ok' if ok else 'NOT OK', n, r, ', ' + ', '.join(crash) if crash else '',
               back, impossible[-1:]), flush=True)
-        for w in re.findall(r'^.*(?:game code:|floating point mode|DESYNC|\[online\] on|refus|stage: the host picked).*$', y, re.M)[:12]:
+        for w in re.findall(r'^.*(?:game code:|floating point mode|DESYNC|\[online\] on|the lobby refused|stage: the host picked|handshake \d+ FAILED|the lobby found|join: no answer).*$', y, re.M)[:12]:
             print('   ', re.sub(r'\d+\.\d+\.\d+\.\d+', '<address>', w)[:240])
     print('RESULT:', 'ok' if not bad else '%d NOT OK' % bad)
     return bool(bad)
@@ -230,7 +235,10 @@ def main():
         return 2
     opt = lambda n: a[a.index(n) + 1] if n in a else None  # noqa: E731
     if '--net' in a:
-        return net(opt('--net'), a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x])
+        if opt('--net').startswith('lobby:') and opt('--seat') not in ('1', '2'):
+            print(__doc__)
+            return 2
+        return net(opt('--net'), a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x], opt('--seat'))
     return run(a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x])
 
 
