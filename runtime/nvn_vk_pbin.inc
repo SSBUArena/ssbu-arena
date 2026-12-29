@@ -23,7 +23,14 @@
  *
  * SSBU_VK_PBIN: 2 = default: AMD GPUs (vendor 0x1002) only; 1 = any GPU whose driver has the extension; 0 = off (as before:
  * the extension is not even enabled). NVIDIA is unchanged by construction (2 never turns it on there).
- * SSBU_VK_PBIN_MB: the file's size limit (default 1536 MB): over it no more records are added (the index still works). */
+ * SSBU_VK_PBIN_MB: the file's size limit (default 1536 MB): over it no more records are added (the index still works).
+ *
+ * (29/12) The file only grew: the driver's key changes with the shaders, with what we give the driver, even with the program's file
+ * name, and the records of the keys before stayed for ever. Full (81,618 records, 15,057 of them of use) it kept nothing new, without a
+ * word until the exit, and every start compiled the same pipelines again (70 s). Now a NEW PREPARATION ends by keeping only the records
+ * it used or made (pbin_tidy): what is of an earlier version goes, what is still good is not compiled again. While it runs the limit is
+ * twice as high, so an old full file never stops it. A record that is not kept is said in the log at once.
+ * SSBU_VK_PBIN_TIDY=0: the file is left as it is, as before. */
 static int g_pbin_on;                              /* the binary path is in use (device has it, file open) */
 static int g_pbin_ok;                              /* vkd_init: the device has the extension and its entry points (pbin_open turns g_pbin_on on) */
 static PFN_vkGetPipelineKeyKHR pfn_vkGetPipelineKeyKHR;
@@ -41,13 +48,15 @@ static int pbin_wanted(uint32_t vendor) { int m = pbin_mode(); return m == 1 || 
 typedef struct { char magic[8]; uint32_t gkey_size, ver; uint8_t gkey[32]; } PbFileHdr;
 typedef struct { uint32_t magic, nbin; uint32_t key_size, kind; uint8_t key[32]; uint64_t total, sum; } PbRecHdr;      /* total: bytes after this header */
 typedef struct { uint32_t key_size, pad; uint8_t key[32]; uint64_t size; } PbBinHdr;
-typedef struct { uint64_t h; uint64_t off; volatile LONG checked; } PbSlot;   /* checked: 0 not yet, 1 good, 2 bad */
+typedef struct { uint64_t h; uint64_t off; volatile LONG checked, used; } PbSlot;   /* checked: 0 not yet, 1 good, 2 bad; used: a pipeline of this run was made from it */
+static SRWLOCK g_pb_rw = SRWLOCK_INIT;            /* shared: a record of the view is being read; exclusive: pbin_tidy */
+static volatile LONG g_pb_newprep;                 /* a new preparation runs (prep_start) */
 static HANDLE g_pb_file = INVALID_HANDLE_VALUE, g_pb_map;
 static const uint8_t *g_pb_view;
 static uint64_t g_pb_view_size, g_pb_end, g_pb_limit;
 static PbSlot *g_pb_slot; static uint32_t g_pb_mask;
 static CRITICAL_SECTION g_pb_lock;
-static LONG64 g_pb_hits, g_pb_miss, g_pb_added, g_pb_add_bytes, g_pb_fail, g_pb_nokey, g_pb_full, g_pb_records;
+static LONG64 g_pb_hits, g_pb_miss, g_pb_added, g_pb_add_bytes, g_pb_fail, g_pb_nokey, g_pb_full, g_pb_werr, g_pb_records;
 static LONG64 g_pb_hit_tk, g_pb_miss_tk, g_pb_key_tk, g_pb_cap_tk;
 static char g_pb_path[VKC_PATH];
 
@@ -165,11 +174,18 @@ static void pb_append(uint32_t kind, const VkPipelineBinaryKeyKHR *pk, uint32_t 
     for (uint32_t i = 0; i < n; i++) { memcpy(d, data[i], size[i]); d += size[i]; }
     r->sum = pb_fnv(r + 1, total);
     EnterCriticalSection(&g_pb_lock);
-    if (g_pb_end + sizeof *r + total > g_pb_limit) InterlockedIncrement64(&g_pb_full);
-    else {
+    if (g_pb_end + sizeof *r + total > (g_pb_newprep ? 2 * g_pb_limit : g_pb_limit)) {
+        if (InterlockedIncrement64(&g_pb_full) == 1) {
+            printf("nvn_vk_pbin: NOT KEPT: %s is full (%.0f MB, SSBU_VK_PBIN_MB): this pipeline and the next ones are compiled again at every start until a new preparation tidies the file\n", g_pb_path, (double)g_pb_end / 1048576.0);
+            fflush(stdout);
+        }
+    } else {
         LARGE_INTEGER p; p.QuadPart = (LONGLONG)g_pb_end; DWORD w = 0;
         if (SetFilePointerEx(g_pb_file, p, NULL, FILE_BEGIN) && WriteFile(g_pb_file, buf, (DWORD)(sizeof *r + total), &w, NULL) && w == sizeof *r + total) {
             g_pb_end += w; g_pb_added++; g_pb_add_bytes += (LONG64)w;
+        } else if (InterlockedIncrement64(&g_pb_werr) == 1) {
+            printf("nvn_vk_pbin: NOT KEPT: %s cannot be written (error %lu, %lu of %llu bytes; is the disk full?): this pipeline is compiled again at the next start\n", g_pb_path, GetLastError(), w, (unsigned long long)(sizeof *r + total));
+            fflush(stdout);
         }
     }
     LeaveCriticalSection(&g_pb_lock);
@@ -235,10 +251,14 @@ static int pbin_create(int kind, const void *info_in, VkPipeline *out, VkResult 
     VkGraphicsPipelineCreateInfo gi; VkComputePipelineCreateInfo ci;
     if (kind) ci = *(const VkComputePipelineCreateInfo *)info_in; else gi = *(const VkGraphicsPipelineCreateInfo *)info_in;
     PbSlot *slot = NULL;
+    VkPipelineBinaryKHR bins[PBIN_MAXB];
+    AcquireSRWLockShared(&g_pb_rw);
     const PbRecHdr *r = pb_find(&pk, &slot);
-    if (r && r->kind == (uint32_t)kind) {
-        VkPipelineBinaryKHR bins[PBIN_MAXB];
-        uint32_t n = pb_load(r, bins);
+    int found = r && r->kind == (uint32_t)kind;
+    uint32_t n = found ? pb_load(r, bins) : 0;
+    if (n) InterlockedExchange(&slot->used, 1); else if (found) InterlockedExchange(&slot->checked, 2);
+    ReleaseSRWLockShared(&g_pb_rw);
+    if (found) {
         if (n) {
             VkPipelineBinaryInfoKHR bi = {VK_STRUCTURE_TYPE_PIPELINE_BINARY_INFO_KHR}; bi.pNext = chain; bi.binaryCount = n; bi.pPipelineBinaries = bins;
             VkResult rr;
@@ -248,7 +268,9 @@ static int pbin_create(int kind, const void *info_in, VkPipeline *out, VkResult 
             if (rr == VK_SUCCESS) { InterlockedIncrement64(&g_pb_hits); InterlockedAdd64(&g_pb_hit_tk, tk() - t1); *res = rr; return 1; }
         }
         InterlockedIncrement64(&g_pb_fail);        /* the binary was refused: compiled as a miss below (its new record wins at the next start) */
-        if (slot) InterlockedExchange(&slot->checked, 2);
+        AcquireSRWLockShared(&g_pb_rw);
+        if (g_pb_slot && n) { InterlockedExchange(&slot->checked, 2); InterlockedExchange(&slot->used, 0); }
+        ReleaseSRWLockShared(&g_pb_rw);
     }
     /* a miss: compiled, captured */
     VkPipelineCreateFlags2CreateInfoKHR f2 = {VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR};
@@ -262,14 +284,63 @@ static int pbin_create(int kind, const void *info_in, VkPipeline *out, VkResult 
     *res = rr;
     return 1;
 }
+/* the end of a new preparation: every pipeline of the list and of the earlier runs was asked for, so a record nobody used is of an earlier
+ * version. The others move down over the gaps, in the file itself (no second file on the disk). Until it is whole again the file's
+ * header is not ours: a stop in the middle starts it again (the preparation has no marker yet either). */
+static int pb_io(int wr, uint64_t at, void *b, uint32_t n) {
+    LARGE_INTEGER p; p.QuadPart = (LONGLONG)at; DWORD k = 0;
+    return SetFilePointerEx(g_pb_file, p, NULL, FILE_BEGIN) && (wr ? WriteFile(g_pb_file, b, n, &k, NULL) : ReadFile(g_pb_file, b, n, &k, NULL)) && k == n;
+}
+static int pb_cut(uint64_t at) { LARGE_INTEGER p; p.QuadPart = (LONGLONG)at; return SetFilePointerEx(g_pb_file, p, NULL, FILE_BEGIN) && SetEndOfFile(g_pb_file); }
+static void pbin_tidy(void) {
+    const char *e = getenv("SSBU_VK_PBIN_TIDY");
+    if (!g_pbin_on || !g_pb_newprep || (e && e[0] == '0')) return;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    LONG64 t0 = tk();
+    enum { CHUNK = 4 << 20 };
+    typedef struct { uint64_t at, n; } Run;
+    AcquireSRWLockExclusive(&g_pb_rw); EnterCriticalSection(&g_pb_lock);
+    uint64_t first = g_pb_view_size, was = g_pb_end, out = sizeof(PbFileHdr); long long kept = 0, gone = 0;
+    Run *run = malloc(((size_t)g_pb_records + 2) * sizeof *run); uint8_t *buf = malloc(CHUNK); int nr = 0;
+    if (run && buf && g_pb_slot) for (uint64_t off = sizeof(PbFileHdr); off < first;) {
+        const PbRecHdr *r = (const PbRecHdr *)(g_pb_view + off);
+        uint64_t n = sizeof *r + r->total, h = pb_keyh(r->key, r->key_size); int keep = 0;
+        for (uint32_t i = (uint32_t)(h >> 7) & g_pb_mask; g_pb_slot[i].h; i = (i + 1) & g_pb_mask) if (g_pb_slot[i].h == h) { keep = g_pb_slot[i].off == off && g_pb_slot[i].used; break; }
+        if (!keep) gone++;
+        else { kept++; if (nr && run[nr - 1].at + run[nr - 1].n == off) run[nr - 1].n += n; else { run[nr].at = off; run[nr++].n = n; } }
+        off += n;
+    }
+    if (gone) {
+        int ok; char mark[8] = "SSBUPB..";
+        if (was > first) { run[nr].at = first; run[nr++].n = was - first; }      /* what this run made */
+        free(g_pb_slot); g_pb_slot = NULL; g_pb_mask = 0;      /* (a pipeline asked for from here on is compiled and added) */
+        pb_close_view();
+        ok = pb_io(1, 0, mark, 8) && FlushFileBuffers(g_pb_file);
+        for (int i = 0; i < nr && ok; i++) for (uint64_t k = 0; k < run[i].n && ok;) {
+            uint32_t m = run[i].n - k < CHUNK ? (uint32_t)(run[i].n - k) : CHUNK;
+            if (run[i].at + k != out) ok = pb_io(0, run[i].at + k, buf, m) && pb_io(1, out, buf, m);
+            k += m; out += m;
+        }
+        ok = ok && pb_cut(out) && FlushFileBuffers(g_pb_file);
+        memcpy(mark, PBIN_FMAGIC, 8);
+        if (!ok) { out = sizeof(PbFileHdr); pb_cut(out); }      /* started again */
+        if (pb_io(1, 0, mark, 8)) g_pb_end = out; else { g_pb_end = out; ok = 0; }
+        printf("nvn_vk_pbin: %s %s: %lld records of earlier versions removed, %lld used by this preparation kept, %lld made by it; %.0f MB -> %.0f MB in %.1f s\n", g_pb_path, ok ? "tidied" : "COULD NOT BE TIDIED: started again",
+               gone, ok ? kept : 0, ok ? (long long)g_pb_added : 0, (double)was / 1048576.0, (double)out / 1048576.0, (double)(tk() - t0) / (double)fq.QuadPart);
+        fflush(stdout);
+    }
+    free(run); free(buf);
+    g_pb_newprep = 0;
+    LeaveCriticalSection(&g_pb_lock); ReleaseSRWLockExclusive(&g_pb_rw);
+}
 static void pbin_report(const char *when) {
     if (!g_pbin_on) return;
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     double f = 1000.0 / (double)fq.QuadPart;
     printf("nvn_vk_pbin: %s: %lld pipelines made from kept binaries (%.2f ms each), %lld compiled and kept (%.1f ms each + %.2f ms reading the binaries back), %lld added this run (%.1f MB; file %.1f MB, %lld at start), "
-           "driver key %.3f ms each, %lld failures, %lld without a key, %lld not kept (file over SSBU_VK_PBIN_MB)\n",
+           "driver key %.3f ms each, %lld failures, %lld without a key, %lld not kept (file over SSBU_VK_PBIN_MB), %lld could not be written\n",
            when, (long long)g_pb_hits, g_pb_hits ? (double)g_pb_hit_tk * f / (double)g_pb_hits : 0.0, (long long)g_pb_miss, g_pb_miss ? (double)g_pb_miss_tk * f / (double)g_pb_miss : 0.0,
            g_pb_miss ? (double)g_pb_cap_tk * f / (double)g_pb_miss : 0.0, (long long)g_pb_added, (double)g_pb_add_bytes / 1048576.0, (double)g_pb_end / 1048576.0, (long long)g_pb_records,
-           (g_pb_hits + g_pb_miss) ? (double)g_pb_key_tk * f / (double)(g_pb_hits + g_pb_miss) : 0.0, (long long)g_pb_fail, (long long)g_pb_nokey, (long long)g_pb_full);
+           (g_pb_hits + g_pb_miss) ? (double)g_pb_key_tk * f / (double)(g_pb_hits + g_pb_miss) : 0.0, (long long)g_pb_fail, (long long)g_pb_nokey, (long long)g_pb_full, (long long)g_pb_werr);
     fflush(stdout);
 }

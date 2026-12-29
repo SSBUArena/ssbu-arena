@@ -4295,6 +4295,7 @@ static DWORD WINAPI prep_main(void *arg) {
     if (whole && g_prep_marked) { g_prep_state = 2; vkp_after_load(); prep_line(g_prep_loadall ? "FINISHED: every container of the game's data is in memory (shader_load = start)" : "FINISHED (the containers kept in memory; the rest was prepared by an earlier run)"); seed_late_queue(); }
     else if (whole) {
         vkj_finish();                              /* the pack is whole before the marker says so */
+        if (g_seed_on && g_seed_queued && !g_prep_limited && g_pw_left <= 0) pbin_tidy();      /* everything was asked for: the rest of the file is of earlier versions */
         g_prep_state = 2;
         prep_line("FINISHED: every stage of every container of the game's data is made");
         /* session 12: NOT saved here any more (see pcache_save_at: this thread serialising the live cache during play was the
@@ -4585,6 +4586,7 @@ static void prep_start(void) {
     if (!on || !g_m4_on || g_prep_marked) sw_last();
 #endif
     if (!on || !g_m4_on) return;
+    if (!g_prep_marked) g_pb_newprep = 1;           /* nvn_vk_pbin.inc: the file of the driver's binaries is tidied at its end */
     g_prep_thread = compile_thread(prep_main, NULL);
     CloseHandle(CreateThread(NULL, 0, making_watch, NULL, 0, NULL));
     if (g_prep_only && !g_prep_marked) CloseHandle(CreateThread(NULL, 0, prep_only_progress, NULL, 0, NULL));
