@@ -4645,24 +4645,77 @@ static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, d
     }
 }
 static volatile LONG g_prep_ending;                /* SSBU_PREPARE_ONLY: a thread writes the last save and ends the process, the others wait */
-static void prep_ending_claim(void) { if (InterlockedExchange(&g_prep_ending, 1)) for (;;) Sleep(1000); }
+static volatile LONG g_prep_said;                  /* the last `##prep` line is out: nothing after it */
+static LONG64 g_prep_only_t0;
+static DWORD WINAPI prep_ending_line(void *arg) {  /* the save can take a while (a slow disk, 1 GB): the launcher still hears something */
+    (void)arg;
+    for (; !g_prep_said; Sleep(500)) {
+        printf("##prep {\"state\":\"running\",\"phase\":\"shaders\",\"pct\":99,\"eta\":30,\"eta_text\":\"less than a minute left\",\"done\":%lld,\"total\":%lld,\"files\":%d,\"nfiles\":%d}\n",
+               (long long)g_pq_done, (long long)g_pq_done, g_prep_read, g_prep_nfiles);
+        fflush(stdout);
+    }
+    return 0;
+}
+static void prep_ending_claim(void) {
+    if (InterlockedExchange(&g_prep_ending, 1)) for (;;) Sleep(1000);
+    CloseHandle(CreateThread(NULL, 0, prep_ending_line, NULL, 0, NULL));
+}
+static void prep_only_end(int code, const char *state) {
+    InterlockedExchange(&g_prep_said, 1);
+    printf("##prep {\"state\":\"%s\"}\n", state);
+    { void log_drain(void); log_drain(); }
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+}
+/* SSBU_PREPARE_ONLY: everything is made: prep_main has come to its end (the shipped list is part of it) and so have the pipelines of
+ * earlier runs (pipes.bin, the start-up prewarm). It ends HERE, not at the game's first present: a tester's preparation (a new driver:
+ * 9,410 pipelines in pipes.bin, every stage there) was over 59 s before that present, which then found nothing to wait for and let the
+ * hidden game go on for ever, with its sound. */
+static int prep_only_over(void) {
+    if (!g_prep_thread || WaitForSingleObject(g_prep_thread, 0) == WAIT_TIMEOUT) return 0;
+    return g_pw_left <= 0;
+}
+static void prep_only_finish(void) {
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    prep_ending_claim();
+    InterlockedExchange(&g_pcsave_want, 0);
+    if (g_prep_state != 2 && g_prep_state != 3) {   /* it gave up before its end: what there is is kept, no marker */
+        printf("nvn_vk_prep: the preparation ended without being whole (state %d, %d of %d files, %lld of %lld jobs)\n", g_prep_state, g_prep_read, g_prep_nfiles, (long long)g_pq_done, (long long)g_pq_queued);
+        pcache_save_at(0, 0);
+        prep_only_end(1, "stopped");
+    }
+    printf("nvn_vk_prep: FIRST-RUN PREPARATION FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now, then this process ends (SSBU_PREPARE_ONLY)\n",
+           g_prep_only_t0 ? (double)(tk() - g_prep_only_t0) / (double)fq.QuadPart : 0.0, g_pw_nthread, g_prep_state, (long long)g_pq_done);
+    fflush(stdout);
+    if (g_prep_state == 3) prep_only_end(4, "nodata");
+    pcache_save_at(0, 1);
+    prep_only_end(0, "done");
+}
+static int prep_only_on(void) { const char *e = getenv("SSBU_PREPARE_ONLY"); return g_prep_only || (e && atoi(e) != 0); }
+/* the render thread at the game's first present: with SSBU_PREPARE_ONLY nothing gets past it, whatever let it come this far */
+static void prep_only_wait(void) {
+    for (;; Sleep(100)) {
+        if (!g_prep_thread) prep_only_end(3, "unsupported");
+        if (prep_only_over()) prep_only_finish();
+        if (g_display_close || g_m4_quit) { prep_ending_claim(); pcache_save_at(0, 0); prep_only_end(1, "stopped"); }
+    }
+}
 static DWORD WINAPI prep_only_progress(void *arg) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk();
     PrepEta pe;
     prep_eta_reset(&pe);
     (void)arg;
+    g_prep_only_t0 = t0;
     while (!g_m4_quit) {
         int st = g_prep_state, store_phase = 0, pct = 0, eta = -1;
+        if (prep_only_over()) prep_only_finish();
 #ifndef _WIN32
         /* Cancel (SIGTERM, display.c prep_term) while the game is still booting: prep_first_hold is minutes away on a slow PC
          * (GTX 1050 Ti: 148 s), so the stop is done here. What was made is saved, as there. */
-        if (g_display_close && st != 2 && st != 3) {
+        if (g_display_close) {
             prep_ending_claim();
             pcache_save_at(0, 0);
-            printf("##prep {\"state\":\"stopped\"}\n");
-            { void log_drain(void); log_drain(); }
-            TerminateProcess(GetCurrentProcess(), 1);
+            prep_only_end(1, "stopped");
         }
 #endif
         LONG64 dn = 0, tot = 0;
@@ -4670,7 +4723,7 @@ static DWORD WINAPI prep_only_progress(void *arg) {
         char eta_txt[48] = "";
         prep_work_progress(0, &store_phase, &f, &dn, &tot);
         prep_eta_step(&pe, 0, store_phase, el, f, &pct, &eta, &raw_s, eta_txt, sizeof eta_txt);
-        if (st != 2 && st != 3) {
+        if (!g_prep_ending) {
             printf("##prep {\"state\":\"running\",\"phase\":\"%s\",\"pct\":%d,\"eta\":%d,\"eta_text\":\"%s\",\"done\":%lld,\"total\":%lld,\"files\":%d,\"nfiles\":%d}\n",
                    store_phase ? "data" : "shaders", pct, eta, eta_txt,
                    (long long)dn, (long long)tot, g_prep_read, g_prep_nfiles);
@@ -4691,7 +4744,7 @@ static DWORD WINAPI making_watch(void *arg) {
     int limit = e && *e ? atoi(e) : 120, n = 0;
     uint64_t id = 0; LONG ended = -1;
     (void)arg;
-    while (limit > 0 && !g_m4_quit && g_prep_state != 2 && g_prep_state != 3) {
+    while (limit > 0 && !g_m4_quit && (g_prep_only || (g_prep_state != 2 && g_prep_state != 3))) {
         Sleep(1000);
         int at = -1; LONG slots = g_making_n < MAKING_SLOTS ? g_making_n : MAKING_SLOTS;
         for (LONG i = 0; i < slots; i++) if (g_making[i].busy && (at < 0 || g_making[i].since < g_making[at].since)) at = (int)i;

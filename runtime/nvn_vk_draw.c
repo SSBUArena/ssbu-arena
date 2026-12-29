@@ -4674,15 +4674,10 @@ int display_splash_prep(int pct, int eta_s, int loading);      /* display.c: the
  * prep_only_progress). Exit codes: 0 prepared (or already prepared),
  * 1 stopped, 3 no preparation on this device (no stage libraries), 4 no container could be read from the game's data, 5 the
  * driver never came back from a pipeline, which is left out from now on: start it again (nvn_vk_m4.c making_watch). */
-static void prep_only_end(int code, const char *state) {
-    printf("##prep {\"state\":\"%s\"}\n", state);
-    { void log_drain(void); log_drain(); }
-    TerminateProcess(GetCurrentProcess(), (UINT)code);
-}
-static void prep_first_hold(LONG64 frame) {
+static void prep_hold_run(LONG64 frame) {
     static int done, mode = -1, only = -1;
     if (done) return;
-    if (only < 0) { const char *e = getenv("SSBU_PREPARE_ONLY"); only = e && atoi(e) != 0; }
+    if (only < 0) only = prep_only_on();
     if (mode < 0) { const char *e = getenv("SSBU_VK_PREPARE"); mode = only ? 0 : e ? (!_stricmp(e, "background") ? 1 : !_stricmp(e, "off") ? 2 : 0) : gfx_options()->shader_prepare; }
     if (only) {
         if (!g_prep_thread) prep_only_end(3, "unsupported");
@@ -4748,21 +4743,19 @@ static void prep_first_hold(LONG64 frame) {
     }
     if (stopped == 2) printf("nvn_vk_prep: FIRST-RUN PREPARATION GIVEN UP after %.1f s (the graphics driver is stuck): the game goes on, no marker: the next start goes on from the stage records and the cache\n", el);
     else if (stopped) printf("nvn_vk_prep: FIRST-RUN PREPARATION STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", el);
+    else if (only) return;                         /* prep_only_wait saves and ends the process */
     else {
         printf("nvn_vk_prep: FIRST-RUN PREPARATION FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
-        if (only) {                                /* written here, at once and on this thread, before the process ends */
-            prep_ending_claim();
-            InterlockedExchange(&g_pcsave_want, 0);
-            if (g_prep_state == 3) prep_only_end(4, "nodata");
-            pcache_save_at(0, 1);
-            prep_only_end(0, "done");
-        }
         if (InterlockedExchange(&g_pcsave_want, 0)) pcache_save_at(1, 1);
     }
     fflush(stdout);
     if (only) prep_ending_claim();
     if (only && stopped == 1) pcache_save_at(0, 0);     /* Cancel: this process ends here, not on the exit path */
     if (only) prep_only_end(1, "stopped");
+}
+static void prep_first_hold(LONG64 frame) {
+    prep_hold_run(frame);
+    if (prep_only_on()) prep_only_wait();          /* does not come back */
 }
 #ifndef _WIN32
 /* macOS, Linux: Kirby from the window's opening to the game's first present (the window was empty for 13 to 16 s), the picture that
