@@ -600,6 +600,10 @@ static void spv_slim(uint32_t *w, size_t *n) {
     g_spirv_slim(w, n);
     InterlockedAdd64(&g_slim_tk, tk() - t0); InterlockedIncrement64(&g_slim_n); InterlockedAdd64(&g_slim_in, (LONG64)n0 * 4); InterlockedAdd64(&g_slim_out, (LONG64)*n * 4);
 }
+/* (29/12) A graphics stage is tidied as soon as it is translated and only that text is kept: no module is ever made of the text as
+ * translated (mod_later), yet it was packed, written, read back and stayed in the pack beside the other, half of the pack's size.
+ * SSBU_VK_SLIM_DIRECT=0: both, as before. */
+static int slim_direct(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_VK_SLIM_DIRECT"); on = !(e && e[0] == '0'); } return on; }
 static int mod_later(int s) { return s != 5 && g_spirv_slim && !g_offline; }
 static VkShaderModule stage_mod(VStage *v) {
     if (!g_spirv_slim || !v->spv || g_offline) return v->mod;
@@ -632,6 +636,14 @@ static VkShaderModule spv_have(uint64_t h) {        /* any thread: (VkShaderModu
     char path[VKC_PATH];
     size_t pn;
     if (vkp_get(0x100, h, &pn) || vkj_get(0x100, h, NULL, NULL)) return (VkShaderModule)(uintptr_t)1;
+#ifdef __APPLE__
+    if (g_spirv_slim && slim_direct()) {     /* (only the tidied one is kept) */
+        uint64_t t = h ^ SPV_SLIM;
+        if (vkp_get(0x100, t, &pn) || vkj_get(0x100, t, NULL, NULL)) return (VkShaderModule)(uintptr_t)1;
+        snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)t);
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return (VkShaderModule)(uintptr_t)1;
+    }
+#endif
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? (VkShaderModule)(uintptr_t)1 : NULL;
 }
@@ -644,6 +656,10 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     *spv_hash = h;
     if ((mod = nomod ? spv_have(h) : module_from_spv(h)) != NULL) { InterlockedIncrement64(&R.modules); return mod; }
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
+#ifdef __APPLE__
+    if (nomod && mod_later(stage) && slim_direct()) { spv_slim(words, &count); spv_keep(h ^ SPV_SLIM, words, count); }
+    else
+#endif
     spv_keep(h, words, count);
     if (g_offline || nomod) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
