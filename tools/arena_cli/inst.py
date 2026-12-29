@@ -440,8 +440,10 @@ class Install:
             elif s.strip():
                 note(s)
                 tail[:] = tail[-7:] + [s.strip()[:200]]
-        # nobody plays meanwhile: every core works (the game alone would leave two of them free)
-        workers = os.environ.get('SSBU_VK_WORKERS') or str(min(16, os.cpu_count() or 2))
+        # nobody plays meanwhile: every core works (the game alone would leave two of them free). One worker more on Linux with 4 cores or
+        # fewer: 0.4 of a core stood idle while the driver wrote (i5-7400, 4 cores: 345 s with 5, 363 to 367 with 4). More cores: not measured
+        cores = os.cpu_count() or 2
+        workers = os.environ.get('SSBU_VK_WORKERS') or str(5 if cores <= 4 and not host.MAC else min(16, cores))
         stuck = 0
         tries = 0
         while tries < 2:                                               # it goes on from where it was

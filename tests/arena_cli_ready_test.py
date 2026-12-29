@@ -597,6 +597,18 @@ class Shaders(Temp):
         inst.shutil.rmtree(it.shader_cache())
         self.assertEqual(it.shaders_state(), 'needed')
 
+    def test_workers(self):
+        """five on Linux with 4 cores or fewer, else one a core, 16 at most; the variable wins"""
+        seen, game = [], self.it.start
+        self.it.start = lambda env, line, **how: (seen.append(env['SSBU_VK_WORKERS']), game(env, line, **how))[1]
+        for mac, cores, given, want in ((False, 2, '', '5'), (False, 4, '', '5'), (False, 6, '', '6'), (False, 32, '', '16'), (True, 4, '', '4'), (False, 4, '3', '3')):
+            self.set(host, 'MAC', mac)
+            self.set(os, 'cpu_count', lambda: cores)
+            self.set(os, 'environ', dict(os.environ, SSBU_VK_WORKERS=given))
+            self.card = 'card %d %s %s' % (cores, mac, given)
+            self.prepare(0)
+            self.assertEqual(seen[-1], want, (mac, cores, given))
+
     def test_time_left(self):
         def game(env, line, **how):
             os.makedirs(self.it.shader_cache(), exist_ok=True)
