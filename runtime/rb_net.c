@@ -44,6 +44,7 @@ void fp_odd_text(char *out, size_t cap);                /* hostrt.c: the floatin
 
 int net_rb_send(const void *p, int n);                 /* net_relay.c: 1 = sent (or queued by the latency simulation) */
 int net_rb_ready(void);                                /* net_relay.c: joined a lobby (the host's game or a server) */
+long net_rb_path_changes(void), net_rb_path_losses(void);      /* net_relay.c: a direct path to the other player opened or was lost; was lost */
 int net_rb_no_destination(void);                       /* net_relay.c (pub1): messages not sent: no other player in the room on the public lobby */
 int net_mode(void);
 int net_online(void);
@@ -1245,6 +1246,34 @@ static void send_msg(const RbMsg *m) {
     InterlockedExchangeAdd64(&g_tx_bytes, (LONG64)n);
     if (net_rb_send(b, (int)n)) InterlockedIncrement64(&g_tx_pkts); else InterlockedIncrement64(&g_tx_fail);
 }
+/* (2026-12-29) a room's match may run on a direct path (net_relay.c). Lost in a fight, it goes on through the lobby at once, but the trip is
+ * longer than the one Auto chose the delay for: PATH_TRIPS pings later this game's own delay gets the frames the longer way costs
+ * (rb_input_delay_more; at most RBAD_V4_MAX in all), never less again in that match. Each game does it for itself, a pad is read by its frame.
+ * Only with Auto. Before a match a new way starts the round trips afresh (ping_thread). SSBU_RB_PATH_DELAY=0: the delay stays as chosen. */
+#define PATH_TRIPS 10
+static volatile LONG g_path_more; static long g_path_seen, g_path_base, g_path_v[PATH_TRIPS]; static int g_path_n = -1;      /* (the receive thread's, but g_path_more) */
+static int g_path_added;                               /* the frames this match's delay got so */
+static int long_order(const void *a, const void *b) { long x = *(const long *)a, y = *(const long *)b; return x < y ? -1 : x > y; }
+static void path_trip(long rtt) {
+    static int match, on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_PATH_DELAY"); on = !(e && *e == '0'); }
+    long lost = net_rb_path_losses();
+    if (!on || !g_started) { g_path_seen = lost; g_path_n = -1; return; }
+    if (match != g_match_n) { match = g_match_n; g_path_base = 0; g_path_n = -1; }
+    if (lost != g_path_seen) {
+        g_path_seen = lost; g_path_n = 0;
+        if (!g_path_base) {                             /* the trip the delay stands for: the pings before this one */
+            long v[32]; LONG n = g_rtt_hist_n; int k = n < 32 ? (int)n : 32;
+            for (int i = 0; i < k; i++) v[i] = g_rtt_v3[(n - k + i) % 32];
+            qsort(v, (size_t)k, sizeof v[0], long_order); g_path_base = k ? v[k / 2] : rtt;
+        }
+    }
+    if (g_path_n < 0) return;
+    g_path_v[g_path_n++] = rtt; if (g_path_n < PATH_TRIPS) return;
+    g_path_n = -1; qsort(g_path_v, PATH_TRIPS, sizeof g_path_v[0], long_order);
+    long now = g_path_v[PATH_TRIPS / 2]; int more = now > g_path_base ? (int)((now - g_path_base) / 2000.0 * 60 / 1000 + 0.7) : 0;
+    printf("[rbnet] the direct path was lost: round trip %.0f ms -> %.0f ms through the lobby%s\n", g_path_base / 1000.0, now / 1000.0, more ? "" : ", the input delay stays"); fflush(stdout);
+    if (more) { g_path_base = now; InterlockedExchangeAdd(&g_path_more, more); }
+}
 /* net_relay.c's receive thread: one rollback message from the other player */
 void rbn_rx(const uint8_t *p, int n) {
     if (test_norb() == 1) return;                       /* (0.2.89, TEST: SSBU_RB_NET_TEST_NORB=1) */
@@ -1268,6 +1297,7 @@ void rbn_rx(const uint8_t *p, int n) {
         long rtt = (long)(now_us() - m.echo_us);
         if (rtt <= 0 || rtt >= 5000000) return;
         InterlockedExchange(&g_rtt_us, rtt); if (g_rtt_min_us < 0 || rtt < g_rtt_min_us) InterlockedExchange(&g_rtt_min_us, rtt);
+        path_trip(rtt);
         rtt_hist_add(rtt);
         AcquireSRWLockExclusive(&g_rq_lock);
         g_rtt_sum += rtt; g_rtt_n++;
@@ -1356,6 +1386,7 @@ static DWORD WINAPI ping_thread(void *u) {
         Sleep(100);
         qn_tick();                                      /* (SSBU_QUIT_NOTICE) */
         if (!net_rb_ready()) continue;
+        { static long seen; long c = net_rb_path_changes(); if (c != seen) { seen = c; if (!g_started) rtt_reset(); } }      /* (another way to the other player: its trips afresh) */
         RbMsg m; memset(&m, 0, sizeof m); m.type = RB_MSG_PING; m.frame = (int32_t)g_cur; m.time_us = now_us();
         send_msg(&m);
     }
@@ -1606,7 +1637,7 @@ static void hint_match(void);
 void rbn_start(long long f0) {
     {   /* (test) SSBU_RB_NET_TEST_MATCHN=<n>: this game counts as having played n matches, as after the other one was restarted */
         static int once; const char *e = once ? NULL : getenv("SSBU_RB_NET_TEST_MATCHN"); once = 1; if (e) g_match_n = atoi(e); }
-    g_f0 = f0; g_started = 1; g_match_n++; g_hs_pending = 0;
+    g_f0 = f0; g_match_n++; g_started = 1; g_hs_pending = 0; g_path_added = 0; InterlockedExchange(&g_path_more, 0);
     hint_match();
     if (g_hlog) { fprintf(g_hlog, "m %d id %08x\n", g_match_n, g_match_id); fflush(g_hlog); }      /* (rbn_cmp.py: frames are per match) */
     g_remote = 1 - g_local;
@@ -1703,10 +1734,17 @@ void rbn_hint_look(double left, int final) {            /* main thread, in the p
     QueryPerformanceCounter(&t1); double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)(g_qpf.QuadPart ? g_qpf.QuadPart : 10000000);
     g_ht_looks++; g_ht_ms += ms; if (ms > g_ht_max) g_ht_max = ms;
 }
+/* the game's thread, before a frame's pad: the frames path_trip found */
+static void path_delay(void) {
+    LONG more = g_path_more ? InterlockedExchange(&g_path_more, 0) : 0; if (more <= 0 || !g_delay_auto || g_lockstep || peer_lockstep()) return;
+    int was = g_delay; g_delay = rb_input_delay_more((int)more, RBAD_V4_MAX); g_path_added += g_delay - was;
+    printf("[rbnet] this game's input delay %d -> %d frames (the longer way)\n", was, g_delay); fflush(stdout);
+}
 /* the local player's pad of a real pass (frame f): kept for f + delay and sent */
 void rbn_local_pad(long long f, RbPad now) {
     if (g_bot) now = bot_pad(g_bot_seed, f);
     now = stick_hyst(now, g_stick0, 0);
+    path_delay();
     rb_input_local((int)f, now);
     send_pads();
 }
@@ -1819,7 +1857,7 @@ void rbn_drain(long long cur) {
                 else if (g_r[g_remote].frame[(f - 1) & (RB_RING - 1)] == f - 1) prev = g_r[g_remote].pad[(f - 1) & (RB_RING - 1)];
                 else have_prev = 0;
                 int late = g_r[g_remote].pframe[x] == f, miss = late && !rb_pad_equal(&g_r[g_remote].pred[x], &pd);
-                rbt_pad(&g_tel, (int)(cur - (f - g_delay)), have_prev ? !rb_pad_equal(&prev, &pd) : 1, late, miss);
+                rbt_pad(&g_tel, (int)(cur - (f - (g_delay - g_path_added))), have_prev ? !rb_pad_equal(&prev, &pd) : 1, late, miss);
             }
         }
         for (int k = 0; k < m.count; k++) rb_input_remote_put(g_remote, m.newest - k, m.pads[k]);

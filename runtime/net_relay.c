@@ -47,10 +47,14 @@
  *   SSBU_ONLINE=1 | <host:port>      online_server = <host:port>      the lobby (default 127.0.0.1:39500); 0/off = off
  *   SSBU_ONLINE_NAME                 online_name                      name in the lobby's log (default Player-xxxx)
  *   SSBU_ONLINE_CODE                 online_code                      lobby code: only players with the same code meet
- *   SSBU_ONLINE_DIRECT=1             online_direct = on               direct paths (hole punching) allowed. Default OFF in this
- *                                                                     fork: every datagram goes through the lobby, no player
- *                                                                     learns another one's internet address, and datagrams that
- *                                                                     do not come from the lobby are dropped
+ *   SSBU_ONLINE_DIRECT=0             online_direct = off              "Always use the relay" (launcher, Settings > Online): every
+ *                                                                     datagram goes through the lobby, no player learns this
+ *                                                                     one's internet address nor this one another's, and datagrams
+ *                                                                     that do not come from the lobby are dropped. Default ON on a
+ *                                                                     lobby server (2026-12-29): the players of one Local Wireless
+ *                                                                     room play straight to each other when the lobby introduces
+ *                                                                     them and their routers let them, rollback included; Online
+ *                                                                     Matchmaking and Ranked always go through the lobby
  *   SSBU_ONLINE_PORT=<n>             local UDP port (default: any)
  *   SSBU_ONLINE_LOG=0..3             log level (default 1)
  *   SSBU_ONLINE_BUILD                build id override (players of different builds never meet) */
@@ -111,7 +115,7 @@ static uint64_t rnd64(void) {
 }
 
 /* ---------------------------------------------------------------- configuration */
-static int g_cfg = -1, g_log = 1, g_direct = 0;      /* g_direct: off by default (relay only, see online_direct above) */
+static int g_cfg = -1, g_log = 1, g_direct = 0;      /* g_direct: on by default on a lobby server (online_direct above) */
 extern int g_game_build;             /* hostrt.c: 0 = 13.0.4, 1 = 13.0.5, 2 = 13.0.2 (hostrt.h GAME_13_0_*), -1 before main.elf is read */
 const char *game_build_name(void);   /* hostrt.c */
 static char g_server[256], g_name[NAME_LEN + 1], g_code[NAME_LEN + 1] = "public", g_build[BUILD_LEN + 1] = NET_BUILD_DEFAULT;
@@ -522,6 +526,7 @@ static void configure(void) {
     if ((e = getenv("SSBU_ONLINE_PASS_WARN"))) g_pass_warn = !is_off(e);
     if ((e = getenv("SSBU_ONLINE_CODE")) && *e) snprintf(g_code, sizeof g_code, "%s", e);
     else if (ini_value("online_code", v, sizeof v) && *v) snprintf(g_code, sizeof g_code, "%s", v);
+    g_direct = g_mode == NET_MODE_LOBBY;
     if ((e = getenv("SSBU_ONLINE_DIRECT"))) g_direct = !is_off(e);
     else if (ini_value("online_direct", v, sizeof v)) g_direct = !is_off(v);
     if ((e = getenv("SSBU_ONLINE_PORT")) && atoi(e) > 0 && atoi(e) < 65536) g_local_port = (uint16_t)atoi(e);
@@ -594,7 +599,7 @@ typedef struct {
 typedef struct {
     uint32_t ip;
     char name[NAME_LEN + 1];
-    uint64_t secret, since, last_ack, next_hello, acks_window;
+    uint64_t secret, since, last_ack, last_rx, next_hello, acks_window;      /* last_rx: when anything last came straight from it */
     int state, via, ncand, acks, rtt;
     Cand cand[2];                                     /* through its router (as the lobby sees it), then on its own LAN */
 } Peer;
@@ -604,13 +609,21 @@ static int g_npeers;
 static uint32_t g_peers_version;
 
 static int same_at(const struct sockaddr_in *a, const struct sockaddr_in *b) { return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port; }
-static const char *at_text(const struct sockaddr_in *a, char *buf) {          /* buf: 24 bytes */
-    char ip[16];
-    inet_ntop(AF_INET, (void *)&a->sin_addr, ip, sizeof ip);
-    snprintf(buf, 24, "%s:%u", ip, ntohs(a->sin_port));
-    return buf;
-}
 static int fresh(const Peer *q, uint64_t t) { return q->state == PS_DIRECT && t - q->last_ack < FRESH_MS; }
+/* a direct path from which nothing came for DOUBT_MS (its hellos are answered every HELLO_MS): the game's datagrams go both ways until it speaks
+ * again or is given up, so that a path lost in a match costs it nothing but the longer trip */
+#define HELLO_MS 120
+#define DOUBT_MS 300
+static int doubtful(const Peer *q, uint64_t t) { return t - q->last_rx > DOUBT_MS; }
+/* TEST: SSBU_NET_TEST_LOSE=@<file>: while the file exists every direct datagram of this game, in and out, is lost and nobody is told */
+static int test_lost(void) {
+    static const char *f; static int on = -1; static volatile LONG lost; static volatile uint64_t at;
+    if (on < 0) { f = getenv("SSBU_NET_TEST_LOSE"); on = f && *f == '@'; }
+    if (!on) return 0;
+    uint64_t t = ms_now();
+    if (t - at >= 20) { at = t; LONG now = GetFileAttributesA(f + 1) != INVALID_FILE_ATTRIBUTES; if (InterlockedExchange(&lost, now) != now) say("TEST: direct datagrams are %s", now ? "LOST" : "back"); }
+    return lost;
+}
 
 uint32_t net_my_ip(void) { return g_joined ? g_ip : 0; }
 long long net_lobby_heard_ms(void) { uint64_t p = g_last_pong; return g_cfg > 0 && g_joined && p ? (long long)(ms_now() - p) : -1; }      /* (SSBU_QUIT_NOTICE, rb_net.c) ms since the lobby last answered, -1 = not joined */
@@ -718,7 +731,31 @@ static int game_cut(uint32_t ip) {
     if (ms_now() >= (uint64_t)g_cut_until) { g_cut_ip = 0; return 0; }
     return 1;
 }
-int net_rb_send(const void *p, int n) {
+/* the rollback messages on a direct path: DIRECT with this port on both ends (nothing of the game's uses it) */
+#define RB_PORT 16
+static volatile LONG g_rb_straight, g_rb_changes, g_rb_losses;
+long net_rb_path_changes(void) { return g_rb_changes; }      /* rb_net.c: the way to the opponent changed: its round trips are measured afresh */
+long net_rb_path_losses(void) { return g_rb_losses; }        /* a direct path to it was lost */
+int net_rb_straight(void) { return g_rb_straight; }
+static int rb_straight(uint32_t dst, const uint8_t *p, int n) {      /* 1: sent straight to dst */
+    uint8_t b[24 + 1400]; struct sockaddr_in at; uint64_t t = ms_now(); LONG ok = 0;
+    if (dst && g_npeers) {
+        AcquireSRWLockShared(&g_peers_lock);
+        for (int i = 0; i < g_npeers && !ok; i++) if (g_peers[i].ip == dst && fresh(&g_peers[i], t)) { ok = 1; at = g_peers[i].cand[g_peers[i].via].at; s64(b + 4, g_peers[i].secret); }
+        ReleaseSRWLockShared(&g_peers_lock);
+    }
+    if (InterlockedExchange(&g_rb_straight, ok) != ok) {
+        InterlockedIncrement(&g_rb_changes); if (!ok) InterlockedIncrement(&g_rb_losses);
+        printf("[rbnet] rollback messages go %s\n", ok ? "straight to the other player (and through the lobby)" : "through the lobby"); fflush(stdout);
+    }
+    if (!ok || test_lost()) return (int)ok;
+    hdr(b, T_DIRECT); s32(b + 12, g_ip); s32(b + 16, dst); s16(b + 20, RB_PORT); s16(b + 22, RB_PORT);
+    memcpy(b + 24, p, (size_t)n);
+    tx(b, 24 + n, &at); InterlockedIncrement64(&g_out_direct);
+    return 1;
+}
+int net_rb_send(const void *msg, int n) {
+    const uint8_t *p = msg;
     if (!net_rb_ready() || n <= 0 || n > 1400) return 0;
     uint32_t dst = nnldn_other_ip(), room = dst;
     if (!dst) dst = g_rb_match_peer;                    /* (R3 net3) the opponent the lobby found for this rollback match */
@@ -727,6 +764,11 @@ int net_rb_send(const void *p, int n) {
     if (!dst) dst = g_rb_peer;
     if (!dst && g_mode == NET_MODE_LOBBY && !_stricmp(g_code, "public")) { InterlockedIncrement(&g_rb_nodst); return 0; }
     if (dst && dst != g_rb_dst_said) { char a[16]; g_rb_dst_said = dst; printf("[rbnet] rollback messages go to %s (%s)\n", ip_text(dst, a), room ? "the other player of this Local Wireless room" : dst == g_rb_match_peer ? "the opponent the lobby found" : onl ? "the other player of the game's Online match" : "the game that wrote to this one"); fflush(stdout); }
+    /* (2026-12-29) a direct path to it: the message goes straight, and through the lobby as well: the copy that comes second is a pad the other
+     * game has already (its frame says so), so a path lost in a fight stops nothing, and the lobby keeps the room's record as before. The pings
+     * and the hints go one way only, the one the match is played on: the round trip measured is that way's. */
+    int straight = rb_straight(dst, p, n);
+    if (straight && (p[0] == 3 || p[0] == 4 || p[0] == 5)) return 1;      /* (rb.h RB_MSG_PING, RB_MSG_PONG, RB_MSG_HINT) */
     uint8_t b[1500];
     hdr(b, T_RB); s64(b + 4, g_cookie); s32(b + 12, dst);
     memcpy(b + 16, p, (size_t)n);
@@ -743,7 +785,7 @@ static void punch(Peer *q, int c, int ack, uint64_t word) {     /* (peers lock h
     s32(p + 16, q->ip);
     p[20] = (uint8_t)ack;
     s64(p + 21, word);
-    tx(p, sizeof p, &q->cand[c].at);
+    if (!test_lost()) tx(p, sizeof p, &q->cand[c].at);
 }
 static void hello(Peer *q, int c, uint64_t t) {
     Cand *k = &q->cand[c];
@@ -784,15 +826,14 @@ static void read_peers(const uint8_t *p, int n) {               /* PEERS body */
         int same = old && old->ncand == q->ncand;
         for (int c = 0; same && c < q->ncand; c++) same = same_at(&old->cand[c].at, &q->cand[c].at);
         if (same) {
-            q->state = old->state; q->via = old->via; q->since = old->since; q->last_ack = old->last_ack; q->rtt = old->rtt;
+            q->state = old->state; q->via = old->via; q->since = old->since; q->last_ack = old->last_ack; q->last_rx = old->last_rx; q->rtt = old->rtt;
             q->next_hello = old->next_hello; q->acks = old->acks; q->acks_window = old->acks_window;
             memcpy(q->cand, old->cand, sizeof q->cand);
         } else {
-            char at[24];
             q->state = PS_PUNCHING;
             q->since = q->next_hello = t;
-            if (nl < MAX_PEERS) snprintf(lines[nl++], sizeof lines[0], "%s (10.13.%u.%u) introduced at %s%s: punching", q->name,
-                                         q->ip >> 8 & 255, q->ip & 255, at_text(&q->cand[0].at, at), q->ncand > 1 ? " (or its LAN address)" : "");
+            if (nl < MAX_PEERS) snprintf(lines[nl++], sizeof lines[0], "%s (10.13.%u.%u) introduced%s: punching", q->name,
+                                         q->ip >> 8 & 255, q->ip & 255, q->ncand > 1 ? " (also at home)" : "");      /* (never an address in the log) */
         }
     }
     memcpy(g_peers, next, sizeof next);
@@ -817,7 +858,7 @@ static void peers_tick(uint64_t t) {
             snprintf(lines[nl++], sizeof lines[0], "no direct path to %s (router or firewall): through the lobby", q->name);
         }
         if (t >= q->next_hello) {
-            q->next_hello = t + (q->state == PS_PUNCHING ? 200 : q->state == PS_DIRECT || t - q->since < PUNCH_FOR_MS ? 400 : 5000);
+            q->next_hello = t + (q->state == PS_PUNCHING ? 200 : q->state == PS_DIRECT ? HELLO_MS : t - q->since < PUNCH_FOR_MS ? 400 : 5000);
             if (q->state == PS_DIRECT) hello(q, q->via, t);
             else for (int c = 0; c < q->ncand; c++) hello(q, c, t);
         }
@@ -845,17 +886,22 @@ static Peer *peer_at(uint64_t secret, const struct sockaddr_in *from, int *cand)
 static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from) {
     uint64_t t = ms_now();
     int c = 0;
-    if (n < 12) return;
+    if (n < 12 || test_lost()) return;
     uint64_t secret = g64(p + 4);
     if (p[3] == T_DIRECT && n >= 12 + 12) {
         const uint8_t *b = p + 12;
         uint32_t src = g32(b), dst = g32(b + 4);
         uint16_t sport = g16(b + 8), dport = g16(b + 10);
         int ok;
-        AcquireSRWLockShared(&g_peers_lock);
+        AcquireSRWLockExclusive(&g_peers_lock);
         Peer *q = peer_at(secret, from, &c);
         ok = q && q->ip == src && (dst == g_ip || dst == VNET_BROADCAST || dst == 0xFFFFFFFFu) && sport != VNET_LDN_PORT && dport != VNET_LDN_PORT;
-        ReleaseSRWLockShared(&g_peers_lock);
+        if (ok) q->last_rx = t;
+        ReleaseSRWLockExclusive(&g_peers_lock);
+        if (ok && sport == RB_PORT && dport == RB_PORT) {   /* (2026-12-29) a rollback message, as T_RB of the lobby: only from the other player of this room */
+            if (n > 24 && dst == g_ip && src == nnldn_other_ip()) { InterlockedIncrement64(&g_in_direct); g_rb_peer = src; rbn_rx(b + 12, n - 24); }
+            return;
+        }
         if (ok && game_cut(src)) { InterlockedIncrement64(&g_cut_in); return; }      /* (0.2.89 norb) */
         if (ok && nnldn_has_node(src)) {
             InterlockedIncrement64(&g_in_direct); InterlockedExchange64(&g_in_game_ms, (LONG64)ms_now());
@@ -877,12 +923,11 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
             if (word && asked && t - asked < 2000) {
                 if (word == k->hello) k->hello = 0; else k->prev = 0;
                 q->rtt = (int)(t - asked);
-                q->last_ack = t;
+                q->last_ack = q->last_rx = t;
                 if (q->state != PS_DIRECT || (c == 1 && q->via == 0)) {
-                    char at[24];
                     q->state = PS_DIRECT;
                     q->via = c;
-                    snprintf(line, sizeof line, "%s: direct path via %s %s (%d ms)", q->name, c ? "LAN" : "public", at_text(&k->at, at), q->rtt);
+                    snprintf(line, sizeof line, "%s: direct path %s (%d ms)", q->name, c ? "at home" : "over the internet", q->rtt);
                 }
             }
         } else {
@@ -907,15 +952,15 @@ void net_send(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport, const 
     uint8_t *body = buf + HEAD_ROOM, *h;
     s32(body, src); s32(body + 4, dst); s16(body + 8, sport); s16(body + 10, dport);
     memcpy(body + 12, data, len);
-    int n = 12 + (int)len, bcast = dst == VNET_BROADCAST || dst == 0xFFFFFFFFu, nd = 0;
-    struct { struct sockaddr_in at; uint64_t secret; uint32_t ip; } direct[MAX_PEERS];
+    int n = 12 + (int)len, bcast = dst == VNET_BROADCAST || dst == 0xFFFFFFFFu, nd = 0, sure = 0;
+    struct { struct sockaddr_in at; uint64_t secret; uint32_t ip; int sure; } direct[MAX_PEERS];
     if (sport != VNET_LDN_PORT && dport != VNET_LDN_PORT) {
         uint64_t t = ms_now();
         AcquireSRWLockShared(&g_peers_lock);
         for (int i = 0; i < g_npeers; i++) {
             Peer *q = &g_peers[i];
             if (!bcast && q->ip != dst) continue;
-            if (fresh(q, t)) { direct[nd].at = q->cand[q->via].at; direct[nd].secret = q->secret; direct[nd++].ip = q->ip; }
+            if (fresh(q, t)) { direct[nd].at = q->cand[q->via].at; direct[nd].secret = q->secret; direct[nd].ip = q->ip; sure += direct[nd].sure = !doubtful(q, t); nd++; }
         }
         ReleaseSRWLockShared(&g_peers_lock);
     }
@@ -923,15 +968,15 @@ void net_send(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport, const 
         h = body - 12;
         hdr(h, T_DIRECT);
         s64(h + 4, direct[i].secret);
-        tx(h, n + 12, &direct[i].at);
+        if (!test_lost()) tx(h, n + 12, &direct[i].at);
         InterlockedIncrement64(&g_out_direct);
     }
-    if (!nd || bcast) {                         /* a broadcast also reaches the room's players not reached directly: the lobby sends it on */
-        if (nd) {
-            h = body - (5 + 4 * nd);
+    if (!sure || bcast) {                       /* a broadcast also reaches the room's players not reached directly (or not for sure): the lobby sends it on */
+        if (sure) {
+            h = body - (5 + 4 * sure);
             hdr(h, T_BCAST);
-            h[4] = (uint8_t)nd;
-            for (int i = 0; i < nd; i++) s32(h + 5 + 4 * i, direct[i].ip);
+            h[4] = (uint8_t)sure;
+            for (int i = 0, k = 0; i < nd; i++) if (direct[i].sure) s32(h + 5 + 4 * k++, direct[i].ip);
         } else {
             h = body - 4;
             hdr(h, T_DATA);

@@ -23,6 +23,12 @@ void rb_input_reset(int nplayers, int local, int delay) {
     g_llatest = g_mismatch = 0; memset(&g_hs, 0, sizeof g_hs);
 }
 int rb_input_delay(void) { return g_delay; }
+/* the local delay n frames longer from the next pad on, in a match, at most `most` in all: the frames between hold the last pad. The other
+ * game reads every pad by its frame, so nobody has to agree. Returns the delay now. */
+int rb_input_delay_more(int n, int most) {
+    for (; n > 0 && g_delay < most && g_delay < 15 && g_llatest; n--, g_delay++) { int f = g_llatest + 1; g_lpad[f & M] = g_lpad[g_llatest & M]; g_lframe[f & M] = f; g_llatest = f; }
+    return g_delay;
+}
 
 static int16_t rest1(int16_t v) { return (v >= -RB_STICK_REST && v <= RB_STICK_REST) ? 0 : v; }
 RbPad rb_pad_rest(RbPad p) { p.lx = rest1(p.lx); p.ly = rest1(p.ly); p.rx = rest1(p.rx); p.ry = rest1(p.ry); return p; }
