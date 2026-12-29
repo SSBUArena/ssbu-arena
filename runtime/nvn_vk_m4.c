@@ -2964,6 +2964,7 @@ static void prewarm_start(void) {
     if (ahead) seed_load();                        /* (amd-shader-prep) the shipped list, merged (pipes_seed.bin) */
     if (g_pw_n) {
         int kept = 0;
+        if (!D.has_eds3) for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == PIPEREC_MAGIC && !g_pw_rec[i].compute) pkey_tidy(&g_pw_rec[i].k);      /* a history written before: its copies become one below */
         qsort(g_pw_rec, (size_t)g_pw_n, sizeof(PipeRec), piperec_cmp);
         for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == PIPEREC_MAGIC && nvk_vl_rec_ok(&g_pw_rec[i].k) && (!kept || memcmp(&g_pw_rec[kept - 1], &g_pw_rec[i], sizeof(PipeRec)))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept;
