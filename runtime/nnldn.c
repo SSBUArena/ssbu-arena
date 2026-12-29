@@ -805,6 +805,7 @@ static volatile LONG g_nx_pend;                    /* a load not applied yet: gi
 static volatile LONG g_nx_reset;                   /* the ring was emptied: logs dropped at the next socket call */
 static volatile LONG g_nx_prune;                   /* a capture was made: the logs' old part dropped at the next socket call */
 static long long g_nx_loads, g_nx_back_bytes, g_nx_back_loads, g_nx_capped;
+static void nexpause_report(void);
 static void nx_drop_log(VSock *s) {
     while (s->lg_head) { Dgram *d = s->lg_head; s->lg_head = d->next; free(d); }
     s->lg_tail = NULL; s->lg_bytes = 0;
@@ -876,7 +877,7 @@ void nnldn_ring_reset(void) {
     if (!nx_on()) return;
     InterlockedExchange(&g_nx_active, 0); InterlockedExchange(&g_nx_pend, 0); InterlockedExchange(&g_nx_reset, 1);
     if (g_nx_loads) printf("[online] NEX stream replay (SSBU_ONLINE_NEX_REPLAY): %lld ring loads in this match; so far %lld loads gave bytes back (%lld bytes)\n", g_nx_loads, g_nx_back_loads, g_nx_back_bytes);
-    g_nx_loads = 0;
+    g_nx_loads = 0; nexpause_report();
 }
 #define NX_APPLY() do { if (g_nx_pend || g_nx_reset || g_nx_prune) nx_apply(); } while (0)
 
@@ -1045,6 +1046,21 @@ static int sockwait_on(void) { static int v = -1; if (v < 0) { const char *e = g
 #define SOCKWAIT_POLL "nn::socket wait: Poll (virtual network)"
 #define SOCKWAIT_RECV "nn::socket wait: Recv (virtual network)"
 #define SOCKWAIT_ACCEPT "nn::socket wait: Accept (virtual network)"
+/* (29/12, SSBU_RB_NEXPAUSE, default 1; 0 = as before) NEX's receive thread goes round "pause 2 ms (SleepThread), Poll up to 100 ms". A
+ * capture that found it in the pause (2 % of them) could be loaded only once the thread was in that pause again, and it stands in Poll:
+ * four refused loads of 10, 10, 40 and 40 ms, then a forced one that sat out one or more Polls (68-318 ms, seven times in a Ranked match of
+ * 2:15; 0.2.92 has it too). In a rollback match the pause right after a Poll that really waited is left out: the thread goes back to
+ * Poll at once and nearly every capture and load finds it there. A Poll that answers at once (data, a closed stream) is still followed
+ * by its pause, so the thread can never spin. */
+static __declspec(thread) int t_poll_waited;
+static long long g_nexpause_n;                     /* (report) pauses left out in this match; written by that thread alone */
+int nnldn_pause_skip(void) {                       /* os_threads.c os_SleepThread: is this pause left out? */
+    if (!t_poll_waited) return 0;
+    t_poll_waited = 0;
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_NEXPAUSE"); on = !(e && e[0] == '0'); }
+    if (!on || !g_nx_active) return 0;
+    g_nexpause_n++; return 1;
+}
 static int wait_vs(Ctx *c, uint64_t deadline, const char *mark) {   /* (vs_lock held) 0 once the deadline has passed */
     DWORD ms = INFINITE;
     if (deadline != ~0ull) { uint64_t now = ms_now(); if (now >= deadline) return 0; ms = (DWORD)(deadline - now); }
@@ -1053,6 +1069,10 @@ static int wait_vs(Ctx *c, uint64_t deadline, const char *mark) {   /* (vs_lock 
     SleepConditionVariableSRW(&vs_cv, &vs_lock, ms, 0);
     c->in_import = imp;
     return 1;
+}
+static void nexpause_report(void) {
+    if (g_nexpause_n) printf("[online] NEX receive thread: %lld pauses between two waits left out in this match (SSBU_RB_NEXPAUSE)\n", g_nexpause_n);
+    g_nexpause_n = 0;
 }
 static void do_recv(Ctx *c, int fd, uint64_t buf, uint64_t len, int flags, uint64_t addr, uint64_t alenp) {
     if (!len) { RET(0); return; }
@@ -1107,6 +1127,7 @@ static void so_poll(Ctx *c) {             /* (pollfd {int fd; short events, reve
         if (k == ns && k < 12) { LONG j = InterlockedIncrement(&ns) - 1; if (j < 12) { seen[j] = key; printf("[online] Poll with a wait: %d ms, %llu entries, called from %llx\n", timeout, (unsigned long long)nfds, (unsigned long long)c->import_from); } }
     }
     AcquireSRWLockExclusive(&vs_lock);
+    t_poll_waited = 0;
     for (;;) {
         if (nx_on()) NX_APPLY();                   /* (SSBU_ONLINE_NEX_REPLAY) a ring load's bytes back first */
         ready = 0;
@@ -1126,6 +1147,7 @@ static void so_poll(Ctx *c) {             /* (pollfd {int fd; short events, reve
             ready += re != 0;
         }
         if (ready || timeout == 0 || !wait_vs(c, deadline, SOCKWAIT_POLL)) break;
+        t_poll_waited = 1;
     }
     ReleaseSRWLockExclusive(&vs_lock);
     RET(ready);

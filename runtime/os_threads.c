@@ -583,7 +583,13 @@ static void net_thread_gate(void) {
     while (!rbg_net_thread_may_run()) { Sleep(1); QueryPerformanceCounter(&t1); ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart; if (ms >= 100.0) break; }
     InterlockedIncrement64(&g_net_gate_n); InterlockedAdd64(&g_net_gate_us, (LONG64)(ms * 1000.0)); if (ms >= 100.0) InterlockedIncrement64(&g_net_gate_to);
 }
-static void os_SleepThread(Ctx *c) { movie_preroll_diag(c); sleep_ns((int64_t)A0); net_thread_gate(); }
+int nnldn_pause_skip(void);                         /* nnldn.c (29/12, SSBU_RB_NEXPAUSE) */
+static void os_SleepThread(Ctx *c) {
+    movie_preroll_diag(c);
+    if ((int64_t)A0 > 0 && (int64_t)A0 <= 5000000 && nnldn_pause_skip()) {      /* NEX's receive thread, in a rollback match: no pause. Its import's name is not a wait's here: a hold does not take it at this place */
+        const char *imp = c->in_import; c->in_import = "a pause left out"; net_thread_gate(); c->in_import = imp; return; }
+    sleep_ns((int64_t)A0); net_thread_gate();
+}
 static void os_GetCurrentStackInfo(Ctx *c) {
     Obj *o = t_thread ? obj(t_thread) : NULL;
     if (A0) wr64(A0, o ? o->stack : g_main_stack_base);
