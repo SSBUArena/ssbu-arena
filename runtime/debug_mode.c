@@ -1999,7 +1999,9 @@ static void net_end_hook(Ctx *c, void *user) {
  * game). The waiting stage's state 0x7101566f30 waits for one byte of the game's session manager M (+0x26a62: the job that waits for
  * every station of the match is done) and looks at nothing else. That job (0x71016a2280, a function object at M + 0x40, its pointer at
  * M + 0x60) takes itself off when the session has failed meanwhile (the error's level M + 0x26aa0 is 2 or more) and leaves the byte at
- * 0: nobody sets it any more. SSBU_GETREADY_FIX (default 1): the byte still 0 with no job there for a second: the byte is set here with no
+ * 0: nobody sets it any more. (29/12) No job is no sign of a failure by itself: the game that joined never has one, it waits for the host's
+ * word (1.6 s in a good match; the mend without the error's level ended every ranked match there). So only with the error's level at 2 or
+ * more. SSBU_GETREADY_FIX (default 1): the byte still 0 with no job there for a second and that level: the byte is set here with no
  * station in the result word (+0x26a34), as the job itself does when it finds the session gone (0x71016a2378), and the game goes on
  * from there by itself. =0: as before. SSBU_TEST_GETREADY (TEST only, default off): cut:<ms> = this game's traffic with the other
  * station is dropped for so long from the state's first frame, quit = this game closes there, log = only the lines. */
@@ -2019,7 +2021,7 @@ static void getready_hook(Ctx *c, void *user) {
         if (test && (done != said_done || job != said_job || lvl != said_lvl)) {
             printf("[online] Get Ready #%d, %.2f s: done %d, job %d, error level %d, result %x, state of the session %d\n", n, (now - t0) / 1000.0, done, job, lvl, rd32(m + 0x26a34), (int)rd32(m + 0x269c0)); fflush(stdout);
             said_done = done; said_job = job; said_lvl = lvl; }
-        if (!done && !job) {
+        if (!done && !job && lvl >= 2) {
             if (!stuck) stuck = now;
             else if (fix && !fixed && now - stuck >= 1000) { fixed = 1;
                 printf("[online] Get Ready: the game's wait for the other players ended without an answer (error level %d): told the game that nobody came, it goes on by itself (SSBU_GETREADY_FIX)\n", lvl); fflush(stdout);
