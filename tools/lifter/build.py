@@ -237,11 +237,11 @@ if TARGET_POSIX:
     _sdl_inc = HOST_FLAGS.index('-I', HOST_FLAGS.index('-Ddyn_sym_count=(*game_dyn_sym_count_p)'))      # the SDL3 VC package: the system's SDL3 instead
     HOST_FLAGS = HOST_FLAGS[:_sdl_inc] + HOST_FLAGS[_sdl_inc + 2:] + PLAT_FLAGS + ['-I', os.path.join(HERE, 'plat')] + pkg('--cflags')
     # plat_mf.c: the Media Foundation subset nnmovie_mf.c uses, on FFmpeg. Online play (net_relay.c): Winsock from
-    # plat/winsock2.h, UPnP on plain sockets (net_upnp.c); on macOS, which has the rollback. Not in the Linux build yet (no
-    # rollback there): net_off.c answers "off", as with SSBU_ONLINE unset
+    # plat/winsock2.h, UPnP on plain sockets (net_upnp.c); off unless asked for (net_relay.c). A tree without net_relay.c:
+    # net_off.c answers "off", as with SSBU_ONLINE unset
     HOST_SOURCES = HOST_SOURCES + ['plat_posix.c', 'plat_mf.c']
-    if not TARGET_MACOS or 'net_relay.c' not in HOST_SOURCES:
-        HOST_SOURCES = [n for n in HOST_SOURCES if n != 'net_relay.c'] + ['net_off.c']
+    if 'net_relay.c' not in HOST_SOURCES:
+        HOST_SOURCES = HOST_SOURCES + ['net_off.c']
     LIBS = pkg('--libs') + ['-lGL', '-lm', '-ldl', '-lpthread']      # libGL: the OpenGL front end is linked (not used)
     if TARGET_MACOS:                                     # OpenGL is a system framework; dl / pthread are in libSystem
         LIBS = pkg('--libs') + ['-framework', 'OpenGL', '-lm', '-lcompression', '-lobjc']
