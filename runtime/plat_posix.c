@@ -1183,24 +1183,55 @@ static void seg_set(uintptr_t lo, uintptr_t hi, uintptr_t base, DWORD state, DWO
     memcpy(g_seg + i, tmp, (size_t)nt * sizeof *tmp);
     g_nseg = n;
 }
-#ifdef __APPLE__
+/* Pages held read-only for the rollback engine (plat/rb_mac.h plat_ro_*): held[] and the page's own rights, a byte per host
+ * page. g_ro_in: threads opening a page now; g_ro_stop: plat_ro_begin waits for them and keeps the next ones out. */
+static struct { uintptr_t lo, hi; uint8_t *held, *rights; } g_ro[2];
+static int g_nro;
+static void (*g_ro_open)(uintptr_t, uint64_t);
+static volatile int g_ro_in, g_ro_stop;
+static inline int ro_find(uintptr_t a) {
+    int n = __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (a >= g_ro[i].lo && a < g_ro[i].hi) return i;
+    return -1;
+}
+static void ro_enter(void) {
+    for (;;) {
+        while (__atomic_load_n(&g_ro_stop, __ATOMIC_ACQUIRE)) sched_yield();
+        __atomic_add_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
+        if (!__atomic_load_n(&g_ro_stop, __ATOMIC_SEQ_CST)) return;
+        __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
+    }
+}
+static void ro_leave(void) { __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST); }
 /* Host pages (MAC2): Apple Silicon maps memory in 16 KB pages; the bookkeeping above, VirtualQuery and the guest keep 4 KB
  * ones (PAGE). mprotect works on whole host pages, so each host page gets the union of the rights of its committed 4 KB
  * pieces (vm_sync). Decision: more permissive is harmless for the game; what is lost is the fault on a NOACCESS / READONLY
  * 4 KB piece that shares a host page with a writable one (a guard page smaller than 16 KB does not fault). Write + execute
- * together is refused on Apple Silicon outside MAP_JIT: such a page keeps read + write (nothing executes guest memory). */
+ * together is refused on Apple Silicon outside MAP_JIT: such a page keeps read + write (nothing executes guest memory).
+ * Linux: 4 KB pages, each with its own rights; vm_sync is only for a range that meets one of the engine's regions (g_ro), whose
+ * held pages must not get the write right back with a new protection. Everywhere else mprotect gives the rights at once. */
 static uintptr_t g_hpage;
 static uintptr_t hpage(void) { if (!g_hpage) g_hpage = (uintptr_t)getpagesize(); return g_hpage; }
 static int host_rights(uintptr_t h, uintptr_t he) {    /* g_vm_lock held */
     int r = 0;
     for (int k = seg_find(h); k < g_nseg && g_seg[k].lo < he; k++) if (g_seg[k].state == MEM_COMMIT) r |= prot_posix(g_seg[k].prot);
+#ifdef __APPLE__
     if ((r & PROT_WRITE) && (r & PROT_EXEC)) r &= ~PROT_EXEC;
+#endif
     return r;
 }
+#ifdef __APPLE__
 static int ww_arm(uintptr_t h, int r);
+#else
+static inline int ww_arm(uintptr_t h, int r) { (void)h; return r; }      /* (userfaultfd watches beside the rights) */
+#endif
 static int ro_arm(uintptr_t h, int r);
+static int ro_meets(uintptr_t lo, uintptr_t hi) { int n = __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE); for (int i = 0; i < n; i++) if (lo < g_ro[i].hi && hi > g_ro[i].lo) return 1; return 0; }
 /* Applies the segments' rights to the host pages over [lo, hi) (after seg_set); one mprotect per run of equal rights. */
 static void vm_sync(uintptr_t lo, uintptr_t hi) {     /* g_vm_lock held */
+#ifndef __APPLE__
+    if (!ro_meets(lo, hi)) return;
+#endif
     uintptr_t H = hpage(), run = 0;
     int rr = -1;
     for (uintptr_t h = lo & ~(H - 1); h < hi; h += H) {
@@ -1209,10 +1240,10 @@ static void vm_sync(uintptr_t lo, uintptr_t hi) {     /* g_vm_lock held */
     }
     if (rr >= 0) mprotect((void *)run, ((hi + H - 1) & ~(H - 1)) - run, rr);
 }
+#ifdef __APPLE__
 #define vm_mprotect(lo, hi, prot) 0                   /* the rights are applied by vm_sync, after the bookkeeping */
 #else
-#define vm_sync(lo, hi) ((void)0)
-#define vm_mprotect(lo, hi, prot) mprotect((void *)(lo), (hi) - (lo), prot_posix(prot))
+#define vm_mprotect(lo, hi, prot) (ro_meets(lo, hi) ? 0 : mprotect((void *)(lo), (hi) - (lo), prot_posix(prot)))
 #endif
 /* Write watch (MEM_WRITE_WATCH, GetWriteWatch): userfaultfd write protection in asynchronous mode (Linux 6.7+), which the
  * kernel resolves by itself on the first write to a page and records; PAGEMAP_SCAN lists the written pages of a range
@@ -1285,8 +1316,7 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     ww_protect(lo, hi - lo);
     return 0;
 }
-void plat_prepare_write(void *p, size_t n) { (void)p; (void)n; }       /* the kernel resolves the write protection itself */
-static int page_open(uintptr_t a, uint64_t pc) { (void)a; (void)pc; return 0; }      /* (userfaultfd: a watched page never faults) */
+void plat_prepare_write(void *p, size_t n) { if (n && __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE)) plat_ro_open(p, n); }      /* (the kernel resolves its own write protection, not the held pages) */
 #else
 /* macOS (MAC2): no userfaultfd. A watched host page that has not been written since the last reset is mapped without the
  * write right; the first write faults (SIGBUS), plat_write_fault gives the right back and marks the page's 4 KB pieces
@@ -1298,28 +1328,9 @@ static int page_open(uintptr_t a, uint64_t pc) { (void)a; (void)pc; return 0; } 
 typedef struct { uintptr_t lo, hi; uint8_t *rights, *dirty; } WwRegion;    /* rights: the host page's own rights (vm_sync) */
 static WwRegion g_ww[64];
 static int g_nww;                                          /* slots in use or freed (hi = 0); never moved */
-/* Pages held read-only for the rollback engine (plat/rb_mac.h plat_ro_*): held[] and the page's own rights, a byte per host
- * page. g_ro_in: threads opening a page now; g_ro_stop: plat_ro_begin waits for them and keeps the next ones out. */
-static struct { uintptr_t lo, hi; uint8_t *held, *rights; } g_ro[2];
-static int g_nro;
-static void (*g_ro_open)(uintptr_t, uint64_t);
-static volatile int g_ro_in, g_ro_stop;
-static inline int ro_find(uintptr_t a) {
-    int n = __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++) if (a >= g_ro[i].lo && a < g_ro[i].hi) return i;
-    return -1;
-}
-static void ro_enter(void) {
-    for (;;) {
-        while (__atomic_load_n(&g_ro_stop, __ATOMIC_ACQUIRE)) sched_yield();
-        __atomic_add_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
-        if (!__atomic_load_n(&g_ro_stop, __ATOMIC_SEQ_CST)) return;
-        __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
-    }
-}
-static void ro_leave(void) { __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST); }
 static volatile LONG64 g_ww_faults;
 static void fault_handler_install(void);
+static int page_open(uintptr_t a, uint64_t pc);
 static int ww_find(uintptr_t a) {
     int n = __atomic_load_n(&g_nww, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++) {
@@ -1327,28 +1338,6 @@ static int ww_find(uintptr_t a) {
         if (a >= lo && a < hi) return i;
     }
     return -1;
-}
-/* Gives a host page that the write watch or the rollback engine holds its write right back; the engine is told first, the page's
- * pieces are marked written. Marked twice: before, so that no store reaches a page without a mark; after, for a ww_take that
- * cleared the first mark in between. 0 = not such a page, or one without the write right of its own. */
-static int page_open(uintptr_t a, uint64_t pc) {
-    uintptr_t H = g_hpage, h = a & ~(H - 1);
-    int k = ro_find(a), i = ww_find(a), ok = 1;
-    if (k < 0 && i < 0) return 0;
-    busy_in();
-    if (k >= 0) ro_enter();
-    size_t ki = k >= 0 ? (h - g_ro[k].lo) / H : 0, idx = i >= 0 ? (h - g_ww[i].lo) / H : 0;
-    int r = __atomic_load_n(k >= 0 ? &g_ro[k].rights[ki] : &g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
-    if (!(r & PROT_WRITE)) ok = 0;
-    else {
-        if (k >= 0 && __atomic_load_n(&g_ro[k].held[ki], __ATOMIC_ACQUIRE)) { g_ro_open(h, pc); __atomic_store_n(&g_ro[k].held[ki], 0, __ATOMIC_SEQ_CST); }
-        if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
-        if (mprotect((void *)h, H, r)) ok = 0;
-        else if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
-    }
-    if (k >= 0) ro_leave();
-    busy_out();
-    return ok;
 }
 int plat_write_fault(void *addr) {
     if (!page_open((uintptr_t)addr, 0)) return 0;
@@ -1363,21 +1352,6 @@ void plat_prepare_write(void *p, size_t n) {
         if ((i >= 0 && __atomic_load_n(&g_ww[i].dirty[(h - g_ww[i].lo) / H], __ATOMIC_ACQUIRE) != 0xff) || plat_ro_held((void *)h)) page_open(h, 0);
     }
 }
-int plat_ro_held(const void *a) {
-    int k = ro_find((uintptr_t)a);
-    return k >= 0 && __atomic_load_n(&g_ro[k].held[((uintptr_t)a - g_ro[k].lo) / g_hpage], __ATOMIC_ACQUIRE);
-}
-void plat_ro_open(void *a, size_t n) {
-    uintptr_t H = hpage(), e = (uintptr_t)a + n;
-    for (uintptr_t h = (uintptr_t)a & ~(H - 1); h < e; h += H) if (plat_ro_held((void *)h)) page_open(h, 0);
-}
-static int ro_arm(uintptr_t h, int r) {                    /* g_vm_lock held (vm_sync) */
-    int k = ro_find(h);
-    if (k < 0) return r;
-    size_t i = (h - g_ro[k].lo) / g_hpage;
-    __atomic_store_n(&g_ro[k].rights[i], (uint8_t)r, __ATOMIC_RELEASE);
-    return g_ro[k].held[i] ? r & ~PROT_WRITE : r;
-}
 /* The rights a watched host page gets: no write right (armed), even if some pieces are still marked (a write marks them
  * all again). Records the page's own rights for the fault path. g_vm_lock held. */
 static int ww_arm(uintptr_t h, int r) {
@@ -1385,43 +1359,6 @@ static int ww_arm(uintptr_t h, int r) {
     if (i < 0) return r;
     __atomic_store_n(&g_ww[i].rights[(h - g_ww[i].lo) / g_hpage], (uint8_t)r, __ATOMIC_RELEASE);
     return r & ~PROT_WRITE;
-}
-int plat_ro_region(void *lo, size_t n, void (*open)(uintptr_t, uint64_t)) {
-    uintptr_t H = hpage(), a = (uintptr_t)lo, e = a + n;
-    if (g_nro == 2 || (a & (H - 1)) || (n & (H - 1))) return 0;
-    uint8_t *held = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *rights = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (held == MAP_FAILED || rights == MAP_FAILED) return 0;
-    vm_lock();
-    fault_handler_install();
-    for (int k = seg_find(a); k < g_nseg && g_seg[k].lo < e; k++) {
-        if (g_seg[k].state != MEM_COMMIT) continue;
-        uintptr_t h1 = g_seg[k].hi < e ? g_seg[k].hi : e;
-        for (uintptr_t h = (g_seg[k].lo > a ? g_seg[k].lo : a) & ~(H - 1); h < h1; h += H) rights[(h - a) / H] = (uint8_t)host_rights(h, h + H);
-    }
-    g_ro_open = open;
-    g_ro[g_nro].lo = a; g_ro[g_nro].hi = e; g_ro[g_nro].held = held; g_ro[g_nro].rights = rights;
-    __atomic_store_n(&g_nro, g_nro + 1, __ATOMIC_RELEASE);
-    vm_unlock();
-    return 1;
-}
-void plat_ro_begin(void) {                                 /* (the lock last: a page being opened may need it, for the engine's own memory) */
-    while (__atomic_exchange_n(&g_ro_stop, 1, __ATOMIC_SEQ_CST)) sched_yield();
-    while (__atomic_load_n(&g_ro_in, __ATOMIC_SEQ_CST)) sched_yield();
-    vm_lock();
-}
-void plat_ro_end(void) { vm_unlock(); __atomic_store_n(&g_ro_stop, 0, __ATOMIC_SEQ_CST); }
-void plat_ro_set(void *lo, size_t n, int held) {           /* between plat_ro_begin and plat_ro_end */
-    uintptr_t H = g_hpage, a = (uintptr_t)lo & ~(H - 1), e = (uintptr_t)lo + n, run = 0;
-    int k = ro_find(a), rr = -1;
-    if (k < 0) return;
-    for (uintptr_t h = a; h < e; h += H) {                 /* one mprotect per run of equal rights */
-        size_t i = (h - g_ro[k].lo) / H;
-        int r = g_ro[k].rights[i], w = ww_find(h);
-        g_ro[k].held[i] = (uint8_t)held;
-        if (held || (w >= 0 && __atomic_load_n(&g_ww[w].dirty[(h - g_ww[w].lo) / H], __ATOMIC_ACQUIRE) != 0xff)) r &= ~PROT_WRITE;      /* (the write watch may hold it still) */
-        if (r != rr) { if (rr >= 0) mprotect((void *)run, h - run, rr); run = h; rr = r; }
-    }
-    if (rr >= 0) mprotect((void *)run, ((e + H - 1) & ~(H - 1)) - run, rr);
 }
 static void ww_add(uintptr_t lo, size_t n) {               /* g_vm_lock held; the caller runs vm_sync over the range */
     if (getenv("SSBU_NO_WRITEWATCH")) return;
@@ -1502,9 +1439,131 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     return i < 0;
 }
 #endif
+/* ---- held pages ---- */
+static void fault_handler_install(void);
+#ifndef __APPLE__
+/* The kernel had no room for one more piece of the address space (vm.max_map_count; every run of pages with other rights is one):
+ * the held pages around this one are opened with it, which joins pieces instead of making them. */
+static int ro_open_wide(int k, uintptr_t h, uint64_t pc) {
+    static int told;
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED)) fprintf(stderr, "plat: no room for one more memory region (%s): held pages are opened in larger pieces\n", strerror(errno));
+    for (uintptr_t S = 1 << 16; S <= 1 << 24; S <<= 2) {
+        uintptr_t a = h & ~(S - 1), e = a + S; uint8_t *rg = g_ro[k].rights, *hd = g_ro[k].held;
+        if (a < g_ro[k].lo) a = g_ro[k].lo;
+        if (e > g_ro[k].hi) e = g_ro[k].hi;
+        size_t at = (h - g_ro[k].lo) / PAGE, i0 = at, i1 = at + 1;                 /* the run of equal rights around it */
+        while (i0 > (a - g_ro[k].lo) / PAGE && rg[i0 - 1] == rg[at]) i0--;
+        while (i1 < (e - g_ro[k].lo) / PAGE && rg[i1] == rg[at]) i1++;
+        for (size_t i = i0; i < i1; i++) if (__atomic_load_n(&hd[i], __ATOMIC_ACQUIRE)) { g_ro_open(g_ro[k].lo + i * PAGE, pc); __atomic_store_n(&hd[i], 0, __ATOMIC_SEQ_CST); }
+        if (!mprotect((void *)(g_ro[k].lo + i0 * PAGE), (i1 - i0) * PAGE, rg[at])) return 1;
+    }
+    return 0;
+}
+#endif
+/* Gives a host page that the write watch or the rollback engine holds its write right back; the engine is told first, the page's
+ * pieces are marked written. Marked twice: before, so that no store reaches a page without a mark; after, for a ww_take that
+ * cleared the first mark in between. 0 = not such a page, or one without the write right of its own. */
+static int page_open(uintptr_t a, uint64_t pc) {
+    uintptr_t H = g_hpage, h = a & ~(H - 1);
+#ifdef __APPLE__
+    int k = ro_find(a), i = ww_find(a), ok = 1;
+#else
+    int k = ro_find(a), ok = 1; enum { i = -1 };           /* (userfaultfd: a watched page never faults) */
+#endif
+    if (k < 0 && i < 0) return 0;
+    busy_in();
+    if (k >= 0) ro_enter();
+    size_t ki = k >= 0 ? (h - g_ro[k].lo) / H : 0;
+#ifdef __APPLE__
+    size_t idx = i >= 0 ? (h - g_ww[i].lo) / H : 0;
+    int r = __atomic_load_n(k >= 0 ? &g_ro[k].rights[ki] : &g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
+#else
+    int r = __atomic_load_n(&g_ro[k].rights[ki], __ATOMIC_ACQUIRE);
+#endif
+    if (!(r & PROT_WRITE)) ok = 0;
+    else {
+        if (k >= 0 && __atomic_load_n(&g_ro[k].held[ki], __ATOMIC_ACQUIRE)) { g_ro_open(h, pc); __atomic_store_n(&g_ro[k].held[ki], 0, __ATOMIC_SEQ_CST); }
+#ifdef __APPLE__
+        if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
+        if (mprotect((void *)h, H, r)) ok = 0;
+        else if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
+#else
+        if (mprotect((void *)h, H, r)) ok = ro_open_wide(k, h, pc);
+#endif
+    }
+    if (k >= 0) ro_leave();
+    busy_out();
+    return ok;
+}
+int plat_ro_held(const void *a) {
+    int k = ro_find((uintptr_t)a);
+    return k >= 0 && __atomic_load_n(&g_ro[k].held[((uintptr_t)a - g_ro[k].lo) / g_hpage], __ATOMIC_ACQUIRE);
+}
+void plat_ro_open(void *a, size_t n) {
+    uintptr_t H = hpage(), e = (uintptr_t)a + n;
+    for (uintptr_t h = (uintptr_t)a & ~(H - 1); h < e; h += H) if (plat_ro_held((void *)h)) page_open(h, 0);
+}
+static int ro_arm(uintptr_t h, int r) {                    /* g_vm_lock held (vm_sync) */
+    int k = ro_find(h);
+    if (k < 0) return r;
+    size_t i = (h - g_ro[k].lo) / g_hpage;
+    __atomic_store_n(&g_ro[k].rights[i], (uint8_t)r, __ATOMIC_RELEASE);
+    return g_ro[k].held[i] ? r & ~PROT_WRITE : r;
+}
+int plat_ro_region(void *lo, size_t n, void (*open)(uintptr_t, uint64_t)) {
+    uintptr_t H = hpage(), a = (uintptr_t)lo, e = a + n;
+    if (g_nro == 2 || (a & (H - 1)) || (n & (H - 1))) return 0;
+    uint8_t *held = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *rights = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (held == MAP_FAILED || rights == MAP_FAILED) return 0;
+    vm_lock();
+    fault_handler_install();
+    for (int k = seg_find(a); k < g_nseg && g_seg[k].lo < e; k++) {
+        if (g_seg[k].state != MEM_COMMIT) continue;
+        uintptr_t h1 = g_seg[k].hi < e ? g_seg[k].hi : e;
+        for (uintptr_t h = (g_seg[k].lo > a ? g_seg[k].lo : a) & ~(H - 1); h < h1; h += H) rights[(h - a) / H] = (uint8_t)host_rights(h, h + H);
+    }
+    g_ro_open = open;
+    g_ro[g_nro].lo = a; g_ro[g_nro].hi = e; g_ro[g_nro].held = held; g_ro[g_nro].rights = rights;
+    __atomic_store_n(&g_nro, g_nro + 1, __ATOMIC_RELEASE);
+    vm_unlock();
+    return 1;
+}
+void plat_ro_begin(void) {                                 /* (the lock last: a page being opened may need it, for the engine's own memory) */
+    while (__atomic_exchange_n(&g_ro_stop, 1, __ATOMIC_SEQ_CST)) sched_yield();
+    while (__atomic_load_n(&g_ro_in, __ATOMIC_SEQ_CST)) sched_yield();
+    vm_lock();
+}
+void plat_ro_end(void) { vm_unlock(); __atomic_store_n(&g_ro_stop, 0, __ATOMIC_SEQ_CST); }
+#ifndef __APPLE__
+/* a run that cannot be held for want of room (above) is told to the engine as written */
+static void ro_rights(int k, uintptr_t a, uintptr_t e, int r, int held) {
+    if (!mprotect((void *)a, e - a, r) || !held) return;
+    for (uintptr_t h = a; h < e; h += PAGE) { size_t i = (h - g_ro[k].lo) / PAGE; g_ro_open(h, 0); g_ro[k].held[i] = 0; if (g_ro[k].rights[i] & PROT_WRITE) mprotect((void *)h, PAGE, g_ro[k].rights[i]); }
+}
+#endif
+void plat_ro_set(void *lo, size_t n, int held) {           /* between plat_ro_begin and plat_ro_end */
+    uintptr_t H = g_hpage, a = (uintptr_t)lo & ~(H - 1), e = (uintptr_t)lo + n, run = 0;
+    int k = ro_find(a), rr = -1;
+    if (k < 0) return;
+    for (uintptr_t h = a; h < e; h += H) {                 /* one mprotect per run of equal rights */
+        size_t i = (h - g_ro[k].lo) / H;
+        int r = g_ro[k].rights[i];
+        g_ro[k].held[i] = (uint8_t)held;
+#ifndef __APPLE__
+        if (held) r &= ~PROT_WRITE;
+        if (r != rr) { if (rr >= 0) ro_rights(k, run, h, rr, held); run = h; rr = r; }
+    }
+    if (rr >= 0) ro_rights(k, run, (e + H - 1) & ~(H - 1), rr, held);
+#else
+        int w = ww_find(h);
+        if (held || (w >= 0 && __atomic_load_n(&g_ww[w].dirty[(h - g_ww[w].lo) / H], __ATOMIC_ACQUIRE) != 0xff)) r &= ~PROT_WRITE;      /* (the write watch may hold it still) */
+        if (r != rr) { if (rr >= 0) mprotect((void *)run, h - run, rr); run = h; rr = r; }
+    }
+    if (rr >= 0) mprotect((void *)run, ((e + H - 1) & ~(H - 1)) - run, rr);
+#endif
+}
 /* ---- memory faults ---- */
 static struct sigaction g_ww_old_segv, g_ww_old_bus;
-static void fault_handler_install(void);
 /* Offers a memory fault to the write watch and the held pages, then to the engine's handlers (AddVectoredExceptionHandler).
  * 1 = resolved: the instruction runs again. */
 static PVECTORED_EXCEPTION_HANDLER g_veh[16];
@@ -2852,10 +2911,8 @@ void plat_print_build_identity(const char *exe, size_t dir_len) {
 #endif
 /* There are no 8.3 names: callers fall back to the long name. */
 DWORD GetShortPathNameW(LPCWSTR path, LPWSTR out, DWORD n) { (void)path; (void)out; (void)n; SetLastError(1 /* ERROR_INVALID_FUNCTION */); return 0; }
-#ifdef __APPLE__
 #undef fread
 size_t plat_fread(void *p, size_t size, size_t n, FILE *f) {
     plat_prepare_write(p, size * n);                 /* stdio reads large requests straight into p */
     return fread(p, size, n, f);
 }
-#endif
