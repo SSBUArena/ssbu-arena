@@ -390,8 +390,9 @@ int net_region_measure(int *ms) {
         fd_set rd;
         struct timeval tv = {0, 5000};
         FD_ZERO(&rd);
-        for (int i = 0; i < N; i++) if (s[i] != INVALID_SOCKET) FD_SET(s[i], &rd);
-        if (select(0, &rd, NULL, NULL, &tv) <= 0) continue;
+        int top = 0;                                      /* (the first argument counts on Linux / macOS; Winsock ignores it) */
+        for (int i = 0; i < N; i++) if (s[i] != INVALID_SOCKET) { FD_SET(s[i], &rd); if ((int)s[i] >= top) top = (int)s[i] + 1; }
+        if (select(top, &rd, NULL, NULL, &tv) <= 0) continue;
         for (int i = 0; i < N; i++) {
             uint8_t b[256];
             if (s[i] == INVALID_SOCKET || !FD_ISSET(s[i], &rd)) continue;
@@ -475,6 +476,9 @@ static void configure(void) {
     } else {                                        /* no online_mode: ON through a lobby, the file's or the public one (2026-10-20) */
         if (ini_value("online_server", v, sizeof v)) { if (is_off(v)) return; }
         else {
+#ifndef _WIN32                                          /* macOS: online play is new there: only when asked for, never the public lobby by itself */
+            return;
+#endif
             /* scripted test runs (key script, debug match, deterministic mode) stay offline unless they ask */
             if (getenv("SSBU_SEQ") || getenv("SSBU_DEBUG_MATCH") || getenv("SSBU_DETERMINISTIC") || getenv("SSBU_SDK_SELFTEST") ||
                 getenv("SSBU_PAD_SELFTEST") || getenv("SSBU_CXXRT_SELFTEST")) return;     /* (self-tests: their socket checks hung on the lobby) */
@@ -1849,7 +1853,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                 }
             }
             WIN32_FILE_ATTRIBUTE_DATA fa;
-            if (GetFileAttributesExA(g_ticket_file, GetFileExInfoStandard, &fa) && CompareFileTime(&fa.ftLastWriteTime, &g_ticket_ft) != 0) {
+            if (GetFileAttributesExA(g_ticket_file, GetFileExInfoStandard, &fa) && memcmp(&fa.ftLastWriteTime, &g_ticket_ft, sizeof g_ticket_ft) != 0) {
                 char nt[sizeof g_ticket] = ""; FILE *f = fopen(g_ticket_file, "rb");
                 if (f) { size_t r = fread(nt, 1, sizeof nt - 1, f); nt[r] = 0; fclose(f); }
                 nt[strcspn(nt, "\r\n \t")] = 0;
@@ -1983,10 +1987,15 @@ static void leave(void) {
 }
 
 void net_start(void) {
+#ifdef _WIN32
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
     BOOL pending;
     InitOnceBeginInitialize(&once, 0, &pending, NULL);
     if (!pending) return;
+#else                                                   /* (plat/windows.h has no InitOnceBeginInitialize) a second caller waits for the first the same way */
+    static volatile LONG first, done;
+    if (InterlockedExchange(&first, 1)) { while (!done) Sleep(1); return; }
+#endif
     {   /* U1: "Restart the game now" of the settings menu starts this copy while the old one is still closing: wait for it to
          * end first (its UPnP mapping and its lobby place are removed by its exit handlers; at most 15 s) */
         const char *w = getenv("SSBU_RESTART_WAIT_PID");
@@ -2014,7 +2023,11 @@ void net_start(void) {
             atexit(leave);
         } else say("no UDP socket (error %d): online play unavailable", WSAGetLastError());
     }
+#ifdef _WIN32
     InitOnceComplete(&once, 0, NULL);
+#else
+    InterlockedExchange(&done, 1);
+#endif
 }
 
 /* ---------------------------------------------------------------- the ping overlay (nvn_vk_draw.c ldn_ping_draw)

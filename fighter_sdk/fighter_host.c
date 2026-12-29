@@ -1341,6 +1341,7 @@ static void fh_frame_end(Ctx *c, void *user) {
  * the fighters' frame line ran 510 times in one run and 605 times in another during the same 462 polls after the
  * first battle frame). SSBU_DET_OFF=2 keeps poll counting. Nothing after the fight (no fight frames, no steps). */
 uint64_t hook_address(const char *name);
+long long fight_frame0(void) { return g_fh_n ? g_fh_f[0].frame : 0; }      /* the first fighter's frame lines of this fight (nnhid.c, SSBU_PADFIX) */
 int fight_seq_ticks(void) {
     static long long last;
     rv_poll();                                          /* (Arena) the replay state: the match end (replay_state.c) */
