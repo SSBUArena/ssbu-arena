@@ -2,9 +2,10 @@
 
     python tools/dev/padfight.py run <out folder> [--mac | --linux] [--build <folder>] [--exe <name>] [--only 1,2,..]
     python tools/dev/padfight.py cmp <out folder A> <out folder B>
+    python tools/dev/padfight.py pairs <out folder>            one system against itself: fights 1 and 2, 3 and 4 are the same fight, two starts
 
 Each fight: both players are bots of a fixed seed (the pads depend on the frame's number alone), fixed seeds and clocks for the
-random numbers, no items, 5,400 frames (90 s). No network: SSBU_RB_NET=loop,<n> is one game whose other player's pads come n frames
+random numbers (SSBU_RB_NET_LOOP_SEED: set at the fight set-up as the handshake does), no items, 5,400 frames (90 s). No network: SSBU_RB_NET=loop,<n> is one game whose other player's pads come n frames
 late; loop,0 has no rollback at all, loop,4 has one at almost every change of the pads. Kept for every frame: the sum of the fighters'
 lines and pads ("f" of rbn.txt), those lines in clear ("d": status, motion, place, damage, the scripts' random generator), the
 game's global generators (GENLOG of r1.txt). What the sums do not see: the stage, items, what is only drawn.
@@ -49,11 +50,11 @@ def run(out, sysarg, build, exe, only):
                    SSBU_R1_LOG=at('r1.txt'), SSBU_RB_NET_LOG=at('rbn.txt'), SSBU_DEBUG_MATCH_LIST=at('match.txt'), SSBU_SEQ=SEQ,
                    SSBU_DEBUG_END=str(FRAMES), SSBU_RB='1', SSBU_RB_NET='loop,%d' % late, SSBU_RB_NET_DELAY='1', SSBU_RB_NET_BOT='7',
                    SSBU_RB_NET_BOT_RICH='1', SSBU_RB_NET_DETAIL='1', SSBU_RB_GENLOG='1', SSBU_FIGHT_HASH='1', SSBU_DETERMINISTIC='1',
-                   SSBU_FIXED_SEED='1', SSBU_ONLINE='off')
+                   SSBU_FIXED_SEED='1', SSBU_RB_NET_LOOP_SEED='0x5353425531', SSBU_ONLINE='off')
         if not sysarg:
             env.update(SSBU_R1_GAMEDLL='ssbu_game_r1.dll', SSBU_NRO_BIN='nro_bin_eh_o2r1', SSBU_RB_TLS='2')
         cmd = [sys.executable, os.path.join(ROOT, 'scripts', 'run.py'), '--build', build, '--userdata', at('userdata'), '--log', at('game.log'),
-               '--seconds', '420'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
+               '--seconds', '1200'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
         t = time.time()
         with open(at('run.txt'), 'w') as f:
             r = subprocess.run(cmd + [x for k, v in env.items() for x in ('--env', k + '=' + v)], cwd=o, env=dict(os.environ, **QUIET),
@@ -82,14 +83,30 @@ def run(out, sysarg, build, exe, only):
 
 def read(folder, i):
     z = text(os.path.join(folder, str(i), 'rbn.txt'))
+    z = z[:z.rfind('\n') + 1]                           # the last line may be cut where the game ended
     f = {int(a): h for a, h in re.findall(r'^f (\d+) h ([0-9a-f]+)', z, re.M)}
     d = {int(a): t for a, t in re.findall(r'^d (\d+) (.*)$', z, re.M)}
     g = {int(a): t for a, t in re.findall(r'^r1: GENLOG frame (\d+) \w+: (.*)$', text(os.path.join(folder, str(i), 'r1.txt')), re.M)}
+    d.pop(max(d, default=0), None)
     return {'sum': f, 'fighters': d, 'global generators': g}
 
 
 def pads_only(t):
     return t.split(' | ')[0]
+
+
+def pairs(a):
+    """One system against itself: 1 and 2, 3 and 4 are the same fight in two separate starts, without and with rollbacks."""
+    bad = 0
+    for i in (1, 3):
+        A, B = read(a, i), read(a, i + 1)
+        for k in A:
+            both = sorted(set(A[k]) & set(B[k]))
+            d = [n for n in both if A[k][n] != B[k][n]]
+            bad += bool(d) or len(both) < FRAMES - 60
+            print('fights %d and %d, %s: %d frames in both, %d differ%s' % (i, i + 1, k, len(both), len(d), ', the first %d' % d[0] if d else ''))
+    print('RESULT:', 'IDENTICAL' if not bad else 'NOT identical, or frames missing')
+    return bool(bad)
 
 
 def cmp(a, b):
@@ -115,6 +132,8 @@ def cmp(a, b):
 
 def main():
     a = sys.argv[1:]
+    if a[:1] == ['pairs'] and len(a) == 2:
+        return pairs(a[1])
     if a[:1] == ['cmp'] and len(a) == 3:
         return cmp(a[1], a[2])
     if a[:1] != ['run'] or len(a) < 2:

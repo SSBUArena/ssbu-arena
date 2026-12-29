@@ -491,6 +491,10 @@ int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportF
 
 /* ---- the match set-up (from the game's own binary; see tests\DEBUG_MODE.md) */
 #define MELEE_INFO   GA(0x71052c41b0ULL)                 /* the game's global match block (rule at +0, players at +0x588, 0x260 each) */
+/* the game's global xorshift128 (4 words at g) from an agreed seed: the handshake, the room's Squad Strike and the loop test below */
+static void gen_from_seed(uint64_t g, uint64_t z) {
+    for (int k = 0; k < 4; k++) { z += 0x9E3779B97F4A7C15ull; uint64_t y = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; y = (y ^ (y >> 27)) * 0x94D049BB133111EBull; y ^= y >> 31; wr32(g + 4ull * k, (uint32_t)y | (k == 0)); }
+}
 /* (issue #26) the game's Online match: melee mode 14, and 16 (seen in a player's log with the same builder and sequence 0x0701....,
  * likely Elite Smash): mode 16 was played as a local fight, without rollback, Arena rules or a lobby result */
 #define ONLINE_MATCH_MM(mm) ((mm) == 14 || (mm) == 16)
@@ -905,7 +909,7 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
              * Both games set that generator from the agreed seed here. */
             {   uint64_t g = GA(0x71052381c0ULL), z = g_hs_m.seed;
                 printf("[rbnet] handshake: the global generator %llx was %08x %08x %08x %08x; set from the agreed seed\n", (unsigned long long)g, rd32(g), rd32(g + 4), rd32(g + 8), rd32(g + 12));
-                for (int k = 0; k < 4; k++) { z += 0x9E3779B97F4A7C15ull; uint64_t y = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; y = (y ^ (y >> 27)) * 0x94D049BB133111EBull; y ^= y >> 31; wr32(g + 4ull * k, (uint32_t)y | (k == 0)); }
+                gen_from_seed(g, z);
                 fflush(stdout); }
             /* (R3 lwr) the room's match made a local versus match: the match block's melee mode (+ 0; FighterManager impl + 0xc0 takes it,
              * app::lua_bind::FighterManager__is_melee_mode_*) is 1 in a Local Wireless room's match and 0 in a local Smash (versus) match,
@@ -2099,12 +2103,28 @@ void errq_held_tick(Ctx *c) {                           /* r1_ring.c rgs_step, e
         g_orig_errq(&t);
     }
 }
+/* (test, SSBU_RB_NET=loop with SSBU_RB_NET_LOOP_SEED) the one-game rollback test has no handshake: the fight's start (sides, script
+ * generators) then hung on how many numbers this system's menus had drawn, and Windows and the Mac played two different fights
+ * (q1783). Here, right before the game's set-up draws them, the generators are set from the test's seed by the handshake's own function;
+ * the set-up's other inputs (the handshake takes them from the host) are only logged, to be compared between the systems */
+static void loop_seed_setup(void) {
+    uint64_t rbn_loop_seed(void); void host_fixed_random_reseed(uint64_t seed);
+    uint64_t seed = rbn_loop_seed(), g = GA(0x71052381c0ULL), h[2] = {0xcbf29ce484222325ull, 0xcbf29ce484222325ull}; uint8_t b[0x60 + 0xb0];
+    if (!seed) return;
+    memset(b, 0, sizeof b); safe_read(GA(0x71050c5ad0ULL), b, 0x60); safe_read(MELEE_INFO + 0x420, b + 0x60, 0xb0);
+    for (int i = 0; i < (int)sizeof b; i++) { uint64_t *x = &h[i >= 0x60]; *x = (*x ^ b[i]) * 0x100000001b3ull; }
+    printf("[loopseed] fight set-up: seed %llx; the global generator was %08x %08x %08x %08x, the stage seed word %08x: set from it; + 0x98 %08x + 0x9c %u, history sum %016llx, stage block sum %016llx\n",
+           (unsigned long long)seed, rd32(g), rd32(g + 4), rd32(g + 8), rd32(g + 12), rd32(GA(0x710530d380ULL)), rd32(MELEE_INFO + 0x98), rd8(MELEE_INFO + 0x9c), (unsigned long long)h[0], (unsigned long long)h[1]);
+    gen_from_seed(g, seed); wr32(GA(0x710530d380ULL), (uint32_t)(seed ^ (seed >> 32))); host_fixed_random_reseed(seed);
+    fflush(stdout);
+}
 static void fight_setup_hook(Ctx *c, void *user) {
     (void)user;
+    loop_seed_setup();
     if (g_bacss_reseed && g_hs_wanted && g_hs_ok && g_hs_lwr && !g_hs_local && rd32(GA(0x71053040f0ULL)) == 0x02020000u) {
         uint64_t g = GA(0x71052381c0ULL), z = g_hs_m.seed ^ 0x5351554144ull;      /* ("SQUAD": not the handshake's own sequence again) */
         printf("[squadcss] fight set-up: the global generator %08x %08x %08x %08x set again from the agreed seed\n", rd32(g), rd32(g + 4), rd32(g + 8), rd32(g + 12));
-        for (int k = 0; k < 4; k++) { z += 0x9E3779B97F4A7C15ull; uint64_t y = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; y = (y ^ (y >> 27)) * 0x94D049BB133111EBull; y ^= y >> 31; wr32(g + 4ull * k, (uint32_t)y | (k == 0)); }
+        gen_from_seed(g, z);
         /* run cssm8: + 0x98 is NOT drawn here in the room's Squad Strike (+ 0x9c = 0: the team compe sequence drew it before, on each
          * game from its own generator: different at the handshake already); + 0x9c = 1 as in a room's versus match: drawn now */
         if (!rd8(MELEE_INFO + 0x9c)) { wr8(MELEE_INFO + 0x9c, 1); printf("[squadcss] fight set-up: match block + 0x9c 0 -> 1 (+ 0x98 %08x drawn again from the agreed generator)\n", rd32(MELEE_INFO + 0x98)); }
