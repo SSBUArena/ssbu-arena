@@ -93,7 +93,7 @@ static void ls_note_writer(EXCEPTION_POINTERS *e) {      /* who faulted: 0 game 
     if (i < 64) g_ls_w[i].n++;
     ReleaseSRWLockExclusive(&g_ls_wlock);
 }
-#ifdef __APPLE__
+#ifndef _WIN32
 #include "plat/rb_learned_mac.h"
 #else
 static int ls_open(size_t id, EXCEPTION_POINTERS *e) {   /* the page writable for good, in the learned set; 0 = not ours */
@@ -149,7 +149,7 @@ static void ls_after_setup(void) {                       /* mark_setup done, thr
         g_ls_mod_exe = GetModuleHandleA(NULL);
         {   const char *names[] = {getenv("SSBU_R1_GAMEDLL"), "ssbu_game.dll", "ssbu_game_p15n3.dll", "ssbu_game_eh_o1.dll", "ssbu_game_1305x.dll"};
             for (int i = 0; i < 5 && !g_ls_mod_game; i++) if (names[i] && names[i][0]) g_ls_mod_game = GetModuleHandleA(names[i]); }
-#ifdef __APPLE__
+#ifndef _WIN32
         g_ls_decay = 0;                                  /* (not written for held pages) */
         if (!ls_plat_init()) { LOG("r1: LS: the windows cannot be held read-only: off\n"); g_ls_st = NULL; g_ls_on = 0; return; }
 #else
@@ -223,7 +223,7 @@ static void ls_rebase(void) {                            /* r1_ring_rebase, thre
     if (!g_ls_st) return;
     ls_protect_all();
 }
-#ifndef __APPLE__                                       /* (macOS: plat/rb_learned_mac.h) */
+#ifdef _WIN32                                       /* (macOS: plat/rb_learned_mac.h) */
 static void ls_fight_off(void) {                         /* the fight is over: every page still read-only writable again */
     if (!g_ls_st || g_ls_off_done) return;
     g_ls_active = 0; g_ls_off_done = 1;

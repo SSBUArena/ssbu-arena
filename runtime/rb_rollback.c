@@ -708,7 +708,7 @@ static void rbg_soft_main(unsigned long long mm) { (void)mm; }
 void rbg_soft_report(int every) { (void)every; }
 static void rbg_soft_unpin(void) {}
 #endif
-#ifdef __APPLE__                                           /* macOS places threads by their QoS class, not by core */
+#ifndef _WIN32                                             /* macOS places threads by their QoS class, not by core; Linux: left to the system, until placing them is measured there */
 static int rbg_pin_topology(unsigned long long m[5]) { (void)m; return 0; }
 #else
 static int rbg_pin_topology(unsigned long long m[5]) {
@@ -1497,7 +1497,7 @@ static void rbt_body(void) {
 static void rbg_step(Ctx *c) {
     { void log_flush_tick(void); if (g_rbg_in_match == 1 || g_rbg_in_match == 3) log_flush_tick(); }
     if (!g_rbg_in_match) { int rbn_fight_pending(void); void rbn_gh_announce(void); if (rbn_fight_pending() && !rbn_match_cancelled()) rbn_gh_announce(); }      /* (M124.3) the hold messages keep going after a hold without a stop, also in fight passes before GO! (rb_net.c: nothing once the match started) */
-#ifdef __APPLE__
+#ifndef _WIN32
     g_rbt = 0;                                             /* (that test is written for the Windows thread block) */
 #endif
     if (g_rbt < 0) {
@@ -1509,7 +1509,7 @@ static void rbg_step(Ctx *c) {
             LOG("r1: RB NET TEST_STK: H2 runs on a host stack at %p..%p (inside window 2)\n", (void *)g_rbt_stk, (void *)(g_rbt_stk + (1u << 20))); }
     }
     if (!g_rbt) { rbg_step_body(c); return; }
-#ifndef __APPLE__
+#ifdef _WIN32
     g_rbt_c = c;
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb(); void *ob = tib->StackBase, *ol = tib->StackLimit;
     uint8_t *top = g_rbt_stk + (1u << 20) - 256;
