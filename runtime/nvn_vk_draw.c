@@ -5446,10 +5446,13 @@ static void vkd_init(void) {
 #ifndef __APPLE__
     if (!D.has_vids) nvk_vl_load();                /* V_novids: the layout numbers of pipes_novi.bin, before the prewarm reads it */
 #endif
-#ifndef _WIN32
+#ifdef __APPLE__
     nvn_vk_boot_paint(0);                          /* the first picture: reading the pipeline cache takes a second or more */
 #endif
     prewarm_start();
+#ifdef __linux__
+    nvn_vk_boot_paint(0);                          /* the first picture, here AFTER the pipeline cache's file (0.3 s) */
+#endif
     /* PR #33, SSBU_VK_PREWARM_BENCH=1 (a measurement, tests\prewarm_bench.py): the prewarm of pipes.bin alone, read-only; the
      * process ends here, before the watchdog, the preparation and the game: no cache is written */
     if (getenv("SSBU_VK_PREWARM_BENCH") && atoi(getenv("SSBU_VK_PREWARM_BENCH"))) {
