@@ -563,7 +563,7 @@ class Shaders(Temp):
         it = self.it
         self.assertEqual(it.shaders_state(), 'needed')
         done, said = self.prepare(1, 0)                                  # one failure is tried again
-        self.assertEqual((done, it.shaders_state(), said[0]), ('prepared', 'ready', (4, None, '0/9')))
+        self.assertEqual((done, it.shaders_state(), said[0]), ('prepared', 'ready', (4, 3, '0/9')))
         self.card = 'another driver'
         self.assertEqual(it.shaders_state(), 'needed')
         self.assertIn('exit code 1', self.stops(41, self.prepare, 1, 1))
@@ -582,17 +582,14 @@ class Shaders(Temp):
         self.assertEqual(it.shaders_state(), 'needed')
 
     def test_time_left(self):
-        now = [0.0]
-        left, said = inst.TimeLeft(lambda: now[0]), []
-        done = 0
-        while done < 1000:                                               # quick at first, then slow, then quick again
-            now[0] += 0.5
-            done += 4 if done < 300 else 0.5 if done < 600 else 2
-            said.append(left.now({'phase': 'shaders', 'done': done, 'total': 1000}))
-        known = [s for s in said if s is not None]
-        self.assertEqual(known, sorted(known, reverse=True))
-        self.assertTrue(said[0] is None and known[-1] < 60, known[-1])
-        self.assertIsNone(inst.TimeLeft().now({'phase': 'data', 'pct': 5, 'eta': 9}))
+        def game(env, line, **how):
+            os.makedirs(self.it.shader_cache(), exist_ok=True)
+            for eta in ('-1', '0', '540', '30'):
+                line('##prep {"state":"running","phase":"shaders","pct":50,"eta":%s,"done":5,"total":10}' % eta)
+            line('##prep {"state":"running","phase":"shaders","pct":50,"done":5,"total":10}')
+            return 0
+        self.it.start = game
+        self.assertEqual([a[1] for a in self.prepare()[1]], [None, None, 540, 30, None])
 
 
 class Window(Temp):

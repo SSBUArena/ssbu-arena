@@ -114,27 +114,6 @@ def tree_id(tree, files):
     return '%s-%s' % (version_of(tree), h.hexdigest()[:10])
 
 
-class TimeLeft:
-    """the seconds a shader preparation still takes, from its ##prep lines: None until some of the shaders are made (reading the game's data
-    comes first and says nothing about them), then never more than what was said before"""
-    def __init__(self, clock=time.monotonic):
-        self.clock, self.t0, self.said, self.at = clock, None, None, 0
-
-    def now(self, d):
-        done, total, t = d.get('done') or 0, d.get('total') or 0, self.clock()
-        if d.get('phase') != 'shaders' or total <= 0:
-            return None if self.said is None else int(self.said)
-        if self.t0 is None:
-            self.t0, self.done0 = t, done
-        part = (done - self.done0) / max(1, total - self.done0)
-        if t - self.t0 >= 20 and part >= 0.03:
-            left = (t - self.t0) * (1 - part) / part
-            # (it falls at most three times as fast as the clock: one quick stretch does not promise an end that then waits)
-            self.said = left if self.said is None else min(self.said, max(left, self.said - 3 * (t - self.at), 0))
-            self.at = t
-        return None if self.said is None else int(self.said)
-
-
 # ----------------------------------------------------------------------------------------------------- processes we start
 def run(cmd, line, env=None, cwd=None, nice=0, tied=True, until=None, started=None):
     """runs a program, each line of its output given to line(); until(): true = it is ended (every 0.25 s); started(pid). -> its exit code (128 + n
@@ -442,19 +421,20 @@ class Install:
 
     def prepare_shaders(self, progress, note, nice=0):
         """every shader of the game made now, hidden (SSBU_PREPARE_ONLY; an interrupted preparation goes on where it was).
-        progress(percent, seconds left, detail): the time left is said once it is known and never rises.
+        progress(percent, seconds left, detail): the time left is the game's own, None until it knows one.
         -> 'prepared', 'not_supported' (this graphics card makes them while playing)"""
         if self.shaders_ready():
             return 'prepared'
         self.settings.before_play()
-        tail, left = [], TimeLeft()
+        tail = []
 
         def line(s):
             if s.startswith('##prep '):
                 try:
                     d = json.loads(s[7:])
                     if d.get('state') == 'running':
-                        progress(d.get('pct'), left.now(d), '%s/%s' % (d.get('files'), d.get('nfiles')) if d.get('nfiles') else None)
+                        eta = d.get('eta') or 0                               # (-1: not known yet)
+                        progress(d.get('pct'), eta if eta > 0 else None, '%s/%s' % (d.get('files'), d.get('nfiles')) if d.get('nfiles') else None)
                 except ValueError:
                     pass
             elif s.strip():
