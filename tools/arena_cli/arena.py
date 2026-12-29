@@ -363,6 +363,7 @@ def main(argv):
     try:
         a = parse(argv)
         out.status = a.status_file and os.path.abspath(a.status_file)
+        inst.CHOSEN = os.path.abspath(a.install_dir) if a.install_dir and a.folder is None else None      # a setup chooses by itself (setup_run)
 
         def stop(sig, _frame):
             raise KeyboardInterrupt

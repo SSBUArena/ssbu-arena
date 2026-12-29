@@ -177,9 +177,13 @@ def own_install():
     return root if os.path.basename(os.path.dirname(TREE)) == 'versions' and is_install(root) else None
 
 
+CHOSEN = None                                                  # --install-dir
+
+
 def find():
-    """the install to work on: the one this program lies in, else the one this computer remembers"""
-    root = own_install()
+    """the install to work on: the one named with --install-dir (never another one instead of it), else the one this program lies in,
+    else the one this computer remembers"""
+    root = CHOSEN or own_install()
     if not root:
         try:
             with open(remembered_file(), encoding='utf-8') as f:
@@ -409,8 +413,9 @@ class Install:
         if not save.exists(saves):
             os.makedirs(saves, exist_ok=True)
             tmp = tempfile.mkdtemp(prefix='makesave_', dir=self.build)
-            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_PREP='0', SSBU_VK_PREWARM='0', SSBU_VK_LOAD_AT_START='0',
-                                SSBU_VK_CACHE=os.path.join(tmp, 'vk'), SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
+            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_LOAD_AT_START='0', SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
+            if not self.shaders_ready():                               # its own throwaway cache: this start prepares nothing
+                env.update(SSBU_VK_PREP='0', SSBU_VK_PREWARM='0', SSBU_VK_CACHE=os.path.join(tmp, 'vk'))
             env.pop('SSBU_SEQ', None)
             try:
                 for _run in range(2):                                  # a commit cut in its second half is finished by the next start
