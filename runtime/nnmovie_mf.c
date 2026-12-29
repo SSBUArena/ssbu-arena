@@ -2083,8 +2083,9 @@ static void aout_close_install(void) {
  *   manager's step and before Seek;
  * - Seek without an Extractor returns, as the game's own does for a stopped movie; the mutex is held over it, so none goes meanwhile.
  * SSBU_MOVIE_LATE_END=0: as before. TEST ONLY, SSBU_MOVIE_TEST_LATE_END=1: that message comes after every Stop;
- * SSBU_MOVIE_TEST_RESTART=<n>: a movie that plays is at its end after n of the manager's steps, again and again (it starts over with its sound on the way). */
-static ImportFn g_orig_mv_stop, g_orig_mv_seek, g_orig_mv_step, g_rmtx_lock, g_rmtx_unlock;
+ * SSBU_MOVIE_TEST_RESTART=<n>: a movie that plays is at its end after n of the manager's steps and is started
+ * over, again and again (Start [0x71036f2140] with state 9, as the manager does for a movie that loops), its sound on the way. */
+static ImportFn g_orig_mv_stop, g_orig_mv_seek, g_orig_mv_step, g_orig_mv_start, g_rmtx_lock, g_rmtx_unlock;
 static int g_mv_fix, g_mv_test, g_mv_restart;
 static void mv_on(Ctx *c, ImportFn f, uint64_t mutex) { Ctx t = *c; t.x[0] = mutex; f(&t); }
 static void mv_late_end(Ctx *c, uint64_t p) {
@@ -2118,10 +2119,11 @@ static void mv_step_hook(Ctx *c, void *user) {        /* the manager's step, onc
     if (h && g_mv_restart) {
         static int n; static long long k; uint64_t p = rd64(h);
         if (!p || rd32(p + 8) != 4) n = 0;
-        else if (++n >= g_mv_restart) { n = 0; wr32(p + 8, 9); if (++k <= 3 || k % 50 == 0) { printf("movie: TEST: the movie is at its end (%lld times)\n", k); fflush(stdout); } }
+        else if (++n >= g_mv_restart) { n = 0; wr32(p + 8, 9); mv_on(c, g_orig_mv_start, p); if (++k <= 3 || k % 50 == 0) { printf("movie: TEST: the movie was started over at its end (%lld times)\n", k); fflush(stdout); } }
     }
     g_orig_mv_step(c);
 }
+static void mv_start_hook(Ctx *c, void *user) { (void)user; g_orig_mv_start(c); }      /* (test only: to have Start at hand) */
 static void mv_install(void) {
     if (g_game_build != GAME_13_0_5) return;
     const char *t = getenv("SSBU_MOVIE_TEST_LATE_END");
@@ -2132,6 +2134,7 @@ static void mv_install(void) {
     int ok = g_rmtx_lock && g_rmtx_unlock && hook_install(GA(0x71036f28f0ULL), mv_stop_hook, NULL, &g_orig_mv_stop);
     if (ok && g_mv_fix) ok = hook_install(GA(0x71036e7620ULL), mv_seek_hook, NULL, &g_orig_mv_seek);
     if (ok && (g_mv_fix || g_mv_restart)) ok = hook_install(GA(0x71036e37d0ULL), mv_step_hook, NULL, &g_orig_mv_step);
+    if (ok && g_mv_restart) ok = hook_install(GA(0x71036f2140ULL), mv_start_hook, NULL, &g_orig_mv_start);
     if (!ok) printf("movie: WARNING the guard against an end after the Stop is not installed\n");
 }
 static void aout_hooks(void) {

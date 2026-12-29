@@ -309,18 +309,20 @@ void rt_memtag(const char *owner, const void *p, unsigned long long n);      /* 
 /* One empty block for the images is kept ready while a fight is on (OpenSmash Ultimate 0a5be992, 2587fa43): the driver takes about 10 ms
  * to give 64 MB (RX 6800 XT) and the render thread asked for them in the middle of a frame. The next one is asked for on a thread of its
  * own (vmem_spare, once a frame) and put among the others here, on the render thread, when a frame needs it. The driver has none to give:
- * no more are asked for ahead. SSBU_VK_SPARE=0: as before. */
+ * no more are asked for ahead. SSBU_VK_SPARE=0: as before. TEST ONLY, SSBU_VK_TEST_FULL=<n>: every n-th image made in a fight finds the
+ * blocks full. */
 static volatile LONG g_spare_st;                   /* 0 none, 1 being made, 2 made, 3 none to be had */
 static int g_spare_type = -1;                      /* the images' memory type, from their last block */
 static VBlock *g_spare;
 static volatile LONG g_in_fight;
 static DWORD WINAPI vmem_spare_make(void *arg) {
-    VBlock *k = arg;
+    VBlock *k = arg; ULONGLONG t0 = GetTickCount64();
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = k->size; ai.memoryTypeIndex = k->type;
     int ok = vkAllocateMemory(V.device, &ai, NULL, &k->mem) == VK_SUCCESS;
     if (ok && (D.mp.memoryTypes[k->type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && vkMapMemory(V.device, k->mem, 0, VK_WHOLE_SIZE, 0, &k->map) != VK_SUCCESS) { vkFreeMemory(V.device, k->mem, NULL); ok = 0; }
     if (!ok) { free(k); g_spare = NULL; }
+    printf("nvn_vk: graphics memory: a block %s (%llu ms, not in a frame)\n", ok ? "is kept ready" : "to keep ready was not given", (unsigned long long)(GetTickCount64() - t0));
     InterlockedExchange(&g_spare_st, ok ? 2 : 3);
     return 0;
 }
@@ -343,10 +345,13 @@ static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
     for (uint32_t i = 0; i < D.mp.memoryTypeCount && type == 32; i++) if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & want) == want && vk_memtype_ok(i)) type = i;
     if (type == 32) vkd_fail("no memory type for flags 0x%x (bits 0x%x)", (unsigned)want, (unsigned)rq.memoryTypeBits);
     uint64_t al = rq.alignment < 256 ? 256 : rq.alignment;
+    int full = 0;
+    {   static int every = -1, n; if (every < 0) { const char *e = getenv("SSBU_VK_TEST_FULL"); every = e ? atoi(e) : 0; }
+        if (every > 0 && cls == 0 && g_in_fight && rq.size <= (16u << 20)) full = ++n % every == 0; }
     for (int pass = 0; pass < 2; pass++) {
         for (int b = 0; b < g_nblk; b++) {
             VBlock *k = g_blk[b];
-            if (!k || k->type != type || k->cls != cls) continue;
+            if (!k || k->type != type || k->cls != cls || (full && (!pass || k->used))) continue;
             for (int i = 0; i < k->nfree; i++) {
                 uint64_t start = (k->fr[i].off + al - 1) / al * al, end = k->fr[i].off + k->fr[i].size;
                 if (start + rq.size > end) continue;
