@@ -22,6 +22,7 @@ sys.path[:0] = [os.path.join(REPO, 'tools', 'arena_cli'), os.path.join(REPO, 'sc
 if sys.platform == 'win32':
     sys.modules.setdefault('fcntl', types.ModuleType('fcntl'))                      # (proto.Lock's, not used here)
 
+import arena                                                                        # noqa: E402
 import host                                                                         # noqa: E402
 import inst                                                                         # noqa: E402
 import make_cli_package as mcp                                                      # noqa: E402
@@ -338,6 +339,21 @@ class Loading(Temp):
         self.assertEqual(self.it.check_files(full=True), [])
         with open(os.path.join(self.it.build, 'files.sha256'), encoding='utf-8') as f:
             self.assertNotIn('loading_kirby', f.read())
+
+    def test_check_and_repair_makes_it(self):
+        """the settings' Check and repair with nothing else to mend: the picture alone is made, the answer stays ok"""
+        self.set(setup_run, 'Tools', lambda it, folder: self.tools)
+        self.set(inst.Install, 'ready', lambda s: True)
+        self.set(inst.Install, 'menu_missing', lambda s: None)
+        self.it.write_list()
+        out = types.SimpleNamespace(progress=lambda *a, **k: None, info=self.said.append, note=self.said.append)
+        a = types.SimpleNamespace(full=False, tools=None)
+        p = os.path.join(self.it.work, 'loading_kirby.png')
+        for how, there in (('offline', False), ('made', True), ('made', True)):
+            self.how = how
+            self.assertEqual(arena.repair_files(a, self.it, out), ('ok', {'files': 0}))
+            self.assertEqual(os.path.isfile(p), there, how)
+        self.assertEqual((len(self.asked), len(self.said)), (2, 1))
 
     def test_script_leaves_the_sources_alone(self):
         """--out: nothing is written into the sources (a version's name is made from them)"""

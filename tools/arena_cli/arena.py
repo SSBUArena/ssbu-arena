@@ -328,6 +328,8 @@ def repair_files(a, it, out):
     if bad is None and it.ready():
         return 'list_made', {'files': it.write_list()}
     if not bad and it.ready() and not it.menu_missing():
+        with setup_run.LoadingPicture(it, setup_run.Tools(it, a.tools), out.note, 0):     # (Kirby is not in the files' list: a missing one is made here)
+            pass
         return 'ok', {'files': 0}
     bad = bad or []
     out.info('%d file(s) to repair' % len(bad), problems=['%s: %s' % (why, p) for p, why in bad[:20]])
