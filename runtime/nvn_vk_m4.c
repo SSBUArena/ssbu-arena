@@ -989,7 +989,40 @@ static int skip_active(void) { return skip_on() && fight_recent(); }
 static LONG64 g_skip_n, g_skip_frames, g_skip_fr_n, g_skip_stage, g_skip_pipe;
 static int g_skip_flag;                            /* set by vstage_get when it returned NULL because the stage is being made */
 static void skip_queue_stage(const SSrc *src, const uint32_t *key, uint32_t fo);
+/* WHAT A PREPARED START STILL LACKED: every pair of codes a draw was left out for (0: the other stage was there) and every pipeline
+ * made after the game's first present, with its numbers, one line each at the exit: the list of what the shipped list lacks, whole
+ * (the lines of single draws end at 600). SSBU_VK_LATELIST=0: no lines. */
+typedef struct { uint64_t vh, fh; LONG64 frame; int left, made, fight; float ms; } LateRow;
+static LateRow g_nr[1024];
+static int g_nr_n, g_nr_more;
+static LateRow *late_row(uint64_t vh, uint64_t fh) {       /* g_sh_lock held */
+    for (int i = 0; i < g_nr_n; i++) if (g_nr[i].vh == vh && g_nr[i].fh == fh) return &g_nr[i];
+    if (g_nr_n >= (int)(sizeof g_nr / sizeof *g_nr)) { g_nr_more++; return NULL; }
+    LateRow *r = &g_nr[g_nr_n++];
+    r->vh = vh; r->fh = fh; r->frame = (LONG64)nvn_front_frame_next();
+    return r;
+}
+static void late_made(uint64_t vh, uint64_t fh, double ms) {      /* any thread */
+    if (g_vk_frames < 1) return;
+    EnterCriticalSection(&g_sh_lock);
+    LateRow *r = late_row(vh, fh);
+    if (r) { r->made++; if ((float)ms > r->ms) r->ms = (float)ms; if (g_in_fight) r->fight = 1; }
+    LeaveCriticalSection(&g_sh_lock);
+}
+static void late_print(void) {
+    const char *e = getenv("SSBU_VK_LATELIST");
+    int made = 0, fight = 0;
+    for (int i = 0; i < g_nr_n; i++) { made += g_nr[i].made; fight += g_nr[i].fight; }
+    printf("nvn_vk_late: %d pairs of codes were not ready after the game's first present (%d more not kept): %d pipelines made then, %d pairs with a fight running\n", g_nr_n, g_nr_more, made, fight);
+    if (e && !atoi(e)) return;
+    for (int i = 0; i < g_nr_n; i++)
+        printf("nvn_vk_late: vertex code %016llx, fragment code %016llx: %d draws left out, %d pipelines made (longest %.1f ms), first at frame %lld%s\n", (unsigned long long)g_nr[i].vh, (unsigned long long)g_nr[i].fh,
+               g_nr[i].left, g_nr[i].made, g_nr[i].ms, (long long)g_nr[i].frame, g_nr[i].fight ? ", in a fight" : "");
+}
 static void skip_note(int what, uint64_t vh, uint64_t fh) {
+    EnterCriticalSection(&g_sh_lock);
+    { LateRow *r = late_row(vh, fh); if (r) { r->left++; if (g_in_fight) r->fight = 1; } }
+    LeaveCriticalSection(&g_sh_lock);
     g_skip_n++; g_skip_fr_n++; if (what) g_skip_pipe++; else g_skip_stage++;
     { static int nl; if (nl++ < 600) printf("nvn_vk_skip: frame %lld: a draw left out, its %s was not ready: vertex code %016llx, fragment code %016llx\n", (long long)nvn_front_frame_next(), what ? "pipeline (stage library or link)" : "stage", (unsigned long long)vh, (unsigned long long)fh); }
 }
@@ -1583,7 +1616,7 @@ static double pipe_build0(Pipe *p) {
     p->state = 2;
     WakeAllConditionVariable(&g_sh_cv);
     LeaveCriticalSection(&g_sh_lock);
-    { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart; }
+    { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); double ms = (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart; late_made(vs->hb, fs ? fs->hb : 0, ms); return ms; }
 }
 /* ..\cache\vk\pipes.bin: every pipeline key a draw on this PC ever USED, with its stages named by their variant hashes.
  * Read at start by the workers. A predicted pipeline is written here only when a draw uses it. */
@@ -1786,7 +1819,10 @@ static int compute_pipe_ensure(VStage *v) {
     else if (v->cp_state == 1) { how = 2; while (v->cp_state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
     LeaveCriticalSection(&g_sh_lock);
     if (how == 1) {
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        LONG64 t0 = tk();
         compute_pipe_make(v);
+        late_made(v->hb, 0, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
         EnterCriticalSection(&g_sh_lock);
         v->cp_state = 2;
         WakeAllConditionVariable(&g_sh_cv);
@@ -3343,6 +3379,7 @@ static void m4_report(void) {
     }
     if (D.has_gpl) printf("nvn_vk_gpl: mode %s; pipelines linked again with optimisation by the workers: %lld of %lld queued, %.0f ms of worker time\n", gpl_sep() ? "2 (a library per stage)" : "1 (a library per stage pair)", (long long)g_gpl_opt_n, (long long)g_gpl_opt_q, (double)g_gpl_opt_tk * 1000.0 / (double)fq.QuadPart);
     printf("nvn_vk_skip: shader_wait = %s; draws left out because a stage or pipeline was not ready: %lld in %lld frames (stage not ready %lld, pipeline not ready %lld)\n", skip_on() ? "skip (near a fight)" : "hold", (long long)g_skip_n, (long long)g_skip_frames, (long long)g_skip_stage, (long long)g_skip_pipe);
+    late_print();
     if (g_seed_on) printf("nvn_vk_seed: the shipped list: %d entries %s: %lld (there already %lld, stages missing %lld)\n", g_seed_n,
                           g_seed_late && g_seed_late_t0 ? "not in the start-up prewarm (SSBU_VK_SEED_LATE); made in the background pass of this prepared start" : g_seed_late ? "not in the start-up prewarm (SSBU_VK_SEED_LATE); made after the preparation of this run" : "merged; made after the preparation of this run",
                           (long long)g_seed_made, (long long)g_seed_had, (long long)g_seed_missing);
