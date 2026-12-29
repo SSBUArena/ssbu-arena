@@ -313,6 +313,10 @@ int rbn_handshake_wanted(void) {
         w = e && e[0] && e[0] != '0' && _strnicmp(e, "loop", 4) && !(h && h[0] == '0') && !game_rb_blocked(); }      /* (issue #6: no rollback on 13.0.5, no handshake) */
     return w;
 }
+uint64_t rbn_loop_seed(void) {                         /* (test) SSBU_RB_NET=loop with SSBU_RB_NET_LOOP_SEED: that seed, else 0 (debug_mode.c loop_seed_setup) */
+    const char *n = getenv("SSBU_RB_NET"), *e = getenv("SSBU_RB_NET_LOOP_SEED");
+    return n && !_strnicmp(n, "loop", 4) && e && *e ? strtoull(e, NULL, 0) : 0;
+}
 uint64_t rbn_match_seed(void) {
     if (g_loop && !g_hs_seed) { const char *e = getenv("SSBU_RB_NET_LOOP_SEED"); if (e && *e) return strtoull(e, NULL, 0); }   /* (hs15, test) the loop game's generators from a seed */
     return g_hs_seed;
