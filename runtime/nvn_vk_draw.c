@@ -4751,6 +4751,7 @@ static void prep_first_hold(LONG64 frame) {
     else {
         printf("nvn_vk_prep: FIRST-RUN PREPARATION FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
         if (only) {                                /* written here, at once and on this thread, before the process ends */
+            prep_ending_claim();
             InterlockedExchange(&g_pcsave_want, 0);
             if (g_prep_state == 3) prep_only_end(4, "nodata");
             pcache_save_at(0, 1);
@@ -4759,6 +4760,7 @@ static void prep_first_hold(LONG64 frame) {
         if (InterlockedExchange(&g_pcsave_want, 0)) pcache_save_at(1, 1);
     }
     fflush(stdout);
+    if (only) prep_ending_claim();
     if (only && stopped == 1) pcache_save_at(0, 0);     /* Cancel: this process ends here, not on the exit path */
     if (only) prep_only_end(1, "stopped");
 }

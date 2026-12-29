@@ -4547,6 +4547,8 @@ static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, d
         if (txt_n) snprintf(out_txt, txt_n, "about %d min left", e->shown_min);
     }
 }
+static volatile LONG g_prep_ending;                /* SSBU_PREPARE_ONLY: a thread writes the last save and ends the process, the others wait */
+static void prep_ending_claim(void) { if (InterlockedExchange(&g_prep_ending, 1)) for (;;) Sleep(1000); }
 static DWORD WINAPI prep_only_progress(void *arg) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk();
@@ -4555,6 +4557,17 @@ static DWORD WINAPI prep_only_progress(void *arg) {
     (void)arg;
     while (!g_m4_quit) {
         int st = g_prep_state, store_phase = 0, pct = 0, eta = -1;
+#ifndef _WIN32
+        /* Cancel (SIGTERM, display.c prep_term) while the game is still booting: prep_first_hold is minutes away on a slow PC
+         * (GTX 1050 Ti: 148 s), so the stop is done here. What was made is saved, as there. */
+        if (g_display_close && st != 2 && st != 3) {
+            prep_ending_claim();
+            pcache_save_at(0, 0);
+            printf("##prep {\"state\":\"stopped\"}\n");
+            { void log_drain(void); log_drain(); }
+            TerminateProcess(GetCurrentProcess(), 1);
+        }
+#endif
         LONG64 dn = 0, tot = 0;
         double el = (double)(tk() - t0) / (double)fq.QuadPart, f = 0.0, raw_s = -1.0;
         char eta_txt[48] = "";
