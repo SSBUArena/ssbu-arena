@@ -1698,7 +1698,17 @@ static int lb_id(const uint8_t *a, uint32_t *id) {
  * plat_ro_*). The first write to one takes the base value of its pages that are still pending, then it is writable; the copy threads let
  * go of a host page when none of its pages is pending any more. */
 static int g_lb_holds;
-static void lb_host_open(uintptr_t h, uint64_t pc) { uint32_t id; if (lb_id((const uint8_t *)h, &id)) for (uint32_t i = 0; i < PLAT_HOST_PAGE / PG; i++) lb_first_write(id + i, pc != 0); }
+static void lb_flt_time(double us) {                     /* one write into a held page: its time in the report, by time after the base (as lb_veh) */
+    LONG64 d = (LONG64)us; InterlockedAdd64(&g_lbs_flt_us, d); InterlockedIncrement64(&g_lbs_flt_n);
+    if (g_lb_cowrun) { double ms = now_ms() - g_lb_t0; int b = ms < 1000 ? 0 : ms < 5000 ? 1 : ms < 30000 ? 2 : 3; InterlockedIncrement64(&g_lbs_tb_n[b]); InterlockedAdd64(&g_lbs_tb_us[b], d); }
+    for (LONG64 m = g_lbs_flt_max_us; d > m && InterlockedCompareExchange64(&g_lbs_flt_max_us, d, m) != m; m = g_lbs_flt_max_us) {}
+}
+static void lb_host_open(uintptr_t h, uint64_t pc) {     /* (timed: the copies only, not the signal nor the page's opening, which are the caller's) */
+    uint32_t id; if (!lb_id((const uint8_t *)h, &id)) return;
+    double t0 = pc ? lb_us() : 0;
+    for (uint32_t i = 0; i < PLAT_HOST_PAGE / PG; i++) lb_first_write(id + i, pc != 0);
+    if (pc) lb_flt_time(lb_us() - t0);
+}
 static void lb_host_let_go(uint32_t id, size_t n) {      /* pages id .. id + n - 1 are done (in one window) */
     const uintptr_t H = PLAT_HOST_PAGE; uintptr_t a = (uintptr_t)lb_page(id), e = a + n * PG, run = 0; int in = 0;
     for (uintptr_t h = a & ~(H - 1); ; h += H) {
