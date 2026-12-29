@@ -1,4 +1,4 @@
-"""The game compiled with our own compiler (occ_opt.c), for scripts/setup.py with RECOMP_OCC=1 (its default on Windows, the only system).
+"""The game compiled with our own compiler (occ_opt.c), for scripts/setup.py with RECOMP_OCC=1 (its default on Windows and Linux).
 
     python occ_build.py lift [jobs]          in the build's work folder, instead of recomp_eh.py, for main and every script module
 
@@ -34,6 +34,10 @@ TOOLS = ('occ.py', 'occ_tables.py', 'occ_opt.c', 'occ_marks.S', 'occ_lift.py') +
     'fltused.c', 'ntdll.def', 'setjmp.h', 'stdio.h', 'stdlib.h', 'string.h', 'ucrtbase.def')) + ('occ_build.py',)
 LIFTERS = ('recomp.py', 'recomp_eh.py', 'genflags.py', os.path.join('ro_study', 'recomp_nro.py'), os.path.join('ro_study', 'nro_eh.py'), os.path.join('ro_study', 'nro_entries.json'))
 MAY = {'main': {'R1_MARK', 'R1_GAMEDLL', 'RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', 'GAME_NOCRT'}, 'nro': {'R1_MARK', 'GAME_NOCRT'}}
+LINUX = sys.platform.startswith('linux')
+if LINUX:                                                  # (no rollback there yet: a build without the page marks; NEON's vector forms or not: the same bits)
+    MAY = {'main': {'RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', '_GNU_SOURCE'}, 'nro': {'_GNU_SOURCE'}}
+MAY_LACK = {'GAME_NOCRT'} | ({'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', '_GNU_SOURCE'} if LINUX else set())
 on = lambda: os.environ.get('RECOMP_OCC', '') not in ('', '0')
 
 
@@ -78,22 +82,32 @@ def code_text(folder=HERE, env=None):
 def flags():
     """(clang's arguments for main's cold code, for a script module's): build_opt.py's own. Refuses a build whose switches
     are not those our compiler's code stands for (a diagnostic build, another system)."""
-    if os.environ.get('RECOMP_TARGET') in ('linux', 'macos') or os.name != 'nt':
-        raise SystemExit('RECOMP_OCC: our compiler writes Windows objects only')
+    if os.environ.get('RECOMP_TARGET', '') != ('linux' if LINUX else '') or not (LINUX or os.name == 'nt'):
+        raise SystemExit('RECOMP_OCC: our compiler writes objects for Windows and Linux only, each on its own system')
     import build
     import build_nro
     import build_opt
-    main = ['-mno-incremental-linker-compatible', '-O0'] + build_opt.EXTRA + build_opt.main_base_flags()      # (no date in the object)
-    nro = ['-mno-incremental-linker-compatible', '-O0'] + build_opt.EXTRA + ['-w', '-fno-strict-aliasing', '-I', WORK] + build.NOCRT_FLAGS + build.PLAT_FLAGS
+    first = ['-O0'] if LINUX else ['-mno-incremental-linker-compatible', '-O0']      # (no date in the object)
+    main = first + build_opt.EXTRA + build_opt.main_base_flags()
+    nro = first + build_opt.EXTRA + ['-w', '-fno-strict-aliasing', '-I', WORK] + build.NOCRT_FLAGS + build.PLAT_FLAGS
     for kind, f in (('main', main), ('nro', nro)):
         have = {x[2:] for x in f if x.startswith('-D')}
-        need = MAY[kind] - {'GAME_NOCRT'}
+        need = MAY[kind] - MAY_LACK
         if have - MAY[kind] or need - have:
             raise SystemExit('RECOMP_OCC: our compiler does not stand for this build: %s%s' % (
                 'it adds ' + ' '.join(sorted(have - MAY[kind])) if have - MAY[kind] else '', ' it lacks ' + ' '.join(sorted(need - have)) if need - have else ''))
     if build_nro.COVERAGE_BUILD or os.environ.get('RECOMP_PATCHES') or os.environ.get('RECOMP_EXTRA_RESUME') or os.environ.get('RECOMP_NF_FNS'):
         raise SystemExit('RECOMP_OCC: not for a coverage build, a patched lift or RECOMP_NF_FNS')
     return main, nro
+
+
+def for_asm(args):
+    """the same arguments for a .S file: without the header every C file of a Linux build begins with"""
+    args = list(args)
+    while '-include' in args:
+        i = args.index('-include')
+        del args[i:i + 2]
+    return args
 
 
 def clang(args):
@@ -362,8 +376,8 @@ def lift(jobs):
             if f.endswith('.c') and f not in r['c'] and f not in ('table.c', 'imports.c'):
                 os.remove(os.path.join(gen, f))
         fl = f_main if n == 'main' else f_nro
-        return n, r, [fl + [os.path.join(folder, f), '-o', os.path.join(folder, f.rsplit('.', 1)[0] + '.obj')] for f in r['helpers']] + \
-            [fl + [os.path.join(HERE, 'occ_marks.S'), '-o', os.path.join(folder, 'marks.obj')]]
+        return n, r, [(for_asm(fl) if f.endswith('.S') else fl) + [os.path.join(folder, f), '-o', os.path.join(folder, f.rsplit('.', 1)[0] + '.obj')] for f in r['helpers']] + \
+            [for_asm(fl) + [os.path.join(HERE, 'occ_marks.S'), '-o', os.path.join(folder, 'marks.obj')]]
 
     def finish(n, r):
         folder = os.path.join(OUT, n)

@@ -16,7 +16,9 @@ import argparse
 import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -313,6 +315,19 @@ def tile_shapes(data):
     return replace_sarc_member(bytearray(data[:s] + bntx + data[e:]), 'timg/__Combined.bntx', replace_rgba(bntx, frames))
 
 
+def locale_code():
+    """off Windows: the user's language from the environment, chosen as the runtime chooses it (plat_posix.c locale_tag, then
+    nnmisc.c desired_language); '' = none set"""
+    tag = next((v for v in map(os.environ.get, ('LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG')) if v and v not in ('C', 'POSIX')), '')
+    tag = re.split('[.@:]', tag)[0].replace('_', '-')
+    if tag.lower() in [lang.lower() for lang, _ in REGIONS.values()]:
+        return tag
+    language = tag.split('-')[0].lower()
+    if language == 'en':
+        return 'en-US' if tag.lower() == 'en-ca' else 'en-GB'
+    return 'es-419' if language == 'es' and tag.lower() != 'es-es' else language
+
+
 def default_region(build=None):
     """the message region of the language the game will use (nnmisc.c desired_language): graphics.ini language when set,
     else the Windows display language; US English for any other (Chinese, Japanese and Korean too)"""
@@ -325,6 +340,8 @@ def default_region(build=None):
                 code = v.strip()
     except OSError:
         pass
+    if not code and sys.platform != 'win32':
+        code = locale_code()
     if not code:
         try:
             lid = ctypes.windll.kernel32.GetUserDefaultUILanguage()

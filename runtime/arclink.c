@@ -19,10 +19,11 @@
  * decrypted, and no key, is written. Its first line "#romfs.crypt\t<lines>\t<crc32>" says how many lines there are: one lost would
  * leave encrypted bytes taken for the game's. Its samples ("<file>\t=\t...") are not looked at: size and date of the files are.
  * When data.arc is there it wins; data.arcp (the light archive) comes before data.arcl. */
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 #ifdef __APPLE__
 #include <sys/stat.h>
 static void arcl_zero(void *p, size_t n) { volatile uint8_t *v = (volatile uint8_t *)p; while (n--) *v++ = 0; }
+#undef SecureZeroMemory                                 /* (windows.h's is Linux's: explicit_bzero) */
 #define SecureZeroMemory(p, n) arcl_zero((p), (n))
 static int arcl_file_stamp(HANDLE s, uint64_t *size, uint64_t *mtime) {
     struct stat st;
@@ -51,8 +52,8 @@ static SRWLOCK g_arcl_lock = SRWLOCK_INIT;
 static HANDLE g_arcl_handles[16];       /* the game's open handles of data.arc that are the linked archive */
 
 static HANDLE arcl_open_utf8(const char *path, DWORD share) {
-#ifdef __APPLE__
-    return CreateFileA(path, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+#ifndef _WIN32
+    return CreateFileA(path, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);      /* (names are UTF-8 here) */
 #else
     wchar_t w[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, (int)(sizeof w / sizeof w[0]))) return INVALID_HANDLE_VALUE;
@@ -74,7 +75,11 @@ static inline uint32_t arcl_word(const uint8_t *p) { uint32_t w; memcpy(&w, p, 4
 static inline void arcl_put(uint8_t *p, uint32_t w) { memcpy(p, &w, 4); }
 #if defined(__x86_64__) || defined(_M_X64)
 #define ARCL_AES __attribute__((target("aes,sse4.1")))
+#ifdef _WIN32
 static int arcl_aes_ok(void) { int r[4]; __cpuid(r, 1); return (r[2] >> 25) & 1; }
+#else
+static int arcl_aes_ok(void) { return __builtin_cpu_supports("aes"); }
+#endif
 ARCL_AES static __m128i arcl_aes_next(__m128i k, __m128i g) {
     k = _mm_xor_si128(k, _mm_slli_si128(k, 4)); k = _mm_xor_si128(k, _mm_slli_si128(k, 4)); k = _mm_xor_si128(k, _mm_slli_si128(k, 4));
     return _mm_xor_si128(k, _mm_shuffle_epi32(g, 0xff));
