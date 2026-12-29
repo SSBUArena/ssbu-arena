@@ -51,6 +51,7 @@ typedef struct {
     u64 open;                                                 /* a test's (tools/dev/occsweep.py): the functions are g_<address>, every call to an f_<address> of the test's */
     const u32 *enter; u64 nenter;                             /* and its (sorted): instructions the test can start a function at, chosen by the context's `import_from` */
     u8 *reach;                                                /* and, a byte a word, the ones it can get to */
+    u64 inl;                                                  /* main: a marked store in the function itself, not a call of occ_w<bits>: 1 those of up to 8 bytes, 2 also of 16 */
     const char *lines;                                        /* a test's (check_stores.py): the file for (place in .text, guest offset or ~0: none, ~1: a jump table) from which on the code is that instruction's */
 } In;
 
@@ -136,6 +137,7 @@ typedef struct {
     /* the check of the stores: how many this instruction has made; the address in r11 as what it was last made from (the guest
        registers in the base and the index, the scale, the displacement), a constant or a vector register's low half in r10 */
     u32 outs, reads; struct { u32 base, x; u8 ok, has_x, s; i32 d; } a11; struct { u8 k; i8 x; u64 v; } v10;
+    struct { u32 base, x; u8 due, has_x, s; i32 d; } inl;    /* a marked store made here: 1 the store may come, 2 it came, with this address, and its mark must */
     jmp_buf out;
     St **arena; u32 narena, carena, arena_used;
 } J;
@@ -236,11 +238,12 @@ static void did_m(J *j, int pfx, int w, u32 op, int reg, int base, int x, int s,
         if (!store) loses(j, reg);
     } else if (op != 0x0F29 && op != 0x0F11 && op != 0x0FD6) wrote_x(j, reg);
     if (base == j->creg && x < 0 && d >= 0) ctx_op(j, pfx, w, op, reg, d);
-    else if (writes_m(op, reg)) {                             /* to guest memory: only main's through SP, and only a plain one */
+    else if (writes_m(op, reg)) {                             /* to guest memory: only main's through SP, a plain one, or one with its mark after it (st_here) */
         int imm = op == 0xC6 || op == 0xC7, xmm = op == 0x0F11 || op == 0x0FD6;
         int bytes = op == 0x88 || op == 0xC6 ? 1 : op == 0x89 || op == 0xC7 ? pfx == 0x66 ? 2 : w ? 8 : 4 : op == 0x0FD6 ? 8 : op == 0x0F11 ? pfx ? 4 : 16 : 0;
-        if (!bytes || base == RSP || !unmarked(j, j->ins[j->i].w)) WRONG(W_STORE);
+        if (!bytes || base == RSP || (!unmarked(j, j->ins[j->i].w) && j->inl.due != 1)) WRONG(W_STORE);
         else out_ok(j, at, x >= 0, ix, s, d, bytes, reg, xmm, imm);
+        if (j->inl.due) { j->inl.due = 2; j->inl.base = at; j->inl.has_x = x >= 0; j->inl.x = ix; j->inl.s = (u8)s; j->inl.d = d; }
     } else if (op != 0x8D && base != RSP)
         in_ok(j, at, x >= 0, ix, s, d, op == 0x8B ? w ? 8 : 4 : op == 0x63 ? 4 : op == 0x0FB7 || op == 0x0FBF ? 2 : op == 0x0FB6 || op == 0x0FBE ? 1 : op == 0x0F7E ? 8 : op == 0x0F10 ? pfx ? 4 : 16 : 0);
 }
@@ -253,6 +256,7 @@ static void did_r(J *j, int pfx, int w, u32 op, int reg, int rm) {
     } else if (op == 0x87) { u32 t = s->th[reg]; s->th[reg] = s->th[rm]; s->th[rm] = t; }
     else if (op == 0x0F28) { i8 v = rm < 6 ? s->tx[rm] : -1; if (reg < 6) s->tx[reg] = v; }
     else if (op == 0x0F7E && pfx == 0x66) { loses(j, rm); if (rm == R10 && reg < 6) j->v10.x = s->tx[reg]; }
+    else if (op == 0x0FD7) loses(j, reg);
     else if (op == 0x0F72 || op == 0x0F73) wrote_x(j, rm);
     else if (op == 0x0F2E) {}
     else if (!gpr_op(op)) wrote_x(j, reg);
@@ -1203,12 +1207,35 @@ static void writeback(J *j, Ins *n) {                         /* base += imm (pr
 }
 /* Every store to guest memory. m: its address (q: the pair's second). Marked, it is occ_w<bits> (occ_l<bits>, ordered: marks
    without a compare): the address in r11, the value in r10; 16 bytes: in xmm0-4, xmm5 is the routine's. They keep every other
-   register, not EFLAGS. st_begin: before the first operand's register is chosen. */
+   register, not EFLAGS. st_begin: before the first operand's register is chosen.
+   Main's, with In.inl, are made here as occ_marks.S makes them: compared, stored, and the block of the address marked in the table
+   (runtime.h R1_BT) when they change something; r11 for the mark, a value that is in no register in r10. */
+#define R1_BT 0x10000000
 static void claim(J *j, int h) { if (j->hm[h]) evict(j, h); j->lock |= 1u << h; }
 static void st_begin(J *j, const Ins *n) {
     if (!marks(j, n)) return;
     claim(j, R10); claim(j, R11);
     if (n->sz == 4) { if (j->s.xv[5] >= 0) { vput(j, 5); j->s.xv[5] = -1; } j->vlock |= 1u << 5; }
+}
+static void st_here(J *j, const Ins *n, Mem m, int s, int x) {   /* s: the host register with the value, or x: the xmm (16 bytes) */
+    int sz = n->sz;
+    if (!EFLAGS_FREE(j) || unmarked(j, n->w) || ordered(n->w) || j->inl.due) WRONG(W_MARK);
+    if (sz == 4) {
+        rm_m(j, 0, 0, 0x0F10, 5, m, 0); rm_r(j, 0x66, 0, 0x0F74, 5, x, 0); rm_r(j, 0x66, 0, 0x0FD7, R10, 5, 0);
+        rm_r(j, 0x66, 0, 0x83, ADD, R10, 0); b1(j, 1);        /* (all sixteen the same: ffff + 1) */
+    } else if (sz == 0) rm_m(j, 0, 0, 0x38, s, m, 1);
+    else rm_m(j, sz == 1 ? 0x66 : 0, sz == 3, 0x39, s, m, 0);
+    b1(j, 0x74); b1(j, 0); u32 at = j->n;                     /* je: past the mark */
+    j->inl.due = 1;
+    if (sz == 4) rm_m(j, 0, 0, 0x0F11, x, m, 0); else store(j, m, s, sz);
+    lea(j, R11, m, 1);
+    if (j->inl.due != 2 || !j->a11.ok || j->a11.base != j->inl.base || j->a11.has_x != j->inl.has_x || (j->a11.has_x && (j->a11.x != j->inl.x || j->a11.s != j->inl.s)) || j->a11.d != j->inl.d) WRONG(W_MARK);
+    sh_ri(j, SHL, R11, 27, 1); sh_ri(j, SHR, R11, 35, 1);     /* (address >> 8) & 0x1fffffff */
+    static const u8 mark[4] = {0x41, 0xC6, 0x83, 0}; for (int i = 0; i < 3; i++) b1(j, mark[i]);      /* movb $1, R1_BT(%r11) */
+    b4(j, R1_BT); b1(j, 1);
+    j->inl.due = 0; loses(j, R10); loses(j, R11);
+    if (j->n - at > 127) WRONG(W_MARK);
+    j->t[at - 1] = (u8)(j->n - at);
 }
 static void st_out(J *j, const Ins *n, Mem m, int q) {
     int g = q ? n->ra : n->rd, sz = n->sz, vec = n->op == I_VST || n->op == I_VSTP, x = vec ? vuse(j, g, -1) : -1; u64 k;
@@ -1222,11 +1249,17 @@ static void st_out(J *j, const Ins *n, Mem m, int q) {
         return;
     }
     clob(j);
+    int here = !j->in->spmark && n->op != I_STLR && j->in->inl > (sz == 4), s_ = R10;
     if (!vec) {
         if (isk(j, g, &k)) mov_ri(j, R10, k);
+        else if (here && j->s.h[g] >= 0) s_ = use(j, g);
         else if (j->s.h[g] < 0 && !(j->lnow >> g & 1)) load(j, R10, G(j, g), 3, 0, 0);
         else mov_rr(j, R10, use(j, g), 1);
     } else if (sz < 4) rm_r(j, 0x66, 1, 0x0F7E, x, R10, 0);    /* movq r10, xmm */
+    if (here) {
+        if (sz == 4 && (x > 4 || j->s.xv[5] >= 0)) WRONG(W_MARK);
+        st_here(j, n, m, s_, x); return;
+    }
     lea(j, R11, m, 1);
     char s[16];
     if (sz == 4) snprintf(s, sizeof s, "occ_w128_%d", x); else snprintf(s, sizeof s, "occ_%c%d", n->op == I_STLR ? 'l' : 'w', 8 << sz);
@@ -1985,7 +2018,7 @@ static int function(J *j, Fn f) {
             Ins *n = &j->ins[i]; u32 pc = j->start + 4 * i;
             FOR(j, FOR_CODE, i); line(j, pc);
             reserve(j, 4096);
-            j->i = i; j->lock = j->vlock = 0; j->outs = j->reads = 0; j->lnow = j->la[i]; j->lb = (j->la[i] & ~n->def) | n->use;
+            j->i = i; j->lock = j->vlock = 0; j->outs = j->reads = 0; j->inl.due = 0; j->lnow = j->la[i]; j->lb = (j->la[i] & ~n->def) | n->use;
             in->stats[0]++;
             if (n->op != I_BL && n->op != I_BLR && n->op != I_BR && n->op != I_RET && (n->op == I_BCOND || !is_branch(n->op))) flags_ok(j, n->op == I_BCOND ? cond_use(n->cond) : n->use);
             if (is_branch(n->op) || n->op == I_BR) {

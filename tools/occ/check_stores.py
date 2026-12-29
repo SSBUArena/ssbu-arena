@@ -6,6 +6,7 @@ It needs no run, so it sees the functions no test reaches. For each guest instru
 code begins) it requires:
   - a store that marks (all but main's through SP): one call of occ_w<bits> or occ_l<bits> for each register it stores, of its
     width, occ_l for an ordered one; the address put in r11 right before, the second of a pair's its width further on;
+    main's may be in the function itself instead (In.inl): `inline` says what must stand there, instruction for instruction;
   - main's store through SP: as many plain writes of that width, and no call;
   - anything else: neither. A plain write goes to the context (its register, 0 to 847, no index) or to the frame (rsp).
   - no SSE instruction with memory that wants 16-byte alignment (Ctx promises 8): UNALIGNED are those that do not;
@@ -99,6 +100,31 @@ def without_tables(path, rows):
     return path + '.nop', jumps
 
 
+def inline(body, i):
+    """The plain write body[i] as a marked store of main's: (its place in memory, the rows after it that are its mark), or None.
+    cmp value, m; je over; mov value, m (16 bytes: movups m, xmm5; pcmpeqb; pmovmskb; addw $1; je; movups xmm, m), then the same address
+    in r11, its bits 8 to 36, and a 1 written there in the table at 0x10000000."""
+    _at, op, (value, m), _s = body[i]
+    q = MEM.search(m)
+    text = lambda k: ' '.join([body[k][1], ','.join(body[k][2])]) if 0 <= k < len(body) else ''
+    if text(i + 2) != 'shlq $27,%r11' or text(i + 3) != 'shrq $35,%r11' or text(i + 4) != 'movb $1,268435456(%r11)' or i + 5 >= len(body):
+        return None
+    if body[i + 1][1] == 'leaq':
+        if body[i + 1][2] != [m, '%r11']:
+            return None
+    elif body[i + 1][1] != 'movq' or body[i + 1][2] != [q.group(2), '%r11'] or q.group(1):
+        return None
+    over = re.search(r'\+0x([0-9a-f]+)>', body[i - 1][2][0]) if body[i - 1][1] == 'je' else None
+    if not over or body[0][0] + int(over.group(1), 16) != body[i + 5][0]:
+        return None
+    if op == 'movups':
+        if [text(i - 5), text(i - 4), text(i - 3), text(i - 2)] != ['movups %s,%%xmm5' % m, 'pcmpeqb %s,%%xmm5' % value, 'pmovmskb %xmm5,%r10d', 'addw $1,%r10w'] or value == '%xmm5':
+            return None
+    elif body[i - 2][1:3] != ['cmp' + op[3:], [value, m]] or value[0] != '%':
+        return None
+    return (int(q.group(1) or '0', 0), q.group(2)), 4
+
+
 def check(path, lines, code, script):
     rows = sorted(struct.iter_unpack('<II', open(lines, 'rb').read()), key=lambda r: r[0])   # (of equal places the last is the one with the code)
     path, jumps = without_tables(path, rows)
@@ -149,13 +175,18 @@ def check(path, lines, code, script):
         if k < len(rows) and rows[k][0] < place:
             k += 1
         places.update(row[0] for row in body)
-        for place, op, args, sym in body:
+        skip = 0
+        for i, (place, op, args, sym) in enumerate(body):
             if k < len(rows) and rows[k][0] <= place:
                 settle()
                 while k + 1 < len(rows) and rows[k + 1][0] <= place:
                     k += 1
                 pc = rows[k][1]
                 k += 1
+            if skip:                                       # (a mark `inline` has seen: none of its rows begins an instruction)
+                skip -= 1
+                prev = (place, op, args, sym)
+                continue
             if op.startswith('call') and sym:
                 if sym.startswith(('occ_w', 'occ_l')):
                     t = sym[5:].split('_')
@@ -185,7 +216,12 @@ def check(path, lines, code, script):
                         if len(base) > 1 or not 0 <= d < 848:
                             bad.append((name, hex(place), 'a write beside the context: %s %s' % (op, args), [], []))
                     else:
-                        plain.append(WIDTH.get(op, 0))
+                        it = None if script or len(args) != 2 else inline(body, i)
+                        if it:
+                            calls.append(('w', WIDTH.get(op, 0), it[0]))
+                            skip = it[1]
+                        else:
+                            plain.append(WIDTH.get(op, 0))
             prev = (place, op, args, sym)
         settle()
     bad += [('', hex(at), 'a jump table\'s entry that is no instruction: %x' % to, [], []) for at, to in jumps if to not in places]

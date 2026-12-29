@@ -30,7 +30,7 @@ FAULTS = [
     ('the index not extended', [('ext(j, t, x, n->sk); x = t;', 'mov_rr(j, t, x, 1); x = t;')], (M, S), 'R'),
     ('an ordered store that compares first', [('n->op == I_STLR ? \'l\' : \'w\'', '\'w\'')], (M,), 'CSR'),
     ('another register\'s value stored', [('int g = q ? n->ra : n->rd, sz = n->sz, vec', 'int g = q ? n->rd : n->rd == 3 ? 4 : n->rd, sz = n->sz, vec')], (M, S), 'CR'),
-    ('flags lost at a mark', [('        return;\n    }\n    clob(j);\n    if (!vec) {\n', '        return;\n    }\n    if (!vec) {\n')], (M, S), 'CR'),
+    ('flags lost at a mark', [('        return;\n    }\n    clob(j);\n    int here', '        return;\n    }\n    int here')], (M, S), 'CR'),
     ('flags lost at a tail call', [('    pend(j, FLAGS); j->s.fl = FL_SLOT; flags_ok(j, FLAGS);\n', '    j->s.fl = FL_SLOT; flags_ok(j, FLAGS);\n')], (M, S), 'CR'),
     ('a register not written back before a call', [('    vflush(j); clob(j); flush(j, ~0u);\n', '    vflush(j); clob(j); flush(j, ~2u);\n')], (M, S), 'CR'),
     ('a vector register not written back before a call', [('    vflush(j); clob(j); flush(j, ~0u);\n', '    clob(j); flush(j, ~0u);\n')], (M,), 'CR'),
@@ -43,6 +43,14 @@ FAULTS = [
     ('an indirect call\'s address in the wrong place', [('    call_sym(j, symbol(j, "occ_target")); loses(j, RAX);\n', '    lea(j, RDX, M(RDX, 4), 1); call_sym(j, symbol(j, "occ_target")); loses(j, RAX);\n')], (M,), 'R'),
     ('a read into xzr left out', [('if (rd == ZR) { load(j, alloc(j, 0), m, n->sz, n->sgn, n->to64); writeback', 'if (rd == ZR) { writeback')], (M,), 'C'),
     ('some reads 8 bytes further on', [('        load(j, d, m, n->sz, n->sgn, n->to64); def(', '        if (n->imm == 16) m.d += 8;\n        load(j, d, m, n->sz, n->sgn, n->to64); def(')], (M, S), 'CR'),
+    # the marks made in the functions themselves (RECOMP_OCC_INL=2; without it: no effect)
+    ('in line: the mark of the block before', [('b4(j, R1_BT); b1(j, 1);', 'b4(j, R1_BT - 1); b1(j, 1);')], (M,), 'SR'),
+    ('in line: bits 9 to 36', [('sh_ri(j, SHR, R11, 35, 1);', 'sh_ri(j, SHR, R11, 36, 1);')], (M,), 'SR'),
+    ('in line: a changed value stored without its mark', [('b1(j, 0x74); b1(j, 0); u32 at', 'b1(j, 0x75); b1(j, 0); u32 at')], (M,), 'SR'),
+    ('in line: only four bytes of eight compared', [('else rm_m(j, sz == 1 ? 0x66 : 0, sz == 3, 0x39, s, m, 0);', 'else rm_m(j, sz == 1 ? 0x66 : 0, 0, 0x39, s, m, 0);')], (M,), 'SR'),
+    ('in line: the mark of 256 bytes further on', [('else store(j, m, s, sz);\n    lea(j', 'else store(j, m, s, sz);\n    if (n->imm == 16) m.d += 256;\n    lea(j')], (M,), 'CSR'),
+    ('in line: another register\'s value', [('else if (here && j->s.h[g] >= 0) s_ = use(j, g);', 'else if (here && j->s.h[g] >= 0) s_ = use(j, n->rn);')], (M,), 'CR'),
+    ('in line: 16 bytes taken for the same when they are not', [('b1(j, 1);        /* (all sixteen', 'b1(j, 2);        /* (all sixteen')], (M,), 'SR'),
 ]
 CHECK = '#define WRONG(why) do { if'
 

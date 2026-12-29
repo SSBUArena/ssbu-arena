@@ -89,7 +89,7 @@ WOF_OBJ_DIRS = ('obj_r1', 'obj_r1_big', NRO_OBJ)
 # own compiler (tools/occ, staged as work\occ only then; its objects in work\<OCC_OBJ>), clang gets the others. The switch is part of
 # the DLL's game code (tools/lifter/game_code.py): a build with it and one without it do not play together.
 OCC_OBJ = 'obj_occ'
-OCC_SETTINGS = ('RECOMP_OCC_LIST', 'RECOMP_OCC_COUNT', 'RECOMP_OCC_REFUSE')
+OCC_SETTINGS = ('RECOMP_OCC_LIST', 'RECOMP_OCC_COUNT', 'RECOMP_OCC_REFUSE', 'RECOMP_OCC_INL')
 
 
 # what our compiler does not stand for (occ_build.py flags()): with one of these in the environment the default is off

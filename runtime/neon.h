@@ -279,8 +279,9 @@ static inline void v_stn(Ctx *c, uint64_t a, int rt, int n, int sz, int q) {
     RT_LANES(i, 0, count, RT_LANES(k, 0, n, {
             uint64_t v = vget(&c->v[(rt + k) & 31], sz, i);
             MR(a + (uint64_t)((i * n + k) * es), v, 0, es, 1);      /* (R1_MEMO: each element with its value) */
-            R1M(a + (uint64_t)((i * n + k) * es), (uint64_t)es);
+            R1M_B(a + (uint64_t)((i * n + k) * es), (uint64_t)es);
             memcpy((void *)(uintptr_t)(a + (uint64_t)((i * n + k) * es)), &v, (size_t)es);
+            R1M_A(a + (uint64_t)((i * n + k) * es), (uint64_t)es);
         }))
 }
 

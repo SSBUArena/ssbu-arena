@@ -84,7 +84,10 @@ static void rbg_tw_move(int out);                     /* (round 14, below) */
  * A later rollback whose state was not captured loads
  * the newest older one and runs a frame or two more. SSBU_RB_NET_KEEP: before a load, 1 = a capture with the threads kept
  * held (the old way), 2 = the threads held without a capture (default; the capture was thrown away by the load), 0 = neither. */
-static int g_rbg_recap = -1, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first;
+/* (29/12) 8 = 7, and in a rollback of SSBU_RB_NET_RECAP_MIN frames or more (default 4) also the state of the newest frame with both pads
+ * known: with 7 a second wrong guess soon after such a rollback finds no state between the one just loaded and the newest, and goes back
+ * to the first: 6 frames late became 9 to 12 frames again in half of the rollbacks. */
+static int g_rbg_recap = -1, g_rbg_recap_min = 4, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first;
 static double g_rbg_t_pre, g_rbg_t_load, g_rbg_t_rerun, g_rbg_t_recap, g_rbg_t_pass0; static long long g_rbg_n_rerun, g_rbg_n_recap;
 
 /* (hs14) every capture of the match tells the ring the oldest frame a rollback may still need (r1_ring.c g_rg_need): the
@@ -285,6 +288,9 @@ static int rbg_real_skip(long long i) {      /* SSBU_RB_CAPSKIP=<n> (n >= 2): a 
     if (g_rbg_dcfit_force) { g_rbg_dcfit_force = 0; g_rbg_capskip_run = 0; return 0; }      /* (SSBU_RB_NET_DCFIT=2) a re-run capture was dropped */
     int skip = g_rbg_capskip_on && g_rg_ready && !g_rg_short && g_rbg_pend <= 0 && g_rg_count > 0 && rbn_confirmed() > i
             && (g_rbg_capskip_on < 2 || g_rbg_capskip_run < g_rbg_capskip_on);
+    /* (29/12, option) SSBU_RB_CAPEVERY=<n>: a real pass's state kept only every n frames (as OpenSmash, 2): less to save, a rollback up to n - 1 frames longer */
+    static int every = -1; if (every < 0) { const char *e = getenv("SSBU_RB_CAPEVERY"); every = e ? atoi(e) : 1; }
+    if (!skip && every > 1 && g_rg_ready && !g_rg_short && g_rbg_pend <= 0 && g_rg_count > 0 && g_rbg_capskip_run < every - 1) skip = 1;
     g_rbg_capskip_run = skip ? g_rbg_capskip_run + 1 : 0;
     return skip;
 }
@@ -618,9 +624,8 @@ static void rbg_herolog(const char *why, long long i) {
     for (int k = 0; k < 9 && tok; k++) at += snprintf(t + at, sizeof t - at, " %llx", (unsigned long long)q[k]);
     if (vok) { const uint64_t *w = (const uint64_t *)(cur + 24 + 0x48); at += snprintf(t + at, sizeof t - at, " | [+8][0..1] %llx %llx %llx %llx", (unsigned long long)w[0], (unsigned long long)w[1], (unsigned long long)w[2], (unsigned long long)w[3]); }
     {   uint64_t o = g_rbg_hl_v - 0x7100000000ull; int pm = pm2 && *pm2 ? (*pm2)[o >> 12] : -1, ph = g_m2h ? g_m2h[o >> 12] : -1, lv = -1, lg = -1;
-        if (g_l2 && rbg_hl_ok((uint64_t)(uintptr_t)(g_l2 + (o >> 6)), 1)) lv = g_l2[o >> 6];
-        if (g_l2 && rbg_hl_ok((uint64_t)(uintptr_t)(g_l2 + ((g_rbg_hl_g - 0x7100000000ull) >> 6)), 1)) lg = g_l2[(g_rbg_hl_g - 0x7100000000ull) >> 6];
-        at += snprintf(t + at, sizeof t - at, " | marks: page dll %d other %d, line value %d guard %d (lines %d)", pm, ph, lv, lg, g_lines); }
+        if (g_bm2) { lv = g_bm2[o >> 12] >> (o >> 8 & 15) & 1; o = g_rbg_hl_g - 0x7100000000ull; lg = g_bm2[o >> 12] >> (o >> 8 & 15) & 1; }
+        at += snprintf(t + at, sizeof t - at, " | marks: page dll %d other %d, block of the value %d, guard %d (loads by blocks %d)", pm, ph, lv, lg, g_lines); }
     LOG("r1: HEROLOG %s frame %lld pass %s left %d: guard %016llx value type %llx ptr %llx table%s%s\n", why, i,
         g_ra_phase == 2 ? "rerun" : "real", g_ra_phase == 2 ? g_rgs_left : 0, (unsigned long long)*(uint64_t *)(cur + 16),
         (unsigned long long)*(uint64_t *)cur, (unsigned long long)p, tok ? ":" : " (not readable)", t);
@@ -1012,7 +1017,7 @@ static void rbg_step_body(Ctx *c) {
     if (g_rbg_ad_active) rbg_adapt_step();               /* (round 17, SSBU_RB_PIN_ADAPT) */
     if (g_rbg_defcap >= 0 && g_rbg_defcap != i) { g_rbg_defcap = -1; g_rbg_dc_drop++; }      /* (rb-8ms, RECAP=7) never made (no wait came): dropped */
     if (g_rbg_wdfix < 0) { const char *e = getenv("SSBU_RB_NET_WDFIX"); g_rbg_wdfix = !e || atoi(e) != 0; e = getenv("SSBU_RB_NET_DETAIL"); g_rbg_detail = e && atoi(e) > 0;
-        e = getenv("SSBU_RB_NET_RECAP"); g_rbg_recap = e ? atoi(e) : 7;      /* (rb-8ms: 7, the last re-run pass captured in the wait; =3 at once as before) */ e = getenv("SSBU_RB_NET_KEEP"); g_rbg_keep = e ? atoi(e) : 2; }
+        e = getenv("SSBU_RB_NET_RECAP"); g_rbg_recap = e ? atoi(e) : 7;      /* (rb-8ms: 7, the last re-run pass captured in the wait; =3 at once as before) */ { const char *m = getenv("SSBU_RB_NET_RECAP_MIN"); if (m && *m) g_rbg_recap_min = atoi(m); } e = getenv("SSBU_RB_NET_KEEP"); g_rbg_keep = e ? atoi(e) : 2; }
     if (g_rbg_wdfix) g_ra_wd_pause = 1;                 /* (until H2 lets the workers go: r1_state.c ra_kick2) */
     if (g_rbg_wd_before != g_ra_wd_fired) { if (g_rg_ready) LOG("r1: RB NET: the task-worker watchdog let them go before the safe point of frame %lld (%lld times so far)\n", i, g_ra_wd_fired); g_rbg_wd_before = g_ra_wd_fired; }
     if (g_rbg_in_match == 3) return;                    /* (R3 lwr, run lwr2: both games crashed here) a room fight already running stays one until its fight-off:
@@ -1190,10 +1195,11 @@ static void rbg_step_body(Ctx *c) {
         else if (i < cf) want = 0;
         else if (g_rbg_recap == 0) want = 1;
         else if (g_rbg_recap == 2) want = ((i - g_rbg_recap_first) & 1) == 0;
+        else if (g_rbg_recap == 8) want = i == g_rbg_recap_first && g_rbg_cur_k >= g_rbg_recap_min;
         else if (g_rbg_recap == 3 || g_rbg_recap == 7) want = 0;           /* (3: the last one only; a later rollback may load the state this one loaded; 7: the last one, in the wait) */
         else if (r4) want = i == g_rbg_recap_first;
         else want = i == g_rbg_recap_first;
-        if (want && g_rbg_recap == 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
+        if (want && g_rbg_recap >= 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
             int fit = rbg_dcfit_mode(); double left = g_rbg_next > 0 ? g_rbg_next - now_ms() : 1e9;
             if (fit && left < g_rbg_dcfit_ms && (g_rbg_wrb_pend || g_rbg_gorb || g_rbg_dcfit_all)) {      /* (rb-lowdelay, SSBU_RB_NET_DCFIT) too little of the wait left: not deferred */
                 if (fit == 2) { want = 0; g_rbg_dcfit_drop++; g_rbg_dcfit_force = 1; }      /* dropped: the next real pass's capture takes these pages too */

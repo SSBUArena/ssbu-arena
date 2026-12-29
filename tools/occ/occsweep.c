@@ -2,7 +2,8 @@
  * code from the same states, in one process. The interpreter runs an instruction at a time: Arena's own C statement for it
  * (sweep_fn: recomp.py's text, runtime.h, compiled by clang with the game's flags), branches, calls and pc-relative words
  * here. Compared: every register, every byte written, what each callee and each trap is given, the flags where another
- * function goes on with them - and the PAGE MARKS: both maps of the rollback, a missing mark and one too many alike.
+ * function goes on with them - and the MARKS of what was written: the game's table of 256-byte blocks (R1_GAMEDLL), a script
+ * module's two page maps; a missing mark and one too many alike.
  * What is not run is known: for each instruction, whether a run that agreed to its end executed it, and its branch's ways.
  * Usage: occsweep <image> <base, hex> <folder> <first> <last> <states> <seed> <code file> <coverage out>
  * Memory: a page appears where a pointer goes, filled from its address alone; the image is copy-on-write. A callee is a stub
@@ -24,7 +25,7 @@ uint8_t *r1_m1, *r1_m2;
 uint64_t r1_lo1, r1_n1, r1_n2;
 __declspec(dllexport) int rt_cpu_fma, rt_cpu_ssse3;             /* as game_shim.c sets them: the build's own vector code is the reference */
 __declspec(dllexport) uint8_t rt_rsqrte_tab[384], rt_recpe_tab[256];
-int r1_mcmp, r1_fmazero = 1, r1_sh = 12;       /* r1_sh: what one mark stands for: a page, or (fine rounds: OCCSWEEP_FINE) one byte */
+int r1_mcmp, r1_fmazero = 1, r1_sh = 12;       /* r1_sh: what one mark stands for: a page (the game: 256 bytes), or (fine rounds: OCCSWEEP_FINE) one byte */
 
 #define HEAP_MASK 0x7FFF0ull
 #define HEAPS 0x7E00000000ull
@@ -318,6 +319,25 @@ static u64 address_made(const CONTEXT *x) {
     return a + (u64)(i64)d;
 }
 static u8 *fine1, *fine2;                                      /* fine rounds: a map byte for every byte of the two windows */
+#ifdef R1_GAMEDLL
+/* The game's table (runtime.h R1_BT), in the fine rounds with a byte for every byte of an address's low 29 bits (occsweep.py `finer`):
+   reserved whole, a page appears at the first mark in it and is in the list, so every mark a run left is found, wherever it is. */
+static const u64 tab = R1_BT, tab_bytes = R1_BT_BYTES; static u64 tabbed[8192]; static u32 ntabbed;
+static int tab_page(u64 p) { if (ntabbed == 8192 || !VirtualAlloc((void *)p, PAGE, MEM_COMMIT, PAGE_READWRITE)) return 0; tabbed[ntabbed++] = p; return 1; }
+static u64 tab_marks(u64 *n) {
+    u64 h = 0;
+    for (u32 j = 0; j < ntabbed; j++) {
+        u8 *m = (u8 *)tabbed[j]; u64 at = tabbed[j] - tab;
+        for (u64 i = 0; i < PAGE; i += 64) {
+            const u64 *v = (const u64 *)(m + i);
+            if (!(v[0] | v[1] | v[2] | v[3] | v[4] | v[5] | v[6] | v[7])) continue;
+            for (u64 k = i; k < i + 64; k++) if (m[k]) { h += mix(at + k) * m[k]; ++*n; if (dump) printf("marked %llx\n", (unsigned long long)((at + k) << r1_sh)); m[k] = 0; }
+        }
+    }
+    if (ntabbed > 64) { for (u32 j = 0; j < ntabbed; j++) VirtualFree((void *)tabbed[j], PAGE, MEM_DECOMMIT); ntabbed = 0; }
+    return h;
+}
+#endif
 static LONG CALLBACK on_page(EXCEPTION_POINTERS *e) {
     EXCEPTION_RECORD *r = e->ExceptionRecord;
     if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
@@ -325,6 +345,9 @@ static LONG CALLBACK on_page(EXCEPTION_POINTERS *e) {
     if (!a && r->ExceptionInformation[0] != 8) { u64 m = address_made(e->ContextRecord); if ((u64)((i64)(m << 16) >> 16) != m) a = ~0ull; }
     fault_at = a;
     if (r->ExceptionInformation[0] == 8 || a < 0x10000 || a >= 0x7FFFFFFE0000ull) return EXCEPTION_CONTINUE_SEARCH;
+#ifdef R1_GAMEDLL
+    if (a - tab < tab_bytes) return tab_page(p) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+#endif
     if (fine1 && (a - (u64)fine1 < r1_n1 || a - (u64)fine2 < r1_n2)) return VirtualAlloc((void *)p, PAGE, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
     if (a >= base && a < base + image_size) {
         DWORD old;
@@ -481,7 +504,11 @@ static void one(Guest *fn, u64 seed, u32 way, u64 rp, struct End *e) {   /* (way
     e->at = e->fault == EXCEPTION_ACCESS_VIOLATION ? fault_at : 0;
     if (dump) printf("-- ends %llx@%llx, %llu calls, at %llx (the reference's last)\n", (unsigned long long)e->fault, (unsigned long long)e->at, (unsigned long long)calls, (unsigned long long)(base + here));
     e->calls = calls; e->trace = trace; e->flags = tailed && !e->fault ? lastflags : 0;
-    e->marked = 0; e->marks = fine1 ? fine_marks(&e->marked) : marks_of(map1, 0, z1, HEAPS, &e->marked) + marks_of(map2, s2, z2, 0x7100000000ull, &e->marked);
+    e->marked = 0;
+#ifdef R1_GAMEDLL
+    e->marks = tab_marks(&e->marked); if (0)
+#endif
+    e->marks = fine1 ? fine_marks(&e->marked) : marks_of(map1, 0, z1, HEAPS, &e->marked) + marks_of(map2, s2, z2, 0x7100000000ull, &e->marked);
     settle(&e->written, &e->writes);
 }
 static int same_end(const struct End *a, const struct End *b) {
@@ -562,12 +589,17 @@ int main(int argc, char **argv) {
     z1 = 0x3000 + 128; z2 = ((((base + image_size + 0xFFF) >> 12) - 0x7100000) + 128 + 63) & ~63ull;
     s2 = (base - 0x7100000000ull) >> 12 & ~63ull; map1 = calloc(z1, 1); map2 = calloc(z2, 1); r1_m1 = map1 + 64; r1_m2 = map2 + 64;
     r1_lo1 = HEAPS; r1_n1 = 0x3000000; r1_n2 = ((base + image_size) & ~0xFFFull) - 0x7100000000ull;
+#ifdef R1_GAMEDLL
+    r1_sh = getenv("OCCSWEEP_FINE") ? 0 : 8;
+    if (VirtualAlloc((void *)tab, tab_bytes, MEM_RESERVE, PAGE_READWRITE) != (void *)tab) { fprintf(stderr, "no room for the marks at %llx\n", LL(tab)); return 2; }
+#else
     if (getenv("OCCSWEEP_FINE")) {
         r1_sh = 0; fine1 = VirtualAlloc(NULL, r1_n1 + PAGE, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE); fine2 = VirtualAlloc(NULL, r1_n2 + PAGE, MEM_RESERVE, PAGE_READWRITE);
         if (!fine1 || !fine2) { fprintf(stderr, "no room for the fine maps\n"); return 2; }
         for (rich = 0; rich < 2; rich++) if (!VirtualAlloc(fine1 + (HEAP - HEAPS), HEAP_SIZE, MEM_COMMIT, PAGE_READWRITE)) return 2;
         r1_m1 = fine1; r1_m2 = fine2;
     }
+#endif
     for (u32 a = 128; a < 512; a++) rt_rsqrte_tab[a - 128] = (u8)recip_sqrt_estimate(a);
     for (u32 a = 256; a < 512; a++) rt_recpe_tab[a - 256] = (u8)recip_estimate(a);
     rt_cpu_fma = IsProcessorFeaturePresent(39) != 0; rt_cpu_ssse3 = IsProcessorFeaturePresent(36) != 0;   /* (AVX: every PC of ours with it has FMA3) */

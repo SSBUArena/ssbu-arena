@@ -27,25 +27,29 @@ occ_test_call:
     + ''.join('    movups %d(%%rsp), %%xmm%d\n' % (16 * (k - 6), k) for k in range(6, 16)) + '''    addq $0xc8, %rsp
 ''' + ''.join('    popq %%%s\n' % r for r in 'r15 r14 r13 r12 rdi rsi rbp rbx'.split()) + '    retq\n'
 
-# (name, [(text in occ_marks.S, instead, how many times it is there)], only with the game DLL's flags)
+# (what, [(text in occ_marks.S, instead, how many times it is there)], the build it is for: 'game', 'modules' or both)
 FAULTS = [
-    ('a mark left out', [('    addq    r1_m1(%rip), %rax\n    movb    $1, (%rax)\n', '', 1)], 0),
-    ('the second window\'s mark left out', [('    addq    r1_m2(%rip), %rax\n    movb    $1, (%rax)\n', '', 1)], 0),
-    ('the mark of the page before', [('    addq    r1_m1(%rip), %rax\n    movb    $1, (%rax)\n', '    addq    r1_m1(%rip), %rax\n    movb    $1, -1(%rax)\n', 1)], 0),
-    ('a store over two pages marks one', [('    ja      21f\n', '', 1)], 0),
-    ('the second page looked for a byte late', [('$(0x1000 - \\bytes)', '$(0x1001 - \\bytes)', 1)], 0),
-    ('the second page of a store at a page\'s end marked for nothing', [('$(0x1000 - \\bytes)', '$(0xfff - \\bytes)', 1), ('MARK    (\\bytes - 1)', 'MARK    \\bytes', 1)], 0),
-    ('the mark after the store', [('    MARK    0\n', '    \\ins\n    MARK    0\n', 1)], 0),
-    ('an ordered store that compares', [('    MARKED  occ_l32, 4, movl %r10d, (%r11)\n', '    MARKED  occ_x32, 4, movl %r10d, (%r11)\n    .globl occ_l32\nocc_l32:\n    cmpl %r10d, (%r11)\n    jne occ_x32\n    retq\n', 1)], 0),
-    ('r1_mcmp not looked at', [('    cmpl    $0, r1_mcmp(%rip)\n    je      \\slow\n', '', 1)], 1),
-    ('the compare of half the value', [('cmpq %r10, (%r11)', 'cmpl %r10d, (%r11)', 1)], 1),
-    ('the compare of 16 bytes sees 8', [('cmpl    $0xffff, %r10d', 'cmpb    $0xff, %r10b', 1)], 1),
-    ('an unchanged store not made', [('    movq    %r10, (%r11)\n    retq\n', '    retq\n', 1)], 1),
-    ('the window\'s end taken in', [('    cmpq    r1_n1(%rip), %rax\n    jae     11f', '    cmpq    r1_n1(%rip), %rax\n    ja      11f', 1)], 0),
-    ('a register lost', [('    popq    %rax\n    retq\n.if', '    leaq 8(%rsp), %rsp\n    retq\n.if', 1)], 0),
-    ('an indirect call: the word not compared', [('    cmpq    %r10, %r11\n    jne     1f\n', '', 1)], 1),
-    ('an indirect call: 32 bits of the address compared', [('    cmpq    %r10, %r11\n', '    cmpl    %r10d, %r11d\n', 1)], 1),
-    ('an indirect call: the offset not signed', [('    movslq  %eax, %rax\n', '    movl    %eax, %eax\n', 1)], 1),
+    ('a mark left out', [('    movb    $1, 0x10000000(%r11)\n', '', 1)], 'game'),
+    ('the mark of the block after', [('    movb    $1, 0x10000000(%r11)\n', '    movb    $1, 0x10000001(%r11)\n', 1)], 'game'),
+    ('the block of a store\'s last byte', [('    shrq    $8, %r11\n', '    addq    $7, %r11\n    shrq    $8, %r11\n', 1)], 'game'),
+    ('the mark before the store', [('    \\mov    \\reg, (%r11)\n    BLOCK\n', '    pushq   %r11\n    BLOCK\n    popq    %r11\n    \\mov    \\reg, (%r11)\n', 1)], 'game'),
+    ('the table\'s end not kept', [('    andl    $0x1fffffff, %r11d\n', '    andl    $0x0fffffff, %r11d\n', 1)], 'game'),
+    ('an ordered store that compares', [('    \\mov    \\reg, (%r11)\n    BLOCK\n', '    \\cmp    \\reg, (%r11)\n    je      1f\n    \\mov    \\reg, (%r11)\n    BLOCK\n1:\n', 1)], 'game'),
+    ('the compare of 32 bits for every size', [('    \\cmp    \\reg, (%r11)\n    jne', '    cmpl    %r10d, (%r11)\n    jne', 1)], 'game'),
+    ('the compare of 16 bytes sees 8', [('cmpl    $0xffff, %r10d', 'cmpb    $0xff, %r10b', 1)], 'game'),
+    ('a register lost', [('    shrq    $8, %r11\n', '    movq    %r11, %rax\n    shrq    $8, %r11\n', 1)], 'game'),
+    ('a mark left out', [('    addq    r1_m1(%rip), %rax\n    movb    $1, (%rax)\n', '', 1)], 'modules'),
+    ('the second window\'s mark left out', [('    addq    r1_m2(%rip), %rax\n    movb    $1, (%rax)\n', '', 1)], 'modules'),
+    ('the mark of the page before', [('    addq    r1_m1(%rip), %rax\n    movb    $1, (%rax)\n', '    addq    r1_m1(%rip), %rax\n    movb    $1, -1(%rax)\n', 1)], 'modules'),
+    ('a store over two pages marks one', [('    ja      21f\n', '', 1)], 'modules'),
+    ('the second page looked for a byte late', [('$(0x1000 - \\bytes)', '$(0x1001 - \\bytes)', 1)], 'modules'),
+    ('the second page of a store at a page\'s end marked for nothing', [('$(0x1000 - \\bytes)', '$(0xfff - \\bytes)', 1), ('MARK    (\\bytes - 1)', 'MARK    \\bytes', 1)], 'modules'),
+    ('the mark after the store', [('    MARK    0\n', '    \\ins\n    MARK    0\n', 1)], 'modules'),
+    ('the window\'s end taken in', [('    cmpq    r1_n1(%rip), %rax\n    jae     11f', '    cmpq    r1_n1(%rip), %rax\n    ja      11f', 1)], 'modules'),
+    ('a register lost', [('    popq    %rax\n    retq\n.if', '    leaq 8(%rsp), %rsp\n    retq\n.if', 1)], 'modules'),
+    ('an indirect call: the word not compared', [('    cmpq    %r10, %r11\n    jne     1f\n', '', 1)], 'game'),
+    ('an indirect call: 32 bits of the address compared', [('    cmpq    %r10, %r11\n', '    cmpl    %r10d, %r11d\n', 1)], 'game'),
+    ('an indirect call: the offset not signed', [('    movslq  %eax, %rax\n', '    movl    %eax, %eax\n', 1)], 'game'),
 ]
 
 
@@ -73,7 +77,7 @@ def main():
             if t.count(a) != n:
                 sys.exit('%s: its text is there %d times' % (what, t.count(a)))
             t = t.replace(a, b)
-        jobs += [(what, name, 'fault%d_%s' % (k, name), t, flags) for name, flags in (both[:1] if only else both)]
+        jobs += [(what, name, 'fault%d_%s' % (k, name), t, flags) for name, flags in both if name == only]
     ok = True
     with ThreadPoolExecutor(2) as pool:                    # (two at a time, idle priority: the machine is shared)
         for (what, name, *_), (code, out) in zip(jobs, pool.map(lambda j: build(work, *j[2:]), jobs)):

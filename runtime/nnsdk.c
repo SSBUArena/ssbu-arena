@@ -105,7 +105,7 @@ static void ldn_MakeIpv4Address(Ctx *c) { RET(((A0 & 0xff) << 24) | ((A1 & 0xff)
 /* ---- nn::os: virtual memory, used by the game's own allocator (jemalloc) */
 /* cxxrt_guest_region, cxxrt_mem_changed: nncxxrt.c (P3) */      // PR #2 (jfb112697): prototypes now in hostrt.h (cxxrt_mem_changed takes the range)
 static void os_AllocateAddressRegion(Ctx *c) {
-    void *p = VirtualAlloc(NULL, (SIZE_T)A1, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);      /* write watch: nvn_gl.c asks the OS which texture pages were written (P3) */
+    void *p = r1_low_alloc(A1 >= 1ull << 34 ? R1_PUT_GAME : R1_PUT_SMALL, (SIZE_T)A1, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);      /* write watch: nvn_gl.c asks the OS which texture pages were written (P3) */
     if (p) cxxrt_guest_region((uint64_t)(uintptr_t)p, A1);
     rt_memtag("guest_address_region", p, A1);      /* (round 19) SSBU_MEMTAG */      /* nncxxrt.c: readable checks inside this region are remembered (P3) */
     wr64(A0, (uint64_t)p);

@@ -59,22 +59,22 @@ void guest_svc(Ctx *c, uint32_t number);
  * byte-per-page map, so a save knows exactly which pages the simulation wrote. Two windows: the game's address region
  * (r1_lo1, r1_n1 bytes; set by the runtime) and the image / module area 0x7100000000.. (r1_n2 bytes). Both start empty
  * (n = 0): nothing is marked until the runtime sets them. Without R1_MARK: no code. */
-#if defined(R1_MARK) && defined(R1_LINEMARK)
-/* (round 10) SSBU_RB_LINES, the rollback game DLL built with -DR1_LINEMARK (rb8ms/build_dll8.sh <name> lines): every marked store also
- * marks its 64-byte line in a byte-per-line map (r1_l1 / r1_l2, set by the runtime before r1_n1), so a ring load can write back only
- * the lines the game DLL wrote since the last load (r1_ring.c rg_load_list), not whole pages. A store over a line boundary marks the
- * line of its last byte too (and every line between: never for the store sizes of the lifted code). Plain byte stores: no race between
- * threads. The runtime gives the other writers (exe, script modules, the stacks' write watch) their own page maps: their pages are
- * written back whole. */
-extern __declspec(dllexport) uint8_t *r1_m1, *r1_m2, *r1_l1, *r1_l2;
-extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;
-static inline void r1m(uint64_t a) {
-    uint64_t o = a - r1_lo1;
-    if (o < r1_n1) { r1_m1[o >> 12] = 1; r1_l1[o >> 6] = 1; }
-    else { o = a - 0x7100000000ull; if (o < r1_n2) { r1_m2[o >> 12] = 1; r1_l2[o >> 6] = 1; } }
-}
-#define R1M(a, n) do { r1m(a); if ((n) > 1 && (((a) & 63) + (n) > 64)) { r1m((a) + (n) - 1); \
-    if ((n) > 65) for (uint64_t _q1 = ((a) | 63) + 1; _q1 < (a) + (n) - 1; _q1 += 64) r1m(_q1); } } while (0)
+/* THE GAME DLL'S MARKS (R1_GAMEDLL): one byte for each 256-byte block, in a table at a fixed address (R1_BT), set to 1 by every store
+ * that changes something (compiled code: tools/occ/occ_marks.S; C code: here). No window to look at and no second mark: a mark stands
+ * for the block of the store's first byte and for the 15 bytes after that block, so a store over two blocks (or two pages) needs no
+ * check. The table covers 0x6000000000 .. 0x7fffffffff, where the runtime puts what the game writes (R1_LOW, nnsdk.c); an address
+ * outside (a host buffer lent to the game) marks some other block, which costs one page looked at for nothing and is never wrong.
+ * The runtime reserves the table before the DLL is loaded, commits it page by page at the first mark (r1_state.c bt_veh) and turns
+ * the marks into its page maps at each sweep (bt_fold). The script modules and the exe keep the page maps below.
+ * The idea and the block's size are AlephZeroChill's (osu-dragoon runtime/rt_marks.h, GPL-3.0; Dragoon, MIT). */
+#define R1_BT 0x10000000ull
+#define R1_BT_MASK 0x1fffffffu
+#define R1_BT_BYTES 0x20000000ull
+#define R1_LOW 0x6000000000ull
+#define R1_LOW_BYTES 0x2000000000ull
+#define R1_BT_OF(a) ((uint8_t *)(uintptr_t)(R1_BT + (((uint64_t)(a) >> 8) & R1_BT_MASK)))
+#if defined(R1_MARK) && defined(R1_GAMEDLL) && !defined(__cplusplus)
+#define R1M(a, n) ((void)(*R1_BT_OF(a) = 1))
 #elif defined(R1_MARK)
 extern __declspec(dllexport) uint8_t *r1_m1, *r1_m2;
 extern __declspec(dllexport) uint64_t r1_lo1, r1_n1, r1_n2;
@@ -89,15 +89,14 @@ static inline void r1m(uint64_t a) {
 #else
 #define R1M(a, n) ((void)0)
 #endif
-/* (rb-8ms 2026-11-13) SSBU_R1_MARKCMP, the rollback game DLL only (-DR1_GAMEDLL): a plain store first reads the bytes it replaces and
- * marks its page only when they change (r1_mcmp = 1, set by the runtime, r1_state.c mark_bind; 0 = every store marks, as before). A
- * store that leaves memory as it was cannot make the page differ from its newest captured value, so the ring (captures, the load's
- * sweep) needs no mark for it. ~63% of the pages marked in a frame hold the same bytes at the capture (LOADHASH counts): the ones whose
- * every store rewrote the same value drop out of the captures and loads. The store itself is always made (the lazy base takes a page at
- * its first write, read-only pages fault as before). Ordered (stl) and exclusive (stx) stores mark as before. */
+/* THE STORES. In the game DLL a plain one first reads the bytes it replaces: when they stay the same nothing is written and nothing marked
+ * (about 63 % of the pages written in a frame hold the same bytes at its end); else the store, and then its mark (R1M_A). In this order a
+ * thread held between the two costs nothing: the next sweep finds the store. Ordered (stl) and exclusive (stx) stores always write and
+ * mark. Elsewhere (script modules, exe) every store marks its page, before it (R1M_B): it may fault on a page of the ring that is
+ * read-only until its first write, and the mark is there by then. */
 #if defined(R1_MARK) && defined(R1_GAMEDLL) && !defined(__cplusplus)
-extern __declspec(dllexport) int r1_mcmp;
-#define R1MC(a, n, chg) do { if ((chg) || !r1_mcmp) R1M(a, n); } while (0)
+#define R1M_B(a, n) ((void)0)
+#define R1M_A(a, n) R1M(a, n)
 static inline int r1_vchg(uint64_t a, const void *v, int n) {      /* 1 = the n bytes at a differ from v (or n not 1/2/4/8/16) */
     switch (n) {
     case 16: { uint64_t x[2], y[2]; memcpy(x, (const void *)(uintptr_t)a, 16); memcpy(y, v, 16); return ((x[0] ^ y[0]) | (x[1] ^ y[1])) != 0; }
@@ -108,11 +107,11 @@ static inline int r1_vchg(uint64_t a, const void *v, int n) {      /* 1 = the n 
     default: return 1;
     }
 }
-#define R1MW(a, T, v) do { T _o; memcpy(&_o, (const void *)(uintptr_t)(a), sizeof _o); R1MC(a, sizeof(T), _o != (v)); } while (0)
-#define R1MV(a, v, n) R1MC(a, (uint64_t)(n), r1_vchg(a, v, n))
+#define R1_STORE(a, v, n) do { if (r1_vchg(a, v, (int)(n))) { memcpy((void *)(uintptr_t)(a), (v), (size_t)(n)); R1M(a, n); } } while (0)
 #else
-#define R1MW(a, T, v) R1M(a, sizeof(T))
-#define R1MV(a, v, n) R1M(a, (uint64_t)(n))
+#define R1M_B(a, n) R1M(a, n)
+#define R1M_A(a, n) ((void)0)
+#define R1_STORE(a, v, n) do { R1M(a, (uint64_t)(n)); memcpy((void *)(uintptr_t)(a), (v), (size_t)(n)); } while (0)
 #endif
 /* (rb-8ms 14/11, TEST ONLY: game DLL built with -DR1_RDCOUNT, rb8ms/build_dll8.sh <name> rc) every guest load / store calls the
  * runtime's r1_rc_acc while r1_rc_on is set (the runtime sets it inside the functions of RECOMP_RC_FNS on main: rc_test.c, SSBU_RC):
@@ -150,14 +149,14 @@ static inline unsigned r1_mr_tid(void) { unsigned long long t; __asm__("movq %%g
 /* Guest memory is mapped at its real address: a guest pointer is a host pointer. */
 #define DEF_MEM(bits) \
     static inline uint##bits##_t rd##bits(uint64_t a) { uint##bits##_t v; memcpy(&v, (void *)(uintptr_t)a, sizeof v); RC_ACC(a, &v, sizeof v, 0); MR(a, v, 0, sizeof v, 0); return v; } \
-    static inline void wr##bits(uint64_t a, uint##bits##_t v) { RC_ACC(a, &v, sizeof v, 1); MR(a, v, 0, sizeof v, 1); R1MW(a, uint##bits##_t, v); memcpy((void *)(uintptr_t)a, &v, sizeof v); }
+    static inline void wr##bits(uint64_t a, uint##bits##_t v) { RC_ACC(a, &v, sizeof v, 1); MR(a, v, 0, sizeof v, 1); R1_STORE(a, &v, sizeof v); }
 DEF_MEM(8) DEF_MEM(16) DEF_MEM(32) DEF_MEM(64)
 /* Ordered and exclusive loads / stores (LDAR, STLR, LDAXR, LDXR; after stephenjayakar's fb716c2): atomics with the guest's
  * ordering. On x86 they are plain moves; what they add is that the compiler keeps them in order with the accesses around them. */
 #define DEF_ORD(bits) \
     static inline uint##bits##_t lda##bits(uint64_t a) { uint##bits##_t v = __atomic_load_n((uint##bits##_t *)(uintptr_t)a, __ATOMIC_ACQUIRE); RC_ACC(a, &v, sizeof v, 2); MR(a, v, 0, sizeof v, 2); return v; } \
     static inline uint##bits##_t ldx##bits(uint64_t a) { uint##bits##_t v = __atomic_load_n((uint##bits##_t *)(uintptr_t)a, __ATOMIC_RELAXED); RC_ACC(a, &v, sizeof v, 2); MR(a, v, 0, sizeof v, 2); return v; } \
-    static inline void stl##bits(uint64_t a, uint##bits##_t v) { RC_ACC(a, &v, sizeof v, 3); MR(a, v, 0, sizeof v, 3); R1M(a, sizeof v); __atomic_store_n((uint##bits##_t *)(uintptr_t)a, v, __ATOMIC_RELEASE); }
+    static inline void stl##bits(uint64_t a, uint##bits##_t v) { RC_ACC(a, &v, sizeof v, 3); MR(a, v, 0, sizeof v, 3); R1M_B(a, sizeof v); __atomic_store_n((uint##bits##_t *)(uintptr_t)a, v, __ATOMIC_RELEASE); R1M_A(a, sizeof v); }
 DEF_ORD(8) DEF_ORD(16) DEF_ORD(32) DEF_ORD(64)
 
 /* STXR: store only if the location still holds the value the matching LDXR read. Returns 0 on success. */
@@ -167,8 +166,8 @@ void stx_diag(Ctx *c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, 
         if (c->ex_addr != a) { stx_diag(c, a, 0, 0, v, -bits); return 1; } \
         c->ex_addr = ~0ull; \
         RC_ACC(a, &v, bits / 8, 3); MR(a, v, 0, bits / 8, 3); \
-        R1M(a, bits / 8); \
-        if (__sync_bool_compare_and_swap((uint##bits##_t *)(uintptr_t)a, (uint##bits##_t)c->ex_val, v)) { c->ex_fail = 0; return 0; } \
+        R1M_B(a, bits / 8); int done = __sync_bool_compare_and_swap((uint##bits##_t *)(uintptr_t)a, (uint##bits##_t)c->ex_val, v); R1M_A(a, bits / 8); \
+        if (done) { c->ex_fail = 0; return 0; } \
         uint##bits##_t seen; memcpy(&seen, (void *)(uintptr_t)a, sizeof seen); \
         stx_diag(c, a, c->ex_val, seen, v, bits); \
         return 1; \
@@ -182,16 +181,16 @@ __attribute__((target("cx16"))) static inline uint32_t stxp64(Ctx *c, uint64_t a
     if (c->ex_addr != a) { stx_diag(c, a, 0, 0, lo, -128); return 1; }
     c->ex_addr = ~0ull;
     MR(a, lo, hi, 16, 3);
-    R1M(a, 16);
     unsigned __int128 expected = ((unsigned __int128)c->ex_val2 << 64) | c->ex_val, v = ((unsigned __int128)hi << 64) | lo;
-    if (__sync_bool_compare_and_swap((unsigned __int128 *)(uintptr_t)a, expected, v)) { c->ex_fail = 0; return 0; }
+    R1M_B(a, 16); int done = __sync_bool_compare_and_swap((unsigned __int128 *)(uintptr_t)a, expected, v); R1M_A(a, 16);
+    if (done) { c->ex_fail = 0; return 0; }
     uint64_t seen; memcpy(&seen, (void *)(uintptr_t)a, sizeof seen);
     stx_diag(c, a, c->ex_val, seen, lo, 128);
     return 1;
 }
 
 static inline V128 rdv(uint64_t a, int n) { V128 v; v.d[0] = 0; v.d[1] = 0; memcpy(&v, (void *)(uintptr_t)a, (size_t)n); RC_ACC(a, &v, n, 0); MR(a, v.d[0], v.d[1], n, 0); return v; }
-static inline void wrv(uint64_t a, const V128 *v, int n) { RC_ACC(a, v, n, 1); MR(a, v->d[0], v->d[1], n, 1); R1MV(a, v, n); memcpy((void *)(uintptr_t)a, v, (size_t)n); }
+static inline void wrv(uint64_t a, const V128 *v, int n) { RC_ACC(a, v, n, 1); MR(a, v->d[0], v->d[1], n, 1); R1_STORE(a, v, n); }
 static inline void vzero(V128 *v) { v->d[0] = 0; v->d[1] = 0; }
 /* (Arena perf) stores relative to the guest SP (the lifter's wrsN / wrsv for a base register 31): no page mark; the
  * rollback ring finds the stack pages written through the OS's write watch (r1_ring.c rg_stack_ww) */

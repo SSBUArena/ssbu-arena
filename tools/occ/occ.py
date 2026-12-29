@@ -42,7 +42,7 @@ class In(ctypes.Structure):
                 ('pad', ctypes.c_void_p), ('npad', u64), ('tab', ctypes.c_void_p), ('ntab', u64), ('targets', ctypes.c_void_p),
                 ('word', ctypes.c_void_p), ('nword', u64), ('tag', ctypes.c_char_p), ('path', ctypes.c_char_p), ('result', ctypes.c_void_p),
                 ('stats', u64 * 8), ('isa', u64), ('count', u64), ('ic', u64), ('spmark', u64), ('open', u64), ('enter', ctypes.c_void_p),
-                ('nenter', u64), ('reach', ctypes.c_void_p), ('lines', ctypes.c_char_p)]
+                ('nenter', u64), ('reach', ctypes.c_void_p), ('inl', u64), ('lines', ctypes.c_char_p)]
 
 
 _dll = {}
@@ -182,6 +182,7 @@ class Module:
         s.nfn, s.npad, s.ntab, s.nword, s.nenter = len(funcs), self.npad, self.ntab, self.nword, len(self.enter) // 4
         s.entry, s.tag, s.path = ctypes.addressof(self.entry), self.tag.encode(), path.encode('mbcs')
         s.ic, s.spmark, s.open, s.reach = self.main, not self.main, self.open, self.reach
+        s.inl = int(os.environ.get('RECOMP_OCC_INL', '0')) if self.main else 0
         s.lines = self.lines and self.lines.encode('mbcs')
         s.count = os.environ.get('RECOMP_OCC_COUNT') == '1'
         if result is not None:
