@@ -369,7 +369,8 @@ static uint64_t ssrc_hb(const SSrc *o) { return hb_fin(ssrc_hpre(o), o->stage); 
 static uint64_t *g_xprog;
 static int g_xprog_n;
 static uint32_t g_xprog_id;                         /* part of the preparation's marker */
-static LONG64 g_xprog_left;                         /* the variations and programs left out (prep_main's thread) */
+static LONG64 g_xprog_left;                         /* the variations and programs left out (any thread) */
+static LONG64 g_xprog_game;                         /* of them the programs the game itself handed over */
 static void xprog_load(void) {
     const char *e = getenv("SSBU_VK_SKIP");
     if (e && !atoi(e)) { printf("nvn_vk_xprog: SSBU_VK_SKIP=0: every program of the game's data is prepared\n"); return; }
@@ -387,16 +388,27 @@ static void xprog_load(void) {
     fclose(fp);
     printf(g_xprog ? "nvn_vk_xprog: %d programs that only content outside Arena uses are left out of the preparation (SSBU_VK_SKIP=0: none)\n" : "nvn_vk_xprog: prog_skip.bin is not a list of this version (%d): every program is prepared\n", g_xprog_n);
 }
-static struct { const void *code, *cdata; int in; } g_xprog_seen[1024];      /* one container's variations share their programs: each is hashed once */
-static int xprog_has(const SSrc *o) {               /* prep_main's thread only; g_xprog_seen is cleared for every buffer */
+static __thread struct { const void *code, *cdata; int in; } g_xprog_seen[1024];      /* one container's variations share their programs: each is hashed once */
+static int xprog_in(uint64_t h) {
+    int a = 0, b = g_xprog_n;
+    while (a < b) { int m = (a + b) / 2; if (g_xprog[m] < h) a = m + 1; else b = m; }
+    return a < g_xprog_n && g_xprog[a] == h;
+}
+/* The game hands over every program it has as it starts, and the scan finds its containers in memory: neither road asked the list, so the
+ * preparation (macOS: 23,119 stages for the 12,357 codes its list names) and every start made what only content outside Arena uses.
+ * SSBU_VK_SKIP_GAME=0: only the preparation's own files are asked, as before. */
+static int xprog_game_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_VK_SKIP_GAME"); on = !(e && e[0] == '0'); } return on && g_xprog; }
+static int xprog_program(const SSrc *s, const int *has) {      /* any thread: a program the game handed over is left out */
+    if (!xprog_game_on()) return 0;
+    for (int i = 0; i < 3; i++) if (has[i] && xprog_in(ssrc_hpre(&s[i]))) { InterlockedIncrement64(&g_xprog_left); InterlockedIncrement64(&g_xprog_game); return 1; }
+    return 0;
+}
+static int xprog_has(const SSrc *o) {               /* one buffer's programs; g_xprog_seen is cleared for every buffer */
     if (!g_xprog) return 0;
     unsigned at = ((unsigned)((uintptr_t)o->code >> 4) * 2654435761u) >> 22;      /* 32 bits: 0..1023 */
     if (g_xprog_seen[at].code == o->code && g_xprog_seen[at].cdata == o->cdata) return g_xprog_seen[at].in;
-    uint64_t h = ssrc_hpre(o);
-    int a = 0, b = g_xprog_n;
-    while (a < b) { int m = (a + b) / 2; if (g_xprog[m] < h) a = m + 1; else b = m; }
     g_xprog_seen[at].code = o->code; g_xprog_seen[at].cdata = o->cdata;
-    return g_xprog_seen[at].in = a < g_xprog_n && g_xprog[a] == h;
+    return g_xprog_seen[at].in = xprog_in(ssrc_hpre(o));
 }
 #include "nvn_vk_pack.inc"                         /* (0.2.21) the small files joined into one */
 /* (round 19, memory) SSBU_MEM_TRIM=1 (default 0 = nothing): 2 s into every fight a thread at the lowest priority takes the pages of the
@@ -2924,6 +2936,7 @@ void nvn_vk_program_set(void *prog) {
         if (on) { EnterCriticalSection(&g_sh_lock); stage_copy(&p->st[0], 0); stage_copy(&p->st[1], 1); stage_copy(&p->st[5], 5); LeaveCriticalSection(&g_sh_lock); }
     }
     int has[3] = {ssrc_of(&s[0], p, 0), ssrc_of(&s[1], p, 1), ssrc_of(&s[2], p, 5)};
+    if (xprog_program(s, has)) return;             /* only content outside Arena uses it: a draw that needs it all the same makes it */
     if (!has[0] && !has[2] && has[1]) {
         /* Session 7, SSBU_VK_FRAGONLY=1 (written at the end of the session, compiled, NOT RUN: off by default). A program
          * with a fragment stage and no vertex stage (the game binds stages of different programs) was never handed over:
@@ -3712,7 +3725,8 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
         for (int i = 0; i < 3 && t; i++) { uint64_t v = g64(t + (uint64_t)i * 8); if (v < 0x40) voff[i] = v; }
         for (int i = 0; i < 6; i++) { uint64_t v = g64(GA(0x7104470aa8ull) + (uint64_t)i * 8); if (v && v < 0x70) soff[i] = v; }
     }
-    if (tag == -1 || tag == -2) memset(g_xprog_seen, 0, sizeof g_xprog_seen);
+    int ask = tag == -1 || tag == -2 || (tag != -3 && xprog_game_on());      /* (-3: the index only) */
+    if (ask) memset(g_xprog_seen, 0, sizeof g_xprog_seen);
     for (int v = 0; v < nvar; v++) {
         SSrc s[3];
         int has[3] = {0, 0, 0}, bad = 0;
@@ -3746,10 +3760,10 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
             }
         }
         if (bad || (!has[0] && !has[2])) continue;
-        if (tag == -1 || tag == -2) {              /* one program of the list is enough: the variation is in no file Arena opens, its other programs come with their own */
+        if (ask) {                                 /* one program of the list is enough: the variation is in no file Arena opens, its other programs come with their own */
             int skip = 0;
             for (int i = 0; i < 3; i++) if (has[i] && xprog_has(&s[i])) skip = 1;
-            if (skip) { g_xprog_left++; continue; }
+            if (skip) { InterlockedIncrement64(&g_xprog_left); continue; }
         }
         if (tag == -3) {                           /* session 10: the index only (which code belongs to which container file) */
             uint64_t hk[3] = {0, 0, 0};
@@ -3797,7 +3811,7 @@ static int nush_walk(const uint8_t *buf, size_t n, int tag, int *njobs) {
         int k = cont_stage((uint64_t)(uintptr_t)(buf + p + 16), (uint64_t)(uintptr_t)(buf + p + 16 + cl), &one);
         p += 16 + cl + dl; np++;
         if (k < 0) continue;
-        if (xprog_has(&one)) { g_xprog_left++; continue; }
+        if (xprog_has(&one)) { InterlockedIncrement64(&g_xprog_left); continue; }
         Job *j = calloc(1, sizeof *j + (size_t)one.code_len + one.cdata_size + 16);
         uint8_t *d = j->data;
         one.serial = -np;
@@ -4254,7 +4268,7 @@ static DWORD WINAPI prep_main(void *arg) {
     g_prep_t1 = tk();
     printf("nvn_vk_prep: into the cache only: %lld stage variants (%lld read from a record of an earlier run, the others translated now), %lld stage libraries compiled and released, %lld met again in a later variation, %lld left to the game's own path (already handed over); worker time: %.0f s stages, %.0f s libraries; at most %d workers at a time (%d in a fight)\n",
            (long long)g_prep_stages, (long long)g_prep_fromrec, (long long)g_prep_libs, (long long)g_prep_dup, (long long)g_prep_had, (double)g_prep_tr_tk / (double)fq.QuadPart, (double)g_prep_lib_tk / (double)fq.QuadPart, g_prep_cap, g_prep_fight_cap);
-    if (g_xprog) printf("nvn_vk_xprog: %lld variations and programs of content outside Arena left out\n", (long long)g_xprog_left);
+    if (g_xprog) printf("nvn_vk_xprog: %lld variations and programs of content outside Arena left out, %lld of them handed over by the game itself\n", (long long)g_xprog_left, (long long)g_xprog_game);
     if (whole && g_prep_marked && seed_hold_load()) { g_seed_late = 2; mod_sweep_start(); }      /* (all shaders) nothing left for the background pass */
     if (g_prep_loadall) g_prep_urgent = 0;
     if (whole && g_prep_marked) { g_prep_state = 2; vkp_after_load(); prep_line(g_prep_loadall ? "FINISHED: every container of the game's data is in memory (shader_load = start)" : "FINISHED (the containers kept in memory; the rest was prepared by an earlier run)"); seed_late_queue(); }
