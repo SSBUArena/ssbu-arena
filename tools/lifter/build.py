@@ -231,8 +231,16 @@ HAVE_FFMPEG = os.path.isfile(os.path.join(FFMPEG_ROOT, 'include', 'libavcodec', 
 if HAVE_FFMPEG and not TARGET_POSIX:
     HOST_SOURCES.append('mf_ffmpeg.c')
     HOST_FLAGS = HOST_FLAGS + ['-I', os.path.join(FFMPEG_ROOT, 'include')]
+# RECOMP_PACKAGE=1 (scripts/make_release_posix.py): the exe of the prebuilt runtime package: SDL3, FreeType, OpenSSL and FFmpeg are
+# linked in (pkg-config --static, from a folder that has only their static libraries), no names of local functions and no paths of the
+# computer that builds it. RECOMP_PREBUILT=1 (scripts/setup.py --runtime): the exe is not built here, so nothing of it is looked for
+PACKAGE, PREBUILT = os.environ.get('RECOMP_PACKAGE') == '1', os.environ.get('RECOMP_PREBUILT') == '1'
 if TARGET_POSIX:
     def pkg(*args):
+        if PREBUILT:
+            return []
+        if PACKAGE:
+            args = args + ('--static',)
         return subprocess.run(['pkg-config'] + list(args) + ['sdl3', 'freetype2', 'openssl', 'libavformat', 'libavcodec', 'libswscale', 'libswresample', 'libavutil'], capture_output=True, text=True, check=True).stdout.split()
     _sdl_inc = HOST_FLAGS.index('-I', HOST_FLAGS.index('-Ddyn_sym_count=(*game_dyn_sym_count_p)'))      # the SDL3 VC package: the system's SDL3 instead
     HOST_FLAGS = HOST_FLAGS[:_sdl_inc] + HOST_FLAGS[_sdl_inc + 2:] + PLAT_FLAGS + ['-I', os.path.join(HERE, 'plat')] + pkg('--cflags')
@@ -248,8 +256,11 @@ if TARGET_POSIX:
     # U2 (plan/phases/U2_menu_linux.md): the settings menu on Linux / macOS too: menu.cpp's own SDL branch, plat/windows.h
     # (C++-safe), the same Vulkan pass; the C++ library for ImGui's static locals
     CXX_FLAGS = CXX_FLAGS + PLAT_FLAGS + ['-I', os.path.join(HERE, 'plat')] + pkg('--cflags')
-    if HAVE_IMGUI:
+    if HAVE_IMGUI or PACKAGE:
         LIBS += ['-lc++'] if TARGET_MACOS else ['-lstdc++']
+    if PACKAGE:
+        HOST_FLAGS, CXX_FLAGS = ([f for f in l if f != '-g'] + ['-ffile-prefix-map=%s=.' % HERE, '-ffile-prefix-map=%s=imgui' % IMGUI] for l in (HOST_FLAGS, CXX_FLAGS))
+        LIBS = LIBS + ['-Wl,-S,-x'] if TARGET_MACOS else [l for l in LIBS if l != '-lstdc++'] + ['-Wl,-Bstatic', '-lstdc++', '-Wl,-Bdynamic', '-static-libgcc', '-Wl,-s']
 
 
 def debug_link_flags(out):
@@ -605,6 +616,23 @@ def game_import_lib(objdir):
     return lld_def_lib(d, os.path.join(objdir, 'ssbu_game_import.lib'))
 
 
+def game_stub(objdir):
+    """(macOS, Linux) game_import_lib's counterpart: an empty library with the game library's name and the exports of
+    nocrt/ssbu_game.def, to link the exe against. The real one is made on the player's computer and found beside the exe."""
+    with open(os.path.join(NOCRT_DIR, 'ssbu_game.def')) as f:
+        names = re.findall(r'(?m)^[ \t]+(\w+)', f.read().split('EXPORTS', 1)[1])
+    d = os.path.join(objdir, 'stub')
+    os.makedirs(d, exist_ok=True)
+    src, lib = os.path.join(d, 'stub.c'), os.path.join(d, GAME_DLL)
+    with open(src, 'w') as f:
+        f.write(''.join('__attribute__((visibility("default"))) void %s(void) {}\n' % n for n in names))
+    how = MACOS_MIN + ['-dynamiclib', '-Wl,-install_name,@rpath/' + GAME_DLL] if TARGET_MACOS else ['-shared', '-Wl,-soname,' + GAME_DLL]
+    r = subprocess.run([CLANG, '-fPIC'] + how + [src, '-o', lib], capture_output=True, text=True, errors='replace')
+    if r.returncode:
+        raise SystemExit('the stand-in for the game library could not be linked:\n' + (r.stdout + r.stderr)[-2000:])
+    return lib
+
+
 GAME_CODE_FLAGS = []       # (online-mm 15/11) cmd_link: -DSSBU_EXE_CODE / -DSSBU_DLL_WANT for game_code.c
 
 
@@ -739,12 +767,12 @@ def cmd_link(host_only=False):
         return 1
     if TARGET_MACOS:          # host alone (build.py host): the game library's names are left to be found at load
         import mac_reserve
-        game = ['-Wl,-undefined,dynamic_lookup'] if host_only else [os.path.join(HERE, GAME_DLL)]
+        game = [game_stub(objdir)] if host_only and PACKAGE else ['-Wl,-undefined,dynamic_lookup'] if host_only else [os.path.join(HERE, GAME_DLL)]
         r = subprocess.run([CLANG] + MACOS_MIN + objs + game + ['-Wl,-rpath,@executable_path'] + mac_reserve.LINK_FLAGS + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
         if r.returncode == 0:
             mac_reserve.reserve(out)      # the game's fixed addresses, set aside when the program is loaded
     elif TARGET_LINUX:
-        game = ['-Wl,--unresolved-symbols=ignore-in-object-files'] if host_only else ['-L', HERE, '-l:' + GAME_DLL]      # host alone: a compile + link check, not runnable
+        game = [game_stub(objdir)] if host_only and PACKAGE else ['-Wl,--unresolved-symbols=ignore-in-object-files'] if host_only else ['-L', HERE, '-l:' + GAME_DLL]      # host alone: a compile + link check, not runnable
         r = subprocess.run([CLANG] + objs + game + ['-Wl,-rpath,$ORIGIN'] + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
     else:
         res = arena_resource(objdir, exe)

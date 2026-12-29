@@ -322,9 +322,8 @@ class Rest(unittest.TestCase):
     def test_package(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        make_cli_package.MUST = make_cli_package.MUST[:1]
-        path, cli = make_cli_package.make(d, 'HEAD', ['macos'])
-        self.assertEqual((cli['file'], cli['systems']), (os.path.basename(path), ['macos']))
+        (path,), cli = make_cli_package.make(d, 'HEAD', {'macos': None})
+        self.assertEqual((list(cli), cli['macos']['file']), (['macos'], os.path.basename(path)))
         with tarfile.open(path) as t:
             commit = json.load(t.extractfile('version.json'))['commit']
             text = t.extractfile('scripts/linux/install_deps.sh').read()

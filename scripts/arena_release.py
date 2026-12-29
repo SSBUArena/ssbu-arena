@@ -11,8 +11,10 @@ A release is one commit of this repository plus its files on GitHub Releases (ta
                             (os-protocol-v2) protocol / min_protocol: the hand-off protocol of this launcher (OsProtocol.cs:
                             --os-status says the same); required (--required): OpenSmash Ultimate's card says the update is
                             needed, not only offered (a protocol change, or a fix the ranked server will ask for)
-    ssbu-arena-src-<c>.tar.gz  the sources of the release commit, for Linux and macOS (scripts/make_cli_package.py; "cli" in
-                            arena-release.json, with the systems the release is for: --cli-systems, none = neither)
+    ssbu-arena-macos-<c>.tar.gz, ssbu-arena-linux-<c>.tar.gz   (--cli-runtime macos=<zip> --cli-runtime linux=<zip>) the sources of
+                            the release commit with that system's prebuilt program (scripts/make_cli_package.py; the zips are made
+                            before, on each system, by scripts/make_release_posix.py); "cli" in arena-release.json. Without a
+                            system's zip the release is not for that system
     SHA256SUMS              (os-light) "<sha256>  <file>" of the files above, the sha256sum format: what another program that
                             downloads SSBU-Arena.exe (OpenSmash Ultimate's launcher) checks it against
 At every start the launcher reads arena-release.json of the latest release: a higher version replaces the launcher, another
@@ -93,7 +95,8 @@ def main():
     ap.add_argument('version', help='x.y.z (higher than the last release: the launchers compare it)')
     ap.add_argument('--publish', action='store_true', help='push, tag and create the GitHub release')
     ap.add_argument('--notes', default='', help='release notes (players see them on the release page)')
-    ap.add_argument('--cli-systems', default='none', help='macos,linux: the systems besides Windows this release is for (none: neither)')
+    ap.add_argument('--cli-runtime', action='append', default=[], metavar='SYSTEM=ZIP', help='macos=<zip>, linux=<zip> (make_release_posix.py\'s, '
+                    'of the same sources): the release is for that system too')
     ap.add_argument('--required', action='store_true', help='(os-protocol-v2) arena-release.json "required": true: OpenSmash '
                     'Ultimate says the update is needed before SSBU Arena plays from it (default: offered)')
     ap.add_argument('--asset', action='append', default=[], help='another file for the release (repeatable): e.g. a build tool zip '
@@ -102,6 +105,10 @@ def main():
     if not re.fullmatch(r'\d+\.\d+\.\d+', a.version):
         sys.exit('version must look like 0.2.0')
     tag = 'v' + a.version
+    import make_cli_package
+    cli = make_cli_package.systems(a.cli_runtime)
+    if None in cli.values():
+        sys.exit('--cli-runtime: a release needs the program (none is for tests)')
     if git('status', '--porcelain', '--untracked-files=no'):
         sys.exit('the tree has uncommitted changes: commit them first')
     if a.publish and not shutil.which('gh'):
@@ -109,6 +116,8 @@ def main():
     if subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/tags/' + tag], cwd=REPO, capture_output=True).returncode == 0:
         sys.exit('tag %s exists already' % tag)
     base = git('rev-parse', 'HEAD')
+    for system, path in cli.items():                       # (before the long steps: made from these sources?)
+        make_cli_package.program(path, system, make_cli_package.sources(base))
 
     # 0. every game address the runtime names has its 13.0.5 / 13.0.2 entry (issue #10: a missing one stops those games)
     chk = subprocess.run([sys.executable, os.path.join(REPO, 'tools', 'port', 'ga_check.py')], cwd=REPO, capture_output=True, text=True)
@@ -170,11 +179,9 @@ def main():
             'runtime': {'file': pkg_name, 'sha256': pkg_sha, 'source_commit': base}}
     info.update(protocol_info(a.required))      # (os-protocol-v2)
     files = [exe, pkg]
-    systems = [s for s in a.cli_systems.split(',') if s and s != 'none']
-    if systems:
-        import make_cli_package
-        src, info['cli'] = make_cli_package.make(DIST, commit, systems)
-        files.append(src)
+    if cli:
+        more, info['cli'] = make_cli_package.make(DIST, commit, cli)
+        files += more
     rel_json = os.path.join(DIST, 'arena-release.json')
     files.append(rel_json)
     with open(rel_json, 'w', newline='\n') as f:

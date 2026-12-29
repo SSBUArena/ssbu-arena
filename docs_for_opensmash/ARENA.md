@@ -567,17 +567,23 @@ newer, only its standard library), takes the same commands with the same JSON li
 as it runs the exe on Windows. After the first setup the script `<install folder>/SSBU-Arena` starts it.
 
     python3 tools/arena_cli/arena.py --setup-from-opensmash "<OpenSmash folder>" --no-ui
-    "<install folder>/SSBU-Arena" --play --offline
+    "<install folder>/SSBU-Arena" --play --ticket-stdin          (or --offline)
 
 | | Windows | Linux and macOS |
 |---|---|---|
-| where the sources come from | the release on GitHub | the folder the program lies in (download and check it first, as section 1) |
+| what to download | `SSBU-Arena.exe` | the archive `"cli"` of `arena-release.json` names for the system: `{"macos": {"file", "sha256"}, "linux": {"file", "sha256"}}`. Check its SHA-256 (its `SHA256SUMS` line too), unpack it, run the `tools/arena_cli/arena.py` in it. No entry for the system: SSBU Arena is not there yet |
+| Python | none needed | any 3.10 or newer (OpenSmash's own `deps/venv` does); the start script made by the setup goes on with that one when it has no other |
 | `install_path.txt` | `%LOCALAPPDATA%\SSBU Arena` | `~/.local/share/SSBU Arena` (`$XDG_DATA_HOME`), `~/Library/Application Support/SSBU Arena` |
 | installed version | file version of the exe | `--os-status` `version` (the exe has none) |
 | `--play-ranked`, `--page` | yes | no: not in `commands` |
-| `--play` without `--offline` | online | exit 50 while the build has no online play; `--os-status` says `"online":false` |
+| `--play` without `--offline` | online | online, with the pass on standard input as on Windows (sections 3.6 and 6: ticket, mastery, avatar, renewals); or one pass, never renewed, in the environment variable `SSBU_ARENA_HANDOFF_TICKET`. Exit 50 while the build has no online play; `--os-status` says `"online":false` |
+| not said there | | `account_changed`, `adopted` |
+| `crash_report` | `crash_file` only when the game wrote one | always (a game ended by a signal writes none: the file says the exit code); no `gpu`; `windows` holds the system's name and version |
 | shaders | prepared at the first PLAY | prepared by the setup, before the first start (`"shaders":"prepared"` in `done`) |
-| `--setup-from-opensmash` also takes | | `--tools <folder>`: the build tools (`kit.json`); without it the system's compiler and SSBU Arena's own `deps` |
+| what the computer needs | nothing | macOS: Apple's Command Line Tools, which OpenSmash needs too (no Homebrew). Linux: nothing: the system's clang when it is 19 or newer with lld, opt and llc, else OpenSmash's build kit (`deps/linux-kit`; when it is not there SSBU Arena downloads the one `tools/linux/kit.py` names into its own folder). Looked at before anything is written, with `--dry-run` too: exit 21 when there is no compiler |
+| SSBU Arena's program | downloaded by the setup | in the archive (`prebuilt/`); as on Windows only the game library is made on the computer |
+| Python packages | in SSBU Arena's folder | in `<install folder>/deps/python`: numpy, lz4, zstandard, Pillow and pycryptodome, only the ones the Python that runs it lacks. OpenSmash's own folder is not changed |
+| `--setup-from-opensmash` also takes | | `--tools <folder>`: build tools (`kit.json`) that build SSBU Arena's program here too (development) |
 
 **An update never touches the version that is played** until the new one is complete: `versions/<version>-<sources>` is built and its
 shaders are prepared beside it, then the link `current` moves in one step and the old version is removed. A setup that is stopped
@@ -586,4 +592,7 @@ shaders are prepared beside it, then the link `current` moves in one step and th
 versions; the game data is never copied. Free space wanted: 9 GB for a new install, 6 GB for an update, 3 GB to resume.
 
 What differs between the two systems is in `tools/arena_cli/host.py`; `tests/arena_cli_test.py` compares the settings, the exit codes
-and the save masks with the C# launcher's.
+and the save masks with the C# launcher's, `tests/arena_cli_online_test.py` (it runs on Windows too) the pass, the regions and the play.
+`scripts/make_release_posix.py`, run on each system, makes its program (`ssbu-runtime-<system>-<commit>.zip`);
+`scripts/make_cli_package.py <folder> macos=<zip> linux=<zip>` makes the archives, and a release folder for
+`OPENSMASH_ARENA_RELEASE_DIR`; `tests/arena_cli_ready_test.py` covers this part, on every system.
