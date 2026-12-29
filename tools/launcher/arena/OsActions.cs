@@ -216,6 +216,7 @@ namespace Arena
                 RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             };
             ProcessEnv.Set(psi, "PYTHONIOENCODING", "utf-8");
+            PythonRoots.Give(psi, Core.Repo);
             int rc;
             using (var p = new Process { StartInfo = psi })
             {

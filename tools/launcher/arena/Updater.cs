@@ -310,6 +310,7 @@ namespace Arena
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             };
             ProcessEnv.Set(psi, "PYTHONIOENCODING", "utf-8");
+            PythonRoots.Give(psi, Core.Repo);
             var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
             string log = Path.Combine(Core.Repo, @"build\update_last.log");
             Directory.CreateDirectory(Path.GetDirectoryName(log));

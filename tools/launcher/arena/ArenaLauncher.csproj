@@ -22,6 +22,7 @@
     <Resource Include="Assets\arena.ico" />
     <Resource Include="Assets\ufd_moves.json" />
     <None Remove="Assets\*.svg" />
+    <EmbeddedResource Include="isrg_roots.pem" LogicalName="isrg_roots.pem" />      <!-- PythonRoots.cs -->
     <Reference Include="System.Management" />
     <Reference Include="System.Web" />
     <Reference Include="System.Web.Extensions" />
