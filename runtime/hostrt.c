@@ -1823,15 +1823,18 @@ static void diag_modules(FILE *f) {
     FILE *m = fopen("/proc/self/maps", "r");
     if (!m) return;
     char line[600], last[300] = "";
+    unsigned long lo = 0, hi = 0;
     fprintf(f, "modules:\n");
     while (fgets(line, sizeof line, m)) {
         unsigned long a, b, off; char perm[8], path[512] = "";
         if (sscanf(line, "%lx-%lx %7s %lx %*s %*s %511s", &a, &b, perm, &off, path) < 4 || path[0] != '/' || perm[2] != 'x') continue;
         const char *bn = base_name(path);
-        if (!strcmp(bn, last)) continue;
+        if (!strcmp(bn, last)) { hi = b; continue; }    /* (one library in pieces: hooks change the rights of a page, SSBU_HUGE_CODE puts copies between) */
+        if (last[0]) fprintf(f, "  %016lx-%016lx  %s\n", lo, hi, last);
         snprintf(last, sizeof last, "%s", bn);
-        fprintf(f, "  %016lx-%016lx  %s\n", a - off, b, bn);
+        lo = a - off; hi = b;
     }
+    if (last[0]) fprintf(f, "  %016lx-%016lx  %s\n", lo, hi, last);
     fclose(m);
 }
 /* The crash report also goes to <exe name>_crash.txt next to the exe (appended; SSBU_REPORT_DIR: there), as on Windows.
