@@ -359,6 +359,7 @@ static void sigstack_drop(void) {
 }
 static void hold_signal(int sig, siginfo_t *si, void *uc);
 static DWORD WINAPI hold_test(LPVOID every);
+static int g_ht_pages;
 struct Ctx;
 int guest_thread_info(int i, struct Ctx **c, const char **name, HANDLE *h) __attribute__((weak));
 #define HOLD_SIGNAL (SIGRTMIN + 7)
@@ -460,7 +461,7 @@ HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTIN
     if (tid) { while (!__atomic_load_n(&o->tid, __ATOMIC_ACQUIRE)) sched_yield(); *tid = (DWORD)o->tid; }
 #ifdef __linux__
     static int test;                               /* (the first thread anybody makes) */
-    if (!__atomic_exchange_n(&test, 1, __ATOMIC_RELAXED)) { const char *e = getenv("SSBU_HOLD_TEST"); if (e && atoi(e) > 0 && guest_thread_info) CreateThread(NULL, 0, hold_test, (void *)(uintptr_t)atoi(e), 0, NULL); }
+    if (!__atomic_exchange_n(&test, 1, __ATOMIC_RELAXED)) { const char *e = getenv("SSBU_HOLD_TEST"); if (e && strchr(e, ',')) g_ht_pages = atoi(strchr(e, ',') + 1); if (e && atoi(e) > 0 && guest_thread_info) CreateThread(NULL, 0, hold_test, (void *)(uintptr_t)atoi(e), 0, NULL); }
 #endif
     return o;
 }
@@ -644,20 +645,38 @@ BOOL GetThreadContext(HANDLE h, CONTEXT *c) {
 }
 #endif
 #ifdef __linux__
-/* SSBU_HOLD_TEST=<ms> (test): all guest threads are held and let go every so many ms, with no rollback: a fight must come out equal */
+/* SSBU_HOLD_TEST=<ms>[,<n>] (test): all guest threads are held and let go every so many ms, with no rollback: a fight must come out
+ * equal. n: at every n-th time every page of the game's image and of its largest heap is held until its first write, too. */
+static int hold_pages_find(uintptr_t *lo, uintptr_t *hi);
+static volatile LONG64 g_ht_opened;
+static void hold_test_open(uintptr_t page, uint64_t pc) { (void)page; (void)pc; __atomic_add_fetch(&g_ht_opened, 1, __ATOMIC_RELAXED); }
+static int g_ht_pages; static double g_ht_mb;
 static DWORD WINAPI hold_test(LPVOID every) {
     static HANDLE h[512]; struct Ctx *c; const char *nm; CONTEXT x;
     long long rounds = 0, held = 0, waits = 0; int64_t sum = 0, top = 0; int most = 0;
+    uintptr_t lo[2], hi[2]; int nr = 0; long long ph = 0; int64_t psum = 0;
     for (;;) {
         Sleep((DWORD)(uintptr_t)every);
+        if (g_ht_pages && !nr && rounds > 2000 && (nr = hold_pages_find(lo, hi)) > 0) for (int i = 0; i < nr; i++) if (!plat_ro_region((void *)lo[i], hi[i] - lo[i], hold_test_open)) { nr = i; break; }
         int n = 0;
         int64_t t0 = mono_ns();
         for (int i = 0; n < 512 && guest_thread_info(i, &c, &nm, &h[n]); i++) if (h[n] && SuspendThread(h[n]) != (DWORD)-1) n++;
         int64_t t = mono_ns() - t0;
         for (int i = 0; i < n; i++) if (GetThreadContext(h[i], &x) && plat_pc_after_syscall(x.Rip)) waits++;
+        if (nr > 0 && rounds % g_ht_pages == 0) {
+            static uintptr_t a[4096], e[4096]; int k = 0;      /* what is in use, as the engine asks for it */
+            MEMORY_BASIC_INFORMATION m;
+            for (int i = 0; i < nr; i++) for (uintptr_t q = lo[i]; q < hi[i] && k < 4096 && VirtualQuery((void *)q, &m, sizeof m); q = (uintptr_t)m.BaseAddress + m.RegionSize)
+                if (m.State == MEM_COMMIT && m.Protect == PAGE_READWRITE) { a[k] = q; e[k++] = (uintptr_t)m.BaseAddress + m.RegionSize; }
+            t0 = mono_ns(); plat_ro_begin();
+            for (int i = 0; i < k; i++) plat_ro_set((void *)a[i], e[i] - a[i], 1);
+            plat_ro_end(); g_ht_mb = 0; for (int i = 0; i < k; i++) g_ht_mb += (e[i] - a[i]) / 1e6; ph++; psum += mono_ns() - t0;
+        }
         for (int i = n; i-- > 0;) ResumeThread(h[i]);
         rounds++; held += n; sum += t; if (t > top) top = t; if (n > most) most = n;
-        if (rounds % 500 == 0) { fprintf(stderr, "hold test: %lld rounds, %.1f threads each (most %d), %.1f%% waiting in the kernel; %.4f ms to hold them all, longest %.3f\n", rounds, (double)held / rounds, most, 100.0 * waits / (held ? held : 1), sum / 1e6 / rounds, top / 1e6); top = 0; }
+        if (rounds % 500 == 0) { fprintf(stderr, "hold test: %lld rounds, %.1f threads each (most %d), %.1f%% waiting in the kernel; %.4f ms to hold them all, longest %.3f\n", rounds, (double)held / rounds, most, 100.0 * waits / (held ? held : 1), sum / 1e6 / rounds, top / 1e6); top = 0;
+            if (nr > 0) { int m = 0, c; FILE *f = fopen("/proc/self/maps", "r"); while (f && (c = getc(f)) != EOF) m += c == '\n'; if (f) fclose(f);
+                fprintf(stderr, "hold test: pages of %d regions (%.0f MB) held %lld times, %.2f ms each; %lld opened, %.0f a time; %d memory regions now\n", nr, g_ht_mb, ph, psum / 1e6 / (ph ? ph : 1), (long long)g_ht_opened, (double)g_ht_opened / (ph ? ph : 1), m); } }
     }
 }
 /* A held thread's pc stands right after a system call, or at one that will be started again (after a signal the kernel puts the
@@ -1315,6 +1334,19 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     if (i < 0) return 1;
     ww_protect(lo, hi - lo);
     return 0;
+}
+static int hold_pages_find(uintptr_t *lo, uintptr_t *hi) {      /* (test) the two largest watched regions: the game's heap and its image */
+    int n = 0;
+    vm_lock();
+    for (int i = 0; i < g_nww; i++) {
+        uintptr_t a = g_ww[i].lo, b = g_ww[i].hi;
+        if (n < 2) { lo[n] = a; hi[n++] = b; if (n == 2 && hi[0] - lo[0] < b - a) { lo[1] = lo[0]; hi[1] = hi[0]; lo[0] = a; hi[0] = b; } }
+        else if (b - a > hi[0] - lo[0]) { lo[1] = lo[0]; hi[1] = hi[0]; lo[0] = a; hi[0] = b; }
+        else if (b - a > hi[1] - lo[1]) { lo[1] = a; hi[1] = b; }
+    }
+    for (int i = 0; i < g_nww; i++) fprintf(stderr, "hold test: watched region %d: %.1f MB\n", i, (double)(g_ww[i].hi - g_ww[i].lo) / 1e6);
+    vm_unlock();
+    return n;
 }
 void plat_prepare_write(void *p, size_t n) { if (n && __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE)) plat_ro_open(p, n); }      /* (the kernel resolves its own write protection, not the held pages) */
 #else
