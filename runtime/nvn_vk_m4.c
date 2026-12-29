@@ -876,6 +876,21 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
 typedef struct { uint32_t vs, fs, chanmask, sample_mask; int32_t cfmt[8], dfmt; uint8_t topo_class, ncolor, samples, poly, a2c, dclamp, logic, sshade, blend_on, pad[3]; uint8_t blend[8][8]; PKEY_VI } PKey;
 typedef struct Pipe { PKey k; VkPipeline p, p_fast; /* p_fast: the pipeline linked at once, after the optimised one took its place */ VkPipelineLayout layout; VkDescriptorSetLayout dl[2]; int nb[2], push0; VStage *vs, *fs; volatile LONG state; uint8_t recorded, predicted, used, libbed, lib_how; struct Pipe *next; } Pipe;      /* libbed: linked from libraries (layout and set layouts belong to the pair library); lib_how: 0 the pair library was there, 1 compiled by this build, 2 waited for */      /* state: 0 queued for a worker, 1 being made, 2 made */
 static Pipe *g_pipes[1024];
+/* 2026-12-29: without extended dynamic state 3 the blend state is part of the key, for all eight targets. What a pipeline does not read is
+ * cleared: the rows of targets the pass does not have and of targets that do not blend held whatever an earlier draw had left there, so
+ * the same pipeline was made two to four times under different keys (515 of the Mac list's 3,059), also in the middle of a fight, and no
+ * list could name them all. SSBU_VK_KEY_TIDY=0: as before. */
+static void pkey_tidy(PKey *k) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SSBU_VK_KEY_TIDY") && !atoi(getenv("SSBU_VK_KEY_TIDY")));
+    if (!on || k->ncolor > 8) return;
+    static const uint8_t rest[8] = {2, 1, 2, 1, 1, 1, 0, 0};      /* the state a command buffer begins with (nvn_vk_m4.c, tools/vk: the lists are written this way) */
+    k->blend_on &= (uint8_t)((1u << k->ncolor) - 1);
+    for (int i = 0; i < 8; i++) {
+        if (i >= k->ncolor) k->chanmask |= 15u << (i * 4);
+        if (!(k->blend_on >> i & 1)) memcpy(k->blend[i], rest, 8);
+    }
+}
 static void pkey_targets(PKey *k);
 static int pkey_targets_of(PKey *k, int ncol, const TargetRef *col, const TargetRef *depth);
 static VkBlendFactor blend_factor(unsigned f) {
@@ -2442,6 +2457,7 @@ static void seed_load(void) {
         memset(o, 0, sizeof *o);
         o->magic = PIPEREC_MAGIC; o->compute = r->compute;
         o->k = r->k; o->k.vs = o->k.fs = 0;
+        if (!D.has_eds3 && !r->compute) pkey_tidy(&o->k);      /* (a list written before the draws cleared theirs) */
         if (h.flags & SEED_F_D24) {                /* the pass formats of a GPU with 24-bit depth -> this GPU's */
             if (o->k.dfmt == VK_FORMAT_X8_D24_UNORM_PACK32 && d24 != VK_FORMAT_X8_D24_UNORM_PACK32) { o->k.dfmt = d24; nd24++; }
             else if (o->k.dfmt == VK_FORMAT_D24_UNORM_S8_UINT && d24s8 != VK_FORMAT_D24_UNORM_S8_UINT) { o->k.dfmt = d24s8; nd24++; }

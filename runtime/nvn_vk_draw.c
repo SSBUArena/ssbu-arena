@@ -3242,6 +3242,7 @@ static int draw_prepare(unsigned prim) {
     }
     if (!D.has_vids) vi_key(&k, voff, ints, sints);      /* MAC2 / V_novids */
     pkey_targets(&k);
+    if (!D.has_eds3) pkey_tidy(&k);
     Pipe *p = pipe_get(&k, vs, fs);
     if (!p) return 0;                              /* shader_wait = skip: the pipeline is being made by a worker, the draw is left out (counted in pipe_get) */
     if (!R.pipe_bound) R.dyn3_dirty = 1;          /* a new command buffer, or a pipeline of our own with static state was bound */
