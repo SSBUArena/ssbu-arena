@@ -484,9 +484,6 @@ static void configure(void) {
     } else {                                        /* no online_mode: ON through a lobby, the file's or the public one (2026-10-20) */
         if (ini_value("online_server", v, sizeof v)) { if (is_off(v)) return; }
         else {
-#ifndef _WIN32                                          /* macOS, Linux: online play is new there: only when asked for, never the public lobby by itself */
-            return;
-#endif
             /* scripted test runs (key script, debug match, deterministic mode) stay offline unless they ask */
             if (getenv("SSBU_SEQ") || getenv("SSBU_DEBUG_MATCH") || getenv("SSBU_DETERMINISTIC") || getenv("SSBU_SDK_SELFTEST") ||
                 getenv("SSBU_PAD_SELFTEST") || getenv("SSBU_CXXRT_SELFTEST")) return;     /* (self-tests: their socket checks hung on the lobby) */
