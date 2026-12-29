@@ -547,6 +547,17 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
         free(open_);
 #endif
     }
+    void *jw = NULL;
+    if (vkj_get(0x100, h, &jw, &pn)) {              /* the pack being written */
+        const uint32_t *w = jw;
+        if (pn > 20 && pn % 4 == 0 && w[0] == 0x07230203) {
+            VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize = pn; ci.pCode = w; if (!g_offline) spv_ext(w, pn / 4);
+            if (g_offline) mod = (VkShaderModule)(uintptr_t)1; else if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
+        }
+        free(jw);
+        if (mod) return mod;
+    }
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "rb");
     if (!fp) { if (g_pw_profile) { g_pw_profile->spv_ticks += tk() - pt; g_pw_profile->spvs++; } return NULL; }
@@ -635,7 +646,7 @@ static int prep_nomod_on(void) { static int on = -1; if (on < 0) on = !(getenv("
 static VkShaderModule spv_have(uint64_t h) {        /* any thread: (VkShaderModule)1 when the SPIR-V of h is in the pack or on disk, else NULL */
     char path[VKC_PATH];
     size_t pn;
-    if (vkp_get(0x100, h, &pn)) return (VkShaderModule)(uintptr_t)1;
+    if (vkp_get(0x100, h, &pn) || vkj_get(0x100, h, NULL, NULL)) return (VkShaderModule)(uintptr_t)1;
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? (VkShaderModule)(uintptr_t)1 : NULL;
 }
@@ -649,7 +660,7 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     if ((mod = nomod ? spv_have(h) : module_from_spv(h)) != NULL) { InterlockedIncrement64(&R.modules); return mod; }
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
-    FILE *fp = fopen(path, "wb");
+    FILE *fp = vkj_put(0x100, h, words, count * 4) ? NULL : fopen(path, "wb");
 #ifdef __APPLE__
     if (fp && spz_write(fp, words, count)) { fclose(fp); fp = NULL; }
 #endif
@@ -669,6 +680,13 @@ static int stage_rec_read(int s, uint64_t vh, StageRec *r) {
     if (pr && pn == sizeof *r) {
         memcpy(r, pr, sizeof *r);
         if (r->magic == STAGEREC_MAGIC && r->stage == s && r->nsmp >= 0 && r->nsmp <= 64) return 1;
+    }
+    void *jr = NULL;
+    if (vkj_get(0x200u | (uint32_t)s, vh, &jr, &pn)) {
+        int whole = pn == sizeof *r;
+        if (whole) memcpy(r, jr, sizeof *r);
+        free(jr);
+        if (whole && r->magic == STAGEREC_MAGIC && r->stage == s && r->nsmp >= 0 && r->nsmp <= 64) return 1;
     }
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.st", vkc_dir(), s, (unsigned long long)vh);
     LONG64 pt = g_pw_profile ? tk() : 0;           /* PR #33: SSBU_VK_PREWARM_PROFILE=1, history workers only */
@@ -856,12 +874,15 @@ static void vstage_build(VStage *v, const SSrc *src) {
     size_t pn = 0;
     v->hp = ssrc_hpre(src);
     const VarRec *pv = vkp_get(0x300u | (uint32_t)s, v->hb, &pn);
+    void *jv = NULL;                                /* (the pack being written; never beside the pack itself) */
+    if (!pv && vkj_get(0x300u | (uint32_t)s, v->hb, &jv, &pn)) pv = jv;
     for (size_t pi = 0; pv && !done && pi < pn / sizeof *pv; pi++) {
         VarRec e = pv[pi];
         VkShaderModule mod;
         if (e.magic != STAGEREC_MAGIC || e.fo != v->fo || !key_fits(s, v->key, e.key, e.dep, e.tex)) continue;
         if (stage_rec_read(s, e.vh, &r) && (mod = nomod ? spv_have(r.spv) : module_from_spv(r.spv)) != NULL) { vstage_from_rec(v, &r, e.vh, mod); v->from_rec = 1; InterlockedIncrement64(&R.modules); done = 1; }
     }
+    free(jv);
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
     FILE *fp = done ? NULL : fopen(path, "rb");
     if (fp) {
@@ -908,11 +929,11 @@ static void vstage_build(VStage *v, const SSrc *src) {
                 r.cbufs = v->cbufs; r.ssbos = v->ssbos; r.ssbo_w = v->ssbo_w; r.images = v->images; r.dep = v->dep; r.tex_units = v->tex_units; r.in_attr = v->in_attr; r.out_attr = v->out_attr;
                 r.uses_alpha = v->uses_alpha; r.nsmp = v->nsmp; memcpy(r.smp, v->smp, sizeof r.smp);
                 snprintf(path, sizeof path, "%s/stage/%d_%016llx.st", vkc_dir(), s, (unsigned long long)v->h);
-                if ((fp = fopen(path, "wb")) != NULL) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
+                if (!vkj_put(0x200u | (uint32_t)s, v->h, &r, sizeof r) && (fp = fopen(path, "wb")) != NULL) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
                 memset(&e, 0, sizeof e);
                 e.magic = STAGEREC_MAGIC; memcpy(e.key, v->key, 16); e.fo = v->fo; e.dep = v->dep; e.tex = v->tex_units; e.vh = v->h;
                 snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
-                if ((fp = fopen(path, "ab")) != NULL) { fwrite(&e, 1, sizeof e, fp); fclose(fp); }
+                if (!vkj_put(0x300u | (uint32_t)s, v->hb, &e, sizeof e) && (fp = fopen(path, "ab")) != NULL) { fwrite(&e, 1, sizeof e, fp); fclose(fp); }
             }
         }
     }
@@ -2010,7 +2031,10 @@ static void variants_known(const SSrc *src, uint64_t hb) {
     int n = 0, how;
     size_t pn = 0;
     const VarRec *pv = vkp_get(0x300u | (uint32_t)src->stage, hb, &pn);
+    void *jv = NULL;
+    if (!pv && vkj_get(0x300u | (uint32_t)src->stage, hb, &jv, &pn)) pv = jv;
     if (pv) { n = (int)(pn / sizeof *pv); if (n > 32) n = 32; memcpy(e, pv, (size_t)n * sizeof *pv); }
+    free(jv);
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), src->stage, (unsigned long long)hb);
     FILE *fp = fopen(path, "rb");
     if (fp) { n += (int)fread(e + n, sizeof e[0], (size_t)(32 - n), fp); fclose(fp); }
@@ -3091,6 +3115,7 @@ static void prewarm_start(void) {
     InitializeCriticalSection(&g_sh_lock); InitializeCriticalSection(&g_gpl_lock);
     InitializeConditionVariable(&g_sh_cv); InitializeConditionVariable(&g_jq_cv);
     CreateDirectoryA(vkc_dir(), NULL); CreateDirectoryA(vkc_file("spv"), NULL); CreateDirectoryA(vkc_file("stage"), NULL); vkp_open();
+    vkj_open(getenv("SSBU_PREPARE_ONLY") && atoi(getenv("SSBU_PREPARE_ONLY")));
     if (getenv("SSBU_VK_CACHE")) printf("nvn_vk: cache folder %s (SSBU_VK_CACHE)\n", vkc_dir());
     {   char why[768]; HMODULE m = vk_glslang_load(why, sizeof why);
         g_glsl_to_spirv = m ? (void *)GetProcAddress(m, "ssbu_glsl_to_spirv") : NULL; g_spirv_free = m ? (void *)GetProcAddress(m, "ssbu_spirv_free") : NULL;
@@ -4273,6 +4298,7 @@ static DWORD WINAPI prep_main(void *arg) {
     if (g_prep_loadall) g_prep_urgent = 0;
     if (whole && g_prep_marked) { g_prep_state = 2; vkp_after_load(); prep_line(g_prep_loadall ? "FINISHED: every container of the game's data is in memory (shader_load = start)" : "FINISHED (the containers kept in memory; the rest was prepared by an earlier run)"); seed_late_queue(); }
     else if (whole) {
+        vkj_finish();                              /* the pack is whole before the marker says so */
         g_prep_state = 2;
         prep_line("FINISHED: every stage of every container of the game's data is made");
         /* session 12: NOT saved here any more (see pcache_save_at: this thread serialising the live cache during play was the
@@ -4607,6 +4633,7 @@ static void cache_wipe_stale(void) {
     printf("nvn_vk_prep: no marker of shader version %u%s here: older records removed before the preparation (%d pipeline caches, %d pipeline lists, %d markers, %d stage records, %d SPIR-V files)\n",
            MX_VK_VERSION, kv, a, b, c, d, e);
     fflush(stdout);
+    CreateDirectoryA("../cache", NULL); CreateDirectoryA(vkc_dir(), NULL);      /* the very first one: without the folder there was no mark, and a stop began again from nothing */
     FILE *sf = fopen(started, "w");
     if (sf) { fputs("a preparation of this shader version began here: the records beside it are of this version\n", sf); fclose(sf); }
 }

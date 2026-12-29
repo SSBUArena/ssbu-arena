@@ -125,8 +125,188 @@ static void vkp_clean(void) {
     if (gone) { printf("nvn_vk_pack: %u small files left by a stop removed\n", gone); fflush(stdout); }
     free(l);
 }
+/* (29/12) THE PACK WRITTEN DIRECTLY. The preparation wrote each record as a small file (59 131 of them) and the next start read them all
+ * into the pack and removed them. In SSBU_PREPARE_ONLY the records now go one behind the other into shaders_new.pack, which has room for
+ * the pack's header and index at its start: at the end of the preparation the index is written there and the file renamed; no record is
+ * copied. Each record has a head of its own ('SPKR', kind, size, 0, hash): a stopped preparation goes on from the whole records found
+ * (its last 4 MB at most are lost). The small files stay the way of everything made outside the preparation, and of a record that does
+ * not fit. SSBU_VK_PACK_DIRECT=0: small files, as before. (The Mac packs its SPIR-V when it writes the file, spz_write: not used there.) */
+#ifdef __linux__
+#include <sys/file.h>
+#endif
+#define VKJ_FILE "shaders_new.pack"
+#define VKJ_CAP 131072u                                 /* records there is room for in the index (3 MB) */
+#define VKJ_DATA (16 + (uint64_t)VKJ_CAP * sizeof(VkpEntry))
+typedef struct { uint32_t magic, kind, size, zero; uint64_t h; } VkjHead;
+typedef struct { VkpEntry e; uint32_t next; } VkjRec;   /* next: + 1, of the same bucket, newest first */
+static struct {
+    volatile LONG on;
+    CRITICAL_SECTION lk;
+    HANDLE f;
+    VkjRec *r; uint32_t n; uint32_t *bucket;
+    uint8_t *buf; uint32_t have;
+    uint64_t pos;                                       /* where buf goes */
+} VKJ;
+enum { VKJ_BUF = 4 << 20 };
+static int vkj_io(int wr, uint64_t at, void *b, uint32_t n) {
+    LARGE_INTEGER li; DWORD k = 0;
+    li.QuadPart = (LONGLONG)at;
+    return SetFilePointerEx(VKJ.f, li, NULL, FILE_BEGIN) && (wr ? WriteFile(VKJ.f, b, n, &k, NULL) : ReadFile(VKJ.f, b, n, &k, NULL)) && k == n;
+}
+static uint32_t vkj_slot(uint32_t kind, uint64_t h) { return (uint32_t)((h ^ (h >> 32)) * 31u + kind) & 65535u; }
+static void vkj_add(uint32_t kind, uint64_t h, uint32_t size, uint64_t off) {
+    VkjRec *r = &VKJ.r[VKJ.n]; uint32_t b = vkj_slot(kind, h);
+    r->e.h = h; r->e.kind = kind; r->e.size = size; r->e.off = off; r->next = VKJ.bucket[b];
+    VKJ.bucket[b] = ++VKJ.n;
+}
+static int vkj_flush(void) { if (VKJ.have && !vkj_io(1, VKJ.pos, VKJ.buf, VKJ.have)) return 0; VKJ.pos += VKJ.have; VKJ.have = 0; return 1; }
+static void vkj_free(void) {
+    free(VKJ.r); free(VKJ.bucket); free(VKJ.buf); VKJ.r = NULL; VKJ.bucket = NULL; VKJ.buf = NULL; VKJ.n = VKJ.have = 0;
+    if (VKJ.f && VKJ.f != INVALID_HANDLE_VALUE) CloseHandle(VKJ.f);
+    VKJ.f = NULL;
+}
+/* before the workers start. A new one only for the preparation alone and an empty cache; one that was left by a stop always */
+static void vkj_open(int prepare_only) {
+#ifndef __APPLE__
+    const char *e = getenv("SSBU_VK_PACK_DIRECT");
+    if (!vkp_on() || g_vkp_index || VKJ.on || (e && e[0] == '0')) return;
+    int there = GetFileAttributesA(vkc_file(VKJ_FILE)) != INVALID_FILE_ATTRIBUTES;
+    if (!there) {
+        VkpNew *l = NULL; uint32_t n = 0, cap = 0;
+        if (!prepare_only) return;
+        vkp_list("stage", &l, &n, &cap); free(l);
+        if (n) return;
+    }
+    VKJ.f = CreateFileA(vkc_file(VKJ_FILE), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (VKJ.f == INVALID_HANDLE_VALUE) { VKJ.f = NULL; return; }      /* (Windows: another game has it) */
+#ifdef __linux__
+    if (flock(plat_handle_fd(VKJ.f), LOCK_EX | LOCK_NB)) { CloseHandle(VKJ.f); VKJ.f = NULL; return; }
+#endif
+    VKJ.r = malloc(VKJ_CAP * sizeof *VKJ.r); VKJ.bucket = calloc(65536, sizeof *VKJ.bucket); VKJ.buf = malloc(VKJ_BUF);
+    if (!VKJ.r || !VKJ.bucket || !VKJ.buf) { vkj_free(); return; }
+    LARGE_INTEGER sz; sz.QuadPart = 0; GetFileSizeEx(VKJ.f, &sz);
+    VKJ.pos = VKJ_DATA;
+    while (VKJ.n < VKJ_CAP && VKJ.pos + sizeof(VkjHead) <= (uint64_t)sz.QuadPart) {      /* the whole records of a stopped preparation */
+        VkjHead hd;
+        if (!vkj_io(0, VKJ.pos, &hd, sizeof hd) || hd.magic != 0x524B5053u || hd.size > VKJ_BUF || VKJ.pos + sizeof hd + hd.size > (uint64_t)sz.QuadPart) break;
+        vkj_add(hd.kind, hd.h, hd.size, VKJ.pos + sizeof hd);
+        VKJ.pos += sizeof hd + ((hd.size + 7u) & ~7u);
+    }
+    InitializeCriticalSection(&VKJ.lk);
+    MemoryBarrier();
+    VKJ.on = 1;
+    if (VKJ.n) printf("nvn_vk_pack: %s goes on: %u records, %llu MB\n", VKJ_FILE, VKJ.n, (unsigned long long)(VKJ.pos >> 20));
+    else printf("nvn_vk_pack: the preparation writes its records into one file, %s (SSBU_VK_PACK_DIRECT=0: small files)\n", VKJ_FILE);
+    fflush(stdout);
+#else
+    (void)prepare_only;
+#endif
+}
+/* 1: the record is in the file being made (0: the caller writes its small file) */
+static int vkj_put(uint32_t kind, uint64_t h, const void *d, size_t n) {
+    int ok = 0;
+    if (!VKJ.on || n > VKJ_BUF / 2) return 0;
+    EnterCriticalSection(&VKJ.lk);
+    uint32_t room = (uint32_t)sizeof(VkjHead) + (((uint32_t)n + 7u) & ~7u);
+    if (VKJ.on && VKJ.n < VKJ_CAP && (VKJ.have + room <= VKJ_BUF || vkj_flush())) {
+        VkjHead hd = {0x524B5053u, kind, (uint32_t)n, 0, h};
+        memcpy(VKJ.buf + VKJ.have, &hd, sizeof hd);
+        memcpy(VKJ.buf + VKJ.have + sizeof hd, d, n);
+        memset(VKJ.buf + VKJ.have + sizeof hd + n, 0, room - sizeof hd - n);
+        vkj_add(kind, h, (uint32_t)n, VKJ.pos + VKJ.have + sizeof hd);
+        VKJ.have += room;
+        ok = 1;
+    }
+    LeaveCriticalSection(&VKJ.lk);
+    return ok;
+}
+static int vkj_read(const VkpEntry *e, uint8_t *b) {
+    if (e->off >= VKJ.pos) { memcpy(b, VKJ.buf + (e->off - VKJ.pos), e->size); return 1; }
+    return vkj_io(0, e->off, b, e->size);
+}
+/* the record (malloc'ed; b = NULL: only whether it is there), all of them one behind the other for kind 0x300 (.var); 0: not there */
+static int vkj_get(uint32_t kind, uint64_t h, void **b, size_t *size) {
+    int found = 0; size_t n = 0;
+    if (!VKJ.on) return 0;
+    EnterCriticalSection(&VKJ.lk);
+    if (VKJ.on) {
+        uint32_t first = VKJ.bucket[vkj_slot(kind, h)];
+        for (uint32_t i = first; i; i = VKJ.r[i - 1].next) {
+            const VkpEntry *e = &VKJ.r[i - 1].e;
+            if (e->h != h || e->kind != kind) continue;
+            found = 1; n += e->size;
+            if ((kind & 0xf00) != 0x300) break;
+        }
+        if (found && b) {
+            uint8_t *d = malloc(n + 1); size_t at = n;      /* newest first: filled from the end */
+            for (uint32_t i = first; d && i && at; i = VKJ.r[i - 1].next) {
+                const VkpEntry *e = &VKJ.r[i - 1].e;
+                if (e->h != h || e->kind != kind) continue;
+                at -= e->size;
+                if (!vkj_read(e, d + at)) { free(d); d = NULL; }
+            }
+            if (d) { *b = d; *size = n; } else found = 0;
+        }
+    }
+    LeaveCriticalSection(&VKJ.lk);
+    return found;
+}
+static int vkj_cmp(const void *a, const void *b) {      /* by kind and hash; the later of two first */
+    const VkpEntry *x = a, *y = b; int c = vkp_cmp(x->kind, x->h, y);
+    return c ? c : x->off > y->off ? -1 : x->off < y->off;
+}
+/* the end of the preparation: the index goes to the start of the file, the file gets the pack's name. No worker writes any more, or its
+ * record goes to a small file from here on. 0: not made (the file stays: the next start goes on from it) */
+static int vkj_finish(void) {
+    if (!VKJ.on) return 0;
+    LONG64 t0 = tk(), t1;
+    EnterCriticalSection(&VKJ.lk);
+    uint32_t n0 = VKJ.n, k = 0; int ok = 1;
+    VkpEntry *ix = malloc(((size_t)n0 + 1) * sizeof *ix);
+    for (uint32_t i = 0; ix && i < n0; i++) ix[i] = VKJ.r[i].e;
+    if (ix) qsort(ix, n0, sizeof *ix, vkj_cmp); else ok = 0;
+    for (uint32_t i = 0; ok && i < n0;) {
+        uint32_t j = i + 1;
+        while (j < n0 && ix[j].h == ix[i].h && ix[j].kind == ix[i].kind) j++;
+        VkpEntry e = ix[i];
+        if ((e.kind & 0xf00) == 0x300 && j - i > 1) {      /* the variants of one code, listed one at a time: one record */
+            size_t n = 0; uint8_t *d;
+            for (uint32_t m = i; m < j; m++) n += ix[m].size;
+            d = malloc(n); ok = d != NULL && n <= VKJ_BUF;
+            for (uint32_t m = j, at = 0; ok && m-- > i; at += ix[m].size) ok = vkj_read(&ix[m], d + at);
+            if (ok && VKJ.have + n + 8 > VKJ_BUF) ok = vkj_flush();
+            if (ok) { memcpy(VKJ.buf + VKJ.have, d, n); e.off = VKJ.pos + VKJ.have; e.size = (uint32_t)n; VKJ.have += ((uint32_t)n + 7u) & ~7u; }
+            free(d);
+        }
+        ix[k++] = e;
+        i = j;
+    }
+    ok = ok && k >= 100 && vkj_flush();
+    if (ok) {
+        uint32_t head[4] = {0x314B5053u, k}; memcpy(head + 2, &VKJ.pos, 8);
+        LARGE_INTEGER end; end.QuadPart = (LONGLONG)VKJ.pos;
+        ok = SetFilePointerEx(VKJ.f, end, NULL, FILE_BEGIN) && SetEndOfFile(VKJ.f) && vkj_io(1, 16, ix, k * (uint32_t)sizeof *ix) && vkj_io(1, 0, head, 16);
+    }
+    free(ix);
+    t1 = tk();
+    if (ok) FlushFileBuffers(VKJ.f);
+    char fin[300]; uint64_t size = VKJ.pos;
+    snprintf(fin, sizeof fin, "%s", vkc_file(VKP_FILE));
+    CloseHandle(VKJ.f); VKJ.f = NULL;
+    if (ok) ok = MoveFileExA(vkc_file(VKJ_FILE), fin, MOVEFILE_REPLACE_EXISTING) != 0;
+    if (ok) vkp_open();                                 /* (a reader that missed both finds nothing and makes its record again) */
+    VKJ.on = 0;
+    vkj_free();
+    LeaveCriticalSection(&VKJ.lk);
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    if (ok) printf("nvn_vk_pack: %s made without small files: %u records, %llu MB; index %.2f s, on the disk after %.2f s\n", VKP_FILE, k, (unsigned long long)(size >> 20), (double)(t1 - t0) / (double)fq.QuadPart, (double)(tk() - t0) / (double)fq.QuadPart);
+    else printf("nvn_vk_pack: %s could not be ended (disk full?): it stays, the next start goes on from it\n", VKJ_FILE);
+    fflush(stdout);
+    return ok;
+}
 static DWORD WINAPI vkp_build_thread(LPVOID a) {
     (void)a;
+    if (VKJ.on && vkj_finish()) return 0;
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     HANDLE one = CreateMutexA(NULL, FALSE, "ssbu_vk_pack");           /* two games on one PC: one makes it */
     if (one && WaitForSingleObject(one, 0) == WAIT_TIMEOUT) { CloseHandle(one); return 0; }
