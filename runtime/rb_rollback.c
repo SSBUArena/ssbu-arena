@@ -87,7 +87,7 @@ static void rbg_tw_move(int out);                     /* (round 14, below) */
 /* (29/12) 8 = 7, and in a rollback of SSBU_RB_NET_RECAP_MIN frames or more (default 4) also the state of the newest frame with both pads
  * known: with 7 a second wrong guess soon after such a rollback finds no state between the one just loaded and the newest, and goes back
  * to the first: 6 frames late became 9 to 12 frames again in half of the rollbacks. */
-static int g_rbg_recap = -1, g_rbg_recap_min = 4, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first;
+static int g_rbg_recap = -1, g_rbg_recap_min = 4, g_rbg_keep = -1, g_rbg_cur_k; static long long g_rbg_recap_first, g_rbg_ldrop_n;
 static double g_rbg_t_pre, g_rbg_t_load, g_rbg_t_rerun, g_rbg_t_recap, g_rbg_t_pass0; static long long g_rbg_n_rerun, g_rbg_n_recap;
 
 /* (hs14) every capture of the match tells the ring the oldest frame a rollback may still need (r1_ring.c g_rg_need): the
@@ -1216,6 +1216,10 @@ static void rbg_step_body(Ctx *c) {
         else if (g_rbg_recap == 3 || g_rbg_recap == 7) want = 0;           /* (3: the last one only; a later rollback may load the state this one loaded; 7: the last one, in the wait) */
         else if (r4) want = i == g_rbg_recap_first;
         else want = i == g_rbg_recap_first;
+        /* (29/12, option) SSBU_RB_NET_LASTDROP=<k>: a rollback of k frames or more does not keep its last frame's state: it serves only a wrong
+         * guess at the very next frame, and the next real pass's save, made in any case, takes the same pages. 0 = kept */
+        static int ldrop = -1; if (ldrop < 0) { const char *e = getenv("SSBU_RB_NET_LASTDROP"); ldrop = e ? atoi(e) : 0; }
+        if (want && ldrop > 0 && g_rgs_left <= 1 && g_rbg_cur_k >= ldrop && !g_rg_short && g_rbg_recap_first >= 0 && g_rbg_recap_first != i) { want = 0; g_rbg_dcfit_force = 1; g_rbg_ldrop_n++; }
         if (want && g_rbg_recap >= 7 && g_rgs_left <= 1 && g_rbg_pace) {      /* (rb-8ms, RECAP=7) made in the wait */
             int fit = rbg_dcfit_mode(); double left = g_rbg_next > 0 ? g_rbg_next - now_ms() : 1e9;
             if (fit && left < g_rbg_dcfit_ms && (g_rbg_wrb_pend || g_rbg_gorb || g_rbg_dcfit_all)) {      /* (rb-lowdelay, SSBU_RB_NET_DCFIT) too little of the wait left: not deferred */
@@ -1774,6 +1778,7 @@ static void rbg_report(void) {
         g_rbg_stalls, g_rbg_stall_ms, g_rbg_short_waits, g_rbg_capfail, g_rbg_capskip, g_rbg_rb ? g_rbg_load_ms / g_rbg_rb : 0.0, g_rbg_gone);
     LOG("r1: RB NET report: real-pass captures not needed (next frame's pads already here, SSBU_RB_CAPSKIP %d) %lld of %lld real frames\n", g_rbg_capskip_on, g_rbg_capskip_real, g_rbg_real);
     if (g_rbg_twm > 0) LOG("r1: RB NET report: SSBU_RB_TWMOVE: the task workers moved for %lld rollbacks\n", g_rbg_twm_n);
+    if (g_rbg_ldrop_n) LOG("r1: RB NET report: last re-run frames whose state was not kept (SSBU_RB_NET_LASTDROP) %lld\n", g_rbg_ldrop_n);
     LOG("r1: RB NET report: deferred recaptures (SSBU_RB_NET_RECAP=7) %lld, mean %.3f ms (made in the wait: not in the rollback tick), started late %lld, dropped by a rollback in the wait %lld\n", g_rbg_dc_n, g_rbg_dc_n ? g_rbg_dc_ms / g_rbg_dc_n : 0.0, g_rbg_dc_late, g_rbg_dc_drop);
     LOG("r1: RB NET report: deferred recaptures that did not fit (SSBU_RB_NET_DCFIT %d, under %.1f ms left): made at once %lld, not made %lld (%.2f ms left mean)\n",
         g_rbg_dcfit, g_rbg_dcfit_ms, g_rbg_dcfit_now, g_rbg_dcfit_drop, g_rbg_dcfit_now + g_rbg_dcfit_drop ? g_rbg_dcfit_left / (double)(g_rbg_dcfit_now + g_rbg_dcfit_drop) : 0.0);
