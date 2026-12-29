@@ -1454,6 +1454,7 @@ def link_linux(cx):
     for f in (LINUX_EXE, 'ssbu_glslang.so', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
+    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out (as on Windows)
     say('  %s %.1f MB, ssbu_glslang.so, %s beside it' % (LINUX_EXE, os.path.getsize(os.path.join(cx.work, LINUX_EXE)) / 1048576.0, game_lib(cx)))
 
 
