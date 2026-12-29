@@ -110,6 +110,7 @@ static LONG64 g_pw_stages, g_pw_pipes, g_pw_failed, g_pipe_miss;
  * workers made one pipeline at a time (first fight of a prepared cache: pieces of the picture missing for 15 s). A pipeline
  * that no earlier run recorded goes through one of PCS_N caches, by its fragment stage; they are merged into g_pcache when it
  * is saved. A cache in use is held shared, for the merge exclusive (g_pcs_want: nobody new begins meanwhile). */
+#include <compression.h>
 #define PCS_N 64
 static int g_pcs_parts = PCS_N;      /* the caches in use. The lock covers the translation and Metal's compiler (MoltenVK MVKPipelineCache::getShaderLibrary), so the ten workers mostly waited for each other. Now each worker makes a whole part alone (pcs_plan); SSBU_VK_PCS_PARTS=16: as before */
 static VkPipelineCache g_pcs[PCS_N]; static SRWLOCK g_pcs_lk[PCS_N + 1]; static volatile LONG g_pcs_want; static int g_pcs_main; /* g_pcache was read from a file */ static PFN_vkMergePipelineCaches g_pcs_merge;
@@ -140,7 +141,32 @@ static int pcs_have_shards(void) {
     }
     return 0;
 }
-typedef struct { int idx; size_t bytes; LONG64 read_tk, drv_tk; } PcsLoadArg;
+/* A part on the disk is packed whole (LZFSE): Metal's text in it is packed already, but every stage carries its table of bindings, nearly
+ * all of it equal. A file: 'PCZ1', 0, the size when open (64 bits), the data. A plain file is read as before; SSBU_VK_PCS_PACK=0 writes plain ones. */
+#define PCZ_MAGIC 0x315A4350u
+static void *pcs_unpack(void *data, size_t *n) {   /* takes data; NULL: a damaged part (it is made again) */
+    uint32_t head[2]; uint64_t raw;
+    if (*n < 16 || (memcpy(head, data, 8), head[0] != PCZ_MAGIC)) return data;
+    memcpy(&raw, (char *)data + 8, 8);
+    void *w = raw && raw < 4ull << 30 ? malloc((size_t)raw) : NULL;
+    if (w && compression_decode_buffer(w, (size_t)raw, (const uint8_t *)data + 16, *n - 16, NULL, COMPRESSION_LZFSE) != raw) { free(w); w = NULL; }
+    free(data);
+    *n = w ? (size_t)raw : 0;
+    return w;
+}
+static void *pcs_pack(void *data, size_t *n) {     /* takes data; the same data when it does not get smaller */
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_VK_PCS_PACK"); on = !(e && e[0] == '0'); }
+    char *z = on && *n > 4096 ? malloc(*n) : NULL;
+    size_t m = z ? compression_encode_buffer((uint8_t *)z + 16, *n - 16, data, *n, NULL, COMPRESSION_LZFSE) : 0;
+    if (!m) { free(z); return data; }
+    uint32_t head[2] = {PCZ_MAGIC, 0}; uint64_t raw = *n;
+    memcpy(z, head, 8); memcpy(z + 8, &raw, 8);
+    free(data);
+    *n = m + 16;
+    void *t = realloc(z, *n);
+    return t ? t : z;
+}
+typedef struct { int idx; size_t bytes, disk; LONG64 read_tk, drv_tk; } PcsLoadArg;
 static void pcs_load_part(PcsLoadArg *a) {
     char p[VKC_PATH + 16];
     pcs_path(p, sizeof p, a->idx);
@@ -150,7 +176,11 @@ static void pcs_load_part(PcsLoadArg *a) {
     FILE *fp = fopen(p, "rb");
     if (fp) {
         _fseeki64(fp, 0, SEEK_END); long long n = _ftelli64(fp); _fseeki64(fp, 0, SEEK_SET);
-        if (n > 0 && (data = malloc((size_t)n)) && fread(data, 1, (size_t)n, fp) == (size_t)n) { ci.initialDataSize = (size_t)n; ci.pInitialData = data; a->bytes = (size_t)n; }
+        if (n > 0 && (data = malloc((size_t)n)) && fread(data, 1, (size_t)n, fp) == (size_t)n) {
+            size_t m = (size_t)n;
+            a->disk = m; data = pcs_unpack(data, &m);
+            if (data) { ci.initialDataSize = m; ci.pInitialData = data; a->bytes = m; }
+        }
         fclose(fp);
     }
     t1 = tk();
@@ -184,15 +214,15 @@ static void pcs_open(void) {
         for (int i = 0; i < PCS_LOADERS; i++) th[i] = CreateThread(NULL, 0, pcs_load_thread, NULL, 0, NULL);
         pcs_load_thread(NULL);      /* this thread too; and all of it, should no thread have started */
         for (int i = 0; i < PCS_LOADERS; i++) if (th[i]) { WaitForSingleObject(th[i], INFINITE); CloseHandle(th[i]); }
-        int files = 0; unsigned long long total_b = 0; LONG64 max_r = 0, max_d = 0;
+        int files = 0; unsigned long long total_b = 0, disk_b = 0; LONG64 max_r = 0, max_d = 0;
         for (int i = 0; i < g_pcs_parts; i++) {
-            if (args[i].bytes) { files++; total_b += args[i].bytes; }
+            if (args[i].bytes) { files++; total_b += args[i].bytes; disk_b += args[i].disk; }
             if (args[i].read_tk > max_r) max_r = args[i].read_tk;
             if (args[i].drv_tk > max_d) max_d = args[i].drv_tk;
         }
         double k = 1000.0 / (double)fq.QuadPart;
-        printf("nvn_vk: pipeline cache shards (%d/%d files): %llu KB read (file read %.0f ms max, driver took it in %.0f ms wall, %.0f ms max shard: parallel on start)\n",
-               files, g_pcs_parts, total_b >> 10, (double)max_r * k, (double)(tk() - t0) * k, (double)max_d * k);
+        printf("nvn_vk: pipeline cache shards (%d/%d files): %llu KB read, %llu KB open (read and opened in %.0f ms max, driver took it in %.0f ms wall, %.0f ms max shard: parallel on start)\n",
+               files, g_pcs_parts, disk_b >> 10, total_b >> 10, (double)max_r * k, (double)(tk() - t0) * k, (double)max_d * k);
         fflush(stdout);
         return;
     }
@@ -448,7 +478,6 @@ static void spv_ext(const uint32_t *w, size_t n) {
 #ifdef __APPLE__
 /* The SPIR-V files are kept compressed: LZFSE over the words' four byte planes, a quarter of the size (2.4 GB -> 0.6 for every
  * shader of the game), 0.04 ms to open one. A file: 'SPZ1', the size when open, the data, zeros up to a whole word. */
-#include <compression.h>
 #define SPZ_MAGIC 0x315A5053u
 static uint32_t *spz_open(const uint32_t *p, size_t n, size_t *size) {      /* the words (free them), NULL when it is not such a file */
     size_t raw = n > 8 && p[0] == SPZ_MAGIC ? p[1] : 0, m = raw / 4;
@@ -3325,10 +3354,44 @@ static int g_prep_limited;                         /* SSBU_VK_PREP_LIMIT (test):
 static HANDLE g_pcw_thread;
 typedef struct { void *data; size_t n; int marker, where, one_call, prio; LONG64 t_get, t_q;
 #ifdef __APPLE__
-    int sharded; void *sdata[PCS_N]; size_t sn[PCS_N];
+    int sharded; void *sdata[PCS_N]; size_t sn[PCS_N]; volatile LONG snext, sfiles, sbad; volatile LONG64 sraw, sdisk;
 #endif
 } PcWrite;
 extern volatile LONG g_pcache_saving;             /* (amd-fixes) display.c: a save is in progress (read-out or file write): the end of the game waits for it */
+#ifdef __APPLE__
+/* Every part used to be read out before the first was written: the whole cache open in memory at the end of the preparation (1.3 GB, its
+ * highest point). On the exit path a thread now holds one: reads it out, packs it, writes it. The render thread's saves only read out here
+ * (nobody may wait for more); their writer's thread packs. */
+static int pcs_write_part(PcWrite *w, int i) {
+    char sp[VKC_PATH + 16], tmp[VKC_PATH + 24]; int ok = 0;
+    w->sdata[i] = pcs_pack(w->sdata[i], &w->sn[i]);
+    InterlockedAdd64(&w->sdisk, (LONG64)w->sn[i]);
+    pcs_path(sp, sizeof sp, i);
+    snprintf(tmp, sizeof tmp, "%s.tmp", sp);
+    FILE *fp = fopen(tmp, "wb");
+    if (fp) { ok = fwrite(w->sdata[i], 1, w->sn[i], fp) == w->sn[i]; ok = !fclose(fp) && ok; if (ok) ok = MoveFileExA(tmp, sp, MOVEFILE_REPLACE_EXISTING) != 0; }
+    free(w->sdata[i]); w->sdata[i] = NULL;
+    return ok;
+}
+static DWORD WINAPI pcs_save_thread(void *arg) {
+    PcWrite *w = arg;
+    for (LONG i; (i = InterlockedIncrement(&w->snext) - 1) < g_pcs_parts;) {
+        if (!g_pcs[i]) continue;
+        size_t sn = 0; void *sd = NULL;
+        AcquireSRWLockExclusive(&g_pcs_lk[i]);
+        if (vkGetPipelineCacheData(V.device, g_pcs[i], &sn, NULL) == VK_SUCCESS && sn > 0) {
+            sd = malloc(sn);
+            if (sd && vkGetPipelineCacheData(V.device, g_pcs[i], &sn, sd) != VK_SUCCESS) { free(sd); sd = NULL; }
+        }
+        ReleaseSRWLockExclusive(&g_pcs_lk[i]);
+        if (!sd) { if (sn) InterlockedIncrement(&w->sbad); continue; }
+        InterlockedAdd64(&w->sraw, (LONG64)sn);
+        w->sdata[i] = sd; w->sn[i] = sn;
+        if (w->where == 0) { if (pcs_write_part(w, i)) InterlockedIncrement(&w->sfiles); else InterlockedIncrement(&w->sbad); }
+    }
+    return 0;
+}
+#endif
 static void pcache_write(PcWrite *w) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     char tmp[VKC_PATH + 16];
@@ -3336,21 +3399,12 @@ static void pcache_write(PcWrite *w) {
     int ok = 0;
 #ifdef __APPLE__
     if (w->sharded) {
-        int saved = 0; ok = 1;
-        for (int i = 0; i < PCS_N; i++) {
-            if (!w->sdata[i] || !w->sn[i]) { free(w->sdata[i]); continue; }
-            char sp[VKC_PATH + 16]; pcs_path(sp, sizeof sp, i);
-            snprintf(tmp, sizeof tmp, "%s.tmp", sp);
-            FILE *fp = fopen(tmp, "wb");
-            int sok = 0;
-            if (fp) { sok = fwrite(w->sdata[i], 1, w->sn[i], fp) == w->sn[i]; fclose(fp); if (sok) sok = MoveFileExA(tmp, sp, MOVEFILE_REPLACE_EXISTING) != 0; }
-            if (!sok) ok = 0; else saved++;
-            free(w->sdata[i]);
-        }
+        for (int i = 0; i < PCS_N; i++) if (w->sdata[i]) { if (pcs_write_part(w, i)) w->sfiles++; else w->sbad++; }
+        ok = !w->sbad && w->sfiles;
         LONG64 t1 = tk();
-        printf("nvn_vk: pipeline cache shards %s (%d/%d files): %llu KB, %s; vkGetPipelineCacheData %.0f ms; file written in %.0f ms\n",
-               ok ? "saved" : "NOT SAVED", saved, PCS_N, (unsigned long long)(w->n >> 10),
-               w->where == 0 ? "on the exit path" : "by the render thread",
+        printf("nvn_vk: pipeline cache shards %s (%ld/%d files): %llu KB, packed %llu KB, %s; read out%s in %.0f ms; file written in %.0f ms\n",
+               ok ? "saved" : "NOT SAVED", (long)w->sfiles, g_pcs_parts, (unsigned long long)w->sraw >> 10, (unsigned long long)w->sdisk >> 10,
+               w->where == 0 ? "on the exit path" : "by the render thread", w->where == 0 ? ", packed and written" : "",
                (double)w->t_get * 1000.0 / (double)fq.QuadPart, (double)(t1 - t0) * 1000.0 / (double)fq.QuadPart);
         if (ok && w->marker && !g_prep_limited && g_prep_marker[0]) {
             FILE *mf = fopen(g_prep_marker, "wb");
@@ -3452,19 +3506,11 @@ static void pcache_save_at(int where, int marker) {
         if (!w) { InterlockedDecrement(&g_pcache_saving); return; }
         w->sharded = 1; w->marker = marker; w->where = where; w->prio = GetThreadPriority(GetCurrentThread());
         LONG64 ts0 = tk();
-        size_t total = 0;
-        for (int i = 0; i < PCS_N; i++) {
-            if (!g_pcs[i]) continue;
-            AcquireSRWLockExclusive(&g_pcs_lk[i]);
-            size_t sn = 0;
-            if (vkGetPipelineCacheData(V.device, g_pcs[i], &sn, NULL) == VK_SUCCESS && sn > 0) {
-                void *sd = malloc(sn);
-                if (sd && vkGetPipelineCacheData(V.device, g_pcs[i], &sn, sd) == VK_SUCCESS) { w->sdata[i] = sd; w->sn[i] = sn; total += sn; }
-                else free(sd);
-            }
-            ReleaseSRWLockExclusive(&g_pcs_lk[i]);
-        }
-        w->n = total; w->t_get = tk() - ts0; w->t_q = tk();
+        HANDLE st[3];
+        for (int i = 0; i < 3; i++) st[i] = CreateThread(NULL, 0, pcs_save_thread, w, 0, NULL);
+        pcs_save_thread(w);
+        for (int i = 0; i < 3; i++) if (st[i]) { WaitForSingleObject(st[i], INFINITE); CloseHandle(st[i]); }
+        w->n = (size_t)w->sraw; w->t_get = tk() - ts0; w->t_q = tk();
         if (where == 1 || where == 3) { g_pcw_thread = CreateThread(NULL, 0, pcw_main, w, 0, NULL); if (!g_pcw_thread) { pcache_write(w); free(w); } }
         else { pcache_write(w); free(w); }
         return;
