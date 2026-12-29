@@ -306,6 +306,37 @@ static VBlock *g_blk[2048];
 static int g_nblk;
 static LONG64 g_mem_total, g_mem_leak;
 void rt_memtag(const char *owner, const void *p, unsigned long long n);      /* (round 19) hostrt.c, SSBU_MEMTAG=1 */
+/* One empty block for the images is kept ready while a fight is on (OpenSmash Ultimate 0a5be992, 2587fa43): the driver takes about 10 ms
+ * to give 64 MB (RX 6800 XT) and the render thread asked for them in the middle of a frame. The next one is asked for on a thread of its
+ * own (vmem_spare, once a frame) and put among the others here, on the render thread, when a frame needs it. The driver has none to give:
+ * no more are asked for ahead. SSBU_VK_SPARE=0: as before. */
+static volatile LONG g_spare_st;                   /* 0 none, 1 being made, 2 made, 3 none to be had */
+static int g_spare_type = -1;                      /* the images' memory type, from their last block */
+static VBlock *g_spare;
+static volatile LONG g_in_fight;
+static DWORD WINAPI vmem_spare_make(void *arg) {
+    VBlock *k = arg;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = k->size; ai.memoryTypeIndex = k->type;
+    int ok = vkAllocateMemory(V.device, &ai, NULL, &k->mem) == VK_SUCCESS;
+    if (ok && (D.mp.memoryTypes[k->type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && vkMapMemory(V.device, k->mem, 0, VK_WHOLE_SIZE, 0, &k->map) != VK_SUCCESS) { vkFreeMemory(V.device, k->mem, NULL); ok = 0; }
+    if (!ok) { free(k); g_spare = NULL; }
+    InterlockedExchange(&g_spare_st, ok ? 2 : 3);
+    return 0;
+}
+static void vmem_spare(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_VK_SPARE"); on = !(e && e[0] == '0'); }
+    if (!on || g_spare_type < 0 || g_spare_st) return;
+    for (int b = 0; b < g_nblk; b++) if (g_blk[b] && g_blk[b]->cls == 0 && g_blk[b]->type == (uint32_t)g_spare_type && !g_blk[b]->used) return;
+    VBlock *k = calloc(1, sizeof *k);
+    if (!k) return;
+    k->size = 64u << 20; k->type = (uint32_t)g_spare_type; k->nfree = 1; k->fr[0].size = k->size;
+    g_spare = k;
+    InterlockedExchange(&g_spare_st, 1);
+    HANDLE t = CreateThread(NULL, 0, vmem_spare_make, k, 0, NULL);
+    if (t) CloseHandle(t); else { free(k); g_spare = NULL; InterlockedExchange(&g_spare_st, 3); }
+}
 static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
     VMem m = {-1, 0, 0, NULL, NULL};
     uint32_t type = 32;
@@ -332,6 +363,17 @@ static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
         int b = 0;
         while (b < g_nblk && g_blk[b]) b++;
         if (b == 2048) vkd_fail("out of memory blocks");
+        if (cls == 0 && rq.size <= (16u << 20)) {
+            g_spare_type = (int)type;
+            if (g_spare_st == 2 && g_spare->type == type) {                    /* the one kept ready */
+                g_blk[b] = g_spare; g_spare = NULL; if (b == g_nblk) g_nblk++;
+                g_mem_total += (LONG64)g_blk[b]->size;
+                InterlockedExchange(&g_spare_st, 0);
+                printf("nvn_vk: graphics memory: the block kept ready is used\n");
+                continue;
+            }
+        }
+        LARGE_INTEGER t0, t1, fq; QueryPerformanceCounter(&t0);
         VBlock *k = calloc(1, sizeof *k);
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         k->size = rq.size > (16u << 20) ? rq.size : (64u << 20); k->type = type; k->cls = rq.size > (16u << 20) ? 100 + b : cls;      /* large: a block of its own */
@@ -345,6 +387,7 @@ static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
         k->nfree = 1; k->fr[0].off = 0; k->fr[0].size = k->size;
         g_blk[b] = k; if (b == g_nblk) g_nblk++;
         g_mem_total += (LONG64)k->size;
+        if (g_in_fight) { QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&fq); printf("nvn_vk: graphics memory: %llu MB asked for in a fight's frame: %.1f ms (type %u, class %d)\n", (unsigned long long)(k->size >> 20), (double)(t1.QuadPart - t0.QuadPart) * 1e3 / (double)fq.QuadPart, type, k->cls); }
         cls = k->cls;
     }
     vkd_fail("allocation of %llu bytes failed in a fresh block", (unsigned long long)rq.size);
@@ -4774,7 +4817,7 @@ swap: ;
     g_tm[4] += tp[5] - t_present;
     nvn_front_frame_end(R.frame_draws, R.frame_skipped, R.frame_clears);
     tp[6] = tk();
-    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches; mem_trim_frame(g_in_fight); mod_drop_frame(g_in_fight);      /* (round 19) SSBU_MEM_TRIM, (round 20) SSBU_VK_MOD_DROP */
+    { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches; mem_trim_frame(g_in_fight); if (fight_recent()) vmem_spare(); mod_drop_frame(g_in_fight);      /* (round 19) SSBU_MEM_TRIM, (round 20) SSBU_VK_MOD_DROP */
       { static int idle; if (g_in_fight) idle = 0; else if (++idle >= 10 && g_bgc_on > 0) bgc_reset(); }      /* SSBU_VK_BGCOMPUTE: between matches */ if (g_in_fight) { g_fight_last = frame; if (g_prep_state == 1) g_prep_fight_frames++; } }      /* a frame with compute dispatches (skinning): fighters are on screen */
     {   /* session 9: per-frame record for the "nvn_vk_gpu_fight:" line */
         static LONG64 t_prev;
