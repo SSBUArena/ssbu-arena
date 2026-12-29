@@ -3777,7 +3777,8 @@ static void sd_init(void) {
     if (g_rgn_on) LOG("r1: RB stale list entries given as empty (SSBU_RB_RETAINNULL): %s\n", g_rnl_on ? "on" : "off");
     if (g_rnl_test) LOG("r1: TEST: the objects of stale list entries are replaced by a block full of %llx (SSBU_RB_RETAINNULL_TEST)\n", (unsigned long long)g_rnl_test);
     if (g_rgn_on && g_sd_on <= 0) {
-        int a0 = hook_install(GA(0x7103817170ull), rgn_hook0, NULL, &g_rgn_orig[0]), a1 = hook_install(GA(0x7103817f90ull), rgn_hook1, NULL, &g_rgn_orig[1]);
+        const char *hook_error(void); int a0 = hook_install(GA(0x7103817170ull), rgn_hook0, NULL, &g_rgn_orig[0]); if (!a0) LOG("r1: RB RETAINGEN / RETAINNULL, first filler: hook FAILED: %s\n", hook_error());
+        int a1 = hook_install(GA(0x7103817f90ull), rgn_hook1, NULL, &g_rgn_orig[1]); if (!a1) LOG("r1: RB RETAINGEN / RETAINNULL, second filler: hook FAILED: %s\n", hook_error());
         LOG("r1: RB retainer gen fix (SSBU_RB_RETAINGEN): %s\n", a0 && a1 ? "on" : "hook FAILED"); }
     else if (g_rgn_on) LOG("r1: RB retainer gen fix (SSBU_RB_RETAINGEN): on (inside the SRVDIAG hooks)\n");
     if (g_sd_on <= 0) { if (g_sd_fix) LOG("r1: RB retainer fix (SSBU_RB_RETAINFIX): %s\n", hook_install(GA(0x71038156f0ull), sd_clear, NULL, &g_sd_orig_clear) ? "on" : "hook FAILED"); return; }
