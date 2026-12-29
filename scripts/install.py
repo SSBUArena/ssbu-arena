@@ -57,7 +57,7 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
+import urllib.error
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,6 +65,7 @@ REPO = os.path.dirname(HERE)
 DEPS = os.path.join(REPO, 'deps')
 sys.path.insert(0, HERE)        # the python.org embeddable package does not put the script's folder on sys.path
 import build_location  # noqa: E402
+import https  # noqa: E402  (downloads: through curl when Python refuses the certificate)
 import game_move  # noqa: E402  (only 13.0.5: an install made from 13.0.2 / 13.0.4 is moved to it)
 # The install location: the build folder (dump, work, logs, saves, the .nsz decompression cache). --build-dir, else the one
 # remembered in build_location.txt (the installer window's "Install location"), else <repo>\build. set_build() changes it.
@@ -1209,7 +1210,8 @@ def fetch_suyu():
         out = os.path.join(dst, *rel.split('/'))
         if os.path.exists(out):
             continue
-        data = urllib.request.urlopen(SUYU_BASE + rel).read()
+        with https.open_url(SUYU_BASE + rel, 120) as r:
+            data = r.read()
         if hashlib.sha256(data).hexdigest() != sha:
             raise Stop('suyu %s: the download does not match its SHA-256: refused' % rel)
         os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -1228,7 +1230,7 @@ def fetch(name):
     os.makedirs(DEPS, exist_ok=True)
     arc = os.path.join(DEPS, os.path.basename(url))
     say('   downloading %s' % url)
-    urllib.request.urlretrieve(url, arc)
+    https.save(url, arc)
     h = hashlib.sha256(open(arc, 'rb').read()).hexdigest()
     if h != sha:
         os.remove(arc)
@@ -1275,7 +1277,7 @@ def find_runtime(a, why=None):
             os.makedirs(DEPS, exist_ok=True)
             say('   downloading the prebuilt runtime %s' % url)
             try:
-                urllib.request.urlretrieve(url, dst + '.part')
+                https.save(url, dst + '.part')
             except OSError as e:
                 # (fix/0281) a built install keeps the package it was linked with (build\runtime, unpacked by setup.py): a repair or a
                 # resume without GitHub uses it (setup.py checks it against these sources and refuses it if they changed) instead of
@@ -2029,6 +2031,10 @@ def run_step(cx, P, sid, fn):
         gone = repo_file_missing(e) or repo_module_missing(e)      # (fix/setup-0278, fix/setup-0279) a file / module of the sources
         if gone:
             raise sources_stop([gone] + [m for m in missing_sources() if os.path.normcase(m) != os.path.normcase(gone)])
+        if isinstance(e, https.Refused):                          # Python and Windows' curl both: its words say what to do
+            raise Stop('a download failed: %s' % e, 'Then press Resume: it goes on where it stopped.')
+        if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
+            raise Stop('a download failed (%s)' % e.reason, 'Check your internet connection, then press Resume: it goes on where it stopped.')
         raise Stop('%s failed: %s: %s' % (sid, type(e).__name__, e), 'See build\\logs; start the installer again, or report this message.')
     secs = time.time() - t0
     say('   -> %s: %s' % (state, msg))

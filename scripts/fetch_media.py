@@ -32,6 +32,9 @@ import tarfile
 import tempfile
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import https  # noqa: E402  (downloads: through curl when Python refuses the certificate)
+
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 OPUS_PKG = 'mingw-w64-ucrt-x86_64-opus-1.6.1-2-any.pkg.tar.zst'
@@ -217,7 +220,7 @@ def fetch_opus(deps_dir=None, force=False, url=OPUS_URL, pkg_sha256=OPUS_PKG_SHA
             return dest
         say('libopus: downloading %s' % url)
         req = urllib.request.Request(url, headers={'User-Agent': 'ssbu-recomp-fetch-media'})
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with https.open_url(req, 120) as r:
             blob = r.read()
         got = sha256_bytes(blob)
         if got != pkg_sha256:
@@ -275,7 +278,7 @@ def fetch_ffmpeg(deps_dir=None, force=False, url=FFMPEG_URL, zip_sha256=FFMPEG_Z
             return dest
         say('FFmpeg (movie fallback): downloading %s' % url)
         req = urllib.request.Request(url, headers={'User-Agent': 'ssbu-recomp-fetch-media'})
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with https.open_url(req, 180) as r:
             blob = r.read()
         got = sha256_bytes(blob)
         if got != zip_sha256:

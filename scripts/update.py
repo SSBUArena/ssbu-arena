@@ -39,6 +39,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import https  # noqa: E402  (downloads: through curl when Python refuses the certificate)
+
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_REPO = 'ssbuarena/ssbu-arena'
 DEFAULT_BRANCH = 'main'
@@ -79,7 +82,7 @@ def http(url, accept=None, timeout=60):
     if tok and url.startswith('https://api.github.com/'):
         h['Authorization'] = 'Bearer ' + tok
     req = urllib.request.Request(url, headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with https.open_url(req, timeout) as r:
         return r.read()
 
 
@@ -126,6 +129,11 @@ def release_from_page(repo):
             if e.code not in (301, 302, 303, 307, 308) or not e.headers.get('Location'):
                 raise
             loc = urllib.parse.urljoin(url, e.headers.get('Location'))
+        except urllib.error.URLError as e:
+            if not https.cert_refused(e):
+                raise
+            with https.open_url(urllib.request.Request(url, headers=dict(UA)), 30) as r:
+                loc = r.url                      # curl follows the redirects itself
         path = urllib.parse.urlparse(loc).path
         m = re.search(r'/releases/tag/([^/]+)/?$', path)
         if m:
