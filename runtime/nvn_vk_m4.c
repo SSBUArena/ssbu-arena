@@ -4350,6 +4350,32 @@ static DWORD WINAPI sweep_main(void *arg) {
 /* SSBU_PREPARE_ONLY: the launcher's progress, `##prep {json}` twice a second from the device's creation on (reading the
  * game data comes before the game's first present, where prep_first_hold takes over the waiting); the same share as the
  * first-run screen: reading data.arc is the first tenth, then jobs done of jobs known + about 90 a file not read yet */
+#ifdef __APPLE__
+/* (29/12) macOS, the list made part by part (pcs_plan): its two halves, each measured by its own work, as shares of the time. The
+ * translation (MAC_TR of the whole): the stages made of those the list names. Before, only files read counted, which begin after it: 0 %
+ * for 95 s. The list: its last pipelines take much longer than its first (measured on an M4, 19,370 pipelines: half of them after 25 % of
+ * the time, three quarters after 59 %), so the time left was a third too short in the middle: 0.15 x + 0.85 x^2 follows that to 3 %. */
+#define MAC_TR 0.40                                 /* (an estimate: the time left is shown only during the list and does not depend on it) */
+static int u64_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static int seed_nstage(void) {                     /* how many different stages the list names */
+    static int n = -1;
+    if (n >= 0) return n;
+    uint64_t *h = malloc(2 * (size_t)g_seed_n * sizeof *h); int k = 0, u = 0;
+    if (!h) return 0;
+    for (int i = 0; i < g_seed_n; i++) { h[k++] = g_seed_pr[i].vs_h; if (g_seed_pr[i].fs_h) h[k++] = g_seed_pr[i].fs_h; }
+    qsort(h, (size_t)k, sizeof *h, u64_cmp);
+    for (int i = 0; i < k; i++) if (!i || h[i] != h[i - 1]) u++;
+    free(h);
+    return n = u;
+}
+static double mac_plan_share(void) {
+    double x = g_seed_queued ? (double)g_seed_done / (double)g_seed_n : 0.0, y = seed_nstage() > 0 ? (double)(g_prep_stages + g_prep_had) / (double)seed_nstage() : 0.0;
+    if (x > 1.0) x = 1.0;
+    if (y > 1.0) y = 1.0;
+    if (g_seed_queued) y = 1.0;
+    return MAC_TR * y + (1.0 - MAC_TR) * (0.15 * x + 0.85 * x * x);
+}
+#endif
 static void prep_work_progress(int loadall, int *store_phase, double *out_f, LONG64 *out_dn, LONG64 *out_tot) {
     int st = g_prep_state;
     LONG64 dn = g_pq_done, qd = g_pq_queued, left_files = g_prep_nfiles - g_prep_read;
@@ -4380,7 +4406,7 @@ static void prep_work_progress(int loadall, int *store_phase, double *out_f, LON
         double ff = g_prep_nfiles > 0 ? (double)g_prep_read / (double)g_prep_nfiles : 1.0;
         if (ff < 0.0) ff = 0.0;
         if (ff > 1.0) ff = 1.0;
-        *out_f = 0.94 * sf + 0.06 * ff;
+        *out_f = g_prep_only && pcs_plan_on() ? mac_plan_share() : 0.94 * sf + 0.06 * ff;
         *out_dn = sd; *out_tot = (LONG64)g_seed_n;
     } else
 #endif
@@ -4420,7 +4446,7 @@ static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, d
     }
 #ifdef __APPLE__
     if (sw_on()) {
-        int r = g_sw_round;
+        int r = g_prep_only && pcs_plan_on() ? (g_seed_queued ? 2 : 0) : g_sw_round;      /* (the plan: the list begins when the translation is over) */
         if (r != e->last_round) {
             e->last_round = r;
             if (r == 2) {                          /* Round 2 is the heavy ~90% pass: reset rate window so fast Rounds 0-1 don't bias it */
@@ -4439,7 +4465,7 @@ static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, d
     /* Wait until steady: enough elapsed time, enough progress, and if macOS sw_on() is active wait for Round 2
      * to accumulate ~20 s of its own speed. */
 #ifdef __APPLE__
-    int round_ok = (!sw_on() || (g_sw_round >= 2 && el - e->phase_t0 >= 20.0) || el >= 65.0);
+    int round_ok = sw_on() && g_prep_only && pcs_plan_on() ? g_seed_queued && el - e->phase_t0 >= 20.0 : (!sw_on() || (g_sw_round >= 2 && el - e->phase_t0 >= 20.0) || el >= 65.0);
 #else
     int round_ok = 1;
 #endif
