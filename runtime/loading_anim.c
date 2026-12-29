@@ -74,7 +74,8 @@ static void la_start(HWND h, int visible) {
     g_la_t_window = LA.t0.QuadPart;
     printf("display: window made %.2f s after the process started\n", la_since_process_start());
     const char *e = getenv("SSBU_LOADING_ANIM");
-    if (!visible || (e && atoi(e) == 0) || getenv("SSBU_VK_SELFTEST")) { InterlockedExchange(&g_la_off, 1); return; }
+    if ((!visible && !(e && atoi(e) == 2)) || (e && atoi(e) == 0) ||      /* 2: also in a test's hidden window */
+        getenv("SSBU_VK_SELFTEST")) { InterlockedExchange(&g_la_off, 1); return; }
     HMODULE g = LoadLibraryA("gdiplus.dll");
     la_startup_t startup = g ? (la_startup_t)(void *)GetProcAddress(g, "GdiplusStartup") : NULL;
     la_load_t load = g ? (la_load_t)(void *)GetProcAddress(g, "GdipLoadImageFromFile") : NULL;
