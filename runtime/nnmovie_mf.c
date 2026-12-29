@@ -2072,6 +2072,60 @@ static void aout_close_install(void) {
     int id = g_mtx_lock && g_mtx_unlock ? hook_install(GA(0x71036f5e50ULL), aout_close_hook, NULL, &g_orig_aout_close) : 0;
     if (!id) printf("movie: WARNING the audio output Close guard is not installed\n");
 }
+/* A movie's end that comes after its Stop (macOS 29/12, once in about 20 starts of a fight with SSBU_SKIP_MOVIES: reading address 0 in
+ * Seek [0x71036e7620], on the main thread, state 9, Extractor and both decoders gone). Stop [0x71036f28f0] takes the player apart under
+ * its mutex (+0x660) and leaves the state 5 (stopped); every later call then returns at once. But the player's own thread
+ * [0x71036f0890] answers "last picture shown" / "last sound played" without that mutex: at the second of the two it writes state 9
+ * (ended), whatever the state is. When it gets to that message only after Stop, 9 replaces 5, and Seek (and its copy in the movie
+ * manager's step [0x71036e37d0], and Start) goes on with an Extractor that is no more. Here:
+ * - Stop also clears the two notes (+0x634, +0x635; the next movie's preparation clears them anyway): a late second message ends nothing;
+ * - state 9 with nothing left of the movie (Extractor +0x28, decoders +0x30 and +0x40 all null) is put back to 5 before the
+ *   manager's step and before Seek;
+ * - Seek without an Extractor returns, as the game's own does for a stopped movie; the mutex is held over it, so none goes meanwhile.
+ * SSBU_MOVIE_LATE_END=0: as before. TEST ONLY, SSBU_MOVIE_TEST_LATE_END=1: that message comes after every Stop. */
+static ImportFn g_orig_mv_stop, g_orig_mv_seek, g_orig_mv_step, g_rmtx_lock, g_rmtx_unlock;
+static int g_mv_fix, g_mv_test;
+static void mv_on(Ctx *c, ImportFn f, uint64_t mutex) { Ctx t = *c; t.x[0] = mutex; f(&t); }
+static void mv_late_end(Ctx *c, uint64_t p) {
+    if (!g_mv_fix || !p || rd32(p + 8) != 9 || rd64(p + 0x28) || rd64(p + 0x30) || rd64(p + 0x40)) return;
+    static long long n;
+    mv_on(c, g_rmtx_lock, p + 0x640);                     /* the state's own mutex */
+    if (rd32(p + 8) == 9) { wr32(p + 8, 5); if (++n <= 5) printf("movie: an end that came after the movie's Stop: the player is stopped again (%lld so far)\n", n); }
+    mv_on(c, g_rmtx_unlock, p + 0x640);
+}
+static void mv_stop_hook(Ctx *c, void *user) {
+    (void)user;
+    uint64_t p = c->x[0];
+    g_orig_mv_stop(c);
+    if (!p || rd32(p + 8) != 5) return;
+    if (g_mv_fix) { wr8(p + 0x634, 0); wr8(p + 0x635, 0); }
+    if (g_mv_test) { wr32(p + 8, 9); printf("movie: TEST: the end comes after the Stop (fix %s)\n", g_mv_fix ? "on" : "off"); fflush(stdout); }
+}
+static void mv_seek_hook(Ctx *c, void *user) {        /* (the player's handle, the place) */
+    (void)user;
+    uint64_t h = c->x[0], p = h ? rd64(h) : 0;
+    if (!p || !rd64(h + 0x120) || rd8(h + 0x190)) { g_orig_mv_seek(c); return; }      /* no movie: the game's own returns too */
+    mv_on(c, g_rmtx_lock, p + 0x660);
+    mv_late_end(c, p);
+    if (rd64(p + 0x28)) g_orig_mv_seek(c);
+    mv_on(c, g_rmtx_unlock, p + 0x660);
+}
+static void mv_step_hook(Ctx *c, void *user) {        /* the manager's step, once a frame: [0x7105339028] + 8 = the player's handle */
+    (void)user;
+    uint64_t m = rd64(GA(0x7105339028ULL)), h = m ? rd64(m + 8) : 0;
+    if (h) mv_late_end(c, rd64(h));
+    g_orig_mv_step(c);
+}
+static void mv_install(void) {
+    if (g_game_build != GAME_13_0_5) return;
+    const char *t = getenv("SSBU_MOVIE_TEST_LATE_END");
+    g_mv_fix = env_not_0("SSBU_MOVIE_LATE_END"); g_mv_test = t && atoi(t);
+    if (!g_mv_fix && !g_mv_test) return;
+    g_rmtx_lock = import_lookup("_ZNSt3__115recursive_mutex4lockEv"); g_rmtx_unlock = import_lookup("_ZNSt3__115recursive_mutex6unlockEv");
+    int ok = g_rmtx_lock && g_rmtx_unlock && hook_install(GA(0x71036f28f0ULL), mv_stop_hook, NULL, &g_orig_mv_stop);
+    if (ok && g_mv_fix) ok = hook_install(GA(0x71036e7620ULL), mv_seek_hook, NULL, &g_orig_mv_seek) && hook_install(GA(0x71036e37d0ULL), mv_step_hook, NULL, &g_orig_mv_step);
+    if (!ok) printf("movie: WARNING the guard against an end after the Stop is not installed\n");
+}
 static void aout_hooks(void) {
     static int done; if (done++) return;
     if (getenv("SSBU_MOVIE_NO_FLUSH_GUARD")) return;
@@ -2079,6 +2133,7 @@ static void aout_hooks(void) {
     int id = hook_install(GA(0x71036f6070ULL), aout_flush_hook, NULL, &g_orig_aout_flush);
     if (!id || !g_mtx_lock || !g_mtx_unlock) printf("movie: WARNING the audio output Flush guard is not installed (hook %d, mutex %d)\n", id, g_mtx_lock && g_mtx_unlock);
     aout_close_install();
+    mv_install();
 }
 
 void movie_hooks_start(void) { aout_hooks(); }       /* hook_start (fighter_sdk\hook_host.c), before the game starts: no thread is in a hooked function yet */
