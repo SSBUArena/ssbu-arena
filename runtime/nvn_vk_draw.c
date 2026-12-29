@@ -3022,7 +3022,7 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VkPipeline cp = NULL;
         making_begin("compute program", v->h, v->h, 0);
 #ifdef __APPLE__
-        int pcs = pcs_take(v->hb, 0, v->cp_recorded); LONG64 tc = tk();      /* a cache of its own, as the graphics pipelines (nvn_vk_m4.c: pcs_take): they waited for each other */
+        int pcs = pcs_take(v->hb, 0, v->h, v->cp_recorded); LONG64 tc = tk();      /* a cache of its own, as the graphics pipelines (nvn_vk_m4.c: pcs_take): they waited for each other */
         VkResult r = pcs_of(pcs) == g_pcache ? pw_compute(&ci, &cp) : vkCreateComputePipelines(V.device, pcs_of(pcs), 1, &ci, NULL, &cp);
         pcs_give(pcs); InterlockedAdd64(&g_pcs_ctk, tk() - tc); InterlockedIncrement64(&g_pcs_cn);
 #else

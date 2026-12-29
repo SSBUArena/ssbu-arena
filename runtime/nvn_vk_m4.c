@@ -110,7 +110,8 @@ static LONG64 g_pw_stages, g_pw_pipes, g_pw_failed, g_pipe_miss;
  * workers made one pipeline at a time (first fight of a prepared cache: pieces of the picture missing for 15 s). A pipeline
  * that no earlier run recorded goes through one of PCS_N caches, by its fragment stage; they are merged into g_pcache when it
  * is saved. A cache in use is held shared, for the merge exclusive (g_pcs_want: nobody new begins meanwhile). */
-#define PCS_N 16
+#define PCS_N 64
+static int g_pcs_parts = PCS_N;      /* the caches in use. The lock covers the translation and Metal's compiler (MoltenVK MVKPipelineCache::getShaderLibrary), so the ten workers mostly waited for each other. Now each worker makes a whole part alone (pcs_plan); SSBU_VK_PCS_PARTS=16: as before */
 static VkPipelineCache g_pcs[PCS_N]; static SRWLOCK g_pcs_lk[PCS_N + 1]; static volatile LONG g_pcs_want; static int g_pcs_main; /* g_pcache was read from a file */ static PFN_vkMergePipelineCaches g_pcs_merge;
 static int g_pcs_sharded;
 #ifndef VKC_PATH
@@ -121,8 +122,8 @@ static int pcshards_on(void) { static int on = -1; if (on < 0) { const char *e =
 static void pcs_path(char *out, size_t cap, int i) {
     snprintf(out, cap, "%s", g_pcache_path);
     size_t l = strlen(out);
-    if (l >= 4 && !strcmp(out + l - 4, ".bin")) snprintf(out + l - 4, cap - (l - 4), "_s%02d.bin", i);
-    else snprintf(out + l, cap - l, "_s%02d.bin", i);
+    if (l >= 4 && !strcmp(out + l - 4, ".bin")) snprintf(out + l - 4, cap - (l - 4), g_pcs_parts > 16 ? "_p%02d.bin" : "_s%02d.bin", i);
+    else snprintf(out + l, cap - l, g_pcs_parts > 16 ? "_p%02d.bin" : "_s%02d.bin", i);
 }
 static int pcs_is_mine(const char *path) {
     char sp[VKC_PATH + 16];
@@ -140,8 +141,7 @@ static int pcs_have_shards(void) {
     return 0;
 }
 typedef struct { int idx; size_t bytes; LONG64 read_tk, drv_tk; } PcsLoadArg;
-static DWORD WINAPI pcs_load_thread(void *arg) {
-    PcsLoadArg *a = arg;
+static void pcs_load_part(PcsLoadArg *a) {
     char p[VKC_PATH + 16];
     pcs_path(p, sizeof p, a->idx);
     VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -160,44 +160,61 @@ static DWORD WINAPI pcs_load_thread(void *arg) {
     }
     a->read_tk = t1 - t0; a->drv_tk = tk() - t1;
     free(data);
+}
+static PcsLoadArg g_pcs_la[PCS_N]; static volatile LONG g_pcs_next;
+static DWORD WINAPI pcs_load_thread(void *arg) {
+    (void)arg;
+    for (LONG i; (i = InterlockedIncrement(&g_pcs_next) - 1) < g_pcs_parts;) pcs_load_part(&g_pcs_la[i]);
     return 0;
 }
+#define PCS_LOADERS 16
 static void pcs_open(void) {
     const char *e = getenv("SSBU_VK_PCS");
     if (e && e[0] == '0') return;
+    if ((e = getenv("SSBU_VK_PCS_PARTS")) != NULL && atoi(e) == 16) g_pcs_parts = 16;
     g_pcs_merge = (PFN_vkMergePipelineCaches)vkGetDeviceProcAddr(V.device, "vkMergePipelineCaches");
     if (pcshards_on()) {
         g_pcs_sharded = 1;
-        PcsLoadArg args[PCS_N];
-        HANDLE th[PCS_N];
-        memset(args, 0, sizeof args); memset(th, 0, sizeof th);
+        PcsLoadArg *args = g_pcs_la;
+        HANDLE th[PCS_LOADERS];
+        memset(th, 0, sizeof th); g_pcs_next = 0;
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         LONG64 t0 = tk();
-        for (int i = 0; i < PCS_N; i++) { args[i].idx = i; th[i] = CreateThread(NULL, 0, pcs_load_thread, &args[i], 0, NULL); }
+        for (int i = 0; i < PCS_N; i++) args[i].idx = i;
+        for (int i = 0; i < PCS_LOADERS; i++) th[i] = CreateThread(NULL, 0, pcs_load_thread, NULL, 0, NULL);
+        pcs_load_thread(NULL);      /* this thread too; and all of it, should no thread have started */
+        for (int i = 0; i < PCS_LOADERS; i++) if (th[i]) { WaitForSingleObject(th[i], INFINITE); CloseHandle(th[i]); }
         int files = 0; unsigned long long total_b = 0; LONG64 max_r = 0, max_d = 0;
-        for (int i = 0; i < PCS_N; i++) {
-            if (th[i]) { WaitForSingleObject(th[i], INFINITE); CloseHandle(th[i]); }
-            else pcs_load_thread(&args[i]);
+        for (int i = 0; i < g_pcs_parts; i++) {
             if (args[i].bytes) { files++; total_b += args[i].bytes; }
             if (args[i].read_tk > max_r) max_r = args[i].read_tk;
             if (args[i].drv_tk > max_d) max_d = args[i].drv_tk;
         }
         double k = 1000.0 / (double)fq.QuadPart;
         printf("nvn_vk: pipeline cache shards (%d/%d files): %llu KB read (file read %.0f ms max, driver took it in %.0f ms wall, %.0f ms max shard: parallel on start)\n",
-               files, PCS_N, total_b >> 10, (double)max_r * k, (double)(tk() - t0) * k, (double)max_d * k);
+               files, g_pcs_parts, total_b >> 10, (double)max_r * k, (double)(tk() - t0) * k, (double)max_d * k);
         fflush(stdout);
         return;
     }
     VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    for (int i = 0; i < PCS_N && g_pcs_merge; i++) if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcs[i]) != VK_SUCCESS) g_pcs[i] = NULL;
+    for (int i = 0; i < g_pcs_parts && g_pcs_merge; i++) if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcs[i]) != VK_SUCCESS) g_pcs[i] = NULL;
 }
-/* The effects share a few fragment stages (one is in 1,690 of the complete list's 23,838 pipelines): chosen by that stage alone, one part
- * held three times the average, and a cold start waits for the largest part. The vertex stage spreads each over up to eight neighbouring
- * parts: largest 1,909 instead of 4,542 pipelines. SSBU_VK_PCS_VS=0: by the fragment stage alone. */
-static int pcs_take(uint64_t h, uint64_t hv, int recorded) {      /* the cache to use (pcs_of), held until pcs_give */
-    static int by_vs = -1; if (by_vs < 0) { const char *e = getenv("SSBU_VK_PCS_VS"); by_vs = !(e && e[0] == '0'); }
-    int i = (!g_pcs_sharded && recorded && g_pcs_main) || !h ? PCS_N : (int)((h * 0x9E3779B97F4A7C15ull) >> 60);
-    if (i < PCS_N && by_vs && g_pcs_sharded) i = (i + (int)((hv * 0x9E3779B97F4A7C15ull) >> 61)) % PCS_N;
+/* Which part. 64 parts: by the vertex stage (vh, VStage.h) alone: the list has five times as many of them as fragment stages and they are
+ * six times as long, so each is translated once and the parts come out even (the largest 3 % of the list). SSBU_VK_PCS_VS=0: by the
+ * fragment stage. 16 parts (as before): by the fragment stage, spread by the vertex stage over up to eight neighbouring parts. */
+static int pcs_by_vs(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_VK_PCS_VS"); on = !(e && e[0] == '0'); } return on; }
+static int pcs_part(uint64_t vh) { return (int)((vh * 0x9E3779B97F4A7C15ull) >> 58); }
+static int pcs_plan_on(void) {                     /* the list is made part by part (pcs_plan); SSBU_VK_PCS_PLAN=0: in its own order */
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_VK_PCS_PLAN"); on = !(e && e[0] == '0'); }
+    return on && g_pcs_sharded && g_pcs_parts > 16 && pcs_by_vs();
+}
+static int pcs_take(uint64_t h, uint64_t hv, uint64_t vh, int recorded) {      /* the cache to use (pcs_of), held until pcs_give */
+    int i = PCS_N;
+    if (h && !(!g_pcs_sharded && recorded && g_pcs_main)) {
+        if (g_pcs_parts > 16) i = pcs_part(pcs_by_vs() && vh ? vh : h);
+        else { i = (int)((h * 0x9E3779B97F4A7C15ull) >> 60); if (pcs_by_vs() && g_pcs_sharded) i = (i + (int)((hv * 0x9E3779B97F4A7C15ull) >> 61)) % 16; }
+    }
     if (i < PCS_N && !g_pcs[i]) i = PCS_N;
     while (g_pcs_want) Sleep(1);
     AcquireSRWLockShared(&g_pcs_lk[i]);
@@ -1483,7 +1500,7 @@ static double pipe_build0(Pipe *p) {
     LONG64 t_whole = tk();
     making_begin("pipeline", vk_pair_id(vs->h, fs ? fs->h : 0), vs->h, fs ? fs->h : 0);
 #ifdef __APPLE__
-    int pcs = pcs_take(fs ? fs->hb : vs->hb, fs ? vs->hb : 0, p->recorded);
+    int pcs = pcs_take(fs ? fs->hb : vs->hb, fs ? vs->hb : 0, vs->h, p->recorded);
     VkResult r = pw_graphics(pcs_of(pcs), &gi, &p->p);
     pcs_give(pcs);
     if (!p->recorded) { InterlockedAdd64(&g_pcs_tk, tk() - t_whole); InterlockedIncrement64(&g_pcs_n); }
@@ -2398,6 +2415,7 @@ static int sw_job_class(const SSrc *src, const int *has) {      /* 2 the menus u
     return n;
 }
 static void sw_queue(int i, int behind) {          /* g_sh_lock held: both stages of entry i are there */
+    if (g_prep_only && pcs_plan_on()) return;      /* nobody plays: the whole list part by part after the translation (seed_after_prep) */
     if (g_sw_fight[i] == 2 && !behind) { behind = 1; if (g_sw_share[i] < g_sw_min) g_sw_share[i] = 100; }      /* its stages are there, but most fights with them never draw it: made behind, nobody waits */
     if (g_sw_q[i] >= (behind ? 1 : 2) || (behind && g_sw_share[i] < g_sw_min)) return;
     Job *j = calloc(1, sizeof *j);
@@ -2628,6 +2646,42 @@ static void seed_job(int idx) {
     if (mine) { pipe_build(p); InterlockedIncrement64(&g_seed_made); } else InterlockedIncrement64(&g_seed_had);
     seed_job_done();
 }
+#ifdef __APPLE__
+/* The whole list on the workers (the preparation; a prepared start before the menu). In the list's order the entries of one stage follow
+ * each other, all in one cache part, and MoltenVK makes one stage at a time in a part: ten workers did the work of about five. Here a job
+ * (kind 10) does not name its entry: a worker takes a whole part, the largest first, and makes its entries alone; when every part is
+ * taken it helps with the part that has most left. Every entry is given out exactly once. The installer's preparation queues nothing of the
+ * list while it still translates (sw_queue): as each stage came out, its entries followed it into the queue, again one part at a time. */
+static int *g_plan, g_plan_at[PCS_N], g_plan_end[PCS_N]; static uint8_t g_plan_own[PCS_N]; static SRWLOCK g_plan_lk;
+static __thread int t_plan;                        /* 1 + the part this worker is making */
+static int pcs_plan(void) {                        /* the preparation's thread, before the jobs are queued. 0: no plan */
+    if (!pcs_plan_on() || g_plan) return 0;
+    int n[PCS_N + 1] = {0}, *o = malloc((size_t)g_seed_n * sizeof *o);
+    if (!o) return 0;
+    for (int i = 0; i < g_seed_n; i++) n[pcs_part(g_seed_pr[i].vs_h) + 1]++;
+    for (int i = 0; i < PCS_N; i++) { n[i + 1] += n[i]; g_plan_at[i] = g_plan_end[i] = n[i]; }
+    for (int i = 0; i < g_seed_n; i++) o[g_plan_end[pcs_part(g_seed_pr[i].vs_h)]++] = i;
+    g_plan = o;
+    return 1;
+}
+static int pcs_plan_next(void) {                   /* -1: nothing left (cannot be: as many jobs as entries) */
+    int r = -1, best = -1;
+    AcquireSRWLockExclusive(&g_plan_lk);
+    if (t_plan && g_plan_at[t_plan - 1] < g_plan_end[t_plan - 1]) best = t_plan - 1;
+    for (int own = 0; own < 2 && best < 0; own++)
+        for (int i = 0, m = 0; i < PCS_N; i++) if (g_plan_own[i] <= own && g_plan_end[i] - g_plan_at[i] > m) { m = g_plan_end[i] - g_plan_at[i]; best = i; }
+    if (best >= 0) { g_plan_own[best] = 1; t_plan = best + 1; r = g_plan[g_plan_at[best]++]; }
+    ReleaseSRWLockExclusive(&g_plan_lk);
+    return r;
+}
+#endif
+static void seed_queue_all(void) {                 /* g_sh_lock held */
+    int kind = 9;
+#ifdef __APPLE__
+    if (pcs_plan()) kind = 10;
+#endif
+    for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = kind; j->cont = i; j->prep = 2; job_push_prep(j); }
+}
 /* (amd-start-hold) prep_main of a PREPARED start, once the start's shader loading is over (SSBU_VK_SEED_LATE=1): the seed's
  * pipelines as background jobs of the preparation queue, behind everything else. pw_stage's table of loads is freed by
  * prewarm_wait (the render thread's first batch): not before that. */
@@ -2642,7 +2696,7 @@ static int seed_hold_load(void) {
     LONG64 t1 = tk();
     g_prep_urgent = 1;
     EnterCriticalSection(&g_sh_lock);
-    for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = 9; j->cont = i; j->prep = 2; job_push_prep(j); }
+    seed_queue_all();
     g_seed_queued = 1;
     WakeAllConditionVariable(&g_jq_cv);
     while (g_pq_done < g_pq_queued && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 200);
@@ -2661,7 +2715,7 @@ static void seed_late_queue(void) {
     if (g_m4_quit) return;
     g_seed_late_t0 = tk();
     EnterCriticalSection(&g_sh_lock);
-    for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = 9; j->cont = i; j->prep = 2; job_push_prep(j); }
+    seed_queue_all();
     LeaveCriticalSection(&g_sh_lock);
     printf("nvn_vk_seed: prepared start: the %d pipelines of the shipped list queued in the background (preparation queue: at most %d workers below normal priority, none near a fight; a draw that needs one first makes it) at frame %lld\n",
            g_seed_n, g_prep_cap, (long long)nvn_front_frame_next());
@@ -2675,7 +2729,7 @@ static void seed_after_prep(void) {
     {   const char *e = getenv("SSBU_VK_SEED_PREP"); if (e && !atoi(e)) { printf("nvn_vk_seed: SSBU_VK_SEED_PREP=0: the list's pipelines are not made after the preparation (next start, or at their draws)\n"); return; } }
     g_seed_t0 = tk();
     EnterCriticalSection(&g_sh_lock);
-    for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = 9; j->cont = i; j->prep = 2; job_push_prep(j); }
+    seed_queue_all();
     g_seed_queued = 1;
     LeaveCriticalSection(&g_sh_lock);
     prep_line("the shipped list's pipelines queued");
@@ -2698,6 +2752,9 @@ static void pw_job_run(Job *j, Pipe *p, int bg) {
     else if (j->kind == 7) { int how, lh; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, (uint32_t)j->sshade, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok && D.has_gpl && gpl_sep() && stage_fits_universal(v)) stagelib_ensure(v, 0, &lh); }      /* the stage a skipped draw waits for */
     else if (j->kind == 4) job_scan(j);
     else if (j->kind == 8) pix_announce(j->cont, 0);
+#ifdef __APPLE__
+    else if (j->kind == 10) { int i = pcs_plan_next(); if (i >= 0) seed_job(i); }
+#endif
     else if (j->kind == 9) seed_job(j->cont);      /* (amd-shader-prep) a pipeline of the seed list, after the preparation */
     else if (p) { pipe_build(p); InterlockedIncrement64(&g_w_pipes); }
     int pk = j->prep == 1;
