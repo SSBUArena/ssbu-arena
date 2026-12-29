@@ -47,7 +47,8 @@ EXE = 'ssbu_native.exe'
 PACKAGE_FILES = [EXE, 'SDL3.dll', 'ssbu_glslang.dll']      # (Arena 0.2.8) one exe: the one with the rollback marks (RECOMP_R1)
 SEED = 'pipes_seed.bin'
 SKIP = 'prog_skip.bin'                      # the programs the shader preparation leaves out (runtime/nvn_vk_m4.c xprog_load)
-OPTIONAL_FILES = ['opus.dll', SEED, SKIP]
+LISTS = [SEED, SKIP]                        # both must be in the package (audit_package)
+OPTIONAL_FILES = ['opus.dll', *LISTS]
 # what may be in the zip besides PACKAGE_FILES / OPTIONAL_FILES
 PACKAGE_EXTRA = re.compile(r'^(manifest\.json|README\.txt|LICENSE-[A-Za-z0-9_.-]+\.txt)$')
 
@@ -181,6 +182,9 @@ def audit_package(folder, files, against=None, llvm=None):
     for name in os.listdir(folder):
         if name not in files and not PACKAGE_EXTRA.match(name):
             bad.append('file not allowed in the package: %s' % name)
+    for name in LISTS:
+        if not os.path.isfile(os.path.join(folder, name)):
+            bad.append('%s is missing: the shader preparation needs it' % name)
     for name in files:
         if not (name in PACKAGE_FILES or name in OPTIONAL_FILES or PACKAGE_EXTRA.match(name)):
             bad.append('file not allowed in the package: %s' % name)

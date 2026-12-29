@@ -164,6 +164,7 @@ class Audit(Temp):
     def setUp(self):
         super().setUp()
         self.set(mrp.make_release, 'audit_skip', lambda p: [])
+        self.set(mrp.make_release, 'audit_seed', lambda p: ([], ''))
 
     def package(self, target):
         d = os.path.join(self.d, target)
@@ -176,7 +177,9 @@ class Audit(Temp):
             lib, rp = '/usr/lib/libSystem.B.dylib', '@rpath/'
             files = {mrp.EXE: macho([lib, rp + 'ssbu_game_eh_o1.dylib', rp + 'libopus.0.dylib'], rpaths=['@executable_path']), mrp.ICD: b'{}'}
             files.update({n: macho([lib], rp + n) for n in ('ssbu_glslang.dylib', 'liblz4.dylib', 'libopus.0.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib')})
-        files[mrp.make_release.SKIP] = b''
+        files.update({n: b'' for n in mrp.LISTS[target]})
+        if target == 'macos':
+            files[mrp.MAC_SEED] = struct.pack('<4I', 0x44454553, 1, 464, 0) + SeedList.record(self)
         files.update({'LICENSE-%s.txt' % n: b'x' for n in mrp.third_party(target)})
         for n, b in files.items():
             put(os.path.join(d, n), b)
@@ -212,6 +215,16 @@ class Audit(Temp):
         os.remove(os.path.join(d, 'LICENSE-FFmpeg.txt')), os.remove(os.path.join(d, 'libopus.so.0'))
         bad = mrp.audit(d, 'linux')
         self.assertTrue(any('FFmpeg' in b for b in bad) and any('libopus.so.0 is missing' in b for b in bad), bad)
+        for t in ('linux', 'macos'):                                    # the shader lists cannot be forgotten
+            for n in mrp.LISTS[t]:
+                shutil.rmtree(os.path.join(self.d, t), ignore_errors=True)
+                d = self.package(t)
+                os.remove(os.path.join(d, n))
+                self.assertTrue(any(n + ' is missing' in b for b in mrp.audit(d, t)), n)
+        d = os.path.join(self.d, 'windows')
+        os.makedirs(d)
+        bad = mrp.make_release.audit_package(d, [])
+        self.assertTrue(all(any(n + ' is missing' in b for b in bad) for n in mrp.make_release.LISTS), bad)
 
     def test_text(self):
         t = mrp.third_party_text('macos')

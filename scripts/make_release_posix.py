@@ -84,9 +84,11 @@ ICD = 'MoltenVK_icd.json'
 # what a program of the package may ask of the system it runs on
 SYSTEM = {'linux': re.compile(r'^(libc|libm|libdl|libpthread|librt|libGL)\.so\.\d$|^ld-linux-x86-64\.so\.2$'),
           'macos': re.compile(r'^(/usr/lib/|/System/Library/Frameworks/)')}
-NAMES = {'linux': {EXE, 'ssbu_glslang.so', 'libopus.so.0', 'liblz4.so', make_release.SKIP, *LLVM_TOOLS},
-         'macos': {EXE, 'ssbu_glslang.dylib', 'libopus.0.dylib', 'liblz4.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib', ICD, make_release.SKIP}}
-MAY = {'linux': set(), 'macos': {'pipes_seed_mac.bin'}}
+# the shader lists of tools/vk: without them the preparation makes too much (what Arena never shows) and too little (pipelines in a fight)
+MAC_SEED = 'pipes_seed_mac.bin'
+LISTS = {'linux': {make_release.SKIP, make_release.SEED}, 'macos': {make_release.SKIP, MAC_SEED}}
+NAMES = {'linux': {EXE, 'ssbu_glslang.so', 'libopus.so.0', 'liblz4.so', *LISTS['linux'], *LLVM_TOOLS},
+         'macos': {EXE, 'ssbu_glslang.dylib', 'libopus.0.dylib', 'liblz4.dylib', 'libvulkan.1.dylib', 'libMoltenVK.dylib', ICD, *LISTS['macos']}}
 TEXTS = re.compile(r'^(manifest\.json|README\.txt|THIRD-PARTY\.txt|LICENSE-[A-Za-z0-9_.-]+\.txt)$')
 
 
@@ -403,7 +405,7 @@ def audit(folder, target, mine=()):
     game = 'ssbu_game_eh_o1' + ('.dylib' if target == 'macos' else '.so')
     for n in sorted(NAMES[target] - names):
         bad.append('%s is missing' % n)
-    for n in sorted(names - NAMES[target] - MAY[target]):
+    for n in sorted(names - NAMES[target]):
         if not TEXTS.match(n):
             bad.append('%s: nobody named this file' % n)
     for n in sorted(names):
@@ -415,7 +417,7 @@ def audit(folder, target, mine=()):
         for w in mine:
             if len(w) > 3 and re.search(rb'(?<![A-Za-z0-9])' + re.escape(w.encode()) + rb'(?![A-Za-z0-9])', d, re.I):
                 bad.append('%s holds a word of this computer (%s)' % (n, 'the user name or the home folder'))
-        if n not in NAMES[target] or n in (ICD, make_release.SKIP):
+        if n not in NAMES[target] or n == ICD or n in LISTS[target]:
             continue
         try:
             needed, _own, where, version = (macho if target == 'macos' else elf)(os.path.join(folder, n))
@@ -436,8 +438,10 @@ def audit(folder, target, mine=()):
             bad.append('%s needs %s %d.%d, newer than %d.%d' % ((n, 'glibc' if target == 'linux' else 'macOS') + version + most))
     if make_release.SKIP in names:
         bad += make_release.audit_skip(os.path.join(folder, make_release.SKIP))
-    for n in MAY[target] & names:
-        bad += seed_mac.check(os.path.join(folder, n))
+    if make_release.SEED in names and target == 'linux':
+        bad += make_release.audit_seed(os.path.join(folder, make_release.SEED))[0]
+    if MAC_SEED in names and target == 'macos':
+        bad += seed_mac.check(os.path.join(folder, MAC_SEED))
     missing = [n for n in third_party(target) if 'LICENSE-%s.txt' % n not in names]
     if missing:
         bad.append('no licence text of %s' % ', '.join(missing))
@@ -509,7 +513,7 @@ def main():
     pkg = os.path.join(work, 'package')
     shutil.rmtree(pkg, ignore_errors=True)
     os.makedirs(pkg)
-    for n in sorted(NAMES[target] - {make_release.SKIP}):
+    for n in sorted(NAMES[target] - LISTS[target]):
         src = os.path.join(cx.work, n)
         shutil.copyfile(src if os.path.isfile(src) else os.path.join(libs.root, 'lib', n), os.path.join(pkg, n))      # (libopus.so.0 is a link: its content)
         os.chmod(os.path.join(pkg, n), 0o755 if n == EXE or n in LLVM_TOOLS else 0o644)
@@ -518,10 +522,8 @@ def main():
             run(['codesign', '-s', '-', '-f', os.path.join(pkg, n)])
         elif n.startswith('libopus.so'):
             run(['strip', '--strip-unneeded', os.path.join(pkg, n)])
-    for n in [make_release.SKIP] + sorted(MAY[target]):
-        src = os.path.join(REPO, 'tools', 'vk', n)
-        if os.path.isfile(src):
-            shutil.copyfile(src, os.path.join(pkg, n))
+    for n in sorted(LISTS[target]):
+        shutil.copyfile(os.path.join(REPO, 'tools', 'vk', n), os.path.join(pkg, n))
     for n in os.listdir(libs.licences):
         shutil.copyfile(os.path.join(libs.licences, n), os.path.join(pkg, n))
     shutil.copyfile(os.path.join(REPO, 'LICENSE'), os.path.join(pkg, 'LICENSE-ssbu-arena.txt'))

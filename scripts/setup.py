@@ -1457,6 +1457,23 @@ def host_headers(cx):
             cx.run('link', [sys.executable, script])
 
 
+def shader_lists(cx):
+    """beside the program: the pipelines Arena shows (nvn_vk_m4.c THE SEED LIST / THE MAC'S LIST), the programs it never uses (xprog_load)"""
+    return ('pipes_seed_mac.bin' if cx.mac else 'pipes_seed.bin', 'prog_skip.bin')
+
+
+def copy_shader_lists(cx):
+    for n in shader_lists(cx):
+        shutil.copy2(os.path.join(REPO, 'tools', 'vk', n), os.path.join(cx.work, n))
+
+
+def check_shader_lists(cx):
+    """after the link, built here or taken from a package"""
+    for n in shader_lists(cx):
+        if not os.path.isfile(os.path.join(cx.work, n)):
+            raise Fail('%s is missing beside the program: the shader preparation needs it' % n)
+
+
 def link_posix_runtime(cx):
     """the game library linked here, the exe and its libraries copied from the prebuilt runtime"""
     cx.run('link', [sys.executable, 'build.py', 'gamedll'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}))
@@ -1479,6 +1496,11 @@ def link_posix_runtime(cx):
 
 
 def step_link(cx):
+    link_program(cx)
+    check_shader_lists(cx)
+
+
+def link_program(cx):
     if cx.posix and cx.runtime_dir:
         return link_posix_runtime(cx)
     if cx.linux:
@@ -1522,10 +1544,7 @@ def step_link(cx):
     if opus:                                            # under a name nnaudio.c looks for (opus.dll or libopus-0.dll)
         name = os.path.basename(opus) if os.path.basename(opus).lower() in ('opus.dll', 'libopus-0.dll') else 'opus.dll'
         shutil.copy2(opus, os.path.join(cx.work, name))
-    seed = os.path.join(REPO, 'tools', 'vk', 'pipes_seed.bin')      # (amd-fixes) a source build: the repository's seed pipeline list, when it has one
-    if os.path.isfile(seed):
-        shutil.copy2(seed, os.path.join(cx.work, 'pipes_seed.bin'))
-    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out
+    copy_shader_lists(cx)
     say('  %s %.1f MB, SDL3.dll, ssbu_glslang.dll, %s%s beside it' % (EXE, os.path.getsize(exe) / 1048576.0, game_lib(cx),
                                                                                          ', ' + name if opus else ''))
     install_launcher(cx)
@@ -1543,7 +1562,7 @@ def link_linux(cx):
     for f in (LINUX_EXE, 'ssbu_glslang.so', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
-    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out (as on Windows)
+    copy_shader_lists(cx)
     say('  %s %.1f MB, ssbu_glslang.so, %s beside it' % (LINUX_EXE, os.path.getsize(os.path.join(cx.work, LINUX_EXE)) / 1048576.0, game_lib(cx)))
 
 
@@ -1558,10 +1577,7 @@ def link_mac(cx):
             if i == len(libs_list) - 1:
                 raise
     cx.run('link', [sys.executable, 'build.py', 'link'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}, RECOMP_EXE=LINUX_EXE))
-    seed = os.path.join(REPO, 'tools', 'vk', 'pipes_seed_mac.bin')      # the pipelines a fight uses (nvn_vk_m4.c "THE MAC'S LIST")
-    if os.path.isfile(seed):
-        shutil.copy2(seed, os.path.join(cx.work, 'pipes_seed_mac.bin'))
-    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out (as on Windows and Linux)
+    copy_shader_lists(cx)
     for f in (LINUX_EXE, 'ssbu_glslang.dylib', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
