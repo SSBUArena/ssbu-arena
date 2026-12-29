@@ -18,6 +18,11 @@ namespace Arena.Tests
             var psi = new ProcessStartInfo("python.exe") { UseShellExecute = false };
             PythonRoots.Give(psi, root);
             Check(psi.EnvironmentVariables[PythonRoots.Variable] == file && File.Exists(file), "roots: written in build\\, its path given to the child");
+            string far = Path.Combine(Tmp, "roots \u65e5\u672c \u0633") + "\\";      // (Japanese and Arabic: no one code page has both)
+            psi = new ProcessStartInfo("python.exe") { UseShellExecute = false };
+            PythonRoots.Give(psi, far);
+            Check(psi.EnvironmentVariables[PythonRoots.Variable] == (Encoding.Default.CodePage == 65001 ? far + @"build\isrg_roots.pem" : @"build\isrg_roots.pem") && File.Exists(far + @"build\isrg_roots.pem"),
+                  "roots: a folder outside Windows' code page: the path from the working directory");
             Check(Environment.GetEnvironmentVariable(PythonRoots.Variable) == null, "roots: this program's own environment is not changed");
             var certs = File.ReadAllText(file).Split(new[] { "-----END CERTIFICATE-----" }, StringSplitOptions.None).Where(x => x.Contains("BEGIN"))
                 .Select(x => new X509Certificate2(Encoding.ASCII.GetBytes(x.Trim() + "\n-----END CERTIFICATE-----\n"))).ToList();

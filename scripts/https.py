@@ -43,10 +43,12 @@ class CurlAnswer:
         # (these alone: a program's command line can be read by others, so nothing secret ever goes there)
         said = [x for k, v in req.header_items() if k.lower() in ("user-agent", "accept", "range") for x in ("--header", f"{k}: {v}")]
         # (-q, first: no .curlrc of the player's, which could turn the check of the certificates off)
+        # (the launcher's SSL_CERT_FILE, PythonRoots.cs, adds two roots to Python's list; a curl made with OpenSSL would trust those two alone)
+        env = {k: v for k, v in os.environ.items() if k.upper() != "SSL_CERT_FILE" or not v.endswith("isrg_roots.pem")}
         self._p = subprocess.Popen([curl(), "-q", "--silent", "--show-error", "--include", "--suppress-connect-headers", "--location",
                                     "--max-redirs", "10", "--globoff", "--proto", "=http,https", "--connect-timeout", wait,
                                     "--speed-limit", "1", "--speed-time", wait, *said, "--url", self.url],
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         try:
             while True:   # (the headers of each redirect, then the file's own)
                 first = re.match(rb"HTTP/[\d.]+ (\d{3})(.*)", self._p.stdout.readline())

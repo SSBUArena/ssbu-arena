@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace Arena
 {
@@ -37,13 +38,18 @@ namespace Arena
             catch { return null; }
         }
 
+        /// <summary>file as Python's OpenSSL can open it: it reads the variable in Windows' code page, so a folder with letters that are not
+        /// in it (a Japanese name on an Italian Windows) is left to the working directory, which is root for every script here</summary>
+        static string Readable(string file, string root) =>
+            Encoding.Default.GetString(Encoding.Default.GetBytes(file)) == file ? file : file.Substring(root.TrimEnd('\\', '/').Length + 1);
+
         /// <summary>psi (a script of root that downloads) finds the roots; a SSL_CERT_FILE of the player's own is left alone, and
         /// this program's own environment is not changed. Without the file it starts as before.</summary>
         public static void Give(ProcessStartInfo psi, string root)
         {
             if (root == null || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Variable))) return;
             string f = Write(Path.Combine(root, "build", "isrg_roots.pem"));
-            if (f != null) try { psi.EnvironmentVariables[Variable] = f; } catch (ArgumentException) { }
+            if (f != null) try { psi.EnvironmentVariables[Variable] = Readable(f, root); } catch (ArgumentException) { }
         }
     }
 }
