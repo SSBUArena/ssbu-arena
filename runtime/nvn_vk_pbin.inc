@@ -292,9 +292,21 @@ static int pb_io(int wr, uint64_t at, void *b, uint32_t n) {
     return SetFilePointerEx(g_pb_file, p, NULL, FILE_BEGIN) && (wr ? WriteFile(g_pb_file, b, n, &k, NULL) : ReadFile(g_pb_file, b, n, &k, NULL)) && k == n;
 }
 static int pb_cut(uint64_t at) { LARGE_INTEGER p; p.QuadPart = (LONGLONG)at; return SetFilePointerEx(g_pb_file, p, NULL, FILE_BEGIN) && SetEndOfFile(g_pb_file); }
+static void pbin_tidy0(void);
+static volatile LONG g_pb_tidying, g_pb_stop;
 static void pbin_tidy(void) {
     const char *e = getenv("SSBU_VK_PBIN_TIDY");
     if (!g_pbin_on || !g_pb_newprep || (e && e[0] == '0')) return;
+    InterlockedExchange(&g_pb_tidying, 1);
+    if (!InterlockedCompareExchange(&g_pb_stop, 0, 0)) pbin_tidy0();      /* (not when the program is already ending) */
+    InterlockedExchange(&g_pb_tidying, 0);
+}
+/* the exit path and Cancel: a tidy that has begun comes to its end (seconds; cut in the middle the whole file would start again), none begins */
+static void pbin_leave(void) {
+    InterlockedExchange(&g_pb_stop, 1);
+    for (int i = 0; i < 6000 && InterlockedCompareExchange(&g_pb_tidying, 0, 0); i++) Sleep(10);
+}
+static void pbin_tidy0(void) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk();
     enum { CHUNK = 4 << 20 };

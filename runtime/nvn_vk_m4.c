@@ -3507,6 +3507,7 @@ static void pcache_save_at(int where, int marker) {
     VkResult r = VK_INCOMPLETE;
     void *data = NULL;
     int one = 0;
+    if (where == 0) pbin_leave();
     if (!g_pcache) return;
     if (where == 0 && g_pcw_thread) {      /* (amd-fixes) a save of pcache_save_live still being written: the exit waits for it (at most 60 s), whatever follows */
         if (WaitForSingleObject(g_pcw_thread, 0) != WAIT_OBJECT_0) { printf("nvn_vk: exit: waiting for the pipeline cache file being written\n"); fflush(stdout); }
