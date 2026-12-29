@@ -316,7 +316,7 @@ int rbn_handshake_wanted(void) {
 }
 uint64_t rbn_loop_seed(void) {                         /* (test) SSBU_RB_NET=loop with SSBU_RB_NET_LOOP_SEED: that seed, else 0 (debug_mode.c loop_seed_setup) */
     const char *n = getenv("SSBU_RB_NET"), *e = getenv("SSBU_RB_NET_LOOP_SEED");
-    return n && !_strnicmp(n, "loop", 4) && e && *e ? strtoull(e, NULL, 0) : 0;
+    return ((n && !_strnicmp(n, "loop", 4)) || getenv("SSBU_PADFIX")) && e && *e ? strtoull(e, NULL, 0) : 0;
 }
 uint64_t rbn_match_seed(void) {
     if (g_loop && !g_hs_seed) { const char *e = getenv("SSBU_RB_NET_LOOP_SEED"); if (e && *e) return strtoull(e, NULL, 0); }   /* (hs15, test) the loop game's generators from a seed */
@@ -1639,6 +1639,16 @@ static RbPad g_acc_pad[2]; static int g_acc_n[2], g_acc_var[2];          /* read
 static RbPad g_upad[HR2][2]; static int g_un[HR2][2], g_uvar[HR2][2];   /* reads of the last simulation of each frame */
 static uint8_t g_ulines[HR2][4][40]; static int g_unl[HR2];
 static long long g_padcheck_bad, g_padcheck_first = -1;
+/* (test) SSBU_PADFIX=<seed>: the loop test's two bots without any rollback machinery (Linux has none yet): nnhid.c gives ports 1 and 2 the
+ * bots' pads of the fight's frame f (the fighters' frame lines, fighter_host.c). 0 = not asked for, or no fight */
+int rbn_padfix(int player, long long f, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
+    static int on = -1; static unsigned seed;
+    if (on < 0) { const char *e = getenv("SSBU_PADFIX"); on = e && *e; if (on) { seed = (unsigned)strtoul(e, NULL, 0); printf("[padfix] ports 1 and 2 play the bots of seed %u from the fight's first frame\n", seed); fflush(stdout); } }
+    if (!on || f <= 0 || player < 0 || player > 1) return 0;
+    RbPad p = bot_pad(player ? seed ^ 0x5bd1e995u : seed, f);
+    *b = p.buttons; *lx = p.lx; *ly = p.ly; *rx = p.rx; *ry = p.ry;
+    return 1;
+}
 RbPad rbn_pad(int player, long long f) {
     int pred = 0; RbPad p = rb_input_get(player, (int)f, &pred);
     g_stat_padget++; g_stat_pred += pred;

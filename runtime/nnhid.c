@@ -542,6 +542,7 @@ static int player_connected(uint32_t id) {
     if (g_x_synth == 1 && id == 0) return x_present(g_source[id]);      /* synthetic pad run: player 1 exists only as that pad */
     if (g_x_synth == 2 && id == 1) return x_present(g_source[id]);      /* self-test: player 2 is the test pad, whatever the keyboard player is */
     if (id == 0 && scripted_run()) return 1;
+    { static int pf = -1; if (pf < 0) pf = getenv("SSBU_PADFIX") != NULL; if (id == 1 && pf) return 1; }      /* (test) rb_net.c rbn_padfix */
     { int r1_net_on(void); if (id == 1 && r1_net_on()) return 1; }      /* R3 online rollback (SSBU_RB_NET): port 2 is the other game's player */
     if (id == 0 && g_any_merging) return 1;                  /* (0.2.86) an online rollback match: port 1 is this game's player, whatever controller it plays with (SSBU_RB_PAD_ANY) */
     if (id < 2 && room_after_on()) return 1;                 /* (room fixes) the result screen uses both ports 1 and 2, fed from g_room_after_src */
@@ -801,6 +802,7 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     }
     if (id == 0 && r1_on()) r1_pad(&buttons, &lx, &ly, &rx, &ry);
     if (id == 1 && r1_on()) { void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry); r1_pad_id(1, &buttons, &lx, &ly, &rx, &ry); }      /* R3: port 2 in an online rollback match */
+    if (id < 2) { int rbn_padfix(int player, long long f, uint64_t *b, int *lx, int *ly, int *rx, int *ry); long long fight_frame0(void); rbn_padfix((int)id, fight_frame0(), &buttons, &lx, &ly, &rx, &ry); }      /* (test) SSBU_PADFIX */
     if (gct && kind == 2 && (id == 0 || id == 1) && r1_on() && rbg_pad_synced((int)id)) {      /* the triggers from the synced L / R */
         trig_l = (buttons >> BTN_L & 1) ? 0x7fff : 0;
         trig_r = (buttons >> BTN_R & 1) ? 0x7fff : 0;
