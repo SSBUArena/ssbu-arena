@@ -525,7 +525,11 @@ static ImVec4 hexc(unsigned rgb, float a = 1.0f) { return ImVec4(((rgb >> 16) & 
 #define AR_ACCENT 0x65C7FF
 #define AR_LINE 0x233041
 static int arena_font_path(const char *name, char *out, size_t n) {
-    static const char *const dirs[] = {"arena_fonts", "..\\..\\tools\\launcher\\arena\\Assets\\Fonts", "../../tools/launcher/arena/Assets/Fonts"};
+    static const char *const dirs[] = {"arena_fonts",
+#ifdef _WIN32                                       /* (elsewhere our fopen takes the back slashes, ImGui's own does not) */
+        "..\\..\\tools\\launcher\\arena\\Assets\\Fonts",
+#endif
+        "../../tools/launcher/arena/Assets/Fonts"};
     char exe[MAX_PATH] = "";
 #ifdef _WIN32
     DWORD k = GetModuleFileNameA(NULL, exe, MAX_PATH);
