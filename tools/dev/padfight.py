@@ -4,7 +4,7 @@
     python tools/dev/padfight.py cmp <out folder A> <out folder B>
     ... run / cmp with --roster: 21 short fights of four fighters, the whole roster (no Mii Fighters), about 1 minute each
     ... run / cmp with --plain: fights 1 and 3 with the same bots and no rollback machinery at all (Linux)
-    python tools/dev/padfight.py run <out folder> --net host:<port> | join:<address>:<port> [--mac]    fights 1 and 3 as a real network match
+    python tools/dev/padfight.py run <out folder> --net host:<port> | join:<address>:<port> [--mac]    fights 1 and 3 as a real network match (3 with a delay made by the game itself)
     python tools/dev/padfight.py pairs <out folder>            one system against itself: fights 1 and 2, 3 and 4 are the same fight, two starts
 
 Each fight: both players are bots of a fixed seed (the pads depend on the frame's number alone), fixed seeds and clocks for the
@@ -132,20 +132,23 @@ def net(who, out, sysarg, build, exe, only):
                    SSBU_GAME_CODE_TEST='padfight-net')
         if os.environ.get('SSBU_ONLINE_LOOPBACK') == '1':  # both games on this computer
             env['SSBU_ONLINE_LOOPBACK'] = '1'
+        if i == 3:                                        # a home network alone hardly makes a rollback: 40 ms each way, 1 % lost, up to 5 ms of jitter, on both sides
+            env['SSBU_NET_SIM'] = '40,1,5'
         if not sysarg:
             env.update(SSBU_R1_GAMEDLL='ssbu_game_r1.dll', SSBU_NRO_BIN='nro_bin_eh_o2r1', SSBU_RB_TLS='2')
         cmd = [sys.executable, os.path.join(ROOT, 'scripts', 'run.py'), '--build', build, '--userdata', at('userdata'), '--log', at('game.log'),
-               '--seconds', '420'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
+               '--seconds', '1200'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
         with open(at('run.txt'), 'w') as f:
             r = subprocess.run(cmd + [x for k, v in env.items() for x in ('--env', k + '=' + v)], cwd=o, env=dict(os.environ, **QUIET), stdout=f, stderr=subprocess.STDOUT).returncode
         y, x, z = text(at('game.log')), text(at('r1.txt')), text(at('rbn.txt'))
         n = len(re.findall(r'^f \d+ h ', z, re.M))
         crash = [k for k in ('HOST EXCEPTION', 'GUEST TRAP', 'r1: CRASH', 'DESYNC:', 'RESYNC') if k in y or k in x]
         impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
-        ok = n >= 5000 and not crash and not any(map(int, impossible))
+        back = [int(k) for k in re.findall(r'RB NET: frame \d+: (\d+) rollbacks', x + y)][-1:]
+        ok = n >= 5000 and not crash and not any(map(int, impossible)) and (i == 1 or sum(back) >= 100)
         bad += not ok
         print('network fight %d, %s: %s: %d final frames, exit %s%s; rollbacks %s, impossible %s' % (i, mode, 'ok' if ok else 'NOT OK', n, r, ', ' + ', '.join(crash) if crash else '',
-              re.findall(r'RB NET report: \d+ real frames, (\d+) rollbacks', x)[-1:], impossible[-1:]), flush=True)
+              back, impossible[-1:]), flush=True)
         for w in re.findall(r'^.*(?:game code:|floating point mode|DESYNC|\[online\] on|refus|stage: the host picked).*$', y, re.M)[:12]:
             print('   ', re.sub(r'\d+\.\d+\.\d+\.\d+', '<address>', w)[:240])
     print('RESULT:', 'ok' if not bad else '%d NOT OK' % bad)
