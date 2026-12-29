@@ -126,6 +126,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x1af9ee0, 0x1af9ee0},     /* the other function pointer comp_pallet checks (competitive.c), starts */
     {0x1bccfc0, 0x1bccfc0}, /* waiting room's plate layout (debug_mode.c, Online); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1bef020, 0x1bef020},     /* the Lua C function behind prg_func.open_pallet (competitive.c comp_open_local), starts */
+    {0x1bfaf70, 0x1bfaf70},     /* the title waits for a button (competitive.c comp_title_wait), starts; 13.0.5 dump 2026-12-29: the same code, one place */
     {0x1d5ae14, 0x1d5ae14}, /* results panel call site (online_elo.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1d5b130, 0x1d5b130}, /* results panel number call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1d5b1dc, 0x1d5b1dc}, /* results panel number call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */

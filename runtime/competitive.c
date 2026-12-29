@@ -640,6 +640,19 @@ static void comp_scn_b(Ctx *c, void *u) {
     }
     g_scn_b_orig(c);
 }
+/* (29/12) The title does not end by itself. The game's title waits for a button in 0x7101bfaf70 (its picture's state 3): when no pad was
+ * touched for as many frames as its + 0x108 says (read once from the game's own settings), + 0x10c = 1 and the scene ends with 2, "nobody
+ * is there"; the menus' sequence (0x710235bf..) then shows in turn How to Play, a fight of four CPU players with any fighter and any stage,
+ * and the Spirits' opening movie. Arena has no use for them, and that fight can draw what Arena never prepares. The limit is put out of
+ * reach before each look: the buttons, the music and the way into the menus are the game's. SSBU_TITLE_DEMO=1: as the game does it. */
+static ImportFn g_title_wait_orig;
+static int comp_title_stays(void) { const char *e = getenv("SSBU_TITLE_DEMO"); return !(e && e[0] == '1'); }
+static void comp_title_wait(Ctx *c, void *u) {
+    (void)u;
+    volatile int32_t *limit = (volatile int32_t *)(uintptr_t)(c->x[0] + 0x108);
+    if (*limit != 0x7fffffff) { static int n; if (n++ < 3) { printf("competitive: the title stays until a button is pressed (the game's own limit: %d frames; SSBU_TITLE_DEMO=1: as the game)\n", (int)*limit); fflush(stdout); } *limit = 0x7fffffff; }
+    g_title_wait_orig(c);
+}
 /* (0.2.52, RESEARCH, SSBU_ONLINE_SEQ_TRACE=1) the 13 state handlers of OnlineMeleeAnySequenceScene's machine (set up by its enter
  * 0x710236ab10: this + 0x30 + 0x10 * state; wanted states this + 0x100 + 4 * index, index + 0x14c): each change of the state run */
 static const uint64_t k_onl_states[13] = {0x71023675c0ull, 0x7102367780ull, 0x7102367d00ull, 0x7102367d90ull, 0x7102368280ull, 0x7102368e60ull,
@@ -691,6 +704,7 @@ static DWORD WINAPI comp_wait(LPVOID arg) {
             { const char *w = getenv("SSBU_QUICK_NATIVE_WATCH"); if (w && w[0] == '2' && comp_quick_native()) hook_install(GA(0x7102363970ull), comp_seqstep, NULL, &g_seqstep_orig);
               if (w && (w[0] == '3' || w[0] == '4')) {      /* (also without SSBU_QUICK_NATIVE: the Smash versus flow, to compare) */ hook_install(GA(0x7103725c90ull), comp_scn_a, NULL, &g_scn_a_orig); }
               if ((w && (w[0] == '3' || w[0] == '4')) || comp_no_notices()) hook_install(GA(0x7103726120ull), comp_scn_b, NULL, &g_scn_b_orig);      /* (0.2.52: SSBU_NO_NOTICES) */
+              if (comp_title_stays() && !hook_install(GA(0x7101bfaf70ull), comp_title_wait, NULL, &g_title_wait_orig)) printf("competitive: title hook FAILED: the title's demonstration can start\n");
               if (w && w[0] == '4') hook_install(GA(0x7103726540ull), comp_scnend, NULL, &g_scnend_orig);
               if ((w && w[0] == '4') || comp_quick_native()) hook_install(GA(0x71023675c0ull), comp_onl_state0, NULL, &g_onl0_orig);
               if (getenv("SSBU_ONLINE_SEQ_TRACE")) for (int k = 1; k < 13; k++) if (k != 3) hook_install(GA(k_onl_states[k]), comp_onl_st, (void *)(intptr_t)k, &g_onl_st_orig[k]);
