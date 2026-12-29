@@ -265,8 +265,73 @@ def progress_of(log):
         return 0, 0
 
 
+class DeferredChecks(threading.Thread):
+    """(POSIX only) pad and cxxrt self-tests run at low priority beside menu/shader preparation instead of blocking build."""
+    def __init__(self, it, tools, note):
+        super().__init__(daemon=True)
+        self.it, self.tools, self.note = it, tools, note
+        self.stop_ev = threading.Event()
+        self.why = None
+        self.secs = 0.0
+
+    def stop(self):
+        self.stop_ev.set()
+
+    def _env(self, var, scratch):
+        e = self.tools.env()
+        e.update(SSBU_ROMFS=os.path.join(self.it.dump, 'romfs'), SSBU_ONLINE='off', SSBU_USERDATA=scratch, **{var: '1'})
+        fonts = os.path.join(self.it.build, 'sysdata', 'fonts')
+        if os.path.isdir(fonts):
+            e['SSBU_FONTS'] = fonts
+        tz = os.path.join(self.it.build, 'sysdata', 'zoneinfo')
+        if os.path.isdir(tz):
+            e['SSBU_TZDIR'] = tz
+        host.game_env(e)
+        return e
+
+    def run(self):
+        t_all = time.time()
+        scratch = os.path.join(self.it.build, 'selftest_userdata_pad')
+        logs = os.path.join(self.it.build, 'logs')
+        os.makedirs(logs, exist_ok=True)
+        shutil.rmtree(scratch, ignore_errors=True)
+        os.makedirs(scratch, exist_ok=True)
+        host.open_files()
+        for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
+            if self.stop_ev.is_set():
+                return
+            lines = []
+            t0 = time.time()
+            log_path = os.path.join(logs, 'check_' + name + '.log')
+            with open(log_path, 'w', encoding='utf-8', errors='replace') as f:
+                def emit(s):
+                    lines.append(s)
+                    f.write(s + '\n')
+                code = inst.run([self.it.exe, self.it.main_elf, '5'], emit, env=self._env(var, scratch), cwd=self.it.work,
+                                nice=19, until=lambda: self.stop_ev.is_set() or time.time() - t0 > 600)
+            if self.stop_ev.is_set():
+                return
+            if time.time() - t0 > 600:
+                self.why = '%s timed out after 600 s (logs/check_%s.log)' % (var, name)
+                break
+            if code != 0:
+                self.why = '%s failed with exit code %d (logs/check_%s.log)' % (var, code, name)
+                break
+            if pick is None:
+                line = next((x for x in reversed(lines) if 'pad' in x.lower() and '/' in x), lines[-1] if lines else '')
+                self.note('  %s: %s (deferred, %.1fs)' % (var, line.strip(), time.time() - t0))
+            else:
+                line = next((x for x in reversed(lines) if x.startswith(pick)), '')
+                self.note('  %s: %s (deferred, %.1fs)' % (var, line.strip() or 'no result line (logs/check_cxxrt.log)', time.time() - t0))
+                if not line.rstrip().endswith(' 0 failed'):
+                    self.why = '%s reported failures (logs/check_cxxrt.log)' % var
+                    break
+        self.secs = time.time() - t_all
+
+
 def build(it, tools, out, bar, jobs, nice):
-    """scripts/setup.py on the version's sources: only what is missing or changed is made"""
+    """scripts/setup.py on the version's sources: only what is missing or changed is made.
+    Returns whether pad/cxxrt checks were deferred to run beside shader preparation."""
     tree = it.tree
     os.makedirs(it.work, exist_ok=True)
     inst.write_text(os.path.join(it.work, 'gen_cleanup.txt'), 'A\n(tools/arena_cli: the lifted C is removed after each build, the objects are kept)\n')
@@ -274,10 +339,12 @@ def build(it, tools, out, bar, jobs, nice):
            '--sdk-roots', os.path.join(tree, 'tools', 'lifter', 'sdklift_roots.txt')] + tools.options()
     if jobs:
         cmd += ['--jobs', str(jobs)]
-    state = {'step': 'deps', 'said': 0.0, 'why': ''}
+    state = {'step': 'deps', 'said': 0.0, 'why': '', 'deferred': False}
 
     def line(s):
         out.note(s)
+        if 'SSBU_PAD_SELFTEST / SSBU_CXXRT_SELFTEST: deferred' in s:
+            state['deferred'] = True
         m = re.match(r'\[\d+/\d+\] (\w+)( \.\.\.|: ok|: done earlier)?', s)
         if m and m[1] in bar.names and m[2]:
             if m[2] == ' ...':
@@ -299,7 +366,9 @@ def build(it, tools, out, bar, jobs, nice):
         part = min(0.95, (time.time() - bar.t0) / dict((n, x) for n, _t, x in STEPS)[state['step']])
         bar.show(max(done / of, part) if of else part, detail='%d/%d' % (done, of) if of else None)
         return False
-    code = inst.run(cmd, line, env=tools.env(), cwd=tree, nice=nice, until=tick)
+    env = tools.env()
+    env['SSBU_CHECK_DEFER_OTHERS'] = '1'
+    code = inst.run(cmd, line, env=env, cwd=tree, nice=nice, until=tick)
     if code != 0:
         why = state['why'] or 'scripts/setup.py ended with code %d' % code
         if state['step'] == 'deps':
@@ -307,6 +376,7 @@ def build(it, tools, out, bar, jobs, nice):
         raise Stop(31, 'The build stopped: %s. Install again: it goes on from there' % why, step=state['step'])
     if not (os.path.isfile(it.exe) and os.path.isfile(os.path.join(it.work, host.GAME_LIB))):
         raise Stop(31, 'The build ended without the game (see logs/os_setup.log)', step='link')
+    return state['deferred']
 
 
 def make_menu(it, tools, note, nice=0):
@@ -455,19 +525,40 @@ def setup(a, out, repair=False):
         else:
             bar.skip('verify')
         it.save_info(built=False)
-        build(it, tools, out, bar, a.jobs, nice)
-        bar.begin('menu')
-        bar.show()
-        make_menu(it, tools, out.note, nice)
-        if verify:
-            bar.begin('verify')
+        deferred = build(it, tools, out, bar, a.jobs, nice)
+        checks = DeferredChecks(it, tools, out.note) if deferred else None
+        if checks:
+            checks.start()
+        try:
+            bar.begin('menu')
             bar.show()
-            verify.join()
-            if isinstance(verify.why, shared.Damaged):
-                raise damaged(verify.why)
-            if verify.why:
-                raise Stop(11, "OpenSmash Ultimate's game data cannot be shared: %s" % verify.why)
-        shaders = prepare(it, out, bar, nice)
+            make_menu(it, tools, out.note, nice)
+            if verify:
+                bar.begin('verify')
+                bar.show()
+                verify.join()
+                if isinstance(verify.why, shared.Damaged):
+                    raise damaged(verify.why)
+                if verify.why:
+                    raise Stop(11, "OpenSmash Ultimate's game data cannot be shared: %s" % verify.why)
+            shaders = prepare(it, out, bar, nice)
+            if checks:
+                t_wait = time.time()
+                checks.join()
+                if time.time() - t_wait >= 0.5:
+                    out.note('deferred self-tests waited %.1fs after prepare' % (time.time() - t_wait))
+                if checks.why:
+                    sp = os.path.join(it.build, 'state.json')
+                    st = inst.read_json(sp)
+                    if st.get('done'):
+                        st['done'].pop('check', None)
+                        inst.write_json(sp, st)
+                    raise Stop(31, 'The self-tests failed: %s. Install again to retry them' % checks.why, step='check')
+        except BaseException:
+            if checks:
+                checks.stop()
+                checks.join(15)
+            raise
         bar.begin('files')
         bar.show()
         it.write_list()
