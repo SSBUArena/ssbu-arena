@@ -390,8 +390,10 @@ class Install:
             elif s.strip():
                 note(s)
                 tail[:] = tail[-7:] + [s.strip()[:200]]
+        # nobody plays meanwhile: every core works (the game alone would leave two of them free)
+        workers = os.environ.get('SSBU_VK_WORKERS') or str(min(16, os.cpu_count() or 2))
         for _try in range(2):                                          # it goes on from where it was
-            code = self.start(self.game_env(False, SSBU_PREPARE_ONLY='1'), line, nice=nice)
+            code = self.start(self.game_env(False, SSBU_PREPARE_ONLY='1', SSBU_VK_WORKERS=workers), line, nice=nice)
             if code == 0:
                 write_text(os.path.join(self.shader_cache(), 'prepared_for.txt'), self.shader_key() + '\n')
                 return 'prepared'

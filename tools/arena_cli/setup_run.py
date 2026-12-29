@@ -251,6 +251,20 @@ class Bar:
         self.out.progress(phase, STEPS[i][1], self.first + (99 - self.first) * (before + here * part) / total, int(left), detail, self.step)
 
 
+LOGS = {'compile': 'compile.log', 'nro': 'nro.log'}
+
+
+def progress_of(log):
+    """the last '  120/1162   35s elapsed' of a compile log -> (120, 1162)"""
+    try:
+        with open(log, 'rb') as f:
+            f.seek(max(0, os.path.getsize(log) - 4096))
+            n = re.findall(rb'^\s+(\d+)/(\d+)\s+\d+s elapsed', f.read(), re.M)
+        return (int(n[-1][0]), int(n[-1][1])) if n else (0, 0)
+    except OSError:
+        return 0, 0
+
+
 def build(it, tools, out, bar, jobs, nice):
     """scripts/setup.py on the version's sources: only what is missing or changed is made"""
     tree = it.tree
@@ -275,11 +289,17 @@ def build(it, tools, out, bar, jobs, nice):
             return
         if s.startswith('FAILED at step'):
             state['why'] = s
-        n = re.search(r'\b(\d+)/(\d+)\b', s)
-        if n and state['step'] in ('compile', 'nro') and 0 < int(n[1]) <= int(n[2]) and time.time() - state['said'] > 1:
-            state['said'] = time.time()
-            bar.show(int(n[1]) / int(n[2]), detail='%s/%s' % (n[1], n[2]))
-    code = inst.run(cmd, line, env=tools.env(), cwd=tree, nice=nice)
+
+    def tick():
+        """every 5 s in the long steps: how many of the compiler's units are done (its log says it), or the time that went by"""
+        if state['step'] not in LOGS or time.time() - state['said'] < 5:
+            return False
+        state['said'] = time.time()
+        done, of = progress_of(os.path.join(it.build, 'logs', LOGS[state['step']]))
+        part = min(0.95, (time.time() - bar.t0) / dict((n, x) for n, _t, x in STEPS)[state['step']])
+        bar.show(max(done / of, part) if of else part, detail='%d/%d' % (done, of) if of else None)
+        return False
+    code = inst.run(cmd, line, env=tools.env(), cwd=tree, nice=nice, until=tick)
     if code != 0:
         why = state['why'] or 'scripts/setup.py ended with code %d' % code
         if state['step'] == 'deps':
