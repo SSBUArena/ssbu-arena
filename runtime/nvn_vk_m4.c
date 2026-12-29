@@ -191,8 +191,13 @@ static void pcs_open(void) {
     VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     for (int i = 0; i < PCS_N && g_pcs_merge; i++) if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcs[i]) != VK_SUCCESS) g_pcs[i] = NULL;
 }
-static int pcs_take(uint64_t h, int recorded) {      /* the cache to use (pcs_of), held until pcs_give */
+/* The effects share a few fragment stages (one is in 1,690 of the complete list's 23,838 pipelines): chosen by that stage alone, one part
+ * held three times the average, and a cold start waits for the largest part. The vertex stage spreads each over up to eight neighbouring
+ * parts: largest 1,909 instead of 4,542 pipelines. SSBU_VK_PCS_VS=0: by the fragment stage alone. */
+static int pcs_take(uint64_t h, uint64_t hv, int recorded) {      /* the cache to use (pcs_of), held until pcs_give */
+    static int by_vs = -1; if (by_vs < 0) { const char *e = getenv("SSBU_VK_PCS_VS"); by_vs = !(e && e[0] == '0'); }
     int i = (!g_pcs_sharded && recorded && g_pcs_main) || !h ? PCS_N : (int)((h * 0x9E3779B97F4A7C15ull) >> 60);
+    if (i < PCS_N && by_vs && g_pcs_sharded) i = (i + (int)((hv * 0x9E3779B97F4A7C15ull) >> 61)) % PCS_N;
     if (i < PCS_N && !g_pcs[i]) i = PCS_N;
     while (g_pcs_want) Sleep(1);
     AcquireSRWLockShared(&g_pcs_lk[i]);
@@ -1478,7 +1483,7 @@ static double pipe_build0(Pipe *p) {
     LONG64 t_whole = tk();
     making_begin("pipeline", vk_pair_id(vs->h, fs ? fs->h : 0), vs->h, fs ? fs->h : 0);
 #ifdef __APPLE__
-    int pcs = pcs_take(fs ? fs->hb : vs->hb, p->recorded);
+    int pcs = pcs_take(fs ? fs->hb : vs->hb, fs ? vs->hb : 0, p->recorded);
     VkResult r = pw_graphics(pcs_of(pcs), &gi, &p->p);
     pcs_give(pcs);
     if (!p->recorded) { InterlockedAdd64(&g_pcs_tk, tk() - t_whole); InterlockedIncrement64(&g_pcs_n); }
