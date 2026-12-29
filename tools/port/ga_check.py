@@ -1,4 +1,4 @@
-"""Every game address the runtime names has a place on 13.0.5 and 13.0.2 (no dump needed: CI and arena_release.py run it).
+"""Every game address the runtime names has a place on 13.0.5 (no dump needed: CI and arena_release.py run it).
 
     python tools/port/ga_check.py
 
@@ -6,7 +6,9 @@ The sources name game addresses by their 13.0.4 value and GA() (runtime/hostrt.c
 On 13.0.5 and 13.0.2 a code address must be in the build's table (g_code_13_0_5, g_code_13_0_2) or found by its code at
 run time; if neither, ga() STOPS the game ("GA: the 13.0.4 code address ... has no 13.0.5 counterpart": issue #10, where
 0.2.51 .. 0.2.59 stopped every 13.0.5 game at start). The search by code can miss, so this check asks for the table:
-  * every 0x71xxxxxxxx code literal (with or without GA() around it, arrays included) is in BOTH code tables, or in
+  * (since 0.2.95 only 13.0.5 is played: 13.0.2 and 13.0.4 installs are told and moved, scripts/install.py) the 13.0.2 table is kept
+    as it was, new addresses need no entry there; every entry it has must be in the 13.0.5 table too;
+  * every 0x71xxxxxxxx code literal (with or without GA() around it, arrays included) is in the 13.0.5 code table, or in
     ONLY_1304 below with its reason (a feature that is off on 13.0.2 / 13.0.5 by its own build check);
   * every read-only data literal is in g_ro_13_0_2 (13.0.5 moves that segment by one page; 13.0.2 has no search);
   * the tables are sorted with no address twice (ga() searches them by halves), and every table entry has a fingerprint
@@ -14,7 +16,7 @@ run time; if neither, ga() STOPS the game ("GA: the 13.0.4 code address ... has 
   * a literal not passed through GA() is explained in verify_build.py RAW (a raw 13.0.4 address compared with a return
     address is silently never met on the other builds);
   * rb_rollback.c's default SKIPF string and its number list are the same addresses.
-Add a new address to both tables after finding it on a 13.0.5 and a 13.0.2 dump (tools/port/verify_build.py, docs/VERSIONS.md),
+Add a new address to the 13.0.5 table after finding it on a 13.0.5 dump (tools/port/verify_build.py, docs/VERSIONS.md),
 then run tools/port/ga_sigs.py. Exit code 1 when anything fails. Addresses only: nothing of the game is read or stored."""
 import os
 import re
@@ -57,9 +59,8 @@ def main():
             continue
         if a < vb.RO4:
             n_code += 1
-            miss = [n for n, t in (('g_code_13_0_5', t5), ('g_code_13_0_2', t2)) if a not in t]
-            if miss:
-                bad.append('0x71%08x (%s): code address missing from %s%s' % (a, where, ' and '.join(miss),
+            if a not in t5:
+                bad.append('0x71%08x (%s): code address missing from %s%s' % (a, where, 'g_code_13_0_5',
                            '' if a in sigs else '; no fingerprint either (run tools/port/ga_sigs.py)'))
         else:
             n_ro += 1
@@ -72,9 +73,8 @@ def main():
         for a in t:
             if a not in sigs and a not in (0x1358ef0, 0x39bfb30):         # (ga_sigs.py finds no unique window for these two)
                 bad.append('%s entry 0x71%08x has no fingerprint in ga_sig_13_0_4.inc: run tools/port/ga_sigs.py' % (name, a))
-    if set(t5) != set(t2):
-        for a in sorted(set(t5) ^ set(t2)):
-            bad.append('0x71%08x is in %s only' % (a, 'g_code_13_0_5' if a in t5 else 'g_code_13_0_2'))
+    for a in sorted(set(t2) - set(t5)):
+        bad.append('0x71%08x is in g_code_13_0_2 only' % a)
     for a, where in sorted(raw.items()):
         if a not in vb.RAW and a not in ONLY_1304:
             bad.append('0x71%08x (%s) is not passed through GA() and not explained in verify_build.py RAW' % (a, ', '.join(where[:3])))
@@ -90,7 +90,7 @@ def main():
             bad.append('rb_rollback.c: the default SKIPF string %s and g_rbg_skipf_def_a differ' % m.group(1))
     for b in bad:
         print('FAIL ' + b)
-    print('%d code and %d read-only data addresses checked against g_code_13_0_5 / g_code_13_0_2 / g_ro_13_0_2 (%d table entries, '
+    print('%d code and %d read-only data addresses checked against g_code_13_0_5 / g_ro_13_0_2 (%d table entries, '
           '%d marked 13.0.4 only): %s' % (n_code, n_ro, len(t5), len(ONLY_1304), '%d failed' % len(bad) if bad else 'all passed'))
     return 1 if bad else 0
 
