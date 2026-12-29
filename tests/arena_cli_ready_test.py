@@ -378,6 +378,28 @@ class Ready(Temp):
         t = setup_run.Tools(it, kit)
         self.assertEqual((t.ready, t.python, t.options('/v')), (None, os.path.join(kit, 'py'), []))
 
+    def test_self_tests(self):
+        """the game's two self-tests of an install are run, with what the game needs; one that cannot be run is a failure"""
+        ran = []
+
+        def game(cmd, line, env, cwd, **how):
+            ran.append((cmd[2], cwd, sorted(n for n in env if n.endswith('_SELFTEST')), env.get('VK_DRIVER_FILES')))
+            line('=== self-test: 9 passed, 0 failed' if 'SSBU_CXXRT_SELFTEST' in env else 'pad 9/9')
+            return 0
+        host.MAC = True
+        self.set(inst, 'run', game)
+        self.set(host, 'open_files', lambda: None)
+        icd = put(os.path.join(self.d, 'work', 'MoltenVK_icd.json'), b'{}')
+        it = types.SimpleNamespace(build=self.d, dump=self.d, work=os.path.join(self.d, 'work'), exe='exe', main_elf='elf')
+        said, env = [], {n: v for n, v in os.environ.items() if not n.startswith('VK_')}
+        c = setup_run.DeferredChecks(it, types.SimpleNamespace(env=lambda: dict(env)), said.append)
+        c.run()
+        self.assertEqual((c.why, len(said)), (None, 2))
+        self.assertEqual(ran, [('5', it.work, ['SSBU_PAD_SELFTEST'], icd), ('5', it.work, ['SSBU_CXXRT_SELFTEST'], icd)])
+        del it.work
+        c.run()
+        self.assertIn('could not be run', c.why)
+
     def test_moltenvk(self):
         host.MAC = True
         icd, env = put(os.path.join(self.d, 'MoltenVK_icd.json'), b'{}'), {}
