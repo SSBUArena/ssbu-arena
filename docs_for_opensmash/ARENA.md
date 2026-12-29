@@ -559,3 +559,31 @@ Do not start `--play` / `--play-ranked` / `--action` while a setup runs, and do 
 - 13.0.2, 13.0.4 and 13.0.5 players are matched together as today.
 - SSBU Arena's own launcher, its updates and its settings work as before; the hand-off only adds commands. SSBU Arena's
   saves and replays stay in SSBU Arena's folder, separate from OpenSmash's.
+
+## 10. Linux and macOS
+
+There is no `SSBU-Arena.exe` there and no window of SSBU Arena: a command line program, `tools/arena_cli/arena.py` (Python 3.10 or
+newer, only its standard library), takes the same commands with the same JSON lines and exit codes. OpenSmash's Ranked card runs it
+as it runs the exe on Windows. After the first setup the script `<install folder>/SSBU-Arena` starts it.
+
+    python3 tools/arena_cli/arena.py --setup-from-opensmash "<OpenSmash folder>" --no-ui
+    "<install folder>/SSBU-Arena" --play --offline
+
+| | Windows | Linux and macOS |
+|---|---|---|
+| where the sources come from | the release on GitHub | the folder the program lies in (download and check it first, as section 1) |
+| `install_path.txt` | `%LOCALAPPDATA%\SSBU Arena` | `~/.local/share/SSBU Arena` (`$XDG_DATA_HOME`), `~/Library/Application Support/SSBU Arena` |
+| installed version | file version of the exe | `--os-status` `version` (the exe has none) |
+| `--play-ranked`, `--page` | yes | no: not in `commands` |
+| `--play` without `--offline` | online | exit 50 while the build has no online play; `--os-status` says `"online":false` |
+| shaders | prepared at the first PLAY | prepared by the setup, before the first start (`"shaders":"prepared"` in `done`) |
+| `--setup-from-opensmash` also takes | | `--tools <folder>`: the build tools (`kit.json`); without it the system's compiler and SSBU Arena's own `deps` |
+
+**An update never touches the version that is played** until the new one is complete: `versions/<version>-<sources>` is built and its
+shaders are prepared beside it, then the link `current` moves in one step and the old version is removed. A setup that is stopped
+(cancel, power cut, an error) leaves the old version playable (`--os-status`: `ready` and `update_pending` true); the next
+`--setup-from-opensmash` goes on from there. Settings, saves and the link to OpenSmash's game data (`data/`) are kept over the
+versions; the game data is never copied. Free space wanted: 9 GB for a new install, 6 GB for an update, 3 GB to resume.
+
+What differs between the two systems is in `tools/arena_cli/host.py`; `tests/arena_cli_test.py` compares the settings, the exit codes
+and the save masks with the C# launcher's.
