@@ -4360,11 +4360,15 @@ static void ovl_make(void) {                       /* the 8x8 two-layer image th
 }
 static void overlay_draw(uint32_t index) {
     osk_draw(index);
-    int load_ovl = g_ovl.screen && g_ovl.thick > 0;
+#ifdef _WIN32
+    menu_vk_draw(index);                           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on */
+#else
+    int load_ovl = g_ovl.screen && g_ovl.thick > 0;      /* (Windows has the window's own loading picture, display.c, and the bar and text below after it) */
     if (load_ovl) menu_loading_set(1, g_ovl.frac, g_ovl.text[0], g_ovl.text[1], g_ovl.text[2], g_ovl.text[3]);
     else menu_loading_set(0, 0, NULL, NULL, NULL, NULL);
     int drew_menu = menu_vk_draw(index);           /* U1: over the keyboard; returns at once unless SSBU_MENU / graphics.ini menu = on or loading screen */
     if (load_ovl && drew_menu) return;             /* Mac/Linux ImGui Arena loading screen already drew bar and text */
+#endif
     if (g_ovl.on < 0) g_ovl.on = !(getenv("SSBU_VK_PROGRESS") && !atoi(getenv("SSBU_VK_PROGRESS")));
     if ((!g_ovl.on && !g_ovl.screen) || g_ovl.thick <= 0) return;
     if (g_ovl.thick < 8) g_ovl_frames++;
@@ -4630,7 +4634,11 @@ static void prep_first_hold(LONG64 frame) {
         int painted = display_splash_prep(pct, eta, loadall);
         if (!painted) present_progress((float)f);      /* before the first frame the window's loading screen shows it */
         if (tk() - tlog > 10 * fq.QuadPart) { tlog = tk(); printf("nvn_vk_prep: %s screen: %d %%, %lld of about %lld stages, %.0f s so far, about %d s left\n", loadall ? "loading" : "first-run", pct, (long long)dn, (long long)(qd + left_files * 90), el, eta); fflush(stdout); }
+#ifdef _WIN32
+        Sleep(100);
+#else
         Sleep(painted ? 100 : 33);
+#endif
     }
     g_prep_urgent = 0;
     g_ovl.screen = 0;
