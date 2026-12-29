@@ -5,9 +5,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "plat/windows.h"
-#ifdef __APPLE__
 #include "plat/rb_mac.h"
-#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -317,6 +315,28 @@ typedef struct PlatTeb { uint64_t r0, stack_base, stack_limit, r18, fiber, r28[4
 _Static_assert(offsetof(PlatTeb, stack_base) == 0x08 && offsetof(PlatTeb, fiber) == 0x20 && offsetof(PlatTeb, tid) == 0x48 && offsetof(PlatTeb, stack_low) == 0x1478, "TEB layout");
 static __thread PlatTeb *t_teb;
 static __thread void *t_entry;                    /* thread_tramp's frame */
+#ifdef __linux__
+/* The stack the fault handler (and the signal that holds a thread) runs on: never a fiber's, whose bytes are the engine's to
+ * save and put back. Every thread CreateThread makes has one, and the main thread; the pages are taken when touched. */
+#define SIG_STACK ((size_t)256 << 10)
+static __thread void *t_sigstack;
+static void sigstack_make(void) {
+    stack_t o;
+    if (t_sigstack || sigaltstack(NULL, &o) || !(o.ss_flags & SS_DISABLE)) return;
+    void *p = mmap(NULL, SIG_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    if (p == MAP_FAILED) return;
+    stack_t n = {.ss_sp = p, .ss_size = SIG_STACK};
+    if (sigaltstack(&n, NULL)) munmap(p, SIG_STACK); else t_sigstack = p;
+}
+static void sigstack_drop(void) {
+    stack_t n = {.ss_flags = SS_DISABLE};
+    if (t_sigstack && !sigaltstack(&n, NULL)) { munmap(t_sigstack, SIG_STACK); t_sigstack = NULL; }
+}
+__attribute__((constructor)) static void sigstack_main(void) { sigstack_make(); }
+#else
+static void sigstack_make(void) {}
+static void sigstack_drop(void) {}
+#endif
 static PlatTeb *teb_get(void) {
     PlatTeb *t = t_teb;
     if (t) return t;
@@ -339,6 +359,7 @@ static PlatTeb *teb_get(void) {
 }
 static void thread_known(PlatObj *o) {             /* called by the thread itself */
     o->teb = teb_get();
+    sigstack_make();
 #ifdef __APPLE__
     o->port = pthread_mach_thread_np(o->th);
 #endif
@@ -376,6 +397,7 @@ static void *thread_tramp(void *p) {
     pthread_cond_broadcast(&o->cv);
     pthread_mutex_unlock(&o->m);
     obj_release(o);
+    sigstack_drop();
     return NULL;
 }
 HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid) {
@@ -1066,7 +1088,7 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     return 0;
 }
 void plat_prepare_write(void *p, size_t n) { (void)p; (void)n; }       /* the kernel resolves the write protection itself */
-int plat_write_fault(void *addr) { (void)addr; return 0; }
+static int page_open(uintptr_t a, uint64_t pc) { (void)a; (void)pc; return 0; }      /* (userfaultfd: a watched page never faults) */
 #else
 /* macOS (MAC2): no userfaultfd. A watched host page that has not been written since the last reset is mapped without the
  * write right; the first write faults (SIGBUS), plat_write_fault gives the right back and marks the page's 4 KB pieces
@@ -1098,8 +1120,8 @@ static void ro_enter(void) {
     }
 }
 static void ro_leave(void) { __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST); }
-static struct sigaction g_ww_old_segv, g_ww_old_bus;
 static volatile LONG64 g_ww_faults;
+static void fault_handler_install(void);
 static int ww_find(uintptr_t a) {
     int n = __atomic_load_n(&g_nww, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++) {
@@ -1158,44 +1180,6 @@ static int ro_arm(uintptr_t h, int r) {                    /* g_vm_lock held (vm
     __atomic_store_n(&g_ro[k].rights[i], (uint8_t)r, __ATOMIC_RELEASE);
     return g_ro[k].held[i] ? r & ~PROT_WRITE : r;
 }
-/* Offers a memory fault to the write watch and the held pages, then to the engine's handlers (AddVectoredExceptionHandler).
- * 1 = resolved: the instruction runs again. */
-static PVECTORED_EXCEPTION_HANDLER g_veh[16];
-static int g_nveh;
-static void fault_handler_install(void);
-void *AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn) {
-    if (g_nveh == 16) return NULL;
-    vm_lock();
-    fault_handler_install();
-    if (first) { for (int i = g_nveh; i > 0; i--) g_veh[i] = g_veh[i - 1]; g_veh[0] = fn; } else g_veh[g_nveh] = fn;
-    __atomic_store_n(&g_nveh, g_nveh + 1, __ATOMIC_RELEASE);
-    vm_unlock();
-    return (void *)fn;
-}
-int plat_fault(int sig, siginfo_t *si, void *uc) {
-    if (sig != SIGBUS && sig != SIGSEGV) return 0;
-    const ucontext_t *u = uc;
-    uint32_t esr = u->uc_mcontext->__es.__esr, ec = esr >> 26;
-    int write = (ec == 0x24 || ec == 0x25) && (esr >> 6 & 1);
-    uint64_t pc = (uint64_t)arm_thread_state64_get_pc(u->uc_mcontext->__ss);
-    if (write && page_open((uintptr_t)si->si_addr, pc)) { __atomic_fetch_add(&g_ww_faults, 1, __ATOMIC_RELAXED); return 1; }
-    int n = __atomic_load_n(&g_nveh, __ATOMIC_ACQUIRE);
-    if (!n) return 0;
-    CONTEXT c = {.Rip = pc, .Rsp = (uint64_t)arm_thread_state64_get_sp(u->uc_mcontext->__ss)};
-    EXCEPTION_RECORD r = {.ExceptionCode = EXCEPTION_ACCESS_VIOLATION, .ExceptionAddress = (void *)(uintptr_t)pc, .NumberParameters = 2,
-                          .ExceptionInformation = {(ULONG_PTR)write, (ULONG_PTR)(uintptr_t)si->si_addr}};
-    struct EXCEPTION_POINTERS e = {&r, &c};
-    for (int i = 0; i < n; i++) if (g_veh[i](&e) == EXCEPTION_CONTINUE_EXECUTION) return 1;
-    return 0;
-}
-static void ww_signal(int sig, siginfo_t *si, void *uc) {
-    int err = errno;
-    if (plat_fault(sig, si, uc)) { errno = err; return; }
-    struct sigaction *o = sig == SIGBUS ? &g_ww_old_bus : &g_ww_old_segv;
-    if (o->sa_flags & SA_SIGINFO) { if (o->sa_sigaction) { o->sa_sigaction(sig, si, uc); return; } }
-    else if (o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); return; }
-    signal(sig, SIG_DFL);                                  /* nobody else: the default action when the instruction runs again */
-}
 /* The rights a watched host page gets: no write right (armed), even if some pieces are still marked (a write marks them
  * all again). Records the page's own rights for the fault path. g_vm_lock held. */
 static int ww_arm(uintptr_t h, int r) {
@@ -1203,17 +1187,6 @@ static int ww_arm(uintptr_t h, int r) {
     if (i < 0) return r;
     __atomic_store_n(&g_ww[i].rights[(h - g_ww[i].lo) / g_hpage], (uint8_t)r, __ATOMIC_RELEASE);
     return r & ~PROT_WRITE;
-}
-static void fault_handler_install(void) {                  /* g_vm_lock held */
-    static int installed;
-    if (installed) return;
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = ww_signal;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGBUS, &sa, &g_ww_old_bus); sigaction(SIGSEGV, &sa, &g_ww_old_segv);
-    installed = 1;
 }
 int plat_ro_region(void *lo, size_t n, void (*open)(uintptr_t, uint64_t)) {
     uintptr_t H = hpage(), a = (uintptr_t)lo, e = a + n;
@@ -1331,6 +1304,76 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     return i < 0;
 }
 #endif
+/* ---- memory faults ---- */
+static struct sigaction g_ww_old_segv, g_ww_old_bus;
+static void fault_handler_install(void);
+/* Offers a memory fault to the write watch and the held pages, then to the engine's handlers (AddVectoredExceptionHandler).
+ * 1 = resolved: the instruction runs again. */
+static PVECTORED_EXCEPTION_HANDLER g_veh[16];
+static int g_nveh;
+void *AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn) {
+    if (g_nveh == 16) return NULL;
+    vm_lock();
+    fault_handler_install();
+    if (first) { for (int i = g_nveh; i > 0; i--) g_veh[i] = g_veh[i - 1]; g_veh[0] = fn; } else g_veh[g_nveh] = fn;
+    __atomic_store_n(&g_nveh, g_nveh + 1, __ATOMIC_RELEASE);
+    vm_unlock();
+    return (void *)fn;
+}
+int plat_fault(int sig, siginfo_t *si, void *uc) {
+    if (sig != SIGBUS && sig != SIGSEGV) return 0;
+    const ucontext_t *u = uc;
+#ifdef __APPLE__
+    uint32_t esr = u->uc_mcontext->__es.__esr, ec = esr >> 26;
+    int write = (ec == 0x24 || ec == 0x25) && (esr >> 6 & 1);
+    CONTEXT c = {.Rip = (uint64_t)arm_thread_state64_get_pc(u->uc_mcontext->__ss), .Rsp = (uint64_t)arm_thread_state64_get_sp(u->uc_mcontext->__ss)};
+#elif defined(__x86_64__)
+    if (si->si_code <= 0 || si->si_code == SI_KERNEL) return 0;      /* sent by somebody, or an address no page can have: not a page's fault */
+    const greg_t *g = u->uc_mcontext.gregs;
+    int write = (g[REG_ERR] & 2) != 0;               /* (the processor's error code: bit 1 = a write) */
+    CONTEXT c = {.Rip = (uint64_t)g[REG_RIP], .Rsp = (uint64_t)g[REG_RSP], .Rcx = (uint64_t)g[REG_RCX], .Rdx = (uint64_t)g[REG_RDX], .EFlags = (DWORD)g[REG_EFL]};
+#else
+    int write = 0; CONTEXT c = {0};
+    (void)u;
+#endif
+    uint64_t pc = c.Rip;
+    if (write && page_open((uintptr_t)si->si_addr, pc)) {
+#ifdef __APPLE__
+        __atomic_fetch_add(&g_ww_faults, 1, __ATOMIC_RELAXED);
+#endif
+        return 1;
+    }
+    int n = __atomic_load_n(&g_nveh, __ATOMIC_ACQUIRE);
+    if (!n) return 0;
+    EXCEPTION_RECORD r = {.ExceptionCode = EXCEPTION_ACCESS_VIOLATION, .ExceptionAddress = (void *)(uintptr_t)pc, .NumberParameters = 2,
+                          .ExceptionInformation = {(ULONG_PTR)write, (ULONG_PTR)(uintptr_t)si->si_addr}};
+    struct EXCEPTION_POINTERS e = {&r, &c};
+    for (int i = 0; i < n; i++) if (g_veh[i](&e) == EXCEPTION_CONTINUE_EXECUTION) return 1;
+    return 0;
+}
+static void ww_signal(int sig, siginfo_t *si, void *uc) {
+    int err = errno;
+    DWORD last = t_lasterr;
+    if (plat_fault(sig, si, uc)) { errno = err; t_lasterr = last; return; }
+    struct sigaction *o = sig == SIGBUS ? &g_ww_old_bus : &g_ww_old_segv;
+#ifndef __APPLE__
+    if (o->sa_flags & (int)SA_RESETHAND) signal(sig, SIG_DFL);      /* (as the kernel would: a fault inside the crash report ends the process) */
+#endif
+    if (o->sa_flags & SA_SIGINFO) { if (o->sa_sigaction) { o->sa_sigaction(sig, si, uc); return; } }
+    else if (o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); return; }
+    signal(sig, SIG_DFL);                                  /* nobody else: the default action when the instruction runs again */
+}
+static void fault_handler_install(void) {                  /* g_vm_lock held */
+    static int installed;
+    if (installed) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = ww_signal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &g_ww_old_bus); sigaction(SIGSEGV, &sa, &g_ww_old_segv);
+    installed = 1;
+}
 /* MEM_RESERVE maps the range PROT_NONE (address space only) and MEM_COMMIT is an mprotect; reservations start on 64 KB, the
  * Windows allocation granularity. Decommit (VirtualFree MEM_DECOMMIT) drops the pages, so a new commit reads zeros as on Windows. */
 #ifdef __APPLE__

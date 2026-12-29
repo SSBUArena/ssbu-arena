@@ -1906,12 +1906,8 @@ static void crash_file_report(int sig, siginfo_t *si, ucontext_t *u) {
 }
 static void install_crash_handler(void);
 static void crash_signal(int sig, siginfo_t *si, void *uc) {
-#ifdef __APPLE__
     int plat_fault(int, siginfo_t *, void *);
     if (plat_fault(sig, si, uc)) {                  /* the write watch, or a page the rollback engine holds: a first write, resolved */
-#else
-    if ((sig == SIGSEGV || sig == SIGBUS) && plat_write_fault(si->si_addr)) {
-#endif
         install_crash_handler();                    /* SA_RESETHAND took the handler away on entry */
         return;
     }

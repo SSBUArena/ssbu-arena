@@ -1,4 +1,4 @@
-/* macOS on Apple silicon and Linux on x86-64: what the rollback engine (r1_state.c and the files it includes, os_threads.c) asks of Windows and
+/* macOS on Apple silicon, and Linux on x86-64: what the rollback engine (r1_state.c and the files it includes, os_threads.c) asks of Windows and
  * nothing else in the runtime does: other threads held and their registers read, faults offered to handlers in order, the
  * thread block (TEB) fields that say which stack and which fiber a thread runs on. Implemented in plat_posix.c. */
 #pragma once
@@ -8,7 +8,7 @@
 #define EXCEPTION_SINGLE_STEP 0x80000004u
 #define EXCEPTION_CONTINUE_SEARCH 0
 #define EXCEPTION_CONTINUE_EXECUTION (-1)
-/* Rip / Rsp: the program counter and the stack pointer; Rcx / Rdx / EFlags: 0 (x86-64 names in reports) */
+/* Rip / Rsp: the program counter and the stack pointer; Rcx / Rdx / EFlags: 0 on macOS (x86-64 names in reports) */
 typedef struct CONTEXT { DWORD ContextFlags, EFlags; uint64_t Rip, Rsp, Rcx, Rdx; } CONTEXT;
 #define CONTEXT_CONTROL 1
 #define CONTEXT_FULL 3
@@ -40,15 +40,17 @@ typedef struct MODULEENTRY32 { DWORD dwSize, modBaseSize; BYTE *modBaseAddr; HMO
 #define Module32Next(s, e) ((void)(e), FALSE)
 #define OpenThread(access, inherit, id) ((HANDLE)NULL)
 
+#ifdef __APPLE__
 #undef K32GetProcessMemoryInfo
 BOOL K32GetProcessMemoryInfo(HANDLE p, void *out, DWORD cb);
+#endif
 
 #define GetSystemTimePreciseAsFileTime GetSystemTimeAsFileTime
 #define __readgsqword(o) ((uint64_t)GetCurrentThreadId())  /* (memo.c: offset 0x48, the thread's id) */
-#ifdef __APPLE__
-static inline uint64_t __rdtsc(void) { uint64_t v; __asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(v)); return v; }
+#if defined(__x86_64__)
+#include <x86intrin.h>
 #else
-#include <x86intrin.h>                                   /* __rdtsc */
+static inline uint64_t __rdtsc(void) { uint64_t v; __asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(v)); return v; }
 #endif
 
 /* The learned-set save's page protection (rb_learned.c). The rights of a page belong to three parties: the game (the table of
@@ -65,4 +67,8 @@ void plat_ro_end(void);
 void plat_ro_set(void *lo, size_t n, int held);
 int plat_ro_held(const void *a);
 void plat_ro_open(void *a, size_t n);                     /* the held pages of [a, a + n) opened as a write would */
+#ifdef __APPLE__
 #define PLAT_HOST_PAGE 16384u
+#else
+#define PLAT_HOST_PAGE 4096u
+#endif
