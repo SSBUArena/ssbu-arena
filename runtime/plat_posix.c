@@ -5,9 +5,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "plat/windows.h"
-#ifdef __APPLE__
 #include "plat/rb_mac.h"
-#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -184,11 +182,23 @@ BOOL GetProcessTimes(HANDLE p, FILETIME *create, FILETIME *exit_, FILETIME *kern
     if (user) ft_set(user, (uint64_t)ru.ru_utime.tv_sec * 10000000ULL + (uint64_t)ru.ru_utime.tv_usec * 10);
     return TRUE;
 }
+#ifdef __linux__
+#define HOLD_IN 0x80000000u
+#define HOLD_WAIT 0x40000000u
+#define HOLD_COUNT 0x3fffffffu
+static void wait_in(void), wait_out(void); static int wait_leave(void);            /* a wait of ours in the kernel, no lock owned (SuspendThread) */
+#else
+static inline void wait_in(void) {}
+static inline void wait_out(void) {}
+static inline int wait_leave(void) { return 1; }
+#endif
 /* Sleep(0) gives up the processor (sched_yield) as on Windows; other times are not rounded to a timer period (timeBeginPeriod is a no-op here). */
 void Sleep(DWORD ms) {
     if (!ms) { sched_yield(); return; }
     struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    wait_in();
     while (nanosleep(&ts, &ts) && errno == EINTR) {}
+    wait_out();
 }
 
 /* ================================================================ condition variables, init-once */
@@ -201,9 +211,20 @@ static BOOL cv_wait(CONDITION_VARIABLE *cv, DWORD ms, void (*unlock)(void *), vo
     uint32_t seq = __atomic_load_n(&cv->seq, __ATOMIC_SEQ_CST);
     unlock(l);
     long r;
+    wait_in();
+#ifdef __linux__
+    if (ms == INFINITE) while ((r = futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, NULL)) == -1 && errno == EINTR) {}
+    else {                                         /* to a time, not for a time: a thread held meanwhile (SuspendThread) comes back with EINTR and waits for the rest */
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_sec += ms / 1000; ts.tv_nsec += (long)(ms % 1000) * 1000000L; if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+        while ((r = syscall(SYS_futex, &cv->seq, FUTEX_WAIT_BITSET_PRIVATE, seq, &ts, NULL, FUTEX_BITSET_MATCH_ANY)) == -1 && errno == EINTR) {}
+    }
+#else
     if (ms == INFINITE) r = futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, NULL);
     else { struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L}; r = futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, &ts); }
+#endif
     int e = errno;
+    wait_out();
     lock(l);
     if (r == -1 && e == ETIMEDOUT) { t_lasterr = 1460; return FALSE; }      /* ERROR_TIMEOUT */
     return TRUE;
@@ -284,8 +305,11 @@ typedef struct PlatObj {
     /* threads */
     pthread_t th; pid_t tid; DWORD exit_code; int started;
     LPTHREAD_START_ROUTINE fn; LPVOID arg;
+    struct PlatTeb *teb;             /* the thread block (below) */
 #ifdef __APPLE__
-    mach_port_t port; volatile LONG held; struct PlatTeb *teb;      /* SuspendThread / GetThreadContext; the thread block */
+    mach_port_t port; volatile LONG held;      /* SuspendThread / GetThreadContext */
+#else
+    volatile uint32_t hold; volatile int ready; uint64_t held_pc, held_sp;     /* the same (below, at SuspendThread) */
 #endif
     /* files, finds, mappings */
     int fd;
@@ -310,26 +334,77 @@ static PlatObj *obj_new(int kind) {
     pthread_cond_init(&o->cv, &g_cv_mono);
     return o;
 }
-#ifdef __APPLE__
 /* What the rollback engine reads of another thread, at the places of Windows' thread block (TEB): the bounds of the stack it
  * runs on, its fiber, its id. Written by the thread itself only, and never freed (5 KB a thread): another thread may read it. */
 typedef struct PlatTeb { uint64_t r0, stack_base, stack_limit, r18, fiber, r28[4], tid; uint8_t r50[0x1478 - 0x50]; uint64_t stack_low; void *fls[32]; volatile int busy; } PlatTeb;
 _Static_assert(offsetof(PlatTeb, stack_base) == 0x08 && offsetof(PlatTeb, fiber) == 0x20 && offsetof(PlatTeb, tid) == 0x48 && offsetof(PlatTeb, stack_low) == 0x1478, "TEB layout");
 static __thread PlatTeb *t_teb;
+static __thread void *t_entry;                    /* thread_tramp's frame */
+#ifdef __linux__
+/* The stack the fault handler (and the signal that holds a thread) runs on: never a fiber's, whose bytes are the engine's to
+ * save and put back. Every thread CreateThread makes has one, and the main thread; the pages are taken when touched. */
+#define SIG_STACK ((size_t)256 << 10)
+static __thread void *t_sigstack;
+static void sigstack_make(void) {
+    stack_t o;
+    if (t_sigstack || sigaltstack(NULL, &o) || !(o.ss_flags & SS_DISABLE)) return;
+    void *p = mmap(NULL, SIG_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    if (p == MAP_FAILED) return;
+    stack_t n = {.ss_sp = p, .ss_size = SIG_STACK};
+    if (sigaltstack(&n, NULL)) munmap(p, SIG_STACK); else t_sigstack = p;
+}
+static void sigstack_drop(void) {
+    stack_t n = {.ss_flags = SS_DISABLE};
+    if (t_sigstack && !sigaltstack(&n, NULL)) { munmap(t_sigstack, SIG_STACK); t_sigstack = NULL; }
+}
+static void hold_signal(int sig, siginfo_t *si, void *uc);
+static DWORD WINAPI hold_test(LPVOID every);
+static int g_ht_pages;
+struct Ctx;
+int guest_thread_info(int i, struct Ctx **c, const char **name, HANDLE *h) __attribute__((weak));
+#define HOLD_SIGNAL (SIGRTMIN + 7)
+__attribute__((constructor)) static void sigstack_main(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = hold_signal; sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigemptyset(&sa.sa_mask); sigaction(HOLD_SIGNAL, &sa, NULL);
+    sigstack_make();
+}
+#else
+static void sigstack_make(void) {}
+static void sigstack_drop(void) {}
+#endif
 static PlatTeb *teb_get(void) {
     PlatTeb *t = t_teb;
     if (t) return t;
     t = calloc(1, sizeof *t);
+#ifdef __APPLE__
     pthread_t me = pthread_self();
     t->stack_base = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(me);
     t->stack_low = t->stack_limit = t->stack_base - pthread_get_stacksize_np(me);
+#else
+    /* The top of a thread CreateThread made is its first frame, not the end of the block: glibc keeps the thread's own
+     * structure and its thread-local variables there, and a rollback that saves the stack up to its top would put an old
+     * copy of them back (OpenSmash 0.6.0: a crash in the next wait). */
+    pthread_attr_t a; void *base = NULL; size_t size = 0;
+    if (!pthread_getattr_np(pthread_self(), &a)) { pthread_attr_getstack(&a, &base, &size); pthread_attr_destroy(&a); }
+    t->stack_base = t_entry ? (uint64_t)(uintptr_t)t_entry : (uint64_t)(uintptr_t)base + size;
+    t->stack_low = t->stack_limit = (uint64_t)(uintptr_t)base;
+#endif
     t->tid = GetCurrentThreadId();
     return t_teb = t;
 }
-static void thread_known(PlatObj *o) { o->teb = teb_get(); o->port = pthread_mach_thread_np(o->th); }      /* called by the thread itself */
+static void thread_known(PlatObj *o) {             /* called by the thread itself */
+    o->teb = teb_get();
+    sigstack_make();
+#ifdef __APPLE__
+    o->port = pthread_mach_thread_np(o->th);
 #else
-static void thread_known(PlatObj *o) { (void)o; }
+    sigset_t s; sigemptyset(&s); sigaddset(&s, HOLD_SIGNAL); pthread_sigmask(SIG_UNBLOCK, &s, NULL);      /* (made by a library's thread that blocks them all) */
+    o->tid = os_tid();
+    __atomic_store_n(&o->ready, 1, __ATOMIC_RELEASE);
 #endif
+}
 static void obj_release(PlatObj *o) {
     if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL)) return;
     if (o->fd >= 0) close(o->fd);
@@ -348,6 +423,7 @@ static __thread PlatObj *t_self;
 static void *thread_tramp(void *p) {
     PlatObj *o = p;
     t_self = o;
+    t_entry = __builtin_frame_address(0);
 #ifdef __APPLE__
     o->th = pthread_self();                                /* (pthread_create may not have written it yet) */
 #endif
@@ -357,11 +433,18 @@ static void *thread_tramp(void *p) {
     while (!o->started) pthread_cond_wait(&o->cv, &o->m);     /* CREATE_SUSPENDED: held until ResumeThread */
     pthread_mutex_unlock(&o->m);
     DWORD r = o->fn(o->arg);
+#ifdef __linux__
+    if (o->teb) o->teb->busy++;                    /* from here on it cannot be held: SuspendThread fails as soon as it is signaled */
+#endif
     pthread_mutex_lock(&o->m);
     o->exit_code = r; o->signaled = 1;
     pthread_cond_broadcast(&o->cv);
     pthread_mutex_unlock(&o->m);
+#ifdef __linux__
+    t_self = NULL; __atomic_signal_fence(__ATOMIC_SEQ_CST);
+#endif
     obj_release(o);
+    sigstack_drop();
     return NULL;
 }
 HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid) {
@@ -376,6 +459,10 @@ HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTIN
     pthread_attr_destroy(&a);
     if (e) { free(o); t_lasterr = err_from_errno(e); return NULL; }
     if (tid) { while (!__atomic_load_n(&o->tid, __ATOMIC_ACQUIRE)) sched_yield(); *tid = (DWORD)o->tid; }
+#ifdef __linux__
+    static int test;                               /* (the first thread anybody makes) */
+    if (!__atomic_exchange_n(&test, 1, __ATOMIC_RELAXED)) { const char *e = getenv("SSBU_HOLD_TEST"); if (e && strchr(e, ',')) g_ht_pages = atoi(strchr(e, ',') + 1); if (e && atoi(e) > 0 && guest_thread_info) CreateThread(NULL, 0, hold_test, (void *)(uintptr_t)atoi(e), 0, NULL); }
+#endif
     return o;
 }
 /* Timer queue: the default queue's one-shot timers, each a thread that waits for its time or for the delete. Two owners
@@ -407,9 +494,83 @@ BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done) {
     timer_release(t);
     return TRUE;
 }
+#ifdef __linux__
+/* Holding another thread. Linux has no call for it: the thread is sent a signal, its handler (on the signal stack, so nothing is
+ * written on the stack it was on) notes pc and sp and waits there until the last holder lets it go. PlatObj.hold: how many hold it,
+ * and two bits. HOLD_IN: it stands in hold_park. HOLD_WAIT: it sleeps in one of our waits (wait_in .. wait_out); it is not woken for
+ * a hold (25 threads: 0.5 ms), counted is enough: when its wait ends it stands in wait_out, before it takes a lock or looks at
+ * anything. No lock anywhere here: the held thread might own it. A wait the signal interrupts goes on by itself (SA_RESTART) or in
+ * our wrappers (EINTR). */
+static void hold_park(PlatObj *o, uint32_t clear) {          /* the calling thread, until nobody holds it; then these bits off */
+    uint32_t v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (!(v & HOLD_COUNT)) { if (__atomic_compare_exchange_n(&o->hold, &v, v & ~clear, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return; continue; }
+        if (!(v & HOLD_IN)) {
+            if (!__atomic_compare_exchange_n(&o->hold, &v, v | HOLD_IN, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+            v |= HOLD_IN; syscall(SYS_futex, &o->hold, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+        }
+        syscall(SYS_futex, &o->hold, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0);
+        v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    }
+}
+static void hold_signal(int sig, siginfo_t *si, void *uc) {
+    (void)sig; (void)si;
+    PlatObj *o = t_self;
+    int err = errno;
+    if (!o || !(__atomic_load_n(&o->hold, __ATOMIC_ACQUIRE) & HOLD_COUNT)) return;      /* let go before it arrived, or the thread is ending */
+#ifdef __x86_64__
+    o->held_pc = (uint64_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP]; o->held_sp = (uint64_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RSP];
+#else
+    (void)uc;
+#endif
+    hold_park(o, HOLD_IN);
+    errno = err;
+}
+static DWORD hold_drop(PlatObj *o) {               /* one holder less; how many there were */
+    uint32_t v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    while (v & HOLD_COUNT)
+        if (__atomic_compare_exchange_n(&o->hold, &v, v - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if ((v & HOLD_IN) && (v & HOLD_COUNT) == 1) syscall(SYS_futex, &o->hold, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+            return v & HOLD_COUNT;
+        }
+    return 0;
+}
+#endif
+#ifdef __linux__
+static uint64_t g_wait_pc;                         /* right after the C library's `syscall` instruction: what plat_pc_after_syscall wants to see */
+__attribute__((constructor)) static void wait_pc_find(void) {
+    const uint8_t *c = (const uint8_t *)dlsym(RTLD_DEFAULT, "syscall");
+    for (int i = 0; c && i < 64; i++) if (c[i] == 0x0f && c[i + 1] == 0x05) { g_wait_pc = (uint64_t)(uintptr_t)(c + i + 2); break; }
+}
+static void wait_in(void) {
+    PlatObj *o = t_self;
+    if (!o || !g_wait_pc) return;
+    o->held_pc = g_wait_pc; o->held_sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    __atomic_or_fetch(&o->hold, HOLD_WAIT, __ATOMIC_ACQ_REL);
+}
+static int wait_leave(void) {                      /* wait_out if nobody holds the thread; 0 = somebody does */
+    PlatObj *o = t_self;
+    uint32_t v = o ? __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE) : 0;
+    while (v & HOLD_WAIT) {
+        if (v & HOLD_COUNT) return 0;
+        if (__atomic_compare_exchange_n(&o->hold, &v, v & ~HOLD_WAIT, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
+    }
+    return 1;
+}
+static void wait_out(void) {
+    PlatObj *o = t_self;
+    if (!o || !(__atomic_load_n(&o->hold, __ATOMIC_ACQUIRE) & HOLD_WAIT)) return;
+    int err = errno;
+    hold_park(o, HOLD_IN | HOLD_WAIT);
+    errno = err;
+}
+#endif
 DWORD ResumeThread(HANDLE h) {
     if (!is_obj(h)) return (DWORD)-1;
     PlatObj *o = h;
+#ifdef __linux__
+    if (o->kind == PO_THREAD) { DWORD n = hold_drop(o); if (n) return n; }      /* held by SuspendThread (below) */
+#endif
 #ifdef __APPLE__
     for (LONG n = __atomic_load_n(&o->held, __ATOMIC_ACQUIRE); n > 0;)       /* held by SuspendThread (below) */
         if (__atomic_compare_exchange_n(&o->held, &n, n - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { thread_resume(o->port); return (DWORD)n; }
@@ -452,6 +613,96 @@ int plat_pc_after_syscall(uint64_t pc) {                   /* svc #0x80, in the 
     }
     return pc >= lo + 4 && pc < hi && !(pc & 3) && *(const uint32_t *)(uintptr_t)(pc - 4) == 0xd4001001u;
 }
+#else
+DWORD SuspendThread(HANDLE h) {
+    if (!is_obj(h) || ((PlatObj *)h)->kind != PO_THREAD || h == t_self) return (DWORD)-1;
+    PlatObj *o = h;
+    while (!__atomic_load_n(&o->ready, __ATOMIC_ACQUIRE)) { if (__atomic_load_n(&o->signaled, __ATOMIC_ACQUIRE)) return (DWORD)-1; sched_yield(); }      /* (just made) */
+    for (;;) {
+        if (__atomic_load_n(&o->signaled, __ATOMIC_ACQUIRE)) return (DWORD)-1;
+        uint32_t v = __atomic_fetch_add(&o->hold, 1, __ATOMIC_ACQ_REL);
+        if (!v && syscall(SYS_tgkill, getpid(), o->tid, HOLD_SIGNAL)) { hold_drop(o); return (DWORD)-1; }
+        for (int k = 0; !((v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE)) & (HOLD_IN | HOLD_WAIT)); k++) {
+            if (__atomic_load_n(&o->signaled, __ATOMIC_ACQUIRE)) { hold_drop(o); return (DWORD)-1; }
+            if (k < 256) { YieldProcessor(); continue; }
+            struct timespec ts = {0, 2000000};             /* (the time only for a thread that ends meanwhile) */
+            syscall(SYS_futex, &o->hold, FUTEX_WAIT_PRIVATE, v, &ts, NULL, 0);
+        }
+        if (!o->teb->busy) return (v & HOLD_COUNT) - 1;
+        hold_drop(o); sched_yield();                       /* inside vm_lock or page_open: a moment later */
+    }
+}
+/* a thread that is not held is held for the question */
+BOOL GetThreadContext(HANDLE h, CONTEXT *c) {
+    if (!is_obj(h) || ((PlatObj *)h)->kind != PO_THREAD) return FALSE;
+    PlatObj *o = h;
+    uint32_t v = __atomic_load_n(&o->hold, __ATOMIC_ACQUIRE);
+    int in = (v & HOLD_COUNT) && (v & (HOLD_IN | HOLD_WAIT));
+    if (!in && SuspendThread(h) == (DWORD)-1) return FALSE;
+    c->Rip = o->held_pc; c->Rsp = o->held_sp; c->Rcx = c->Rdx = 0; c->EFlags = 0;
+    if (!in) hold_drop(o);
+    return TRUE;
+}
+#endif
+#ifdef __linux__
+/* SSBU_HOLD_TEST=<ms>[,<n>] (test): all guest threads are held and let go every so many ms, with no rollback: a fight must come out
+ * equal. n: at every n-th time every page of the game's image and of its largest heap is held until its first write, too. */
+static int hold_pages_find(uintptr_t *lo, uintptr_t *hi);
+static volatile LONG64 g_ht_opened;
+static void hold_test_open(uintptr_t page, uint64_t pc) { (void)page; (void)pc; __atomic_add_fetch(&g_ht_opened, 1, __ATOMIC_RELAXED); }
+static int g_ht_pages; static double g_ht_mb;
+static DWORD WINAPI hold_test(LPVOID every) {
+    static HANDLE h[512]; struct Ctx *c; const char *nm; CONTEXT x;
+    long long rounds = 0, held = 0, waits = 0; int64_t sum = 0, top = 0; int most = 0;
+    uintptr_t lo[2], hi[2]; int nr = 0; long long ph = 0; int64_t psum = 0;
+    for (;;) {
+        Sleep((DWORD)(uintptr_t)every);
+        if (g_ht_pages && !nr && rounds > 2000 && (nr = hold_pages_find(lo, hi)) > 0) for (int i = 0; i < nr; i++) if (!plat_ro_region((void *)lo[i], hi[i] - lo[i], hold_test_open)) { nr = i; break; }
+        int n = 0;
+        int64_t t0 = mono_ns();
+        for (int i = 0; n < 512 && guest_thread_info(i, &c, &nm, &h[n]); i++) if (h[n] && SuspendThread(h[n]) != (DWORD)-1) n++;
+        int64_t t = mono_ns() - t0;
+        for (int i = 0; i < n; i++) if (GetThreadContext(h[i], &x) && plat_pc_after_syscall(x.Rip)) waits++;
+        if (nr > 0 && rounds % g_ht_pages == 0) {
+            static uintptr_t a[4096], e[4096]; int k = 0;      /* what is in use, as the engine asks for it */
+            MEMORY_BASIC_INFORMATION m;
+            for (int i = 0; i < nr; i++) for (uintptr_t q = lo[i]; q < hi[i] && k < 4096 && VirtualQuery((void *)q, &m, sizeof m); q = (uintptr_t)m.BaseAddress + m.RegionSize)
+                if (m.State == MEM_COMMIT && m.Protect == PAGE_READWRITE) { a[k] = q; e[k++] = (uintptr_t)m.BaseAddress + m.RegionSize; }
+            t0 = mono_ns(); plat_ro_begin();
+            for (int i = 0; i < k; i++) plat_ro_set((void *)a[i], e[i] - a[i], 1);
+            plat_ro_end(); g_ht_mb = 0; for (int i = 0; i < k; i++) g_ht_mb += (e[i] - a[i]) / 1e6; ph++; psum += mono_ns() - t0;
+        }
+        for (int i = n; i-- > 0;) ResumeThread(h[i]);
+        rounds++; held += n; sum += t; if (t > top) top = t; if (n > most) most = n;
+        if (rounds % 500 == 0) { fprintf(stderr, "hold test: %lld rounds, %.1f threads each (most %d), %.1f%% waiting in the kernel; %.4f ms to hold them all, longest %.3f\n", rounds, (double)held / rounds, most, 100.0 * waits / (held ? held : 1), sum / 1e6 / rounds, top / 1e6); top = 0;
+            if (nr > 0) { int m = 0, c; FILE *f = fopen("/proc/self/maps", "r"); while (f && (c = getc(f)) != EOF) m += c == '\n'; if (f) fclose(f);
+                fprintf(stderr, "hold test: pages of %d regions (%.0f MB) held %lld times, %.2f ms each; %lld opened, %.0f a time; %d memory regions now\n", nr, g_ht_mb, ph, psum / 1e6 / (ph ? ph : 1), (long long)g_ht_opened, (double)g_ht_opened / (ph ? ph : 1), m); } }
+    }
+}
+/* A held thread's pc stands right after a system call, or at one that will be started again (after a signal the kernel puts the
+ * pc back on the instruction): it waits in the kernel. Only the C library's code counts: every wait of ours goes through it, and
+ * the two bytes can be part of another instruction elsewhere. */
+static int libc_text(struct dl_phdr_info *d, size_t n, void *p) {
+    uintptr_t *t = p; (void)n;
+    for (int i = 0; i < d->dlpi_phnum; i++) {
+        const ElfW(Phdr) *h = &d->dlpi_phdr[i];
+        uintptr_t lo = d->dlpi_addr + h->p_vaddr;
+        if (h->p_type == PT_LOAD && (h->p_flags & PF_X) && t[2] >= lo && t[2] < lo + h->p_memsz) { t[0] = lo; t[1] = lo + h->p_memsz; return 1; }
+    }
+    return 0;
+}
+int plat_pc_after_syscall(uint64_t pc) {
+    static uintptr_t lo, hi;
+    if (!__atomic_load_n(&hi, __ATOMIC_ACQUIRE)) {           /* (first asked at the engine's start: r1 looks before it holds anybody) */
+        uintptr_t t[3] = {0, 0, (uintptr_t)dlsym(RTLD_DEFAULT, "syscall")};
+        if (!t[2] || !dl_iterate_phdr(libc_text, t)) return 0;
+        lo = t[0]; __atomic_store_n(&hi, t[1], __ATOMIC_RELEASE);
+    }
+    if (pc < lo + 2 || pc + 2 > hi) return 0;
+    const uint8_t *c = (const uint8_t *)(uintptr_t)pc;
+    return (c[-2] == 0x0f && c[-1] == 0x05) || (c[0] == 0x0f && c[1] == 0x05);
+}
+#endif
 /* attr bit 0: the page is in memory (the engine's shadow prefill asks for pages that follow each other) */
 BOOL K32QueryWorkingSetEx(HANDLE p, void *out, DWORD cb) {
     (void)p;
@@ -459,11 +710,17 @@ BOOL K32QueryWorkingSetEx(HANDLE p, void *out, DWORD cb) {
     size_t n = cb / sizeof *q, H = (size_t)getpagesize();
     for (size_t i = 0; i < n; ) {
         uintptr_t h0 = q[i].va & ~(uintptr_t)(H - 1);
-        char v[256]; size_t j = i;
+#ifdef __APPLE__
+        char v[256];
+#else
+        unsigned char v[256];
+#endif
+        size_t j = i;
         while (j < n && q[j].va >= h0 && q[j].va < h0 + sizeof v * H) j++;
         size_t len = ((q[j - 1].va & ~(uintptr_t)(H - 1)) - h0) / H + 1;
-        if (mincore((void *)h0, len * H, v)) memset(v, 0, len);
-        for (; i < j; i++) q[i].attr = (v[(q[i].va - h0) / H] & MINCORE_INCORE) != 0;
+        if (mincore((void *)h0, len * H, v))               /* (some of it not mapped: page by page) */
+            for (size_t k = 0; k < len; k++) if (mincore((void *)(h0 + k * H), H, v + k)) v[k] = 0;
+        for (; i < j; i++) q[i].attr = (v[(q[i].va - h0) / H] & 1) != 0;
     }
     return TRUE;
 }
@@ -474,9 +731,6 @@ static LONG plat_query_thread(HANDLE h, int cls, void *out, ULONG n, ULONG *got)
     memset(out, 0, n); memcpy((char *)out + 8, &t, 8); if (got) *got = n;
     return 0;
 }
-#else
-DWORD SuspendThread(HANDLE h) { (void)h; return (DWORD)-1; }      /* pthreads cannot stop another thread: failure, which every caller (diagnostics) handles */
-#endif
 HANDLE GetCurrentThread(void) { return PSEUDO_THREAD; }
 HANDLE GetCurrentProcess(void) { return PSEUDO_PROCESS; }
 DWORD GetCurrentThreadId(void) { static __thread DWORD id; if (!id) id = (DWORD)os_tid(); return id; }
@@ -630,12 +884,16 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
             if (ms != INFINITE && left > (int64_t)ms * 1000000LL) { pthread_mutex_unlock(&o->m); Sleep(ms); return WAIT_TIMEOUT; }
             pthread_mutex_unlock(&o->m);
             struct timespec ts = {left / 1000000000LL, left % 1000000000LL};
+            wait_in();
             if (left > 0) while (nanosleep(&ts, &ts) && errno == EINTR) {}
+            wait_out();
             pthread_mutex_lock(&o->m);
             continue;
         }
-        if (ms == INFINITE) pthread_cond_wait(&o->cv, &o->m);
-        else if (pthread_cond_timedwait(&o->cv, &o->m, &dl) == ETIMEDOUT) { if (!ready_locked(o, 1)) r = WAIT_TIMEOUT; break; }
+        wait_in();
+        int late = ms == INFINITE ? pthread_cond_wait(&o->cv, &o->m) : pthread_cond_timedwait(&o->cv, &o->m, &dl);
+        if (!wait_leave()) { pthread_mutex_unlock(&o->m); wait_out(); pthread_mutex_lock(&o->m); }      /* never held with this lock */
+        if (ms != INFINITE && late == ETIMEDOUT) { if (!ready_locked(o, 1)) r = WAIT_TIMEOUT; break; }
     }
     pthread_mutex_unlock(&o->m);
     return r;
@@ -705,7 +963,11 @@ DWORD TlsAlloc(void) { pthread_key_t k; return pthread_key_create(&k, NULL) ? TL
 BOOL TlsFree(DWORD i) { return pthread_key_delete((pthread_key_t)i) == 0; }
 LPVOID TlsGetValue(DWORD i) { return pthread_getspecific((pthread_key_t)i); }
 BOOL TlsSetValue(DWORD i, LPVOID v) { return pthread_setspecific((pthread_key_t)i, v) == 0; }
-#ifdef __APPLE__
+/* PLAT_FIBER_BLOCK: fibers switched by our own code, with their block and their stack as the rollback engine reads them */
+#if (defined(__APPLE__) && defined(__aarch64__)) || (defined(__linux__) && defined(__x86_64__))
+#define PLAT_FIBER_BLOCK 1
+#endif
+#if defined(__APPLE__) || defined(PLAT_FIBER_BLOCK)
 /* FLS as on Windows: a slot has one value per fiber (and one per thread outside fibers); the callback runs when the thread ends
  * or the fiber is deleted. */
 #define FLS_SLOTS 32
@@ -742,9 +1004,10 @@ BOOL FlsSetValue(DWORD i, PVOID v) { return pthread_setspecific((pthread_key_t)i
 #endif
 
 /* ================================================================ fibers
- * On ucontext. As on Windows a fiber can be resumed on another thread than the one it last ran on (the running fiber is
- * per thread: t_fiber); swapcontext also saves and restores the signal mask, one system call per switch. The stack is
- * reserved whole at creation (MAP_NORESERVE: pages are used as touched), not grown from a commit size. */
+ * As on Windows a fiber can be resumed on another thread than the one it last ran on (the running fiber is per thread:
+ * t_fiber). The stack is reserved whole at creation (MAP_NORESERVE: pages are used as touched), not grown from a commit
+ * size. Processors without a switch of ours below: ucontext, whose swapcontext also saves and restores the signal mask, one
+ * system call per switch. */
 #if defined(__APPLE__) && defined(__aarch64__)
 /* macOS on Apple Silicon has no working ucontext: a switch of the callee-saved registers instead (x19-x28, fp, lr, sp,
  * d8-d15; everything else is the caller's to keep across a call). A new fiber's first switch "returns" into fiber_entry
@@ -760,6 +1023,25 @@ __asm__(".text\n.globl _plat_fiber_switch\n.p2align 2\n_plat_fiber_switch:\n"
         "  ldp x27, x28, [x1, #64]\n  ldp x29, x30, [x1, #80]\n  ldr x9, [x1, #160]\n  mov sp, x9\n"
         "  ldp d8, d9, [x1, #96]\n  ldp d10, d11, [x1, #112]\n  ldp d12, d13, [x1, #128]\n  ldp d14, d15, [x1, #144]\n"
         "  ret\n");
+#elif defined(PLAT_FIBER_BLOCK)
+/* Linux, x86-64 (OpenSmash's runtime/linux/win32.c, rt_fiber_switch): the callee-saved registers and the two floating-point
+ * control words on the stack that is left, its pointer in the block; the other one's taken back. A new fiber's first switch
+ * "returns" into plat_fiber_start, which calls fiber_entry and ends the stack for unwinders. The signal mask stays the
+ * thread's (nothing here changes it). */
+typedef struct { uint64_t r[20], sp; } FiberRegs;              /* r: not used (the registers are on the stack) */
+void plat_fiber_switch(FiberRegs *from, FiberRegs *to);
+void plat_fiber_start(void);
+__asm__(".text\n.globl plat_fiber_switch\n.type plat_fiber_switch,@function\n.p2align 4\nplat_fiber_switch:\n"
+        "  pushq %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n  subq $8, %rsp\n"
+        "  stmxcsr (%rsp)\n  fnstcw 4(%rsp)\n  movq %rsp, 160(%rdi)\n"
+        "  movq 160(%rsi), %rsp\n  ldmxcsr (%rsp)\n  fldcw 4(%rsp)\n"
+        "  addq $8, %rsp\n  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n"
+        ".size plat_fiber_switch, .-plat_fiber_switch\n"
+        ".globl plat_fiber_start\n.type plat_fiber_start,@function\nplat_fiber_start:\n"
+        "  .cfi_startproc\n  .cfi_undefined rip\n  call fiber_entry\n  ud2\n  .cfi_endproc\n"
+        ".size plat_fiber_start, .-plat_fiber_start\n");
+#endif
+#ifdef PLAT_FIBER_BLOCK
 /* The rollback engine saves and restores a fiber that is switched away as it does Windows' fiber block: these 0x500 bytes and
  * the stack from the saved sp up (r1_state.c fib_host). So the fields it reads are where Windows has them: the stack's bounds
  * at +0x10, +0x18 and +0x20, the saved stack pointer at +0xc8. */
@@ -769,14 +1051,14 @@ _Static_assert(offsetof(Fiber, stack_base) == 0x10 && offsetof(Fiber, stack_low)
 typedef struct { ucontext_t uc; LPFIBER_START_ROUTINE fn; LPVOID param; void *stack; size_t stack_size; int is_thread; } Fiber;
 #endif
 static __thread Fiber *t_fiber;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(PLAT_FIBER_BLOCK)
 static void **fls_now(void) { Fiber *f = t_fiber; return f && !f->is_thread ? f->fls : teb_get()->fls; }
 #endif
 LPVOID ConvertThreadToFiber(LPVOID param) {
     if (t_fiber) return t_fiber;
     Fiber *f = calloc(1, sizeof *f);
     f->param = param; f->is_thread = 1;
-#ifdef __APPLE__
+#ifdef PLAT_FIBER_BLOCK
     PlatTeb *t = teb_get();
     f->stack_base = t->stack_base; f->stack_limit = f->stack_low = t->stack_low;
     t->fiber = (uint64_t)(uintptr_t)f;
@@ -784,25 +1066,27 @@ LPVOID ConvertThreadToFiber(LPVOID param) {
     t_fiber = f;
     return f;
 }
-#ifdef __APPLE__
-#define FIBER_NONE() ((void)(teb_get()->fiber = 0))
-#else
-#define FIBER_NONE() ((void)0)
-#endif
-BOOL ConvertFiberToThread(void) { if (t_fiber && t_fiber->is_thread) free(t_fiber); t_fiber = NULL; FIBER_NONE(); return TRUE; }
-static void fiber_entry(void) { Fiber *f = t_fiber; f->fn(f->param); fprintf(stderr, "plat: a fiber returned\n"); ExitProcess(3); }
+BOOL ConvertFiberToThread(void) { if (t_fiber && t_fiber->is_thread) free(t_fiber); t_fiber = NULL; teb_get()->fiber = 0; return TRUE; }
+__attribute__((used)) static void fiber_entry(void) { Fiber *f = t_fiber; f->fn(f->param); fprintf(stderr, "plat: a fiber returned\n"); ExitProcess(3); }
 LPVOID CreateFiberEx(SIZE_T commit, SIZE_T reserve, DWORD flags, LPFIBER_START_ROUTINE fn, LPVOID param) {
     (void)commit; (void)flags;
     Fiber *f = calloc(1, sizeof *f);
     f->fn = fn; f->param = param;
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef PLAT_FIBER_BLOCK
     size_t size = reserve ? reserve : (SIZE_T)1 << 20;    /* (from VirtualAlloc: 64 KB aligned and one allocation to VirtualQuery) */
     void *stack = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!stack) { free(f); return NULL; }
     f->stack_low = f->stack_limit = (uint64_t)(uintptr_t)stack;
     f->stack_base = f->stack_low + size;
-    f->uc.r[11] = (uint64_t)(uintptr_t)fiber_entry;                     /* lr */
     f->uc.sp = (f->stack_base & ~(uint64_t)15) - 64;                    /* (a fiber that never ran has a stack to copy too) */
+#ifdef __aarch64__
+    f->uc.r[11] = (uint64_t)(uintptr_t)fiber_entry;                     /* lr */
+#else
+    f->uc.sp -= 64;                                                      /* the frame plat_fiber_switch takes back: control words, r15, r14, r13, r12, rbx, rbp, return address (the stack 16-aligned after it) */
+    uint64_t *sp = (uint64_t *)(uintptr_t)f->uc.sp;
+    __asm__ volatile("stmxcsr (%0)\n\tfnstcw 4(%0)" : : "r"(sp) : "memory");
+    sp[7] = (uint64_t)(uintptr_t)plat_fiber_start;
+#endif
 #else
     f->stack_size = reserve ? reserve : (SIZE_T)1 << 20;
     f->stack = mmap(NULL, f->stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
@@ -817,7 +1101,7 @@ void SwitchToFiber(LPVOID fiber) {
     Fiber *from = t_fiber, *to = fiber;
     if (from == to) return;
     t_fiber = to;
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef PLAT_FIBER_BLOCK
     PlatTeb *t = t_teb;                                    /* (made by ConvertThreadToFiber) */
     t->fiber = (uint64_t)(uintptr_t)to; t->stack_base = to->stack_base; t->stack_limit = to->stack_limit; t->stack_low = to->stack_low;
     plat_fiber_switch(&from->uc, &to->uc);
@@ -829,7 +1113,7 @@ void DeleteFiber(LPVOID fiber) {
     Fiber *f = fiber;
     if (!f) return;
     if (f == t_fiber) { fprintf(stderr, "plat: DeleteFiber of the running fiber\n"); ExitProcess(3); }
-#ifdef __APPLE__
+#ifdef PLAT_FIBER_BLOCK
     if (!f->is_thread) { fls_run(f->fls); VirtualFree((void *)(uintptr_t)f->stack_low, 0, MEM_RELEASE); }
 #else
     if (f->stack) munmap(f->stack, f->stack_size);
@@ -845,7 +1129,7 @@ void plat_symbolize(uintptr_t pc, char *out, size_t n) {          /* crash repor
 }
 int plat_current_fiber_stack(uintptr_t *lo, uintptr_t *hi) {      /* crash reports (hostrt.c) */
     Fiber *f = t_fiber;
-#ifdef __APPLE__
+#ifdef PLAT_FIBER_BLOCK
     if (!f || f->is_thread) return 0;
     *lo = (uintptr_t)f->stack_low; *hi = (uintptr_t)f->stack_base;
     return 1;
@@ -882,15 +1166,10 @@ typedef struct { uintptr_t lo, hi, alloc_base; DWORD state, prot, alloc_prot; } 
 static Seg *g_seg;
 static int g_nseg, g_capseg;
 static pthread_mutex_t g_vm_lock = PTHREAD_MUTEX_INITIALIZER;
-#ifdef __APPLE__
 /* A thread with the address space's lock or inside page_open is not one SuspendThread may leave stopped: the caller would wait for
  * it at its own next VirtualAlloc or first write (in Windows this work is the kernel's, which a stopped thread finishes first). */
 static inline void busy_in(void) { PlatTeb *t = t_teb; if (t) { t->busy++; __atomic_signal_fence(__ATOMIC_SEQ_CST); } }
 static inline void busy_out(void) { PlatTeb *t = t_teb; if (t) { __atomic_signal_fence(__ATOMIC_SEQ_CST); t->busy--; } }
-#else
-static inline void busy_in(void) {}
-static inline void busy_out(void) {}
-#endif
 static void vm_lock(void) { busy_in(); pthread_mutex_lock(&g_vm_lock); }
 static void vm_unlock(void) { pthread_mutex_unlock(&g_vm_lock); busy_out(); }
 #define PAGE 4096u
@@ -923,24 +1202,55 @@ static void seg_set(uintptr_t lo, uintptr_t hi, uintptr_t base, DWORD state, DWO
     memcpy(g_seg + i, tmp, (size_t)nt * sizeof *tmp);
     g_nseg = n;
 }
-#ifdef __APPLE__
+/* Pages held read-only for the rollback engine (plat/rb_mac.h plat_ro_*): held[] and the page's own rights, a byte per host
+ * page. g_ro_in: threads opening a page now; g_ro_stop: plat_ro_begin waits for them and keeps the next ones out. */
+static struct { uintptr_t lo, hi; uint8_t *held, *rights; } g_ro[2];
+static int g_nro;
+static void (*g_ro_open)(uintptr_t, uint64_t);
+static volatile int g_ro_in, g_ro_stop;
+static inline int ro_find(uintptr_t a) {
+    int n = __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (a >= g_ro[i].lo && a < g_ro[i].hi) return i;
+    return -1;
+}
+static void ro_enter(void) {
+    for (;;) {
+        while (__atomic_load_n(&g_ro_stop, __ATOMIC_ACQUIRE)) sched_yield();
+        __atomic_add_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
+        if (!__atomic_load_n(&g_ro_stop, __ATOMIC_SEQ_CST)) return;
+        __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
+    }
+}
+static void ro_leave(void) { __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST); }
 /* Host pages (MAC2): Apple Silicon maps memory in 16 KB pages; the bookkeeping above, VirtualQuery and the guest keep 4 KB
  * ones (PAGE). mprotect works on whole host pages, so each host page gets the union of the rights of its committed 4 KB
  * pieces (vm_sync). Decision: more permissive is harmless for the game; what is lost is the fault on a NOACCESS / READONLY
  * 4 KB piece that shares a host page with a writable one (a guard page smaller than 16 KB does not fault). Write + execute
- * together is refused on Apple Silicon outside MAP_JIT: such a page keeps read + write (nothing executes guest memory). */
+ * together is refused on Apple Silicon outside MAP_JIT: such a page keeps read + write (nothing executes guest memory).
+ * Linux: 4 KB pages, each with its own rights; vm_sync is only for a range that meets one of the engine's regions (g_ro), whose
+ * held pages must not get the write right back with a new protection. Everywhere else mprotect gives the rights at once. */
 static uintptr_t g_hpage;
 static uintptr_t hpage(void) { if (!g_hpage) g_hpage = (uintptr_t)getpagesize(); return g_hpage; }
 static int host_rights(uintptr_t h, uintptr_t he) {    /* g_vm_lock held */
     int r = 0;
     for (int k = seg_find(h); k < g_nseg && g_seg[k].lo < he; k++) if (g_seg[k].state == MEM_COMMIT) r |= prot_posix(g_seg[k].prot);
+#ifdef __APPLE__
     if ((r & PROT_WRITE) && (r & PROT_EXEC)) r &= ~PROT_EXEC;
+#endif
     return r;
 }
+#ifdef __APPLE__
 static int ww_arm(uintptr_t h, int r);
+#else
+static inline int ww_arm(uintptr_t h, int r) { (void)h; return r; }      /* (userfaultfd watches beside the rights) */
+#endif
 static int ro_arm(uintptr_t h, int r);
+static int ro_meets(uintptr_t lo, uintptr_t hi) { int n = __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE); for (int i = 0; i < n; i++) if (lo < g_ro[i].hi && hi > g_ro[i].lo) return 1; return 0; }
 /* Applies the segments' rights to the host pages over [lo, hi) (after seg_set); one mprotect per run of equal rights. */
 static void vm_sync(uintptr_t lo, uintptr_t hi) {     /* g_vm_lock held */
+#ifndef __APPLE__
+    if (!ro_meets(lo, hi)) return;
+#endif
     uintptr_t H = hpage(), run = 0;
     int rr = -1;
     for (uintptr_t h = lo & ~(H - 1); h < hi; h += H) {
@@ -949,10 +1259,10 @@ static void vm_sync(uintptr_t lo, uintptr_t hi) {     /* g_vm_lock held */
     }
     if (rr >= 0) mprotect((void *)run, ((hi + H - 1) & ~(H - 1)) - run, rr);
 }
+#ifdef __APPLE__
 #define vm_mprotect(lo, hi, prot) 0                   /* the rights are applied by vm_sync, after the bookkeeping */
 #else
-#define vm_sync(lo, hi) ((void)0)
-#define vm_mprotect(lo, hi, prot) mprotect((void *)(lo), (hi) - (lo), prot_posix(prot))
+#define vm_mprotect(lo, hi, prot) (ro_meets(lo, hi) ? 0 : mprotect((void *)(lo), (hi) - (lo), prot_posix(prot)))
 #endif
 /* Write watch (MEM_WRITE_WATCH, GetWriteWatch): userfaultfd write protection in asynchronous mode (Linux 6.7+), which the
  * kernel resolves by itself on the first write to a page and records; PAGEMAP_SCAN lists the written pages of a range
@@ -1025,8 +1335,20 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     ww_protect(lo, hi - lo);
     return 0;
 }
-void plat_prepare_write(void *p, size_t n) { (void)p; (void)n; }       /* the kernel resolves the write protection itself */
-int plat_write_fault(void *addr) { (void)addr; return 0; }
+static int hold_pages_find(uintptr_t *lo, uintptr_t *hi) {      /* (test) the two largest watched regions: the game's heap and its image */
+    int n = 0;
+    vm_lock();
+    for (int i = 0; i < g_nww; i++) {
+        uintptr_t a = g_ww[i].lo, b = g_ww[i].hi;
+        if (n < 2) { lo[n] = a; hi[n++] = b; if (n == 2 && hi[0] - lo[0] < b - a) { lo[1] = lo[0]; hi[1] = hi[0]; lo[0] = a; hi[0] = b; } }
+        else if (b - a > hi[0] - lo[0]) { lo[1] = lo[0]; hi[1] = hi[0]; lo[0] = a; hi[0] = b; }
+        else if (b - a > hi[1] - lo[1]) { lo[1] = a; hi[1] = b; }
+    }
+    for (int i = 0; i < g_nww; i++) fprintf(stderr, "hold test: watched region %d: %.1f MB\n", i, (double)(g_ww[i].hi - g_ww[i].lo) / 1e6);
+    vm_unlock();
+    return n;
+}
+void plat_prepare_write(void *p, size_t n) { if (n && __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE)) plat_ro_open(p, n); }      /* (the kernel resolves its own write protection, not the held pages) */
 #else
 /* macOS (MAC2): no userfaultfd. A watched host page that has not been written since the last reset is mapped without the
  * write right; the first write faults (SIGBUS), plat_write_fault gives the right back and marks the page's 4 KB pieces
@@ -1038,28 +1360,9 @@ int plat_write_fault(void *addr) { (void)addr; return 0; }
 typedef struct { uintptr_t lo, hi; uint8_t *rights, *dirty; } WwRegion;    /* rights: the host page's own rights (vm_sync) */
 static WwRegion g_ww[64];
 static int g_nww;                                          /* slots in use or freed (hi = 0); never moved */
-/* Pages held read-only for the rollback engine (plat/rb_mac.h plat_ro_*): held[] and the page's own rights, a byte per host
- * page. g_ro_in: threads opening a page now; g_ro_stop: plat_ro_begin waits for them and keeps the next ones out. */
-static struct { uintptr_t lo, hi; uint8_t *held, *rights; } g_ro[2];
-static int g_nro;
-static void (*g_ro_open)(uintptr_t, uint64_t);
-static volatile int g_ro_in, g_ro_stop;
-static inline int ro_find(uintptr_t a) {
-    int n = __atomic_load_n(&g_nro, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++) if (a >= g_ro[i].lo && a < g_ro[i].hi) return i;
-    return -1;
-}
-static void ro_enter(void) {
-    for (;;) {
-        while (__atomic_load_n(&g_ro_stop, __ATOMIC_ACQUIRE)) sched_yield();
-        __atomic_add_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
-        if (!__atomic_load_n(&g_ro_stop, __ATOMIC_SEQ_CST)) return;
-        __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST);
-    }
-}
-static void ro_leave(void) { __atomic_sub_fetch(&g_ro_in, 1, __ATOMIC_SEQ_CST); }
-static struct sigaction g_ww_old_segv, g_ww_old_bus;
 static volatile LONG64 g_ww_faults;
+static void fault_handler_install(void);
+static int page_open(uintptr_t a, uint64_t pc);
 static int ww_find(uintptr_t a) {
     int n = __atomic_load_n(&g_nww, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++) {
@@ -1067,28 +1370,6 @@ static int ww_find(uintptr_t a) {
         if (a >= lo && a < hi) return i;
     }
     return -1;
-}
-/* Gives a host page that the write watch or the rollback engine holds its write right back; the engine is told first, the page's
- * pieces are marked written. Marked twice: before, so that no store reaches a page without a mark; after, for a ww_take that
- * cleared the first mark in between. 0 = not such a page, or one without the write right of its own. */
-static int page_open(uintptr_t a, uint64_t pc) {
-    uintptr_t H = g_hpage, h = a & ~(H - 1);
-    int k = ro_find(a), i = ww_find(a), ok = 1;
-    if (k < 0 && i < 0) return 0;
-    busy_in();
-    if (k >= 0) ro_enter();
-    size_t ki = k >= 0 ? (h - g_ro[k].lo) / H : 0, idx = i >= 0 ? (h - g_ww[i].lo) / H : 0;
-    int r = __atomic_load_n(k >= 0 ? &g_ro[k].rights[ki] : &g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
-    if (!(r & PROT_WRITE)) ok = 0;
-    else {
-        if (k >= 0 && __atomic_load_n(&g_ro[k].held[ki], __ATOMIC_ACQUIRE)) { g_ro_open(h, pc); __atomic_store_n(&g_ro[k].held[ki], 0, __ATOMIC_SEQ_CST); }
-        if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
-        if (mprotect((void *)h, H, r)) ok = 0;
-        else if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
-    }
-    if (k >= 0) ro_leave();
-    busy_out();
-    return ok;
 }
 int plat_write_fault(void *addr) {
     if (!page_open((uintptr_t)addr, 0)) return 0;
@@ -1103,59 +1384,6 @@ void plat_prepare_write(void *p, size_t n) {
         if ((i >= 0 && __atomic_load_n(&g_ww[i].dirty[(h - g_ww[i].lo) / H], __ATOMIC_ACQUIRE) != 0xff) || plat_ro_held((void *)h)) page_open(h, 0);
     }
 }
-int plat_ro_held(const void *a) {
-    int k = ro_find((uintptr_t)a);
-    return k >= 0 && __atomic_load_n(&g_ro[k].held[((uintptr_t)a - g_ro[k].lo) / g_hpage], __ATOMIC_ACQUIRE);
-}
-void plat_ro_open(void *a, size_t n) {
-    uintptr_t H = hpage(), e = (uintptr_t)a + n;
-    for (uintptr_t h = (uintptr_t)a & ~(H - 1); h < e; h += H) if (plat_ro_held((void *)h)) page_open(h, 0);
-}
-static int ro_arm(uintptr_t h, int r) {                    /* g_vm_lock held (vm_sync) */
-    int k = ro_find(h);
-    if (k < 0) return r;
-    size_t i = (h - g_ro[k].lo) / g_hpage;
-    __atomic_store_n(&g_ro[k].rights[i], (uint8_t)r, __ATOMIC_RELEASE);
-    return g_ro[k].held[i] ? r & ~PROT_WRITE : r;
-}
-/* Offers a memory fault to the write watch and the held pages, then to the engine's handlers (AddVectoredExceptionHandler).
- * 1 = resolved: the instruction runs again. */
-static PVECTORED_EXCEPTION_HANDLER g_veh[16];
-static int g_nveh;
-static void fault_handler_install(void);
-void *AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn) {
-    if (g_nveh == 16) return NULL;
-    vm_lock();
-    fault_handler_install();
-    if (first) { for (int i = g_nveh; i > 0; i--) g_veh[i] = g_veh[i - 1]; g_veh[0] = fn; } else g_veh[g_nveh] = fn;
-    __atomic_store_n(&g_nveh, g_nveh + 1, __ATOMIC_RELEASE);
-    vm_unlock();
-    return (void *)fn;
-}
-int plat_fault(int sig, siginfo_t *si, void *uc) {
-    if (sig != SIGBUS && sig != SIGSEGV) return 0;
-    const ucontext_t *u = uc;
-    uint32_t esr = u->uc_mcontext->__es.__esr, ec = esr >> 26;
-    int write = (ec == 0x24 || ec == 0x25) && (esr >> 6 & 1);
-    uint64_t pc = (uint64_t)arm_thread_state64_get_pc(u->uc_mcontext->__ss);
-    if (write && page_open((uintptr_t)si->si_addr, pc)) { __atomic_fetch_add(&g_ww_faults, 1, __ATOMIC_RELAXED); return 1; }
-    int n = __atomic_load_n(&g_nveh, __ATOMIC_ACQUIRE);
-    if (!n) return 0;
-    CONTEXT c = {.Rip = pc, .Rsp = (uint64_t)arm_thread_state64_get_sp(u->uc_mcontext->__ss)};
-    EXCEPTION_RECORD r = {.ExceptionCode = EXCEPTION_ACCESS_VIOLATION, .ExceptionAddress = (void *)(uintptr_t)pc, .NumberParameters = 2,
-                          .ExceptionInformation = {(ULONG_PTR)write, (ULONG_PTR)(uintptr_t)si->si_addr}};
-    struct EXCEPTION_POINTERS e = {&r, &c};
-    for (int i = 0; i < n; i++) if (g_veh[i](&e) == EXCEPTION_CONTINUE_EXECUTION) return 1;
-    return 0;
-}
-static void ww_signal(int sig, siginfo_t *si, void *uc) {
-    int err = errno;
-    if (plat_fault(sig, si, uc)) { errno = err; return; }
-    struct sigaction *o = sig == SIGBUS ? &g_ww_old_bus : &g_ww_old_segv;
-    if (o->sa_flags & SA_SIGINFO) { if (o->sa_sigaction) { o->sa_sigaction(sig, si, uc); return; } }
-    else if (o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); return; }
-    signal(sig, SIG_DFL);                                  /* nobody else: the default action when the instruction runs again */
-}
 /* The rights a watched host page gets: no write right (armed), even if some pieces are still marked (a write marks them
  * all again). Records the page's own rights for the fault path. g_vm_lock held. */
 static int ww_arm(uintptr_t h, int r) {
@@ -1163,54 +1391,6 @@ static int ww_arm(uintptr_t h, int r) {
     if (i < 0) return r;
     __atomic_store_n(&g_ww[i].rights[(h - g_ww[i].lo) / g_hpage], (uint8_t)r, __ATOMIC_RELEASE);
     return r & ~PROT_WRITE;
-}
-static void fault_handler_install(void) {                  /* g_vm_lock held */
-    static int installed;
-    if (installed) return;
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = ww_signal;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGBUS, &sa, &g_ww_old_bus); sigaction(SIGSEGV, &sa, &g_ww_old_segv);
-    installed = 1;
-}
-int plat_ro_region(void *lo, size_t n, void (*open)(uintptr_t, uint64_t)) {
-    uintptr_t H = hpage(), a = (uintptr_t)lo, e = a + n;
-    if (g_nro == 2 || (a & (H - 1)) || (n & (H - 1))) return 0;
-    uint8_t *held = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *rights = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (held == MAP_FAILED || rights == MAP_FAILED) return 0;
-    vm_lock();
-    fault_handler_install();
-    for (int k = seg_find(a); k < g_nseg && g_seg[k].lo < e; k++) {
-        if (g_seg[k].state != MEM_COMMIT) continue;
-        uintptr_t h1 = g_seg[k].hi < e ? g_seg[k].hi : e;
-        for (uintptr_t h = (g_seg[k].lo > a ? g_seg[k].lo : a) & ~(H - 1); h < h1; h += H) rights[(h - a) / H] = (uint8_t)host_rights(h, h + H);
-    }
-    g_ro_open = open;
-    g_ro[g_nro].lo = a; g_ro[g_nro].hi = e; g_ro[g_nro].held = held; g_ro[g_nro].rights = rights;
-    __atomic_store_n(&g_nro, g_nro + 1, __ATOMIC_RELEASE);
-    vm_unlock();
-    return 1;
-}
-void plat_ro_begin(void) {                                 /* (the lock last: a page being opened may need it, for the engine's own memory) */
-    while (__atomic_exchange_n(&g_ro_stop, 1, __ATOMIC_SEQ_CST)) sched_yield();
-    while (__atomic_load_n(&g_ro_in, __ATOMIC_SEQ_CST)) sched_yield();
-    vm_lock();
-}
-void plat_ro_end(void) { vm_unlock(); __atomic_store_n(&g_ro_stop, 0, __ATOMIC_SEQ_CST); }
-void plat_ro_set(void *lo, size_t n, int held) {           /* between plat_ro_begin and plat_ro_end */
-    uintptr_t H = g_hpage, a = (uintptr_t)lo & ~(H - 1), e = (uintptr_t)lo + n, run = 0;
-    int k = ro_find(a), rr = -1;
-    if (k < 0) return;
-    for (uintptr_t h = a; h < e; h += H) {                 /* one mprotect per run of equal rights */
-        size_t i = (h - g_ro[k].lo) / H;
-        int r = g_ro[k].rights[i], w = ww_find(h);
-        g_ro[k].held[i] = (uint8_t)held;
-        if (held || (w >= 0 && __atomic_load_n(&g_ww[w].dirty[(h - g_ww[w].lo) / H], __ATOMIC_ACQUIRE) != 0xff)) r &= ~PROT_WRITE;      /* (the write watch may hold it still) */
-        if (r != rr) { if (rr >= 0) mprotect((void *)run, h - run, rr); run = h; rr = r; }
-    }
-    if (rr >= 0) mprotect((void *)run, ((e + H - 1) & ~(H - 1)) - run, rr);
 }
 static void ww_add(uintptr_t lo, size_t n) {               /* g_vm_lock held; the caller runs vm_sync over the range */
     if (getenv("SSBU_NO_WRITEWATCH")) return;
@@ -1291,6 +1471,198 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     return i < 0;
 }
 #endif
+/* ---- held pages ---- */
+static void fault_handler_install(void);
+#ifndef __APPLE__
+/* The kernel had no room for one more piece of the address space (vm.max_map_count; every run of pages with other rights is one):
+ * the held pages around this one are opened with it, which joins pieces instead of making them. */
+static int ro_open_wide(int k, uintptr_t h, uint64_t pc) {
+    static int told;
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED)) fprintf(stderr, "plat: no room for one more memory region (%s): held pages are opened in larger pieces\n", strerror(errno));
+    for (uintptr_t S = 1 << 16; S <= 1 << 24; S <<= 2) {
+        uintptr_t a = h & ~(S - 1), e = a + S; uint8_t *rg = g_ro[k].rights, *hd = g_ro[k].held;
+        if (a < g_ro[k].lo) a = g_ro[k].lo;
+        if (e > g_ro[k].hi) e = g_ro[k].hi;
+        size_t at = (h - g_ro[k].lo) / PAGE, i0 = at, i1 = at + 1;                 /* the run of equal rights around it */
+        while (i0 > (a - g_ro[k].lo) / PAGE && rg[i0 - 1] == rg[at]) i0--;
+        while (i1 < (e - g_ro[k].lo) / PAGE && rg[i1] == rg[at]) i1++;
+        for (size_t i = i0; i < i1; i++) if (__atomic_load_n(&hd[i], __ATOMIC_ACQUIRE)) { g_ro_open(g_ro[k].lo + i * PAGE, pc); __atomic_store_n(&hd[i], 0, __ATOMIC_SEQ_CST); }
+        if (!mprotect((void *)(g_ro[k].lo + i0 * PAGE), (i1 - i0) * PAGE, rg[at])) return 1;
+    }
+    return 0;
+}
+#endif
+/* Gives a host page that the write watch or the rollback engine holds its write right back; the engine is told first, the page's
+ * pieces are marked written. Marked twice: before, so that no store reaches a page without a mark; after, for a ww_take that
+ * cleared the first mark in between. 0 = not such a page, or one without the write right of its own. */
+static int page_open(uintptr_t a, uint64_t pc) {
+    uintptr_t H = g_hpage, h = a & ~(H - 1);
+#ifdef __APPLE__
+    int k = ro_find(a), i = ww_find(a), ok = 1;
+#else
+    int k = ro_find(a), ok = 1; enum { i = -1 };           /* (userfaultfd: a watched page never faults) */
+#endif
+    if (k < 0 && i < 0) return 0;
+    busy_in();
+    if (k >= 0) ro_enter();
+    size_t ki = k >= 0 ? (h - g_ro[k].lo) / H : 0;
+#ifdef __APPLE__
+    size_t idx = i >= 0 ? (h - g_ww[i].lo) / H : 0;
+    int r = __atomic_load_n(k >= 0 ? &g_ro[k].rights[ki] : &g_ww[i].rights[idx], __ATOMIC_ACQUIRE);
+#else
+    int r = __atomic_load_n(&g_ro[k].rights[ki], __ATOMIC_ACQUIRE);
+#endif
+    if (!(r & PROT_WRITE)) ok = 0;
+    else {
+        if (k >= 0 && __atomic_load_n(&g_ro[k].held[ki], __ATOMIC_ACQUIRE)) { g_ro_open(h, pc); __atomic_store_n(&g_ro[k].held[ki], 0, __ATOMIC_SEQ_CST); }
+#ifdef __APPLE__
+        if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
+        if (mprotect((void *)h, H, r)) ok = 0;
+        else if (i >= 0) __atomic_fetch_or(&g_ww[i].dirty[idx], 0xff, __ATOMIC_SEQ_CST);
+#else
+        if (mprotect((void *)h, H, r)) ok = ro_open_wide(k, h, pc);
+#endif
+    }
+    if (k >= 0) ro_leave();
+    busy_out();
+    return ok;
+}
+int plat_ro_held(const void *a) {
+    int k = ro_find((uintptr_t)a);
+    return k >= 0 && __atomic_load_n(&g_ro[k].held[((uintptr_t)a - g_ro[k].lo) / g_hpage], __ATOMIC_ACQUIRE);
+}
+void plat_ro_open(void *a, size_t n) {
+    uintptr_t H = hpage(), e = (uintptr_t)a + n;
+    for (uintptr_t h = (uintptr_t)a & ~(H - 1); h < e; h += H) if (plat_ro_held((void *)h)) page_open(h, 0);
+}
+static int ro_arm(uintptr_t h, int r) {                    /* g_vm_lock held (vm_sync) */
+    int k = ro_find(h);
+    if (k < 0) return r;
+    size_t i = (h - g_ro[k].lo) / g_hpage;
+    __atomic_store_n(&g_ro[k].rights[i], (uint8_t)r, __ATOMIC_RELEASE);
+    return g_ro[k].held[i] ? r & ~PROT_WRITE : r;
+}
+int plat_ro_region(void *lo, size_t n, void (*open)(uintptr_t, uint64_t)) {
+    uintptr_t H = hpage(), a = (uintptr_t)lo, e = a + n;
+    if (g_nro == 2 || (a & (H - 1)) || (n & (H - 1))) return 0;
+    uint8_t *held = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *rights = mmap(NULL, n / H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (held == MAP_FAILED || rights == MAP_FAILED) return 0;
+    vm_lock();
+    fault_handler_install();
+    for (int k = seg_find(a); k < g_nseg && g_seg[k].lo < e; k++) {
+        if (g_seg[k].state != MEM_COMMIT) continue;
+        uintptr_t h1 = g_seg[k].hi < e ? g_seg[k].hi : e;
+        for (uintptr_t h = (g_seg[k].lo > a ? g_seg[k].lo : a) & ~(H - 1); h < h1; h += H) rights[(h - a) / H] = (uint8_t)host_rights(h, h + H);
+    }
+    g_ro_open = open;
+    g_ro[g_nro].lo = a; g_ro[g_nro].hi = e; g_ro[g_nro].held = held; g_ro[g_nro].rights = rights;
+    __atomic_store_n(&g_nro, g_nro + 1, __ATOMIC_RELEASE);
+    vm_unlock();
+    return 1;
+}
+void plat_ro_begin(void) {                                 /* (the lock last: a page being opened may need it, for the engine's own memory) */
+    while (__atomic_exchange_n(&g_ro_stop, 1, __ATOMIC_SEQ_CST)) sched_yield();
+    while (__atomic_load_n(&g_ro_in, __ATOMIC_SEQ_CST)) sched_yield();
+    vm_lock();
+}
+void plat_ro_end(void) { vm_unlock(); __atomic_store_n(&g_ro_stop, 0, __ATOMIC_SEQ_CST); }
+#ifndef __APPLE__
+/* a run that cannot be held for want of room (above) is told to the engine as written */
+static void ro_rights(int k, uintptr_t a, uintptr_t e, int r, int held) {
+    if (!mprotect((void *)a, e - a, r) || !held) return;
+    for (uintptr_t h = a; h < e; h += PAGE) { size_t i = (h - g_ro[k].lo) / PAGE; g_ro_open(h, 0); g_ro[k].held[i] = 0; if (g_ro[k].rights[i] & PROT_WRITE) mprotect((void *)h, PAGE, g_ro[k].rights[i]); }
+}
+#endif
+void plat_ro_set(void *lo, size_t n, int held) {           /* between plat_ro_begin and plat_ro_end */
+    uintptr_t H = g_hpage, a = (uintptr_t)lo & ~(H - 1), e = (uintptr_t)lo + n, run = 0;
+    int k = ro_find(a), rr = -1;
+    if (k < 0) return;
+    for (uintptr_t h = a; h < e; h += H) {                 /* one mprotect per run of equal rights */
+        size_t i = (h - g_ro[k].lo) / H;
+        int r = g_ro[k].rights[i];
+        g_ro[k].held[i] = (uint8_t)held;
+#ifndef __APPLE__
+        if (held) r &= ~PROT_WRITE;
+        if (r != rr) { if (rr >= 0) ro_rights(k, run, h, rr, held); run = h; rr = r; }
+    }
+    if (rr >= 0) ro_rights(k, run, (e + H - 1) & ~(H - 1), rr, held);
+#else
+        int w = ww_find(h);
+        if (held || (w >= 0 && __atomic_load_n(&g_ww[w].dirty[(h - g_ww[w].lo) / H], __ATOMIC_ACQUIRE) != 0xff)) r &= ~PROT_WRITE;      /* (the write watch may hold it still) */
+        if (r != rr) { if (rr >= 0) mprotect((void *)run, h - run, rr); run = h; rr = r; }
+    }
+    if (rr >= 0) mprotect((void *)run, ((e + H - 1) & ~(H - 1)) - run, rr);
+#endif
+}
+/* ---- memory faults ---- */
+static struct sigaction g_ww_old_segv, g_ww_old_bus;
+/* Offers a memory fault to the write watch and the held pages, then to the engine's handlers (AddVectoredExceptionHandler).
+ * 1 = resolved: the instruction runs again. */
+static PVECTORED_EXCEPTION_HANDLER g_veh[16];
+static int g_nveh;
+void *AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn) {
+    if (g_nveh == 16) return NULL;
+    vm_lock();
+    fault_handler_install();
+    if (first) { for (int i = g_nveh; i > 0; i--) g_veh[i] = g_veh[i - 1]; g_veh[0] = fn; } else g_veh[g_nveh] = fn;
+    __atomic_store_n(&g_nveh, g_nveh + 1, __ATOMIC_RELEASE);
+    vm_unlock();
+    return (void *)fn;
+}
+int plat_fault(int sig, siginfo_t *si, void *uc) {
+    if (sig != SIGBUS && sig != SIGSEGV) return 0;
+    const ucontext_t *u = uc;
+#ifdef __APPLE__
+    uint32_t esr = u->uc_mcontext->__es.__esr, ec = esr >> 26;
+    int write = (ec == 0x24 || ec == 0x25) && (esr >> 6 & 1);
+    CONTEXT c = {.Rip = (uint64_t)arm_thread_state64_get_pc(u->uc_mcontext->__ss), .Rsp = (uint64_t)arm_thread_state64_get_sp(u->uc_mcontext->__ss)};
+#elif defined(__x86_64__)
+    if (si->si_code <= 0 || si->si_code == SI_KERNEL) return 0;      /* sent by somebody, or an address no page can have: not a page's fault */
+    const greg_t *g = u->uc_mcontext.gregs;
+    int write = (g[REG_ERR] & 2) != 0;               /* (the processor's error code: bit 1 = a write) */
+    CONTEXT c = {.Rip = (uint64_t)g[REG_RIP], .Rsp = (uint64_t)g[REG_RSP], .Rcx = (uint64_t)g[REG_RCX], .Rdx = (uint64_t)g[REG_RDX], .EFlags = (DWORD)g[REG_EFL]};
+#else
+    int write = 0; CONTEXT c = {0};
+    (void)u;
+#endif
+    uint64_t pc = c.Rip;
+    if (write && page_open((uintptr_t)si->si_addr, pc)) {
+#ifdef __APPLE__
+        __atomic_fetch_add(&g_ww_faults, 1, __ATOMIC_RELAXED);
+#endif
+        return 1;
+    }
+    int n = __atomic_load_n(&g_nveh, __ATOMIC_ACQUIRE);
+    if (!n) return 0;
+    EXCEPTION_RECORD r = {.ExceptionCode = EXCEPTION_ACCESS_VIOLATION, .ExceptionAddress = (void *)(uintptr_t)pc, .NumberParameters = 2,
+                          .ExceptionInformation = {(ULONG_PTR)write, (ULONG_PTR)(uintptr_t)si->si_addr}};
+    struct EXCEPTION_POINTERS e = {&r, &c};
+    for (int i = 0; i < n; i++) if (g_veh[i](&e) == EXCEPTION_CONTINUE_EXECUTION) return 1;
+    return 0;
+}
+static void ww_signal(int sig, siginfo_t *si, void *uc) {
+    int err = errno;
+    DWORD last = t_lasterr;
+    if (plat_fault(sig, si, uc)) { errno = err; t_lasterr = last; return; }
+    struct sigaction *o = sig == SIGBUS ? &g_ww_old_bus : &g_ww_old_segv;
+#ifndef __APPLE__
+    if (o->sa_flags & (int)SA_RESETHAND) signal(sig, SIG_DFL);      /* (as the kernel would: a fault inside the crash report ends the process) */
+#endif
+    if (o->sa_flags & SA_SIGINFO) { if (o->sa_sigaction) { o->sa_sigaction(sig, si, uc); return; } }
+    else if (o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); return; }
+    signal(sig, SIG_DFL);                                  /* nobody else: the default action when the instruction runs again */
+}
+static void fault_handler_install(void) {                  /* g_vm_lock held */
+    static int installed;
+    if (installed) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = ww_signal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &g_ww_old_bus); sigaction(SIGSEGV, &sa, &g_ww_old_segv);
+    installed = 1;
+}
 /* MEM_RESERVE maps the range PROT_NONE (address space only) and MEM_COMMIT is an mprotect; reservations start on 64 KB, the
  * Windows allocation granularity. Decommit (VirtualFree MEM_DECOMMIT) drops the pages, so a new commit reads zeros as on Windows. */
 #ifdef __APPLE__
@@ -1612,17 +1984,17 @@ BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) {
     m->dwMemoryLoad = (DWORD)(m->ullTotalPhys ? 100 - m->ullAvailPhys * 100 / m->ullTotalPhys : 0);
     return TRUE;
 }
-#ifdef __APPLE__
-/* the same with the private bytes as macOS counts them (the engine's reports) */
+/* the same for the engine's reports; macOS: with the private bytes as it counts them */
 BOOL K32GetProcessMemoryInfo(HANDLE p, void *out, DWORD cb) {
     PROCESS_MEMORY_COUNTERS m;
-    task_vm_info_data_t v; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     if (!GetProcessMemoryInfo(p, &m, sizeof m)) return FALSE;
+#ifdef __APPLE__
+    task_vm_info_data_t v; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &n) == KERN_SUCCESS) m.PagefileUsage = m.PrivateUsage = (SIZE_T)v.phys_footprint;
+#endif
     m.cb = cb; memcpy(out, &m, cb < sizeof m ? cb : sizeof m);
     return TRUE;
 }
-#endif
 BOOL GetProcessMemoryInfo(HANDLE p, PROCESS_MEMORY_COUNTERS *pmc, DWORD cb) {
     (void)p;
     memset(pmc, 0, cb < sizeof *pmc ? cb : sizeof *pmc);
@@ -2014,8 +2386,8 @@ FARPROC GetProcAddress(HMODULE m, LPCSTR name) {
         if (!strcmp(name, "BCryptCloseAlgorithmProvider")) return (FARPROC)bc_close;
         return NULL;
     }
-#ifdef __APPLE__                                           /* (r1_state.c, r1_ring.c ask ntdll / kernel32 for these) */
-    if (!m && !strcmp(name, "NtQueryInformationThread")) return (FARPROC)plat_query_thread;
+    if (!m && !strcmp(name, "NtQueryInformationThread")) return (FARPROC)plat_query_thread;      /* (r1_state.c, r1_ring.c ask ntdll / kernel32 for these) */
+#ifdef __APPLE__
     if (!m && !strcmp(name, "K32GetProcessMemoryInfo")) return (FARPROC)(K32GetProcessMemoryInfo);
 #endif
     return dlsym(m ? m : RTLD_DEFAULT, name);
@@ -2571,10 +2943,8 @@ void plat_print_build_identity(const char *exe, size_t dir_len) {
 #endif
 /* There are no 8.3 names: callers fall back to the long name. */
 DWORD GetShortPathNameW(LPCWSTR path, LPWSTR out, DWORD n) { (void)path; (void)out; (void)n; SetLastError(1 /* ERROR_INVALID_FUNCTION */); return 0; }
-#ifdef __APPLE__
 #undef fread
 size_t plat_fread(void *p, size_t size, size_t n, FILE *f) {
     plat_prepare_write(p, size * n);                 /* stdio reads large requests straight into p */
     return fread(p, size, n, f);
 }
-#endif

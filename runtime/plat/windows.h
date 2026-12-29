@@ -254,7 +254,7 @@ BOOL CreateTimerQueueTimer(HANDLE *out, HANDLE queue, WAITORTIMERCALLBACK fn, vo
 BOOL DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE done);
 HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid);
 DWORD ResumeThread(HANDLE h);
-DWORD SuspendThread(HANDLE h);                           /* not possible here: (DWORD)-1 */
+DWORD SuspendThread(HANDLE h);                           /* the thread stands still until as many ResumeThread; (DWORD)-1: it ended, or it is the caller */
 HANDLE GetCurrentThread(void);
 HANDLE GetCurrentProcess(void);
 DWORD GetCurrentThreadId(void);
@@ -451,10 +451,8 @@ int plat_remove(const char *path);
 #define _unlink plat_remove
 int plat_rename(const char *a, const char *b);
 #define rename plat_rename
-#ifdef __APPLE__                                         /* fread into write-watched memory: the kernel's write would fail, not fault */
-size_t plat_fread(void *p, size_t size, size_t n, FILE *f);
+size_t plat_fread(void *p, size_t size, size_t n, FILE *f);      /* into memory held or watched: the kernel's write would fail, not fault */
 #define fread plat_fread
-#endif
 const char *plat_path(const char *in, char *out, size_t n);        /* '\' -> '/' */
 
 /* ---- files ---- */

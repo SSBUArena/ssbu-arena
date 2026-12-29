@@ -1200,6 +1200,15 @@ static SRWLOCK g_ma_lock = SRWLOCK_INIT;
 static uint8_t *ma_map(uint32_t id, int host) {
     return id < g_rg_n1 ? (host && g_lines ? g_m1h : *pm1) + id : (host && g_lines ? g_m2h : *pm2) + (id - g_rg_n1);
 }
+/* the page has a mark: in the page maps, or (by blocks) still in the table, where a thread that is not held (nopus decode) puts it between the
+ * sweep and the compare: the next sweep takes it, nothing is lost. 29/12: without the look at the table every such write was told as NOT MARKED. */
+static int ma_marked(uint32_t id) {
+    if (*ma_map(id, 0) || *ma_map(id, 1)) return 1;
+    if (!g_blocks || !g_bt_there) return 0;
+    const uint8_t *t = R1_BT_OF((uint64_t)(uintptr_t)rg_addr(id)); if (!g_bt_page[((uint64_t)(uintptr_t)t - R1_BT) >> 12]) return 0;
+    for (int i = 0; i < 16; i++) if (__atomic_load_n(t + i, __ATOMIC_ACQUIRE)) return 1;
+    return 0;
+}
 static uint32_t ma_id(uint8_t *a) { return g_win1 && a >= g_win1 && a < g_win1 + g_wn1 ? (uint32_t)((size_t)(a - g_win1) >> 12) : (uint32_t)(g_rg_n1 + (((uintptr_t)a - WIN2) >> 12)); }
 /* a write to such a page runs alone (trap flag) and the page is closed again behind it; it counts only if it changed the page and the page had
  * no mark (a store of the same bytes needs none). The first write with a mark opens the page.
@@ -1276,7 +1285,7 @@ static LONG CALLBACK ma_veh(EXCEPTION_POINTERS *e) {
     DWORD old;
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP && t_ma_nq) {
         for (int j = 0; j < t_ma_nq; j++) {
-            MaPend *q = &t_ma_q[j]; uint32_t id = ma_id(q->p); int un = !*ma_map(id, 0) && !*ma_map(id, 1);
+            MaPend *q = &t_ma_q[j]; uint32_t id = ma_id(q->p); int un = !ma_marked(id);
             if (q->wr && t_ma_old && (un || !g_ma_known[q->k]) && memcmp(q->p, t_ma_old + j * PG, PG)) { ma_site(e->ContextRecord, un ? 0 : 2, q->rip, q->k, 0); if (un && !g_ma_lw[q->k].nf) g_ma_lw[q->k].nf = -1; }
             LONG st = InterlockedIncrement(&g_ma_st[q->k]);
             AcquireSRWLockShared(&g_ma_pl_lock);
@@ -1295,7 +1304,7 @@ static LONG CALLBACK ma_veh(EXCEPTION_POINTERS *e) {
     if (k == n) return EXCEPTION_CONTINUE_SEARCH;
     uint8_t *p = (uint8_t *)((uintptr_t)a & ~(uintptr_t)(PG - 1)); if (!VirtualProtect(p, PG, PAGE_READWRITE, &old)) return EXCEPTION_CONTINUE_SEARCH;      /* (given back meanwhile: not ours) */
     if (!wr) ma_site(e->ContextRecord, 1, e->ContextRecord->Rip, k, (int)(a - p));
-    if (t_ma_nq < 4 && (g_ma_rd || (!*ma_map(id, 0) && !*ma_map(id, 1)))) {
+    if (t_ma_nq < 4 && (g_ma_rd || !ma_marked(id))) {
         if (wr && !t_ma_old) t_ma_old = VirtualAlloc(NULL, 4 * PG, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         if (wr && t_ma_old) memcpy(t_ma_old + t_ma_nq * PG, p, PG);
         t_ma_q[t_ma_nq].p = p; t_ma_q[t_ma_nq].k = k; t_ma_q[t_ma_nq].wr = wr; t_ma_q[t_ma_nq++].rip = e->ContextRecord->Rip; e->ContextRecord->EFlags |= 0x100u;
@@ -1432,7 +1441,10 @@ static void ma_run(long long frame) {                      /* threads held, the 
     for (int h = 0; h < nh; h++) {
         uint32_t id = g_ma_hit[h]; uint8_t *a = rg_addr(id); const uint8_t *w = ma_want(id, a);
         if (id == g_ma_pl) { g_ma_found++; g_ma_pl = 0xffffffffu; LOG("r1: MARK AUDIT frame %lld: the planted fault found (%s): %lld of %lld\n", frame, where(a), g_ma_found, g_ma_planted); rg_remark(id); continue; }
-        if (*ma_map(id, 0) || *ma_map(id, 1)) { g_ma_late++; continue; }      /* marked since the sweep: a thread that is not held */
+        if (ma_marked(id)) {                                /* marked since the sweep: a thread that is not held */
+            static uint32_t seen[64]; static int ns; int q = 0; while (q < ns && seen[q] != id) q++;
+            if (q == ns && ns < 64) { seen[ns++] = id; LOG("r1: MARK AUDIT frame %lld: %s written and marked during the hold (a thread that is not held)\n", frame, where(a)); }
+            g_ma_late++; continue; }
         g_ma_miss++;
         int u = 0; while (u < g_ma_nu && g_ma_u[u].id != id) u++;
         int first = -1, last = -1, nd = 0; for (int i = 0; w && i < PG; i++) if (a[i] != w[i]) { if (first < 0) first = i; last = i; nd++; }
@@ -3765,7 +3777,8 @@ static void sd_init(void) {
     if (g_rgn_on) LOG("r1: RB stale list entries given as empty (SSBU_RB_RETAINNULL): %s\n", g_rnl_on ? "on" : "off");
     if (g_rnl_test) LOG("r1: TEST: the objects of stale list entries are replaced by a block full of %llx (SSBU_RB_RETAINNULL_TEST)\n", (unsigned long long)g_rnl_test);
     if (g_rgn_on && g_sd_on <= 0) {
-        int a0 = hook_install(GA(0x7103817170ull), rgn_hook0, NULL, &g_rgn_orig[0]), a1 = hook_install(GA(0x7103817f90ull), rgn_hook1, NULL, &g_rgn_orig[1]);
+        const char *hook_error(void); int a0 = hook_install(GA(0x7103817170ull), rgn_hook0, NULL, &g_rgn_orig[0]); if (!a0) LOG("r1: RB RETAINGEN / RETAINNULL, first filler: hook FAILED: %s\n", hook_error());
+        int a1 = hook_install(GA(0x7103817f90ull), rgn_hook1, NULL, &g_rgn_orig[1]); if (!a1) LOG("r1: RB RETAINGEN / RETAINNULL, second filler: hook FAILED: %s\n", hook_error());
         LOG("r1: RB retainer gen fix (SSBU_RB_RETAINGEN): %s\n", a0 && a1 ? "on" : "hook FAILED"); }
     else if (g_rgn_on) LOG("r1: RB retainer gen fix (SSBU_RB_RETAINGEN): on (inside the SRVDIAG hooks)\n");
     if (g_sd_on <= 0) { if (g_sd_fix) LOG("r1: RB retainer fix (SSBU_RB_RETAINFIX): %s\n", hook_install(GA(0x71038156f0ull), sd_clear, NULL, &g_sd_orig_clear) ? "on" : "hook FAILED"); return; }

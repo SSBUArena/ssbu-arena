@@ -50,8 +50,8 @@ static HkLayer *hk_layer(int id) { return id > 0 && id <= g_hk_layers ? &g_hk_la
 /* ---------------------------------------------------------------- x86-64 instruction lengths (entry code only)
  * Returns the length of the instruction at p, 0 if it is not one this file moves. *fix = offset of a 32-bit field that
  * is relative to the end of the instruction (rip-relative operand, rel32 branch), 0 if none. *kind: 0 plain,
- * 3 jcc rel8, 4 jmp rel8, 5 the function's flow ends here (ret, jmp). `call` is refused on purpose: a return address
- * inside the trampoline would have no unwind data. */
+ * 3 jcc rel8, 4 jmp rel8, 5 the function's flow ends here (ret, jmp), 6 call rel32 (Linux only, hk_move). `call` as it is
+ * cannot be moved: a return address inside the trampoline would have no unwind data. */
 static int hk_modrm(const uint8_t *p, int *rip) {
     int mod = p[0] >> 6, rm = p[0] & 7, n = 1;
     if (mod == 3) return 1;
@@ -101,6 +101,9 @@ static int hk_len(const uint8_t *p, int *fix, int *kind) {
     else if (o >= 0xD0 && o <= 0xD3) modrm = 1;
     else if (o == 0xE9) { *fix = i; *kind = 5; return i + 4; }
     else if (o == 0xEB) { if (i != 1) return 0; *kind = 4; return 2; }
+#ifndef _WIN32
+    else if (o == 0xE8) { *fix = i; *kind = 6; return i + 4; }
+#endif
     else if (o == 0xF6 || o == 0xF7) { modrm = 1; if (((p[i] >> 3) & 7) < 2) imm = o == 0xF6 ? 1 : op16 ? 2 : 4; }
     else if (o == 0xFE) modrm = 1;
     else if (o == 0xFF) { int r = (p[i] >> 3) & 7; modrm = 1; if (r == 2 || r == 3 || r == 5) return 0; if (r == 4) *kind = 5; }
@@ -129,6 +132,19 @@ static int hk_move(const uint8_t *src, uint8_t *dst, int *out, const char **why,
             int32_t rel = (int32_t)(to - (dst + w + 4));
             memcpy(dst + w, &rel, 4); w += 4;
             if (kind == 4) ended = 1;
+#ifndef _WIN32
+        } else if (kind == 6) {
+            /* a call within the first 5 bytes (System V, no shadow space: push rax; xor esi, esi; call u_..., the entry of a function whose
+             * body is shared). The callee returns to the function itself, not to the trampoline, which no unwinder knows: that address
+             * pushed (push imm32; mov dword [rsp + 4], imm32), then a jump. It ends the moved bytes: 5 or more by now. */
+            const uint8_t *to; int32_t rel; memcpy(&rel, src + n + fix, 4); to = src + n + len + rel; tos[nto++] = to;
+            uint64_t ret = (uint64_t)(uintptr_t)(src + n + len); uint32_t lo = (uint32_t)ret, hi = (uint32_t)(ret >> 32);
+            dst[w++] = 0x68; memcpy(dst + w, &lo, 4); w += 4;
+            dst[w++] = 0xC7; dst[w++] = 0x44; dst[w++] = 0x24; dst[w++] = 0x04; memcpy(dst + w, &hi, 4); w += 4;
+            dst[w++] = 0xE9; int64_t nrel = to - (dst + w + 4);
+            if (!dry && nrel != (int32_t)nrel) { *why = "relative operand out of reach"; return 0; }
+            rel = (int32_t)nrel; memcpy(dst + w, &rel, 4); w += 4; ended = 1;
+#endif
         } else {
             memcpy(dst + w, src + n, (size_t)len);
             if (fix) {

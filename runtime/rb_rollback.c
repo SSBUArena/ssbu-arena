@@ -556,7 +556,10 @@ static void rbg_cbg_hook(Ctx *c, void *user) {
 }
 static void rbg_cbg_init(void) {
     const char *e = getenv("SSBU_RB_CBGUARD"); if (e && e[0] == '0') return;
-    LOG("r1: RB NET: render dispatch command buffer guard (SSBU_RB_CBGUARD): %s\n", hook_install(GA(0x71037f5160ull), rbg_cbg_hook, NULL, &g_rbg_cbg_orig) && hook_install(GA(0x71038514f0ull), rbg_cbg_phook, NULL, &g_rbg_cbg_porig) ? "on" : "hook FAILED");
+    const char *hook_error(void);                       /* (29/12) the guard itself needs the first hook only; the second is for the diagnosis: each told apart, with the reason */
+    int a = hook_install(GA(0x71037f5160ull), rbg_cbg_hook, NULL, &g_rbg_cbg_orig);
+    LOG("r1: RB NET: render dispatch command buffer guard (SSBU_RB_CBGUARD): %s%s\n", a ? "on" : "hook FAILED: ", a ? "" : hook_error());
+    if (a && !hook_install(GA(0x71038514f0ull), rbg_cbg_phook, NULL, &g_rbg_cbg_porig)) LOG("r1: RB NET: SSBU_RB_CBGUARD: its diagnosis hook FAILED: %s\n", hook_error());
 }
 /* (rb-8ms 2026-11-13, the owner's decision) SSBU_RB_LIGHTVILL: Smashville's villagers. The stage's villager manager (made at
  * 71026abe48: + 0x30 = the time-of-day group of stage + 0x870, from the hour / minute / day of week the stage set-up read: 4-7, 8-15,
