@@ -2073,10 +2073,13 @@ static void movie_GetH264NalUnitStartPositionAndNalSize(Ctx *c) {   /* (uint8_t 
     const uint8_t *nal = sc + 3;
     const uint8_t *next = find_start_code(nal, end);
     const uint8_t *nal_end = next ? next : end;
-    while (nal_end > nal && nal_end[-1] == 0) nal_end--;      /* a 4-byte start code's leading zero belongs to the next unit */
+    while (next && nal_end > nal && nal_end[-1] == 0) nal_end--;      /* a 4-byte start code's leading zero belongs to the next unit */
     wr64(pstart, (uint64_t)(uintptr_t)nal);
     wr64(psize, (uint64_t)(nal_end - nal));
-    wr64(ppos, (uint64_t)(uintptr_t)(next ? next : end));
+    /* No start code follows: a null position. The game reads a final smash movie in pieces of 1 MB and takes "nothing left and a null
+     * position" [game 0x71036ef434] as a unit cut off by the end of the piece: it goes back by 3 + size bytes (so the size keeps its
+     * trailing zeros here) and reads the unit again, whole. */
+    wr64(ppos, (uint64_t)(uintptr_t)next);
     wr64(prem, (uint64_t)(end - (next ? next : end)));
     RET(1);
 }
