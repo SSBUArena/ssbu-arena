@@ -60,7 +60,8 @@ static long long g_rbg_rb, g_rbg_k[RG_MAXSLOT + 2], g_rbg_rerun, g_rbg_miss, g_r
 static double g_rbg_stall_ms, g_rbg_load_ms, g_rbg_tick0, g_rbg_next, g_rbg_last_go;
 static volatile LONG g_rbg_last_k, g_rbg_max_k;
 #define RBG_NT 200000
-static float *g_rbg_work, *g_rbg_gap, *g_rbg_wcyc; static ULONG64 g_rbg_cyc_go; static unsigned char *g_rbg_wk, *g_rbg_wab; static int g_rbg_nw, g_rbg_ng, g_rbg_pace = -1, g_rbg_tick_k;
+static float *g_rbg_work, *g_rbg_gap, *g_rbg_wcyc, *g_rbg_wnet; static double g_rbg_net0;      /* wnet: of a tick's work, what a load waited for a network thread (r1_state.c g_hr_net_ms) */
+ static ULONG64 g_rbg_cyc_go; static unsigned char *g_rbg_wk, *g_rbg_wab; static int g_rbg_nw, g_rbg_ng, g_rbg_pace = -1, g_rbg_tick_k;
 static HANDLE g_rbg_timer;
 /* (hs10) the task workers at the safe point H2: r1_state.c holds them from the kick H1 to H2, so at H2 the kick's jobs are
  * queued and their (host-side) wake-up event is signaled and not consumed; a ring load relies on that, since the nn::os
@@ -1132,7 +1133,7 @@ static void rbg_step_body(Ctx *c) {
         if (!g_rbg_timer) g_rbg_timer = CreateWaitableTimerExW(NULL, NULL, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
         if (!g_rbg_timer) g_rbg_timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
         if (!g_rbg_wab) g_rbg_wab = calloc(RBG_NT, 1);
-        if (!g_rbg_work) { g_rbg_work = calloc(RBG_NT, sizeof *g_rbg_work); g_rbg_gap = calloc(RBG_NT, sizeof *g_rbg_gap); g_rbg_wcyc = calloc(RBG_NT, sizeof *g_rbg_wcyc); g_rbg_wk = calloc(RBG_NT, 1); }
+        if (!g_rbg_work) { g_rbg_work = calloc(RBG_NT, sizeof *g_rbg_work); g_rbg_gap = calloc(RBG_NT, sizeof *g_rbg_gap); g_rbg_wcyc = calloc(RBG_NT, sizeof *g_rbg_wcyc); g_rbg_wnet = calloc(RBG_NT, sizeof *g_rbg_wnet); g_rbg_wk = calloc(RBG_NT, 1); }
         LOG("r1: RB NET: match start, base state = frame %lld (fight frame %lld); pacing %s; re-run skip mask %d, lite mask %d%s, lite min %d (SSBU_RB_LITE_MIN)\n", i, g_ff, g_rbg_pace ? "60 Hz" : "off", g_rgs_skip, g_rgs_lite, g_rgs_lastlite ? " (the last re-run pass too)" : "", rgs_litemin());
         {   /* start barrier: both games begin frame 1 together (the one that finished loading first waits here, at frame 0,
              * instead of stalling seconds at frame 8 with states it might have to roll back to: rnh2 / rnh3 hung after that) */
@@ -1172,7 +1173,7 @@ static void rbg_step_body(Ctx *c) {
         if (g_rbg_noring && rbn_loop()) {               /* (hs13) loop test: the bot's pads start at frame 1 (on a network frames 1..delay are empty on both sides) */
             double tw = now_ms(); while (rbn_confirmed() < 1 && now_ms() - tw < 5000) { rbn_drain(i); rbg_wait_until(now_ms() + 0.5); }
         }
-        g_rbg_tick0 = now_ms(); g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now(); rbg_pace_reset(); g_pw_ticks = 0;
+        g_rbg_tick0 = now_ms(); g_rbg_net0 = g_hr_net_ms; g_rbg_next = 0; g_rbg_cyc_go = rgs_cyc_now(); rbg_pace_reset(); g_pw_ticks = 0;
         return;
     }
     if (g_rbg_in_match == 1 && g_ra_phase != 2 && g_rgs_left <= 0 && rbn_prep_peer_left() && g_rbg_real < 600) {      /* (0.2.83) the other game's prep check failed after this one's passed */
@@ -1315,7 +1316,7 @@ static void rbg_step_body(Ctx *c) {
         }
     }
     g_rbg_wrb_pend = 0;
-    if (!gorb && g_rbg_tick0 > 0 && g_rbg_nw < RBG_NT) { g_rbg_work[g_rbg_nw] = (float)(tw - g_rbg_tick0); g_rbg_wcyc[g_rbg_nw] = (float)((rgs_cyc_now() - g_rbg_cyc_go) / 1e6); g_rbg_wk[g_rbg_nw] = (unsigned char)(g_rbg_tick_k > 255 ? 255 : g_rbg_tick_k); if (g_rbg_wab) g_rbg_wab[g_rbg_nw] = (unsigned char)g_rbab_side; g_rbg_nw++; }
+    if (!gorb && g_rbg_tick0 > 0 && g_rbg_nw < RBG_NT) { g_rbg_work[g_rbg_nw] = (float)(tw - g_rbg_tick0); if (g_rbg_wnet) g_rbg_wnet[g_rbg_nw] = (float)(g_hr_net_ms - g_rbg_net0); g_rbg_wcyc[g_rbg_nw] = (float)((rgs_cyc_now() - g_rbg_cyc_go) / 1e6); g_rbg_wk[g_rbg_nw] = (unsigned char)(g_rbg_tick_k > 255 ? 255 : g_rbg_tick_k); if (g_rbg_wab) g_rbg_wab[g_rbg_nw] = (unsigned char)g_rbab_side; g_rbg_nw++; }
     if (g_bn_on) rbg_bench_tick(i);                     /* (round 12, TEST) SSBU_BENCH (g_bn_on: -1 until read, 0 off) */
     if (!gorb && g_rbg_tick0 > 0) {      /* (stability phase) a slow tick: its parts; and the max per window of 1200 real frames */
         static int thr = -1; if (thr < 0) { const char *e = getenv("SSBU_RB_SLOWTICK"); thr = e ? atoi(e) : 25; }
@@ -1466,7 +1467,7 @@ static void rbg_step_body(Ctx *c) {
     if (g_rbg_last_go > 0 && g_rbg_ng < RBG_NT) g_rbg_gap[g_rbg_ng++] = (float)(go - g_rbg_last_go);
     rbg_pace_go(g_rbg_last_go > 0 ? go - g_rbg_last_go : 0, pace_extra, g_rbg_real);
     pw_opts(); pw_go(i, go, g_rbg_pace && g_rbg_sched > 0 ? g_rbg_sched : -1.0);      /* (round 13) PACEWAIT lines (SSBU_PACESTAT / SSBU_RB_PACE_WSTAT) */
-    g_rbg_last_go = go; g_rbg_tick0 = go; g_rbg_tick_k = 0; g_rbg_tick_go = 0; g_rbg_cyc_go = rgs_cyc_now();
+    g_rbg_last_go = go; g_rbg_tick0 = go; g_rbg_net0 = g_hr_net_ms; g_rbg_tick_k = 0; g_rbg_tick_go = 0; g_rbg_cyc_go = rgs_cyc_now();
     rbg_pace_spin();
     if (g_rbg_gocheck < 0) { const char *e = getenv("SSBU_RB_NET_GOCHECK"); g_rbg_gocheck = !e || atoi(e) != 0; e = getenv("SSBU_RB_NET_TEST_GOLATE"); g_rbg_golate = e ? atoi(e) : 0; }
     if (!g_rbg_noring && g_rg_ready) {                  /* (Arena perf) GO CHECK (above) */
@@ -1779,7 +1780,19 @@ static void rbg_telemetry(void) {
             if (n) { qsort(v, (size_t)n, sizeof *v, rbt_cmpf); r.work_rb_p50 = rbt_fq(v, n, 0.5); r.work_rb_p99 = rbt_fq(v, n, 0.99); r.work_rb_over_pct = 100.0 * over / n; }
             r.work_rb_n = n; free(v); }
     }
-    rbn_cost_note(r.work_rb_p99, r.work_rb_n);          /* (12/12) Auto v5: this PC's rollback cost for the next matches */
+    /* (29/12) Auto learns what a rollback costs this PC: not what a load waited for a thread of the network (it says nothing about the
+     * PC, and one such wait in a hundred ticks gave the next match 2 frames more). SSBU_RB_COST_NETWAIT=1: with it, as before. The
+     * telemetry's numbers above keep it. */
+    double cost = r.work_rb_p99, nw = 0;
+    const char *cn = getenv("SSBU_RB_COST_NETWAIT");
+    if (!(cn && cn[0] == '1') && g_rbg_work && g_rbg_wk && g_rbg_wnet && r.work_rb_n > 0) {
+        float *v = malloc((size_t)r.work_rb_n * sizeof *v); long long n = 0;
+        if (v) { for (int j = 0; j < g_rbg_nw && n < r.work_rb_n; j++) if (g_rbg_wk[j]) { float w = g_rbg_work[j] - g_rbg_wnet[j]; v[n++] = w > 0 ? w : 0; nw += g_rbg_wnet[j]; }
+            if (n) { qsort(v, (size_t)n, sizeof *v, rbt_cmpf); cost = rbt_fq(v, n, 0.99); }
+            free(v); }
+        if (nw >= 1) LOG("r1: RB NET report: loads waited %.1f ms for a network thread inside %lld ticks with a rollback: not in the cost Auto learns, p99 %.1f -> %.1f ms (SSBU_RB_COST_NETWAIT)\n", nw, n, r.work_rb_p99, cost);
+    }
+    rbn_cost_note(cost, r.work_rb_n);                   /* (12/12) Auto v5: this PC's rollback cost for the next matches */
     rbn_less_note(r.real_frames, r.frames_again);       /* (28/12) Auto: was this match's delay a frame more than needed */
     rbn_tel_write(&r);
 }

@@ -3031,6 +3031,7 @@ static int g_rg_refuse_run;                           /* (r1_ring.c, below: refu
 static int rg_refuse_max(void) { static int n = -1; if (n < 0) { const char *e = getenv("SSBU_RB_REFUSE_MAX"); n = e && *e ? atoi(e) : 4; if (n < 0) n = 0; } return n; }
 static int rg_force_load(void) { int n = rg_refuse_max(); return n > 0 && g_rg_refuse_run >= n; }
 static void rb_waits_init(void) { if (g_rb_run_wait < 0) { g_rb_run_wait = rb_wait_env("SSBU_RB_RUN_WAIT", 10); g_rb_sock_wait = rb_wait_env("SSBU_RB_SOCK_WAIT", 5); } }
+static double g_hr_net_ms;                            /* (29/12) ms that loads waited for a thread of the network (at a socket wait in the capture or now), in all: not this PC's rollback cost (rb_rollback.c, Auto) */
 /* restore: each thread at the SAME wait as at the save (the audio threads were never let go) */
 TT_DEFV(ra_hold_restore, (void), (), 3)
 static void ra_hold_restore_tt(void) {
@@ -3048,7 +3049,9 @@ static void ra_hold_restore_tt(void) {
         int late = esc > 0 && g_rg_refuse_run >= esc, frc = rg_force_load();
         int swcap = rgs_wanted() && sock_wait_mark(t->imp), rw = late && g_rb_run_wait < 40 ? 40 : g_rb_run_wait, plim = 40;
         if (swcap && !late) { if (g_rb_sock_wait < rw) rw = g_rb_sock_wait; plim = rw; }
+        int net = sock_wait_mark(t->imp); const char *im0 = t->c->in_import; uint64_t fr0 = t->c->import_from;
         for (;;) {
+            if (!net && sock_wait_mark(t->c->in_import)) net = 1;
             if (ra_peek() && !waiting_import(t->c->in_import) && now_ms() - t0 <= plim) { SwitchToThread(); continue; }      /* (Arena perf) as in ra_hold_save */
             if (SuspendThread(t->h) == (DWORD)-1) break;
             if (t->c->import_from == t->from && t->c->in_import == t->imp && th_blocked(t->h)) { t->held = 1; t->same = 1; t->rsp = g_tb_rsp; t->rip = g_tb_rip; t->cok = 1; break; }
@@ -3078,6 +3081,9 @@ static void ra_hold_restore_tt(void) {
             ResumeThread(t->h);
             SwitchToThread();
         }
+        double w = now_ms() - t0; if (net) g_hr_net_ms += w;
+        if (w > 4 && rgs_wanted()) { static int said_w; if (said_w++ < 60) LOG("r1: hold for a load: %.1f ms for thread %s: at %s @%llx in the capture, at %s @%llx when asked, at %s @%llx now: %s\n", w, t->name ? t->name : "?",
+            t->imp ? t->imp : "guest code", (unsigned long long)t->from, im0 ? im0 : "guest code", (unsigned long long)fr0, t->c->in_import ? t->c->in_import : "guest code", (unsigned long long)t->c->import_from, t->same ? "back" : "NOT back"); }
     }
 }
 static int cmp_d(const void *a, const void *b);
