@@ -83,6 +83,7 @@ namespace Arena
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             };
             ProcessEnv.Set(psi, "PYTHONIOENCODING", "utf-8");      // (fix/install-launcher-errors) "Path" and "PATH" both in the environment threw here
+            PythonRoots.Give(psi, Root);
             return psi;
         }
 

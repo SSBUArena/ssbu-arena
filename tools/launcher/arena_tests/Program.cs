@@ -67,6 +67,7 @@ namespace Arena.Tests
                 SharedDlcTests();      // SharedDlcTests.cs
                 GameUpdateTests();      // GameUpdateTests.cs
                 PcClockTests();        // (0.2.93) PcClockTests.cs
+                PythonRootsTests();    // PythonRootsTests.cs
                 Capture();
                 Placement();
                 Parity();

@@ -461,6 +461,7 @@ namespace Arena
                 RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             };
             ProcessEnv.Set(psi, "PYTHONIOENCODING", "utf-8");
+            PythonRoots.Give(psi, root);
             using (var p = new Process { StartInfo = psi })
             {
                 p.ErrorDataReceived += (s, e) => { if (e.Data != null) try { lock (o) o.Log?.WriteLine(e.Data); } catch { } };
