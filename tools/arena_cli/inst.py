@@ -177,9 +177,13 @@ def own_install():
     return root if os.path.basename(os.path.dirname(TREE)) == 'versions' and is_install(root) else None
 
 
+CHOSEN = None                                                  # --install-dir
+
+
 def find():
-    """the install to work on: the one this program lies in, else the one this computer remembers"""
-    root = own_install()
+    """the install to work on: the one named with --install-dir (never another one instead of it), else the one this program lies in,
+    else the one this computer remembers"""
+    root = CHOSEN or own_install()
     if not root:
         try:
             with open(remembered_file(), encoding='utf-8') as f:

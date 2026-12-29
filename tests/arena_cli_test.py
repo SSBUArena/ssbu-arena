@@ -210,6 +210,14 @@ class Folders(unittest.TestCase):
         with open(self.root + '/mine.txt', 'w') as f:
             f.write('x')
         self.assertEqual(self.cli('--uninstall', '--dry-run')[1]['not_arena_count'], 1)
+        other = self.tmp + '/other place'                       # --install-dir: that one, never the remembered one instead
+        self.assertEqual(self.cli('--uninstall', '--install-dir', other)[0], 40)
+        shutil.copytree(self.root, other, symlinks=True)
+        os.remove(other + '/mine.txt')
+        self.assertEqual(self.cli('--os-status', '--install-dir', other)[1]['install_dir'], os.path.realpath(other))
+        self.assertEqual(self.cli('--uninstall', '--install-dir', other)[0], 0)
+        self.assertFalse(os.path.exists(other))
+        self.assertTrue(self.cli('--os-status')[1]['installed'])
         self.assertTrue(os.path.isdir(self.root + '/versions'))
         self.assertEqual(self.cli('--uninstall', '--keep-saves')[0], 0)
         self.assertEqual(sorted(os.listdir(self.root)), ['data', 'mine.txt'])
