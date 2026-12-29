@@ -36,6 +36,7 @@ void fp_odd_text(char *out, size_t cap);                /* hostrt.c: the floatin
 #include "rb_wire.c"
 #include "rb_timesync.c"
 #include "rb_pace.c"
+#include "rb_stick.h"                                   /* the stick as the steps the game reads */
 #include "rb_autodelay.h"                               /* (0.2.80) the Auto delay rule v3 */
 #include "rb_tel.h"                                     /* (10/12) one telemetry line per match (rb-delay-telemetry) */
 #undef M
@@ -1619,16 +1620,23 @@ static int16_t hyst1(int16_t v, int16_t *last, int h) {
     if (v == 32767 || v == -32767 || abs((int)v - (int)*last) > h) *last = v;
     return *last;
 }
-static RbPad stick_hyst(RbPad p, int16_t st[4]) {        /* (Arena) SSBU_RB_NET_STICK_HYST, default 600 (0: off) */
+/* SSBU_RB_NET_STICK_STEPS (default on; 0: the threshold alone, as 0.2.94): the sticks are sent as the steps the game itself reads,
+ * and all of them true whenever the pad changes (rb_stick.h). Only this game's own pad before it is sent: both games play what
+ * was sent, so the two settings can meet. The steps are those of the controller the game is shown for this player: GameCube or Pro. */
+static int stick_steps(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_NET_STICK_STEPS"); on = !(e && e[0] == '0'); } return on; }
+int nnhid_npad_gc(int player);                          /* nnhid.c */
+static RbStick g_stick[2]; static int16_t g_stick0[4];  /* the sticks as last sent: with the steps [who]; without them, this game's pad */
+static RbPad stick_hyst(RbPad p, int16_t st[4], int who) {        /* who: 0 this game's pad, 1 the loop test's other player; (Arena) SSBU_RB_NET_STICK_HYST, default 600 (0: off) */
     static int h = -1; if (h < 0) { const char *e = getenv("SSBU_RB_NET_STICK_HYST"); h = e ? atoi(e) : 600; }
     if (h <= 0) return p;
+    if (stick_steps()) return rbst_send(&g_stick[who], p, nnhid_npad_gc(who ? g_remote : g_local), h);
     p.lx = hyst1(p.lx, &st[0], h); p.ly = hyst1(p.ly, &st[1], h); p.rx = hyst1(p.rx, &st[2], h); p.ry = hyst1(p.ry, &st[3], h);
     return p;
 }
 /* the local player's pad of a real pass (frame f): kept for f + delay and sent */
 void rbn_local_pad(long long f, RbPad now) {
     if (g_bot) now = bot_pad(g_bot_seed, f);
-    { static int16_t st[4]; now = stick_hyst(now, st); }
+    now = stick_hyst(now, g_stick0, 0);
     rb_input_local((int)f, now);
     send_pads();
 }
@@ -1675,9 +1683,9 @@ static unsigned loop_bot2(void) {
     if (on < 0) { const char *e = getenv("SSBU_RB_NET_LOOP_BOT2"); on = e && *e; if (on) seed = (unsigned)strtoul(e, NULL, 0); }
     return on ? seed : g_bot_seed ^ 0x5bd1e995u;
 }
-static RbPad stick_hyst(RbPad p, int16_t st[4]);
+static RbPad stick_hyst(RbPad p, int16_t st[4], int who);
 static RbPad loop_remote_pad(long long f) {             /* with SSBU_RB_NET_LOOP_BOT2: exactly what that bot sends as a pair's other game (its input delay applied) */
-    if (!getenv("SSBU_RB_NET_LOOP_BOT2")) { static int16_t st[4]; g_bp_remote = 1; RbPad r = bot_pad(loop_bot2(), f); g_bp_remote = 0; return stick_hyst(r, st); }      /* (frames come in order) */
+    if (!getenv("SSBU_RB_NET_LOOP_BOT2")) { static int16_t st[4]; g_bp_remote = 1; RbPad r = bot_pad(loop_bot2(), f); g_bp_remote = 0; return stick_hyst(r, st, 1); }      /* (frames come in order) */
     RbPad z; memset(&z, 0, sizeof z);
     if (f <= g_delay) return z;
     g_bp_remote = 1; RbPad r = bot_pad(loop_bot2(), f - g_delay); g_bp_remote = 0;

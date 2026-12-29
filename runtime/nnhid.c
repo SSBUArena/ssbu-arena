@@ -929,6 +929,7 @@ static uint32_t npad_style(uint32_t id) {
     if (sdl_on() && nnpad_is_gc((int)id) && nnpad_gc_native() && (g_supported_styles & STYLE_GC)) return STYLE_GC;
     return STYLE_FULLKEY;
 }
+int nnhid_npad_gc(int player) { return player >= 0 && player < 8 && npad_style((uint32_t)player) == STYLE_GC; }      /* (rb_net.c) the game reads this player's sticks as a GameCube controller's */
 static void hid_GetNpadStyleSet(Ctx *c) {   /* (const NpadIdType &) */
     uint32_t id = rd32(A0);
     uint32_t r = npad_style(id);
