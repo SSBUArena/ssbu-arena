@@ -57,4 +57,16 @@ static RbPad rbst_send(RbStick *s, RbPad p, int gc, int h) {
     for (int k = 0; k < 4; k++) *ax[k] = rbst_canon(s->held[k], gc);
     return p;
 }
+
+/* THE HINT (rb_net.c rbn_hint_look): which of the looks at the controller between two frames is worth a message to the other game.
+ * frame: the frame whose pad comes next; last: that pad as sent or hinted last; a new press goes at once, a stick only when two looks in
+ * a row agree (it has arrived: one in flight would be a wrong guess) or at the last look before the frame. At most 3 a frame. */
+typedef struct { long long frame; int n; RbPad last, seen; } RbHinter;
+static int rbst_hint(RbHinter *h, long long frame, const RbPad *sent, const RbPad *p, int final) {
+    if (h->frame != frame) { h->frame = frame; h->n = 0; h->last = h->seen = *sent; }
+    int settled = rb_pad_equal(&h->seen, p); h->seen = *p;
+    if (h->n >= 3 || rb_pad_equal(&h->last, p) || (p->buttons == h->last.buttons && !settled && !final)) return 0;
+    h->last = *p; h->n++;
+    return 1;
+}
 #endif

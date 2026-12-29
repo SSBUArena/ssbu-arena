@@ -206,7 +206,7 @@ static double g_gl_work, g_gl_wrb, g_gl_dc, g_gl_gc, g_gl_stall, g_gl_extra; sta
 static float *g_rbg_olv; static unsigned char *g_rbg_olkind, *g_rbg_olk; static int g_rbg_nol, g_rbg_ol_have, g_rbg_ol_pk, g_rbg_tick_go, g_rbg_olon = -1; static double g_rbg_ol_part, g_rbg_wrb_t0;
 static long long g_rbg_tpart_n;      /* (round 13, TEST) SSBU_RB_TEST_PART injections made */
 static long long g_rbg_n_wmis, g_rbg_n_wpeek; static double g_rbg_wm_t0, g_rbg_wm_hold_ms; static long long g_rbg_wm_frame = -1;     /* (v2) */
-HANDLE rbn_rx_event(void);
+HANDLE rbn_rx_event(void); int rbn_hint_on(void); void rbn_hint_look(double left, int final);
 static void rbg_sleep_until_i(double t, HANDLE ev);
 static void rbg_sleep_until(double t, HANDLE ev) {      /* (SSBU_PMCMARK: the pacing wait as part 7) */
     if (g_pmk_on <= 1) { rbg_sleep_until_i(t, ev); return; }
@@ -1393,6 +1393,14 @@ static void rbg_step_body(Ctx *c) {
                 int m = rbg_take_mm();
                 double wake = g_rbg_next - 0.3 - (g_rbg_gc_want == i ? rbg_gc_lead() - 0.3 : 0.0) - (g_rbg_defcap == i ? g_rbg_dc_lead : 0.0);
                 if (g_rbg_wpad_at > 0 && g_rbg_wpad_frame == i + 1 && g_rbg_wpad_at < wake) wake = g_rbg_wpad_at;
+                if (rbn_hint_on()) {
+                    /* (rb_net.c THE HINT) the controller looked at every ms of this wait; the last look 1.9 ms before the frame, none in its last
+                     * 1.1 ms: the frame's own poll reads the devices again only when the last reading is 1 ms old (nnpad_sdl.c nnpad_poll) */
+                    static double look; double last = g_rbg_next - 1.9 < wake - 0.2 ? g_rbg_next - 1.9 : wake - 0.2;
+                    if (look > t) look = 0;
+                    if (t <= g_rbg_next - 1.1 && (t - look >= 0.9 || t >= last)) { rbn_hint_look(g_rbg_next - t, t >= last); look = t; }
+                    if (t < last) { double w = look + 1.0 < last ? look + 1.0 : last; if (w < wake) wake = w; }
+                }
                 if (m > 0 && m <= i) {
                     if (g_rbg_wm_frame != i) { g_rbg_wm_frame = i; g_rbg_n_wmis++; g_rbg_wm_t0 = t; }      /* a wrong guess known inside this wait */
                     int held = 0;

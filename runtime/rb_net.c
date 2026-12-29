@@ -1209,6 +1209,7 @@ static volatile LONG g_rq_head, g_rq_tail; static SRWLOCK g_rq_lock = SRWLOCK_IN
 static HANDLE g_rq_ev;                                   /* (phase 3) set for every queued message: the pacing wait wakes at once */
 HANDLE rbn_rx_event(void) { if (!g_rq_ev) { HANDLE e = CreateEventW(NULL, FALSE, FALSE, NULL); if (InterlockedCompareExchangePointer((PVOID *)&g_rq_ev, e, NULL)) CloseHandle(e); } return g_rq_ev; }
 static volatile LONG64 g_rx_pkts, g_rx_bad, g_rx_drop, g_tx_pkts, g_tx_fail, g_rx_last_ms, g_rx_oldmatch;
+static volatile LONG64 g_tx_bytes;                      /* of all rollback messages sent (report) */
 static volatile LONG64 g_rx_pads_ms;                    /* (SSBU_ONLINE_PEER_GONE_S) the last PADS message of this match from the other game */
 static volatile LONG g_rtt_us = -1, g_rtt_min_us = -1;
 static volatile LONG g_rtt_hist[5], g_rtt_hist_n;      /* (0.2.47) the last 5 round trips, for the ping shown (rbn_rtt_ms) */
@@ -1239,7 +1240,9 @@ static void send_msg(const RbMsg *m) {
     uint8_t b[RB_PADS_HEAD + RB_MAX_PADS_PER_MSG * RB_PAD_WIRE + 2];
     size_t n = rb_msg_build(b, sizeof b - 2, m);
     if (!n || g_loop || test_norb() == 1) return;       /* (0.2.89, TEST: SSBU_RB_NET_TEST_NORB=1) */
+    if (m->type == RB_MSG_HINT) b[n++] = pads_tag();
     if (m->type == RB_MSG_PADS) { b[n++] = pads_tag(); b[n++] = my_mode(); }      /* (hs12) the match these pads belong to: pads of another match are dropped; (hs14) this game's mode byte */
+    InterlockedExchangeAdd64(&g_tx_bytes, (LONG64)n);
     if (net_rb_send(b, (int)n)) InterlockedIncrement64(&g_tx_pkts); else InterlockedIncrement64(&g_tx_fail);
 }
 /* net_relay.c's receive thread: one rollback message from the other player */
@@ -1253,6 +1256,7 @@ void rbn_rx(const uint8_t *p, int n) {
         n -= 2;
         InterlockedExchange64(&g_rx_pads_ms, (LONG64)GetTickCount64());      /* (SSBU_ONLINE_PEER_GONE_S) the other game's pads of this match */
     }
+    if (p[0] == RB_MSG_HINT) { if (n != RB_HINT_LEN + 1 || !g_started || p[n - 1] != pads_tag()) return; n--; }      /* a hint: this match's only */
     InterlockedIncrement64(&g_rx_pkts); InterlockedExchange64(&g_rx_last_ms, (LONG64)GetTickCount64());
     if (p[0] == RB_MSG_PING) {                          /* answered at once on this thread (the round trip excludes the frame wait) */
         RbMsg m, r; if (!rb_msg_parse(p, (size_t)n, &m)) { InterlockedIncrement64(&g_rx_bad); return; }
@@ -1476,7 +1480,7 @@ static void auto_v3_note(const char *when) {
     const long *v = g_v3_snap; int k = g_v3_snap_n; long p90 = g_v3_snap_p90;      /* the round trips the decision was made from */
     char list[RBAD_V3_WINDOW * 8 + 8]; int o = 0; list[0] = 0;
     for (int i = 0; i < k && o < (int)sizeof list - 8; i++) o += snprintf(list + o, sizeof list - o, "%s%.1f", i ? " " : "", v[i] / 1000.0);
-    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms (p50 %.1f, covered %.1f) -> %d frames (this game's wish); this match plays %d (%s)\n",
+    printf("[rbnet] input delay Auto v3 (SSBU_RB_AUTO_DELAY_V3=1, %s), at %s: %d round trips (oldest first, ms): %s; p90 %.1f ms (p50 %.1f, covered %.1f) -> %d frames (this game's wish%s); this match plays %d (%s)\n",
            auto_v5_on() ? (rbad_v5_cost_frames(auto_v5_cost()) == 2 ? "v5: one-way + 2 frames, +2 for this PC's rollback cost" : rbad_v5_cost_frames(auto_v5_cost()) == 1 ? "v5: one-way + 2 frames, +1 for this PC's rollback cost" : "v5: one-way + 2 frames (this PC's rollback cost adds nothing)")
            : auto_v4_on() ? "0.2.85 v4: one-way + 2 frames" : auto_less1_on() ? "0.2.81 less one frame" : "0.2.80 rule", when, k, k ? list : "none", p90 > 0 ? p90 / 1000.0 : -1.0,
            g_v3_snap_p50 > 0 ? g_v3_snap_p50 / 1000.0 : -1.0, p90 > 0 ? rbad_v4_eff_us(g_v3_snap_p50, p90) / 1000.0 : -1.0, own, g_delay_agreed > 0 ? g_delay_agreed : g_started ? g_delay : own,
@@ -1567,10 +1571,12 @@ static void tel_start(void) {                           /* (10/12) rb-delay-tele
     if (g_local == 0 && g_hs_have_peer) { int pw = g_hs_peer.m.pad0 >> 4; d->peer_wish = pw > 0 ? pw : -1; d->peer_auto = (g_hs_peer.m.pad0 & 0x08) ? 1 : 0; }
     g_tel_t0 = GetTickCount64(); g_tel_live = 1;
 }
+static void hint_match(void);
 void rbn_start(long long f0) {
     {   /* (test) SSBU_RB_NET_TEST_MATCHN=<n>: this game counts as having played n matches, as after the other one was restarted */
         static int once; const char *e = once ? NULL : getenv("SSBU_RB_NET_TEST_MATCHN"); once = 1; if (e) g_match_n = atoi(e); }
     g_f0 = f0; g_started = 1; g_match_n++; g_hs_pending = 0;
+    hint_match();
     if (g_hlog) { fprintf(g_hlog, "m %d id %08x\n", g_match_n, g_match_id); fflush(g_hlog); }      /* (rbn_cmp.py: frames are per match) */
     g_remote = 1 - g_local;
     if (g_peerdelay < 0) { const char *e = getenv("SSBU_RB_NET_PEERDELAY"); g_peerdelay = !(e && e[0] == '0'); }
@@ -1632,6 +1638,39 @@ static RbPad stick_hyst(RbPad p, int16_t st[4], int who) {        /* who: 0 this
     if (stick_steps()) return rbst_send(&g_stick[who], p, nnhid_npad_gc(who ? g_remote : g_local), h);
     p.lx = hyst1(p.lx, &st[0], h); p.ly = hyst1(p.ly, &st[1], h); p.rx = hyst1(p.rx, &st[2], h); p.ry = hyst1(p.ry, &st[3], h);
     return p;
+}
+/* THE HINT (SSBU_RB_NET_HINT, default on; 0: nothing sent, nothing taken). A pad is read once per frame, so a press waits up to a whole
+ * frame before it leaves this PC. In the pacing wait (rb_rollback.c) the controller is looked at about every ms: a press, or a stick that
+ * has arrived, goes to the other game at once as "this will probably be my pad of the next frame" (RB_MSG_HINT). The other game only
+ * guesses better with it (rb_input_get) while the real pad is on its way: the pads played, their frames and the input delay are the same
+ * with and without it, a lost, late or wrong hint costs nothing but a wrong guess. */
+static int hint_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_NET_HINT"); v = !(e && e[0] == '0'); } return v; }
+static long long g_ht_sent, g_ht_looks, g_ht_frames; static double g_ht_ms, g_ht_max;
+int nnhid_look(uint64_t *b, int st[4]);                 /* nnhid.c */
+/* the test bot's controller `left` ms before the poll of frame f: each new pad begins at some moment of the frame before it, the sticks take 5 ms */
+static RbPad bot_look(long long f, double left) {
+    RbPad a = bot_pad(g_bot_seed, f - 1), b = bot_pad(g_bot_seed, f), r = b;
+    double u = (mix32(g_bot_seed * 77u ^ (uint32_t)f) % 1000) / 1000.0 * (1000.0 / 60), k = (u - left) / 5.0;
+    if (u < left) return a;
+    if (k < 1) { r.lx = (int16_t)(a.lx + (b.lx - a.lx) * k); r.ly = (int16_t)(a.ly + (b.ly - a.ly) * k); r.rx = (int16_t)(a.rx + (b.rx - a.rx) * k); r.ry = (int16_t)(a.ry + (b.ry - a.ry) * k); }
+    return r;
+}
+static void hint_match(void) { g_ht_sent = g_ht_looks = g_ht_frames = 0; g_ht_ms = g_ht_max = 0; }
+int rbn_hint_on(void) { return hint_on() && g_started && !g_loop && !g_lockstep; }
+void rbn_hint_look(double left, int final) {            /* main thread, in the pacing wait; left: ms until the frame begins */
+    long long f = rb_input_local_latest() + 1; RbPad p, sent; LARGE_INTEGER t0, t1;
+    if (f <= g_delay + 1 || !rb_input_local_get((int)f - 1, &sent)) return;
+    QueryPerformanceCounter(&t0);
+    static RbHinter h; if (h.frame != f) g_ht_frames++;
+    if (g_bot) p = bot_look(f - g_delay, left);
+    else { uint64_t b; int st[4]; if (!nnhid_look(&b, st)) return; p.buttons = b & 0xffffull; p.lx = (int16_t)st[0]; p.ly = (int16_t)st[1]; p.rx = (int16_t)st[2]; p.ry = (int16_t)st[3]; }
+    { RbStick s = g_stick[0]; int16_t s0[4]; memcpy(s0, g_stick0, sizeof s0); p = rb_pad_rest(stick_hyst(p, s0, 0)); g_stick[0] = s; }      /* as the frame's poll will treat it; the state stays as the last pad sent left it */
+    if (rbst_hint(&h, f, &sent, &p, final)) {
+        static uint16_t seq; RbMsg m; memset(&m, 0, sizeof m); m.type = RB_MSG_HINT; m.player = g_local; m.count = ++seq; m.newest = (int32_t)f; m.pads[0] = p;
+        send_msg(&m); g_ht_sent++;
+    }
+    QueryPerformanceCounter(&t1); double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)(g_qpf.QuadPart ? g_qpf.QuadPart : 10000000);
+    g_ht_looks++; g_ht_ms += ms; if (ms > g_ht_max) g_ht_max = ms;
 }
 /* the local player's pad of a real pass (frame f): kept for f + delay and sent */
 void rbn_local_pad(long long f, RbPad now) {
@@ -1736,6 +1775,7 @@ void rbn_drain(long long cur) {
         if (!n) break;
         RbMsg m;
         if (!rb_msg_parse(b, (size_t)n, &m)) { g_rx_bad++; continue; }
+        if (m.type == RB_MSG_HINT && g_started && m.player == g_remote) { if (hint_on()) rb_input_remote_hint(g_remote, m.newest, m.count, m.pads[0]); continue; }
         if (m.type != RB_MSG_PADS || !g_started || m.player != g_remote) continue;
         g_peer_started = 1;
         if (g_tel_live) {                               /* (10/12, telemetry) oldest first: the pad of the frame before is known */
@@ -2058,5 +2098,8 @@ void rbn_report(FILE *o, long long frames) {
     fprintf(o, "[rbnet] report: pad check of the final simulations: %lld pad values differ from the final ones (first frame %lld)\n", g_padcheck_bad, g_padcheck_first);
     fprintf(o, "[rbnet] report: packets sent %lld (failed %lld), received %lld (bad %lld, queue full %lld); remote pads up to %d, local up to %d\n",
             (long long)g_tx_pkts, (long long)g_tx_fail, (long long)g_rx_pkts, (long long)g_rx_bad, (long long)g_rx_drop, rb_input_remote_latest(g_remote), rb_input_local_latest());
+    RbHintStat hs; rb_input_hint_stat(&hs);
+    fprintf(o, "[rbnet] report: hints %s: sent %lld of %lld packets (%lld bytes in all); %lld looks in %lld frames, %.1f us each, longest %.0f us; received %lld (%lld after the real pad); frames run on a guess %lld, the guess changed by a hint %lld: put right %lld, made wrong %lld\n",
+            hint_on() ? "on" : "off", g_ht_sent, (long long)g_tx_pkts, (long long)g_tx_bytes, g_ht_looks, g_ht_frames, g_ht_looks ? g_ht_ms * 1000 / (double)g_ht_looks : 0.0, g_ht_max * 1000, hs.got, hs.late, hs.frames, hs.other, hs.saved, hs.harmed);
     fflush(o);
 }

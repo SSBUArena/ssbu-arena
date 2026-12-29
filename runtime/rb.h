@@ -30,13 +30,21 @@ void rb_input_remote_put(int p, int frame, RbPad pad);
 int rb_input_remote_latest(int p);                 /* newest consecutive frame received from player p (0 = none) */
 /* the pad player p uses at `frame`: the real one, or the last real one repeated (*predicted = 1, recorded for the check) */
 RbPad rb_input_get(int p, int frame, int *predicted);
+/* a hint: what player p's controller held shortly before `frame`'s pad was read (RB_MSG_HINT). Only the guess uses it: the real pad of a
+ * frame always wins, and a hint never marks a frame wrong. seq: the newer of two hints for one frame counts */
+void rb_input_remote_hint(int p, int frame, int seq, RbPad pad);
+typedef struct { long long got, late, frames, other, saved, harmed; } RbHintStat;      /* hints received, for a frame already known; frames that ran on a guess, on a
+                                                    * guess changed by a hint; of those: right where the old guess was wrong, and the reverse */
+void rb_input_hint_stat(RbHintStat *o);
 /* the earliest frame whose prediction was wrong since the last call, or 0; the caller rolls back to it */
 int rb_input_take_mismatch(void);
 /* the newest frame every player's real pad is known for (the "finalized" frame: no rollback can reach before it) */
 int rb_input_finalized(void);
 
 /* ---------------------------------------------------------------- wire format (rb_wire.c), little-endian */
-enum { RB_MSG_PADS = 1, RB_MSG_ACK = 2, RB_MSG_PING = 3, RB_MSG_PONG = 4 };
+enum { RB_MSG_PADS = 1, RB_MSG_ACK = 2, RB_MSG_PING = 3, RB_MSG_PONG = 4,
+       RB_MSG_HINT = 5 };                          /* HINT: player, count = its number (u16), newest = the frame it is about, pads[0]; a game that does not know it drops it */
+#define RB_HINT_LEN 24
 #define RB_PAD_WIRE 16
 #define RB_PADS_HEAD 20
 #define RB_MAX_PADS_PER_MSG 64
