@@ -283,6 +283,11 @@ static int xprog_has(const SSrc *o) {               /* prep_main's thread only; 
 #ifdef _WIN32
 #include <psapi.h>
 #endif
+#ifdef __linux__
+/* The same on Linux: madvise takes the pages of the view out of the process; they stay in the system's file cache while memory is free. */
+#include <sys/mman.h>
+static void view_drop(const void *p, uint64_t n) { uintptr_t a = ((uintptr_t)p + 4095) & ~(uintptr_t)4095, b = ((uintptr_t)p + n) & ~(uintptr_t)4095; if (p && b > a) madvise((void *)a, b - a, MADV_DONTNEED); }
+#endif
 static volatile LONG g_trim_busy; static LONG64 g_trim_n;
 static DWORD WINAPI mem_trim_thread(LPVOID a) {
     (void)a;
@@ -299,6 +304,9 @@ static DWORD WINAPI mem_trim_thread(LPVOID a) {
     printf("nvn_vk: SSBU_MEM_TRIM %lld: the pack (%llu MB) and the pipeline binaries (%llu MB) out of the working set in %.1f ms: working set %llu -> %llu MB\n", (long long)++g_trim_n,
            (unsigned long long)(g_vkp_size >> 20), (unsigned long long)(g_pb_view_size >> 20), (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart,
            (unsigned long long)(pc0.WorkingSetSize >> 20), (unsigned long long)(pc1.WorkingSetSize >> 20)); fflush(stdout);
+#elif defined(__linux__)
+    view_drop(g_vkp_view, g_vkp_size);
+    printf("nvn_vk: SSBU_MEM_TRIM %lld: the pack (%llu MB) out of the process\n", (long long)++g_trim_n, (unsigned long long)(g_vkp_size >> 20)); fflush(stdout);
 #endif
     InterlockedExchange(&g_trim_busy, 0);
     return 0;
@@ -306,7 +314,7 @@ static DWORD WINAPI mem_trim_thread(LPVOID a) {
 static void mem_trim_frame(int fight) {             /* render thread, once per frame */
     static int on = -1, run, idle, done;
     if (on < 0) { const char *e = getenv("SSBU_MEM_TRIM"); on = e && e[0] ? e[0] == '1' : 1; }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
     on = 0;
 #endif
     if (!on) return;
@@ -394,6 +402,9 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
             if (g_pw_profile) { g_pw_profile->module_ticks += tk() - pm; g_pw_profile->modules++; }
 #ifdef __APPLE__
             free(open_);
+#endif
+#ifdef __linux__
+            view_drop(pw, pn);                     /* read once: 1.05 GB of the pack stayed in the process after a start */
 #endif
             return mod;
         }
@@ -575,11 +586,24 @@ static int g_mod_drop = -1;
 static SRWLOCK g_mod_lock = SRWLOCK_INIT;          /* VStage.mod / mod_use while the switch is on; taken after g_sh_lock, never before it */
 static LONG64 g_mod_re, g_mod_re_tk, g_mod_re_max_tk, g_mod_re_fight, g_mod_re_render, g_mod_dropped, g_mod_sweeps;      /* under g_mod_lock */
 static DWORD g_render_tid;
+/* Linux, stage libraries: a stage's module is only needed while its library is compiled, pipelines are linked from the libraries
+ * alone. It goes as soon as the library is there; the few pipelines made whole make it again (stage_mod_get). 0: SSBU_VK_MOD_DROP=0 */
+static int gpl_sep(void);
+static int mod_drop_libs(void) {
+#ifdef __linux__
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_VK_MOD_DROP"); on = D.has_gpl && gpl_sep() && !g_offline && !(e && e[0] && !atoi(e)); }
+    return on;
+#else
+    return 0;
+#endif
+}
 static int mod_drop_on(void) {                     /* after the device is made (pipe_build, compute_pipe_make, the render thread) */
     if (g_mod_drop < 0) {                          /* 1 = any GPU, 2 = AMD only (where the module copies were measured), 0 / unset = off */
         const char *e = getenv("SSBU_VK_MOD_DROP");
         int m = e && e[0] ? atoi(e) : 2;      /* (test 0.2.94) default 2 = AMD only */
         g_mod_drop = (m == 1 || (m == 2 && V.props.vendorID == 0x1002)) && !D.has_gpl && !g_offline;
+        if (mod_drop_libs()) { g_mod_drop = 1; printf("nvn_vk: shader modules destroyed as soon as their stage library is made (SSBU_VK_MOD_DROP=0: kept)\n"); fflush(stdout); return 1; }
         if (m) { printf("nvn_vk: SSBU_VK_MOD_DROP=%d: shader modules destroyed 2 s into every fight and made again from the pack when a pipeline needs one: %s\n", m,
                         g_mod_drop ? "ON" : D.has_gpl ? "off (pipeline libraries are in use)" : g_offline ? "off (no device)" : "off (not an AMD GPU)"); fflush(stdout); }
     }
@@ -601,6 +625,14 @@ static void stage_mod_get(VStage *v) {             /* any thread, no lock held: 
     ReleaseSRWLockExclusive(&g_mod_lock);
 }
 static void stage_mod_put(VStage *v) { if (!v || !mod_drop_on()) return; AcquireSRWLockExclusive(&g_mod_lock); v->mod_use--; ReleaseSRWLockExclusive(&g_mod_lock); }
+static void stage_mod_done(VStage *v) {            /* after stage_mod_get: its library is made */
+    VkShaderModule m = NULL;
+    if (!mod_drop_libs()) { stage_mod_put(v); return; }
+    AcquireSRWLockExclusive(&g_mod_lock);
+    if (--v->mod_use == 0 && !v->temp && v->spv && v->mod != (VkShaderModule)(uintptr_t)1) { m = v->mod; v->mod = NULL; g_mod_dropped += m != NULL; }
+    ReleaseSRWLockExclusive(&g_mod_lock);
+    if (m) vkDestroyShaderModule(V.device, m, NULL);
+}
 static void mod_drop_report(const char *when) {
     if (!mod_drop_on()) return;
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
@@ -1108,6 +1140,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     *how = 1;
     if (vk_left_out(v->h, 0, 0)) { EnterCriticalSection(&g_sh_lock); *state = 2; WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock); return VK_NULL_HANDLE; }
     int isfs = v->stage == 1;
+    stage_mod_get(v);
     VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     st.stage = isfs ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT; st.module = v->mod; st.pName = "main";
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -1156,6 +1189,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
                                     : "The graphics driver refused a stage library once (%s): the next start tries again; a second refusal switches to whole pipelines.\n", vk_result_name(r)); fclose(mk); }
         vkd_fail("vkCreateGraphicsPipelines, stage library (%s stage %u): %s. START THE GAME AGAIN: from now on it uses whole pipelines, which this driver accepts", isfs ? "fragment" : "vertex", v->id, vk_result_name(r));
     }
+    stage_mod_done(v);
     LONG64 dt = tk() - t0;
     fb_note(0, &fb_all, dt);
     EnterCriticalSection(&g_sh_lock);
@@ -1217,7 +1251,7 @@ static void gpl_optimise(Pipe *p) {                /* a worker */
 static double pipe_build0(Pipe *p);
 static double pipe_build(Pipe *p) {                /* (round 20) SSBU_VK_MOD_DROP: the stages' modules are there while it is made */
     if (vk_left_out(p->vs->h, p->fs ? p->fs->h : 0, 1)) { EnterCriticalSection(&g_sh_lock); p->state = 2; WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock); return 0; }      /* p->p stays NULL: its draws are left out (draw_prepare) */
-    if (!mod_drop_on()) return pipe_build0(p);
+    if (!mod_drop_on() || (mod_drop_libs() && !p->k.sshade && stage_fits_universal(p->vs) && (!p->fs || stage_fits_universal(p->fs)))) return pipe_build0(p);      /* (linked from libraries: stagelib_ensure takes the module itself) */
     stage_mod_get(p->vs); stage_mod_get(p->fs);
     double ms = pipe_build0(p);
     stage_mod_put(p->vs); stage_mod_put(p->fs);

@@ -25,8 +25,8 @@ STEPS = [('deps', 'Check the tools', 3), ('stage', 'Copy the sources', 1), ('con
          ('tables', 'Read the game code tables', 2), ('lift', 'Translate the game code', 31), ('sdk', 'Translate the system library', 2),
          ('compile', 'Compile the game', 130), ('nro', 'Compile the script modules', 60), ('link', 'Link the game', 5),
          ('rollback', 'Rollback', 0), ('check', 'Self-tests', 6),
-         ('menu', 'SSBU Arena menu', 15), ('verify', "Check OpenSmash Ultimate's game data", 5), ('save', 'Prepare the save file', 60),
-         ('shaders', 'Prepare the shaders', 1500), ('files', 'Record the files (for Check and repair)', 5)]
+         ('menu', 'SSBU Arena menu', 15), ('verify', "Check OpenSmash Ultimate's game data", 5),
+         ('shaders', 'Prepare the shaders', 900), ('save', 'Prepare the save file', 40), ('files', 'Record the files (for Check and repair)', 5)]
 
 
 # ---------------------------------------------------------------------------------------------------------- where it goes
@@ -366,29 +366,31 @@ exit 40
 '''
 
 
-def drop_old_versions(it, keep):
+def drop_old_versions(it, *keep):
     """the other versions removed (never one whose game runs)"""
     if it.game_pids():
         return
-    folder = it.path('versions')
-    for n in os.listdir(folder):
-        if os.path.join(folder, n) != keep:
+    folder, keep = it.path('versions'), [os.path.basename(k) for k in keep if k]
+    for n in os.listdir(folder) if os.path.isdir(folder) else ():
+        if n not in keep:
             shutil.rmtree(os.path.join(folder, n), ignore_errors=True)
 
 
 def prepare(it, out, bar, nice):
-    """the save and every shader, before the first start; -> 'prepared', 'not_supported', or 'at_start' with the reason in the log"""
+    """every shader and then the save, before the first start (with the shaders ready the game makes its save in seconds; without them
+    it would make hundreds first); -> 'prepared', 'not_supported', or 'at_start' with the reason in the log"""
+    bar.begin('shaders')
+    bar.show()
+    try:
+        done = it.prepare_shaders(lambda pct, eta, detail: bar.show((pct or 0) / 100, eta, detail), out.note, nice)
+    except Stop as e:
+        out.info('%s. They are prepared before the first start instead' % e)
+        done = 'at_start'
     bar.begin('save')
     bar.show()
     if not it.make_save(out.note):
         out.info('the save file could not be made now: the game makes it at its first start')
-    bar.begin('shaders')
-    bar.show()
-    try:
-        return it.prepare_shaders(lambda pct, eta, detail: bar.show((pct or 0) / 100, eta, detail), out.note, nice)
-    except Stop as e:
-        out.info('%s. They are prepared before the first start instead' % e)
-        return 'at_start'
+    return done
 
 
 def setup(a, out, repair=False):
@@ -407,7 +409,9 @@ def setup(a, out, repair=False):
         old = inst.Install(root)
         if old.game_pids():
             raise Stop(4, "SSBU Arena's game is running: close it, then retry")
-        want_space(root, NEED_AGAIN if repair or os.path.basename(old.tree or '') == tree_id or old.link('pending') else NEED_UPDATE)
+        if not a.dry_run:                                       # an interrupted setup of other sources: never played, nothing goes on with it
+            drop_old_versions(old, old.link('current'), old.path('versions', tree_id))
+        want_space(root, NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE)
     else:
         want_space(root, NEED_NEW)
     if a.dry_run:

@@ -23,7 +23,10 @@ A DLL whose part differs from what the exe expects was built from other sources 
 launcher builds it again (SSBU_ARENA_CODE_CHECK), the lobby never pairs games with different codes (match_game_code),
 the rollback handshake refuses them (SSBU_RB_NET_CODE_CHECK).
 
+The three systems' settings differ: builds proven to count alike send one number instead (sim_version.py, sim_flags below).
+
     python game_code.py [folder]      the three parts of a source folder (default: this script's folder)
+    python game_code.py freeze [--raise] windows=<code> linux=<code> macos=<code>      see sim_version.py
 No game content: hashes of our own source files only. Line ends do not count (CRLF = LF)."""
 import hashlib
 import os
@@ -157,6 +160,36 @@ def dll_code(folder=HERE, env=None):
     return 'd' + dll_part(folder) + dll_settings(env)
 
 
+def sim_flags(exe, dll, env=None):
+    """what game_code.c is compiled with: (the number, the DLL settings it holds for), or ('', '') when this build is not a proven one"""
+    import sim_version
+    p, system = sim_version.PROVEN, (os.environ if env is None else env).get('RECOMP_TARGET') or 'windows'
+    if not p or p['exe'] != exe or p['dll'] != dll or system not in p['settings']:
+        return '', ''
+    return str(sim_version.VERSION), p['settings'][system]
+
+
+def freeze(args, path=None):
+    """sim_version.py's table from the codes of the games that played the proof. All must come from the same sources."""
+    path = path or os.path.join(HERE, 'sim_version.py')
+    rise, codes = '--raise' in args, dict(a.split('=', 1) for a in args if a != '--raise')
+    parts = {s: re.fullmatch('e([0-9a-f]{8})d([0-9a-f]{8})([0-9a-f]{4})', c) for s, c in codes.items()}
+    if not codes or set(codes) - {'windows', 'linux', 'macos'} or not all(parts.values()):
+        raise SystemExit('freeze: windows=, linux=, macos= with e<8 hex>d<8 hex><4 hex> each, as the "game code:" line has them')
+    if len({(m[1], m[2]) for m in parts.values()}) != 1:
+        raise SystemExit('freeze: these games were not built from the same sources: %s' % codes)
+    m = next(iter(parts.values()))
+    with open(path, encoding='utf-8', newline='') as f:
+        text = f.read()
+    old = int(re.search(r'(?m)^VERSION = (\d+)', text)[1])
+    text = re.sub(r'(?m)^VERSION = \d+', 'VERSION = %d' % (old + rise), text)
+    row = "PROVEN = {'exe': '%s', 'dll': '%s', 'settings': {%s}}" % (m[1], m[2], ', '.join("'%s': '%s'" % (s, parts[s][3]) for s in ('windows', 'linux', 'macos') if s in parts))
+    text = re.sub(r'(?m)^PROVEN = [^#\r\n]*?(?=\s*(#|\r?$))', row, text)
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        f.write(text)
+    print('simulation %d: %s' % (old + rise, row))
+
+
 def read_code(path, tag):
     """the text after <tag> (b'SSBU-GAME-CODE:' ...) in a built exe or DLL's .ssbuid section; None when there is none.
     Reads the PE section table only (not the whole 660 MB DLL)."""
@@ -191,7 +224,9 @@ def read_code(path, tag):
     return None
 
 
-if __name__ == '__main__':
+if __name__ == '__main__' and sys.argv[1:2] == ['freeze']:
+    freeze(sys.argv[2:])
+elif __name__ == '__main__':
     d = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else HERE
     print('exe part  %s' % exe_part(d))
     print('DLL part  %s (settings %s with this environment; NEON generator: %s)' % (dll_part(d), dll_settings(), ','.join(neon_parts()) or 'off'))
