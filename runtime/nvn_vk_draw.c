@@ -4461,6 +4461,8 @@ int ldn_ping_overlay(int *ms, int max);                 /* ldn_online.inc (nnnet
 static int ldn_ping_overlay(int *ms, int max) { (void)ms; (void)max; return 0; }
 #endif
 int net_ping_overlay(int *ms, int max);                 /* net_relay.c: the same values online through the lobby server */
+#include "ping_place.h"
+int net_ping_match(void), net_ping_steady(void);        /* net_relay.c: a rollback match runs; SSBU_PING_STEADY */
 int net_ping_delay(void);                              /* net_relay.c: (0.2.52) the rollback match's input delay in frames, 0 = none */
 /* 2026-10-19: drawn the way fighting games show it next to the player (the owner's picture): a signal icon of four
  * bars and the number, both in the colour of the quality (green up to 60 ms, yellow up to 120, red above, or no answer),
@@ -4536,18 +4538,61 @@ static void ovl_time_end(LONG64 t0) {
     fflush(stdout);
     g_ot.cpu = g_ot.gpu = g_ot.cpu_max = g_ot.gpu_max = 0; g_ot.gn = 0;
 }
+/* The numbers of the steady way: read once a second (ten times while one is missing), a good one kept 5 s. In a match there are always two. */
+static int ping_numbers(int *ms, int match) {
+    static int v[8], n, was; static ULONGLONG next, good[8]; ULONGLONG now = GetTickCount64();
+    if (match != was) { was = match; next = 0; n = 0; memset(good, 0, sizeof good); }
+    if (now >= next) {
+        int t[8], k = match ? 0 : ldn_ping_overlay(t, 8), missing = 0; if (k <= 0) k = net_ping_overlay(t, 8);
+        if (k <= 0 && match) { k = 2; for (int i = 0; i < 2; i++) t[i] = n == 2 && v[i] == -2 ? -2 : -1; }
+        for (int i = 0; i < k; i++) {
+            if (t[i] >= 0) good[i] = now;
+            else if (t[i] == -1) { missing = 1; if (i < n && v[i] >= 0 && now - good[i] < 5000) t[i] = v[i]; }
+            v[i] = t[i];
+        }
+        n = k; next = now + (missing ? 100 : 1000);
+    }
+    for (int i = 0; i < n; i++) ms[i] = v[i];
+    return n;
+}
+/* What a match's pictures really had: a change of the pings' place or of the icons' position after their first picture; how many pictures came
+ * without compute work since the one before (the old rule's list top right), in how many runs, how long and where. Said when the match is over. */
+static void ping_count(int match, int place, int x, int y, int compute) {
+    static int in, first, lp, lx, ly, run; static long long pics, moved, none, runs, longest, at[2];
+    if (!match) {
+        if (in && first) {
+            printf("ping overlay: place changed %lld times in %lld pictures of the match (%s); %lld pictures without compute work, in %lld runs, the longest %lld", moved, pics, net_ping_steady() ? "steady" : "SSBU_PING_STEADY=0", none, runs, longest);
+            if (none) printf(", the first at picture %lld, the last at %lld", at[0], at[1]);
+            printf("\n"); fflush(stdout);
+        }
+        in = 0; return;
+    }
+    if (!in) { in = 1; first = run = 0; pics = moved = none = runs = longest = 0; }
+    if (!first) { if (place != PING_FIGHT) return; first = 1; } else moved += place != lp || x != lx || y != ly;
+    pics++; lp = place; lx = x; ly = y;
+    if (compute) { run = 0; return; }
+    if (!none++) at[0] = pics;
+    at[1] = pics; if (!run++) runs++; if (run > longest) longest = run;
+}
+static int ping_draw_at(uint32_t index, int forced, int steady, int match, int *px, int *py);
 static void ldn_ping_draw(uint32_t index) {
     int net_ping_on(void);                             /* net_relay.c: the launcher's and the in-game menu's switch */
     int forced = ovl_time_on() && g_ot_ms[0] != -2;
     if (!forced && !net_ping_on()) return;
-    int ms[8], n = forced ? 2 : ldn_ping_overlay(ms, 8);
+    int match = net_ping_match(), x = 0, y = 0, place = ping_draw_at(index, forced, net_ping_steady() && !forced, match, &x, &y);
+    if (!forced) ping_count(match, place, x, y, g_in_fight != 0);
+}
+static int ping_draw_at(uint32_t index, int forced, int steady, int match, int *px, int *py) {      /* -> the place drawn at, the first icon's position */
+    static PingPlace pp;
+    int ms[8], n = forced ? 2 : steady ? ping_numbers(ms, match) : ldn_ping_overlay(ms, 8);
     if (forced) { ms[0] = g_ot_ms[0]; ms[1] = g_ot_ms[1]; }
-    if (n <= 0) n = net_ping_overlay(ms, 8);
-    if (n <= 0) return;
+    if (n <= 0 && !steady) n = net_ping_overlay(ms, 8);
+    int place = steady ? ping_place(&pp, match, g_in_fight, n, GetTickCount64()) : g_in_fight && n == 2 ? PING_FIGHT : PING_LIST;
+    if (n <= 0 || place == PING_HIDE) return PING_HIDE;
     if (ovl_blit_old()) ovl_make();
     int X0 = g_pic[0], Y0 = g_pic[1], W = g_pic[2] > 0 ? g_pic[2] : (int)V.extent.width, H = g_pic[3] > 0 ? g_pic[3] : (int)V.extent.height;
     int dot = H / 540 > 1 ? H / 540 : 1;              /* 2 px at 1080 (the owner: half the first size) */
-    if (g_in_fight && n == 2) {                        /* measured at 1280x720: stock icons P1 x 318-350, P2 x 812-860, row y 692-704: left of them, as under the portrait */
+    if (place == PING_FIGHT && n == 2) {               /* measured at 1280x720: stock icons P1 x 318-350, P2 x 812-860, row y 692-704: left of them, as under the portrait */
         static const float fx[2] = {0.243f, 0.628f};
         int dl = forced ? 3 : net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) "<n>f" after the ping, in the light text */
         {   static int said = -1; if (dl != said) { said = dl; printf("ping overlay: in the fight: pings %d / %d, input delay %s%s\n", ms[0], ms[1], df[0] ? df : "not shown", df[0] ? " shown next to each" : ""); fflush(stdout); } }
@@ -4555,11 +4600,13 @@ static void ldn_ping_draw(uint32_t index) {
             if (ms[i] == -2) continue;
             char t[16]; snprintf(t, sizeof t, "%d", ms[i] < 0 ? 0 : ms[i] > 999 ? 999 : ms[i]);
             if (ms[i] < 0) snprintf(t, sizeof t, "--");
-            int dw = df[0] ? 3 * dot + (int)strlen(df) * 6 * dot : 0, x = X0 + (int)(fx[i] * W) - ldn_ping_width(dot, t) - dw, y = Y0 + (int)(0.978f * H) - 7 * dot;
+            int dc = (int)strlen(df), nw = ldn_ping_width(dot, steady ? "000" : t); if (steady && dc < 2) dc = 2;      /* (steady: room for 3 digits and "<n>f", always) */
+            int dw = dc ? 3 * dot + dc * 6 * dot : 0, x = X0 + (int)(fx[i] * W) - nw - dw, y = Y0 + (int)(0.978f * H) - 7 * dot;
+            if (!*px) { *px = x; *py = y; }
             ldn_ping_item(index, x, y, dot, ms[i]);      /* the bottom on the stock icons' bottom (y 704 of 720) */
-            if (df[0]) ldn_ping_text(index, x + ldn_ping_width(dot, t) + 3 * dot, y, dot, df, 0);
+            if (df[0]) ldn_ping_text(index, x + nw + 3 * dot, y, dot, df, 0);
         }
-        return;
+        return PING_FIGHT;
     }
     for (int i = 0, row = 0; i < n; i++) {             /* top right: the room / character select keep their buttons top left */
         if (ms[i] == -2) continue;
@@ -4567,11 +4614,13 @@ static void ldn_ping_draw(uint32_t index) {
         if (ms[i] < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%d", ms[i] > 999 ? 999 : ms[i]);
         int dl = forced ? 3 : net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) as in the fight */
         int dw = df[0] ? 3 * dot + (int)strlen(df) * 6 * dot : 0;
-        int w = 3 * 6 * dot + ldn_ping_width(dot, t) + dw, x = X0 + W - w - W / 90, y = Y0 + H / 60 + row++ * 11 * dot;
+        int nw = ldn_ping_width(dot, steady ? "000" : t), w = 3 * 6 * dot + nw + dw, x = X0 + W - w - W / 90, y = Y0 + H / 60 + row++ * 11 * dot;
         ldn_ping_text(index, x, y, dot, p, 0);
         ldn_ping_item(index, x + 3 * 6 * dot, y, dot, ms[i]);
-        if (df[0]) ldn_ping_text(index, x + 3 * 6 * dot + ldn_ping_width(dot, t) + 3 * dot, y, dot, df, 0);
+        if (df[0]) ldn_ping_text(index, x + 3 * 6 * dot + nw + 3 * dot, y, dot, df, 0);
+        if (!*px) { *px = x; *py = y; }
     }
+    return PING_LIST;
 }
 static void vk_present2(void *arg, int progress);
 static LONG64 g_sg_said, sg_n, sg_used;            /* (SSBU_STALE_GUARD) the stale count last printed; stale pictures; the last picture shown again instead */

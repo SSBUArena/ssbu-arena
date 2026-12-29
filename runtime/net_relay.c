@@ -2102,6 +2102,10 @@ int net_ping_delay(void) {
     int rbn_started(void), rbn_delay(void);
     return rbn_started() ? rbn_delay() : 0;
 }
+int net_ping_match(void) { int rbn_started(void); return rbn_started(); }      /* a rollback match runs, its loading included */
+/* (29/12, SSBU_PING_STEADY, default 1; 0 = as before) the pings sit still: one place in a match (ping_place.h), a new number once a second at
+ * most, the last good one kept 5 s, the icon where it is whatever the digits (nvn_vk_draw.c ldn_ping_draw) */
+int net_ping_steady(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_PING_STEADY"); on = !(e && e[0] == '0'); } return on; }
 int net_ping_overlay(int *ms, int max) {
     if (!net_ping_on() || g_cfg <= 0 || !g_joined || max < 2) return 0;
     int rbn_started(void), rbn_local_player(void);
@@ -2112,7 +2116,7 @@ int net_ping_overlay(int *ms, int max) {
          * both players: each one's ping to the lobby said little in a match (the relay's path is what the inputs take) */
         int rbn_rtt_ms(void), rt = rbn_rtt_ms(), mode = own_side_mode();
         if (mode) { ms[me] = own_side_shown(rt); ms[1 - me] = mode == 2 ? peer_rtt(other) : -2; return 2; }      /* (0.2.68) each player his own side */
-        if (rt > 0) { ms[0] = ms[1] = rt; return 2; }
+        if (rt > 0 || (rt == 0 && net_ping_steady())) { ms[0] = ms[1] = rt; return 2; }      /* (0: under 1 ms, two PCs of one home; -1: none yet) */
         ms[me] = (int)g_ping; ms[1 - me] = peer_rtt(other);
         return 2;
     }
