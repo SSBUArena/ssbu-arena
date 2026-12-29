@@ -2,6 +2,7 @@
 
     python tools/dev/padfight.py run <out folder> [--mac | --linux] [--build <folder>] [--exe <name>] [--only 1,2,..]
     python tools/dev/padfight.py cmp <out folder A> <out folder B>
+    ... run with --env NAME=VALUE (may be repeated: a variable more for the game) and --frames <n> (shorter fights, for a check that is slow)
     ... run / cmp with --roster: 21 short fights of four fighters, the whole roster (no Mii Fighters), about 1 minute each
     ... run / cmp with --plain: fights 1 and 3 with the same bots and no rollback machinery at all (Linux)
     python tools/dev/padfight.py run <out folder> --net host:<port> | join:<address>:<port> [--mac]    fights 1 and 3 as a real network match (3 with a delay made by the game itself)
@@ -53,7 +54,7 @@ def text(p):
     return open(p, errors='replace').read() if os.path.exists(p) else ''
 
 
-def run(out, sysarg, build, exe, only):
+def run(out, sysarg, build, exe, only, more={}):
     out = os.path.abspath(out)
     build = os.path.abspath(build or os.path.join(ROOT, {'--mac': 'build-macos', '--linux': 'build-linux'}.get(sysarg, 'build')))
     bad = 0
@@ -79,6 +80,7 @@ def run(out, sysarg, build, exe, only):
             env['SSBU_RB_NET_PACE'] = '0'
         if not sysarg:
             env.update(SSBU_R1_GAMEDLL='ssbu_game_r1.dll', SSBU_NRO_BIN='nro_bin_eh_o2r1', SSBU_RB_TLS='2')
+        env.update(more)
         cmd = [sys.executable, os.path.join(ROOT, 'scripts', 'run.py'), '--build', build, '--userdata', at('userdata'), '--log', at('game.log'),
                '--seconds', '1200'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
         t = time.time()
@@ -96,6 +98,9 @@ def run(out, sysarg, build, exe, only):
             re.findall(r'RB NET report: \d+ real frames, (\d+) rollbacks', x), impossible), flush=True)
         for w in re.findall(r'^.*(?:game code:|floating point mode|PAD CHECK|pad check of).*$', y, re.M)[:6]:
             print('   ', w[:240])
+        for k in ('RB NET TIMING work per tick without rollback', 'RB NET TIMING work per tick with rollback', 'captures, .*planted', 'marks OFF|MARK: the game|MARK AUDIT: (?:needs|the learned)'):
+            for w in re.findall(r'^.*(?:%s).*$' % k, x, re.M)[-1:]:      # (what a rollback costs, over the whole fight; SSBU_RB_MARK_AUDIT's count)
+                print('   ', w[:300])
     with zipfile.ZipFile(os.path.join(out, 'result.zip'), 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('system.txt', platform.platform())
         for i in range(1, len(FIGHTS) + 1):
@@ -219,7 +224,7 @@ def cmp(a, b):
 
 def main():
     a = sys.argv[1:]
-    global PLAIN
+    global PLAIN, FRAMES
     if '--plain' in a:
         a.remove('--plain')
         PLAIN = True
@@ -239,7 +244,10 @@ def main():
             print(__doc__)
             return 2
         return net(opt('--net'), a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x], opt('--seat'))
-    return run(a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x])
+    if '--frames' in a:
+        FRAMES = int(opt('--frames'))
+    more = dict(a[i + 1].split('=', 1) for i, x in enumerate(a) if x == '--env')
+    return run(a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x], more)
 
 
 if __name__ == '__main__':
