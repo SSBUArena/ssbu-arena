@@ -2022,6 +2022,12 @@ static void decoder_ctor(Ctx *c) {                    /* Decoder(DecoderType, De
  * With no block, Flush here only empties the lists (what it does before the rebuild), under the object's mutex. */
 static ImportFn g_orig_aout_flush, g_mtx_lock, g_mtx_unlock;
 static long long g_aout_flush_empty;
+static void aout_lists_empty(Ctx *c, uint64_t o) {      /* the object's mutex held */
+    for (int l = 112; l <= 136; l += 24) {
+        for (uint64_t b = rd64(o + l), e = rd64(o + l + 8); b < e; b += 64) if (rd8(b + B_OWNS)) buf_release(c, b);
+        wr64(o + l + 8, rd64(o + l));
+    }
+}
 static void aout_flush_hook(Ctx *c, void *user) {
     (void)user;
     uint64_t o = c->x[0];
@@ -2030,23 +2036,52 @@ static void aout_flush_hook(Ctx *c, void *user) {
     int empty = rd64(o + 56) == 0;
     if (empty) {
         wr64(o + 96, rd64(o + 88));                       /* pending outputs dropped */
-        for (uint64_t b = rd64(o + 112), e = rd64(o + 120); b < e; b += 64) if (rd8(b + B_OWNS)) buf_release(c, b);
-        wr64(o + 120, rd64(o + 112));
-        for (uint64_t b = rd64(o + 136), e = rd64(o + 144); b < e; b += 64) if (rd8(b + B_OWNS)) buf_release(c, b);
-        wr64(o + 144, rd64(o + 136));
+        aout_lists_empty(c, o);
     }
     t = *c; t.x[0] = o + 184; g_mtx_unlock(&t);
     if (!empty) { g_orig_aout_flush(c); return; }
     if (++g_aout_flush_empty <= 3) printf("movie: audio output Flush before its Init (no pool block): lists emptied, no pool built\n");
 }
+/* Close [0x71036f5e50] frees the decoder output the object is part-way through (+160) and zeroes that pointer under the mutex; the pool
+ * is emptied by the call after it, without the mutex. When a movie starts over (Start with both tracks at their end) the player's
+ * event thread keeps running: an audio output that arrives between the two calls finds free buffers and no such output, and the
+ * output handler [0x71036f5170] reads through the null pointer (address 0x28 or 0x4: the title screen's movie, a few seconds after
+ * the start, on a busy PC; OpenSmash Ultimate ba72ab38). Here Close empties the lists first, under the mutex, as the next call
+ * does anyway: with no free buffer listed the handler returns at once, and only Init lists buffers again.
+ * SSBU_MOVIE_CLOSE_FIX=0: as before. TEST ONLY, SSBU_MOVIE_TEST_CLOSE_WAIT=<ms>: that long between the two calls. */
+static ImportFn g_orig_aout_close;
+static int g_aout_close_fix, g_aout_close_wait;
+static void aout_close_hook(Ctx *c, void *user) {
+    (void)user;
+    uint64_t o = c->x[0];
+    if (o && g_aout_close_fix) {
+        Ctx t = *c; t.x[0] = o + 184; g_mtx_lock(&t);
+        aout_lists_empty(c, o);
+        t = *c; t.x[0] = o + 184; g_mtx_unlock(&t);
+    }
+    g_orig_aout_close(c);
+    if (g_aout_close_wait) { printf("movie: TEST: audio output closed (fix %s), %d ms before the next call\n", g_aout_close_fix ? "on" : "off", g_aout_close_wait); fflush(stdout); Sleep((DWORD)g_aout_close_wait); }
+}
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);      /* fighter_sdk\hook_host.c (in nnro.c) */
+static int env_not_0(const char *name) { const char *v = getenv(name); return !(v && v[0] == '0'); }
+static void aout_close_install(void) {
+    if (g_game_build != GAME_13_0_5) return;              /* the one version Arena plays; the addresses are only in its table */
+    const char *w = getenv("SSBU_MOVIE_TEST_CLOSE_WAIT");
+    g_aout_close_fix = env_not_0("SSBU_MOVIE_CLOSE_FIX"); g_aout_close_wait = w ? atoi(w) : 0;
+    if (!g_aout_close_fix && !g_aout_close_wait) return;
+    int id = g_mtx_lock && g_mtx_unlock ? hook_install(GA(0x71036f5e50ULL), aout_close_hook, NULL, &g_orig_aout_close) : 0;
+    if (!id) printf("movie: WARNING the audio output Close guard is not installed\n");
+}
 static void aout_hooks(void) {
     static int done; if (done++) return;
     if (getenv("SSBU_MOVIE_NO_FLUSH_GUARD")) return;
     g_mtx_lock = import_lookup("_ZNSt3__15mutex4lockEv"); g_mtx_unlock = import_lookup("_ZNSt3__15mutex6unlockEv");
     int id = hook_install(GA(0x71036f6070ULL), aout_flush_hook, NULL, &g_orig_aout_flush);
     if (!id || !g_mtx_lock || !g_mtx_unlock) printf("movie: WARNING the audio output Flush guard is not installed (hook %d, mutex %d)\n", id, g_mtx_lock && g_mtx_unlock);
+    aout_close_install();
 }
+
+void movie_hooks_start(void) { aout_hooks(); }       /* hook_start (fighter_sdk\hook_host.c), before the game starts: no thread is in a hooked function yet */
 
 /* ---------------------------------------------------------------- free functions */
 static void movie_SetAllocator(Ctx *c) {              /* (alloc, free, realloc, user) */

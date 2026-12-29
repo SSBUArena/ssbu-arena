@@ -195,6 +195,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x36f2814, 0x36f2dc4},     /* call site (os_threads.c) */
     {0x36f2c00, 0x36f31b0}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
     {0x36f2d40, 0x36f32f0}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
+    {0x36f5e50, 0x36f6400},     /* movie audio output Close (nnmovie_mf.c) */
     {0x36f6070, 0x36f6620},     /* movie audio output Flush (nnmovie_mf.c), 0x114 bytes, the same in both */
     {0x36f7410, 0x36f79c0}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
     {0x3724a80, 0x3725030}, /* task tree walker (r1_ring.c, profile 2) */
