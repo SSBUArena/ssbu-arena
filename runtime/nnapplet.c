@@ -807,7 +807,8 @@ int nnapplet_selftest(Ctx *c) {
  *   0x7101a1fa30 (mode, panel, new type)     the network check / request made first when the screen's mode (+ 0x170) is 1
  *   0x7101a028b0 (panel object, type)        the setter (stores + 0x1f8; type 3 also clears the fighter): the last stop
  * Each gets type 3 where 2 was asked, so the game itself makes the panel "none" (layout, fighter, controller) and an amiibo
- * panel is never made. 13.0.4 only (the Arena build); SSBU_AMIIBO_PANEL=1 leaves the game's cycle as it is (tests). */
+ * panel is never made. 13.0.5 has the same code at the same addresses (29/12, whole functions compared on a real dump); each function's
+ * fingerprint is looked at first and nothing is hooked when one is not the known code. SSBU_AMIIBO_PANEL=1 leaves the game's cycle as it is (tests). */
 #include "hostrt.h"
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);
 static ImportFn g_na_change_orig, g_na_request_orig, g_na_set_orig;
@@ -821,12 +822,13 @@ static void na_set(Ctx *c, void *user) { (void)user; if ((uint32_t)c->x[1] == 2)
 static DWORD WINAPI na_thread(LPVOID arg) {
     (void)arg;
     for (int i = 0; i < 6000 && g_game_build < 0; i++) Sleep(10);
-    if (g_game_build != GAME_13_0_4) { printf("amiibo panel: not 13.0.4: the game's own player-type cycle (with amiibo)\n"); fflush(stdout); return 0; }
+    uint64_t f1 = GA(0x7101a1dbf0ull), f2 = GA(0x7101a1fa30ull), f3 = GA(0x7101a028b0ull); int ga_code_check(uint64_t r);
+    if (ga_code_check(f1) != 1 || ga_code_check(f2) != 1 || ga_code_check(f3) != 1) { printf("amiibo panel: not the known code on game %s: the game's own player-type cycle (with amiibo)\n", game_build_name()); fflush(stdout); return 0; }
     for (int i = 0; i < 6000; i++) {                       /* the hook table answers once the game's function table is set up */
-        int a = hook_install(0x7101a1dbf0ull, na_change, NULL, &g_na_change_orig);
+        int a = hook_install(f1, na_change, NULL, &g_na_change_orig);
         if (!a) { Sleep(10); continue; }
-        int b = hook_install(0x7101a1fa30ull, na_request, NULL, &g_na_request_orig);
-        int s = hook_install(0x7101a028b0ull, na_set, NULL, &g_na_set_orig);
+        int b = hook_install(f2, na_request, NULL, &g_na_request_orig);
+        int s = hook_install(f3, na_set, NULL, &g_na_set_orig);
         printf("amiibo panel: amiibo taken out of the fighter select's player types (hooks %d %d %d)\n", a, b, s); fflush(stdout);
         return 0;
     }
