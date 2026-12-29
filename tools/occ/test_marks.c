@@ -1,7 +1,8 @@
 /* The mark routines (occ_marks.S) beside runtime.h's own stores. For every size, at every offset of a page's start and end,
  * inside and outside both windows and over their ends, with the value there already, one byte of it different and r1_mcmp 0
- * and 1: the same bytes of memory, the same map bytes, and every register but r10, r11 (xmm5 for 16 bytes) as it was. And on a
- * read-only page (the ring's, until their first write): the store faults, changed or not, and the mark is there by then.
+ * and 1: the same bytes of memory, the same marks, and every register but r10, r11 (xmm5 for 16 bytes) as it was. And on a
+ * read-only page (the ring's, until their first write): the modules' store faults, changed or not, and the mark is there by then;
+ * the game DLL's faults when it changes something, and its mark (one byte for 256 bytes: runtime.h R1_BT) comes after it.
  * tools/occ/test_marks.py builds it with the game DLL's flags and the script modules', and with planted faults. */
 #include <windows.h>
 #include <stdio.h>
@@ -23,7 +24,19 @@ typedef struct { uint64_t r[16]; uint8_t x[16][16]; } Regs;   /* r[4] (rsp) unus
 void occ_test_call(Regs *in, Regs *out, void (*fn)(void));    /* test_marks.py's stub: loads, calls, stores */
 
 enum { PAGES = 6, MAPS = 64 };
-static uint8_t *area[2], maps[2][MAPS], page[2][PAGES * 4096];
+#ifdef R1_GAMEDLL                                             /* the marks: the table's bytes of each area's blocks, some before and some after */
+static uint8_t *area[2];
+enum { BLOCKS = PAGES * 16 };
+typedef uint8_t Marks[2][BLOCKS + 32];
+static uint8_t *mark_at(int w) { return R1_BT_OF((uint64_t)(uintptr_t)area[w]) - 16; }
+static void marks_get(uint8_t *m) { for (int w = 0; w < 2; w++) memcpy(m + w * (BLOCKS + 32), mark_at(w), BLOCKS + 32); }
+static void marks_clear(void) { for (int w = 0; w < 2; w++) memset(mark_at(w), 0, BLOCKS + 32); }
+#else
+static uint8_t *area[2], maps[2][MAPS];
+typedef uint8_t Marks[2][MAPS];
+static void marks_get(uint8_t *m) { memcpy(m, maps, sizeof maps); }
+static void marks_clear(void) { memset(maps, 0, sizeof maps); }
+#endif
 static long long done, bad;
 
 static void ref(int kind, uint64_t a, const uint8_t *v) {
@@ -48,39 +61,52 @@ static int size_of(int kind) { return kind < 8 ? 1 << (kind & 3) : 16; }
 
 static void one(int kind, int w, uint32_t off, const uint8_t *v) {
     uint64_t a = (uint64_t)(uintptr_t)area[w] + off; uint32_t from = off > 64 ? off - 64 : 0, len = 192;
-    uint8_t before[192], r[192], m[2][MAPS];
-    memcpy(before, area[w] + from, len); memset(maps, 0, sizeof maps);
-    ref(kind, a, v); memcpy(r, area[w] + from, len); memcpy(m, maps, sizeof m);
-    memcpy(area[w] + from, before, len); memset(maps, 0, sizeof maps);
-    ours(kind, a, v);
+    uint8_t before[192], r[192]; Marks m, mine;
+    memcpy(before, area[w] + from, len); marks_clear();
+    ref(kind, a, v); memcpy(r, area[w] + from, len); marks_get(m[0]);
+    memcpy(area[w] + from, before, len); marks_clear();
+    ours(kind, a, v); marks_get(mine[0]);
+#ifdef R1_GAMEDLL                                             /* and against what they are for: the block of the first byte, when a byte changed; nothing else */
+    int n = size_of(kind), marked = (kind >= 4 && kind < 8) || memcmp(before + (off - from), v, (size_t)n); Marks want; memset(want, 0, sizeof want);
+    if (marked) want[w][16 + (off >> 8)] = 1;
+    if (memcmp(want, m, sizeof m) && ++bad < 20) printf("kind %d, offset %x: runtime.h's own marks are wrong\n", kind, off);
+#endif
     done++;
-    if (memcmp(r, area[w] + from, len) || memcmp(m, maps, sizeof m)) {
-        if (++bad < 20) printf("kind %d (%d bytes), window %d, offset %x, r1_mcmp %d: %s\n", kind, size_of(kind), w + 1, off, r1_mcmp, memcmp(m, maps, sizeof m) ? "other pages marked" : "other bytes in memory");
+    if (memcmp(r, area[w] + from, len) || memcmp(m, mine, sizeof m)) {
+        if (++bad < 20) printf("kind %d (%d bytes), window %d, offset %x, r1_mcmp %d: %s\n", kind, size_of(kind), w + 1, off, r1_mcmp, memcmp(m, mine, sizeof m) ? "other marks" : "other bytes in memory");
     }
     memcpy(area[w] + from, before, len);
 }
 
 /* the order: on a read-only page the store faults; what the maps have by then */
-static uint8_t seen[2][MAPS]; static volatile int faults;
+static Marks seen; static volatile int faults;
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
     uint64_t at = e->ExceptionRecord->ExceptionInformation[1]; DWORD old;
     if (e->ExceptionRecord->ExceptionInformation[0] != 1 || faults > 4) return EXCEPTION_CONTINUE_SEARCH;
-    if (!faults++) memcpy(seen, maps, sizeof seen);
+    if (!faults++) marks_get(seen[0]);
     return VirtualProtect((void *)(uintptr_t)(at & ~0xFFFull), 4096, PAGE_READWRITE, &old) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 static void order(int kind, int w, uint32_t off, int change) {
-    uint8_t v[16], keep[16], first[2][MAPS]; DWORD old; int f1;
+    uint8_t v[16], keep[16]; Marks first, after; DWORD old; int f1;
     for (int k = 0; k < 2; k++) {
         memcpy(keep, area[w] + off, 16); memcpy(v, keep, 16); v[0] ^= (uint8_t)change;
-        memset(maps, 0, sizeof maps); memset(seen, 0, sizeof seen); faults = 0;
+        marks_clear(); memset(seen, 0, sizeof seen); faults = 0;
         VirtualProtect(area[w] + (off & ~0xFFFu), 4096, PAGE_READONLY, &old);
         if (!k) { ref(kind, (uint64_t)(uintptr_t)area[w] + off, v); memcpy(first, seen, sizeof first); f1 = faults; }
-        else ours(kind, (uint64_t)(uintptr_t)area[w] + off, v);
+        else { ours(kind, (uint64_t)(uintptr_t)area[w] + off, v); marks_get(after[0]); }
         VirtualProtect(area[w] + (off & ~0xFFFu), 4096, PAGE_READWRITE, &old); memcpy(area[w] + off, keep, 16);
     }
     done++;
-    if (f1 != faults || memcmp(first, seen, sizeof seen)) { if (++bad < 20) printf("kind %d, window %d, offset %x: the marks at the store's fault are others (%d, %d faults)\n", kind, w + 1, off, f1, faults); }
+#ifdef R1_GAMEDLL
+    int made = change || (kind >= 4 && kind < 8), over = (off & 0xFFF) + (uint32_t)size_of(kind) > 4096; (void)f1; (void)first;
+    if (!over && ((faults > 0) != made || seen[w][16 + (off >> 8)] || after[w][16 + (off >> 8)] != made)) { if (++bad < 20) printf("kind %d, window %d, offset %x: on a read-only page %d faults, mark before %d, after %d\n", kind, w + 1, off, faults, seen[w][16 + (off >> 8)], after[w][16 + (off >> 8)]); }
+    if (0) {
+#else
+    (void)after;
+    if (f1 != faults || memcmp(first, seen, sizeof seen)) {
+#endif
+        if (++bad < 20) printf("kind %d, window %d, offset %x: the marks at the store's fault are others (%d, %d faults)\n", kind, w + 1, off, f1, faults); }
 }
 
 /* occ_target beside runtime.h's call_indirect of one site, its cache word empty, right, and wrong in each part. */
@@ -110,13 +136,26 @@ static void targets(void) {}
 int main(void) {
     targets();
     area[0] = VirtualAlloc(0, PAGES * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#ifdef R1_GAMEDLL
+    area[0] = VirtualAlloc((void *)(uintptr_t)R1_LOW, 1 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); if (area[0]) area[0] += 0x10000;
+    area[1] = VirtualAlloc((void *)0x7100000000ull, 1 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); if (area[1]) area[1] += 0x10000;
+#else
     area[1] = VirtualAlloc((void *)0x7100000000ull, PAGES * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#endif
     if (!area[0] || !area[1]) { printf("no memory at 0x7100000000\n"); return 2; }
     for (int w = 0; w < 2; w++) for (int k = 0; k < PAGES * 4096; k++) area[w][k] = (uint8_t)(k * 7 + k / 251);
+#ifdef R1_GAMEDLL
+    if (VirtualAlloc((void *)(uintptr_t)R1_BT, R1_BT_BYTES, MEM_RESERVE, PAGE_READWRITE) != (void *)(uintptr_t)R1_BT) { printf("no memory for the marks\n"); return 2; }
+    for (int w = 0; w < 2; w++) if (!VirtualAlloc((void *)((uintptr_t)mark_at(w) & ~(uintptr_t)4095), 8192, MEM_COMMIT, PAGE_READWRITE)) { printf("no memory for the marks\n"); return 2; }
+#else
     /* window 1: the area's pages 1 to 3 (what is before and after is outside); window 2: its first 3 pages and a bit */
     r1_m1 = maps[0] + 8; r1_m2 = maps[1] + 8; r1_lo1 = (uint64_t)(uintptr_t)area[0] + 4096;
+#endif
     AddVectoredExceptionHandler(1, on_fault);
     for (int win = 0; win < 3; win++) {
+#ifdef R1_GAMEDLL
+        if (win == 0) continue;                               /* (no windows here: 1 = page ends, 2 = every offset) */
+#endif
         r1_n1 = win == 0 ? 0 : win == 1 ? 3 * 4096 : 3 * 4096 + 0x208; r1_n2 = win == 0 ? 0 : win == 1 ? 3 * 4096 : 2 * 4096 + 0x208;
         for (r1_mcmp = 0; r1_mcmp < 2; r1_mcmp++) for (int w = 0; w < 2; w++) for (int kind = 0; kind < 13; kind++) {
             int n = size_of(kind); uint8_t v[16];

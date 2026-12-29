@@ -257,7 +257,7 @@ static Ctx *new_ctx(uint64_t stack_top) {
     Ctx *c = _aligned_malloc(sizeof *c, 16);
     memset(c, 0, sizeof *c);
     c->x[31] = stack_top & ~15ull;
-    c->tpidr = (uint64_t)VirtualAlloc(NULL, 0x10000, MEM_RESERVE | MEM_COMMIT | OS_WW, PAGE_READWRITE);      /* (Arena perf) OS_WW: the rollback ring asks which pages were written */
+    c->tpidr = (uint64_t)r1_low_alloc(R1_PUT_SMALL, 0x10000, MEM_RESERVE | MEM_COMMIT | OS_WW, PAGE_READWRITE);      /* (Arena perf) OS_WW: the rollback ring asks which pages were written */
     return c;
 }
 

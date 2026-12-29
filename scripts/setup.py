@@ -89,7 +89,7 @@ WOF_OBJ_DIRS = ('obj_r1', 'obj_r1_big', NRO_OBJ)
 # own compiler (tools/occ, staged as work\occ only then; its objects in work\<OCC_OBJ>), clang gets the others. The switch is part of
 # the DLL's game code (tools/lifter/game_code.py): a build with it and one without it do not play together.
 OCC_OBJ = 'obj_occ'
-OCC_SETTINGS = ('RECOMP_OCC_LIST', 'RECOMP_OCC_COUNT', 'RECOMP_OCC_REFUSE')
+OCC_SETTINGS = ('RECOMP_OCC_LIST', 'RECOMP_OCC_COUNT', 'RECOMP_OCC_REFUSE', 'RECOMP_OCC_INL')
 
 
 # what our compiler does not stand for (occ_build.py flags()): with one of these in the environment the default is off
@@ -1192,13 +1192,20 @@ def occ_env(cx):
                                           RECOMP_NRO_COVERAGE_LIST=os.path.join(cx.work, OCC_OBJ, 'coverage_nro.txt'))
 
 
+def marks_env(on, gamedll=False):
+    """The game's code marks what it writes, for the rollback (runtime.h R1_BT). gamedll: the C of main as on Windows (R1_GAMEDLL)."""
+    d = ' -DR1_GAMEDLL' if gamedll else ''
+    return {} if not on else dict({'RECOMP_SHIM': 'game_shim_r1.c', 'RECOMP_CFLAGS': '-DR1_MARK', 'RECOMP_DATA_CFLAGS': '-DR1_MARK' + d, 'RECOMP_R1': '1'},
+                                  **({'RECOMP_R1_GAMEDLL': '1'} if gamedll else {}))
+
+
 def build_env(cx):
-    if cx.linux:
+    if cx.linux:                 # (RECOMP_LINUX_MARKS: off until the rollback engine runs there, r1_state.c; nothing reads the marks before)
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='linux', RECOMP_INLINE=inline_flag(cx),
-                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **occ_env(cx))
+                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_LINUX_MARKS', '0') != '0', gamedll=True), **occ_env(cx))
     if cx.mac:
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='macos', RECOMP_INLINE=inline_flag(cx),
-                      RECOMP_LIFT_JOBS=str(cx.lift_jobs))
+                      RECOMP_LIFT_JOBS=str(cx.lift_jobs), **marks_env(os.environ.get('RECOMP_MAC_MARKS') != '0'))      # (0: the rollback finds the pages by their protection)
     # FFMPEG_ROOT: build.py compiles the movie fallback (mf_ffmpeg.c) with the headers install.py put in deps\ffmpeg
     # (Arena) one build: the game DLL and the script modules with the rollback page marks (R1_MARK), the exe with the
     # marked C++ runtime (RECOMP_R1); the generated sources are the same (gen_eh_o2, gen_nro_eh_o2). (rb-8ms) RECOMP_R1_GAMEDLL: the game's
@@ -1454,6 +1461,7 @@ def link_linux(cx):
     for f in (LINUX_EXE, 'ssbu_glslang.so', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
+    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out (as on Windows)
     say('  %s %.1f MB, ssbu_glslang.so, %s beside it' % (LINUX_EXE, os.path.getsize(os.path.join(cx.work, LINUX_EXE)) / 1048576.0, game_lib(cx)))
 
 
@@ -1471,6 +1479,7 @@ def link_mac(cx):
     seed = os.path.join(REPO, 'tools', 'vk', 'pipes_seed_mac.bin')      # the pipelines a fight uses (nvn_vk_m4.c "THE MAC'S LIST")
     if os.path.isfile(seed):
         shutil.copy2(seed, os.path.join(cx.work, 'pipes_seed_mac.bin'))
+    shutil.copy2(os.path.join(REPO, 'tools', 'vk', 'prog_skip.bin'), os.path.join(cx.work, 'prog_skip.bin'))      # the programs the shader preparation leaves out (as on Windows and Linux)
     for f in (LINUX_EXE, 'ssbu_glslang.dylib', game_lib(cx)):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)

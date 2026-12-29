@@ -377,7 +377,10 @@ static RbhMsg g_lay_mine;
  * the joiner's CHOICE carries its own mode the same way (logged). Both picks go with the LAYOUT message of the room match, in
  * RbhMatch.ctx_stage (not used by a LAYOUT otherwise): 'S' 'Q' 2, then 2 ui_chara ids and 2 colours. Without the mode nothing of
  * this runs: pad0 stays 0 and a room match is the 1-on-1 of before. SSBU_BATTLE_ARENA=1 (test): the mode on from the start;
- * SSBU_BATTLE_ARENA_SQUAD=<fighter>,<fighter> (test): the picks. */
+ * SSBU_BATTLE_ARENA_SQUAD=<fighter>,<fighter> (test): the picks.
+ * (next Arena) Battle Arena is taken out: the mode cannot be turned on, by an older menu's tile or by a room, unless
+ * SSBU_BATTLE_ARENA is set (1: on from the start, 2: allowed, off at the start). */
+int rbn_ba_allowed(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_BATTLE_ARENA"); v = e && (e[0] == '1' || e[0] == '2'); } return v; }
 static volatile LONG g_ba_mode = -1; static uint64_t g_ba_pick[2]; static uint8_t g_ba_pick_col[2]; static volatile LONG g_ba_picked;
 static int g_sq_agreed; static uint8_t g_ba_sent[0xb0]; static uint8_t g_lay_peer_sq[0xb0]; static volatile LONG g_lay_peer_sq_ok;
 static uint64_t hs_rand(void);
@@ -393,7 +396,7 @@ static void ba_init(void) {
 }
 int rbn_ba_mode(void) { ba_init(); return (int)g_ba_mode; }
 void rbn_ba_set_mode(int m) {
-    ba_init();
+    ba_init(); if (!rbn_ba_allowed()) m = 0;
     if (InterlockedExchange(&g_ba_mode, m) != m) { printf("[squad] Battle Arena mode %s\n", m == 1 ? "on (Battle Arena tile)" : m == 2 ? "on (joined a Battle Arena room)" : "off"); fflush(stdout); }
 }
 void rbn_ba_set_pick(int slot, uint64_t chara, uint8_t colour) { ba_init(); if (slot < 0 || slot > 1) return; g_ba_pick[slot] = chara; g_ba_pick_col[slot] = colour; g_ba_picked = 1; }

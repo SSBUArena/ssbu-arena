@@ -46,9 +46,7 @@ static volatile LONG64 g_read_retry;                    /* nnfs.c read_at: reads
 typedef struct { uint64_t off; char mod[40]; long long n; } LsW;
 static LsW g_ls_w[64]; static int g_ls_nw; static SRWLOCK g_ls_wlock = SRWLOCK_INIT;
 static int ls_marked_dll(void) {                         /* a game DLL with store marks is loaded (mark_bind's names) */
-    const char *dn = getenv("SSBU_R1_GAMEDLL");
-    HMODULE m = GetModuleHandleA(dn && dn[0] ? dn : "ssbu_game_r1.dll");
-    if (!m && !(dn && dn[0])) m = GetModuleHandleA("ssbu_game_p15r1.dll");
+    HMODULE m = mark_dll();
     return m && GetProcAddress(m, "r1_m1") != NULL;
 }
 static int ls_on(void) {

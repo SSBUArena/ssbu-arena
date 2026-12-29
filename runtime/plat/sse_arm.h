@@ -15,6 +15,7 @@ static inline __m128i _mm_set1_epi32(int a) { return SSE_OF32(vdupq_n_u32((uint3
 static inline __m128i _mm_setzero_si128(void) { return vdupq_n_u8(0); }
 static inline __m128i _mm_loadu_si128(const __m128i *p) { return vld1q_u8((const uint8_t *)p); }
 static inline void _mm_storeu_si128(__m128i *p, __m128i v) { vst1q_u8((uint8_t *)p, v); }
+static inline __m128i _mm_or_si128(__m128i a, __m128i b) { return vorrq_u8(a, b); }
 static inline __m128i _mm_xor_si128(__m128i a, __m128i b) { return veorq_u8(a, b); }
 static inline __m128i _mm_add_epi64(__m128i a, __m128i b) { return SSE_OF64(vaddq_u64(SSE_U64(a), SSE_U64(b))); }
 static inline __m128i _mm_add_epi32(__m128i a, __m128i b) { return SSE_OF32(vaddq_u32(SSE_U32(a), SSE_U32(b))); }

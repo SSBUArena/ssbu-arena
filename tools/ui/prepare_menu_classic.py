@@ -1,6 +1,6 @@
 """The classic Arena menu: the game's own menus (main menu and its sub-menus) with their layout, buttons and navigation,
 recoloured in the Arena palette (menu_recolor.py), the right-hand side bar hidden, and the main menu's buttons given
-the Arena destinations (menu_actions_classic.py): Smash, Battle Arena, Online Ranked, Online LDN, Settings (the Vault)
+the Arena destinations (menu_actions_classic.py): Smash, Spirits (closed), Online Ranked, Online LDN, Settings (the Vault)
 and Exit (the eShop button). A loose-file override built from the owner's
 dump (nothing of the game in this repository), like prepare_menu.py.
 
@@ -43,7 +43,7 @@ FOOTER = 'ui/layout/menu/main_menu_footer/main_menu_footer/layout.arc'
 MESSAGES = 'ui/message/msg_menu.msbt'
 SCRIPTS = 'ui/script/menu/main/'
 MARKER = 'arena_menu.json'      # (0.2.50) written last: the launcher (Core.ArenaMenuOk) checks the files it names
-MARKER_VERSION = 6              # (0.2.53) 2: the elo texts below too; (22/11) 3: the Peak / Mastery Points labels; 4: the rank emblems; 5: the label slot; 6: the tile "Online Matchmaking" named "Online Ranked" again (the launcher makes the menu again for an older marker)
+MARKER_VERSION = 7              # (0.2.53) 2: the elo texts below too; (22/11) 3: the Peak / Mastery Points labels; 4: the rank emblems; 5: the label slot; 6: the tile "Online Matchmaking" named "Online Ranked" again; 7: Spirits again instead of Battle Arena (the launcher makes the menu again for an older marker)
 # (0.2.53, ranked elo per fighter, PHASE 2: on by default since 0.2.54) with SSBU_ONLINE_ELO_UI (=0 off) the game's own Global Smash Power panel shows the
 # elo (runtime online_elo.c) and its name becomes "Arena Elo". Written from the player's own message files into characters/arena_elo_text
 # (beside arena_menu), a folder the loose-file layer leaves out with SSBU_ONLINE_ELO_UI=0 (the game's own texts). Labels read off the game's msg_common / msg_melee (results item, the
@@ -79,10 +79,10 @@ EDIT_MAIN = {
 # layout) are centred on the new tiles.
 RIGHT_EDGE = 690                                     # LDN's and Online Ranked's right edge
 COL_LEFT, COL_RIGHT = 719, 940                       # the Settings / Exit column
-TOP, MID_BOTTOM, LOW_TOP, BOTTOM = 423, -66, -95, -434   # Smash's top and bottom, Battle Arena's top and bottom
-# (0.2.8, measured at 1920 x 1080, 1 unit = 1 pixel: Smash's and Battle Arena's tiles are the game's, their gap 29; every
-# other gap made 29 too: Settings and Exit 29 right of LDN and Online Ranked, Online Ranked 29 right of Battle Arena, and
-# the lower row level with Battle Arena. The gaps were 29 / 49 / 52 between the rows and 30 / 42 between the columns)
+TOP, MID_BOTTOM, LOW_TOP, BOTTOM = 423, -66, -95, -434   # Smash's top and bottom, Spirits' top and bottom
+# (0.2.8, measured at 1920 x 1080, 1 unit = 1 pixel: Smash's and Spirits' tiles are the game's, their gap 29; every
+# other gap made 29 too: Settings and Exit 29 right of LDN and Online Ranked, Online Ranked 29 right of Spirits, and
+# the lower row level with Spirits. The gaps were 29 / 49 / 52 between the rows and 30 / 42 between the columns)
 CIRCLE_X = 6                                         # the centre circle's x (the centre of Smash's cut, measured)
 LDN_PANE = (2 * CIRCLE_X + 514, 178, 1000, 560)      # Smash's mask (-514, 178) mirrored about the circle
 LDN_LEFT = 2 * CIRCLE_X + 45                         # (Smash's visible right edge is -45)
@@ -94,10 +94,10 @@ EXIT_CURSOR = 14                                     # Exit's bright border: 7 o
 CURSOR_BAND = 19                                     # the bright band's width (Smash's cursor's, measured)
 ESHOP_GROUP = (158, -615)                            # the eShop group's offset (Exit's panes are inside it)
 LDN_X = 515                                          # LDN's button (its icon and name), right of the centre circle
-RANKED_LEFT = -106                                   # Online Ranked's visible left edge (Battle Arena's right edge is -136)
+RANKED_LEFT = -106                                   # Online Ranked's visible left edge (Spirits' right edge is -136)
 SETTINGS_BG = 105
 LDN_LINE = -45                                       # Online / LDN: the gap between the lines 60% smaller (measured)
-RING = (6, 36, 280)                                  # the centre circle's ring: Battle Arena's cut (centre, radius; measured)
+RING = (6, 36, 280)                                  # the centre circle's ring: Spirits' cut (centre, radius; measured)
 FONT = [62, 146.9]                                   # every tile's name: Online Ranked's height, narrower
 _lx, _ly, _lw, _lh = (LDN_LEFT + RIGHT_EDGE) / 2, (TOP + MID_BOTTOM) / 2, RIGHT_EDGE - LDN_LEFT, TOP - MID_BOTTOM
 _sx, _sy, _sw, _sh = SET_PANE
@@ -175,20 +175,20 @@ EDIT_MAIN['main_menu_lct_center_00.bflyt'] = {
     'sel_csr_blink_07': {'size': [_sw + 50, _sh + 59]}, 'sel_csr_hl_00_add_06': {'size': [_sw + 50, _sh + 59]},
     'sel_csr_hl_01_add_06': {'size': [_sw + 50, _sh + 59]},
     'collection_crs_00': {'pos': [_sx - 9, _sy - 27.5], 'size': [_sw + 60, _sh + 69]},
-    # Battle Arena's (the game's) reached 29 below its tile (the game's footer used to cover it) and 6 too far right
+    # Spirits' (the game's) reached 29 below its tile (the game's footer used to cover it) and 6 too far right
     'spirits_crs_square_00': {'pos': [-561 - 3, -306 + 11.5]},
     **{w: {'size': [911 - 6, 426 - 21]} for w in ('sel_csr_blink_00', 'sel_csr_hl_00_add_00', 'sel_csr_hl_01_add_00')},
     'spirit_crs_00': {'pos': [-566 - 3, -305 + 11.5], 'size': [916 - 6, 426 - 21]},
     # the pointer from the centre circle to the selected tile (white tab, its black backing, the arrow): LDN's is
-    # Smash's mirrored, Online Ranked's Battle Arena's mirrored (x 0 is the circle's centre in this layout; measured on
-    # screen: Ranked's tab centre (201, -156) mirrors Battle Arena's (-182, -154) about the circle's centre x 8)
+    # Smash's mirrored, Online Ranked's Spirits' mirrored (x 0 is the circle's centre in this layout; measured on
+    # screen: Ranked's tab centre (201, -156) mirrors Spirits' (-182, -154) about the circle's centre x 8)
     # (each quad mirrored about its centre: the white tabs are anchored at a corner, made centred here)
     **{pane: {'material_like': ['main_menu_lct_center_00.bflyt', like], 'texture_uv': True, 'pos': pos, 'size': size,
               'scale': [-1, 1], 'origin': 0}
        for pane, like, pos, size in (('pic_02', 'pic_00', [176, 101], [260, 412]),
                                      ('pic_03', 'pic_01', [204, -194], [132, 132]), )},
     'other_arrow': {'rotate': 180 + 27.2},
-    # (their black backings, Smash's and Battle Arena's mirrored, covered the new tiles' names: none)
+    # (their black backings, Smash's and Spirits' mirrored, covered the new tiles' names: none)
     'black_07': {'scale': [0, 0]}, 'black_00': {'scale': [0, 0]},
     # (0.2.8) Settings is not beside the centre circle (Online LDN is between them): no pointer, like Exit; the selected
     # tile's bright border says it. The Vault's black backing lay across Online LDN's name, its white tab pointed at
@@ -216,42 +216,42 @@ EDIT_MAIN['main_menu_lct_center_00.bflyt'] = {
 }
 HIDE_SIDEBAR = {'pallet_menu.bflyt': {'RootPane': {'pos': [4000, 0]}}}
 # the buttons' icons (BC4 masks, normal and glow): authored in menu_textures.icon, or another icon of the same archive
-# (the online menu's Battle Arena door and options gear, read from the owner's dump)
-ICONS = {'spirits': 'online_top_btn3_04_icon_off^s', 'online': 'ranked', 'other': 'wireless',
+# (the online menu's options gear, read from the owner's dump); Spirits keeps the game's
+ICONS = {'online': 'ranked', 'other': 'wireless',
          'colle': 'online_top_btn3_02_icon_off^s', 'eshop': 'power'}
 # names and help lines, by the message file's region (2 US English, 5 UK English, 10 Italian)
 LABELS = {
-    'it': {'mnu_top_spirits': 'Battle Arena', 'mnu_top_help_spirits': 'Squad Strike in una stanza online: 3 personaggi, 1 stock ciascuno, con il rollback.',
+    'it': {'mnu_top_help_spirits': 'Gli Spiriti non fanno parte di SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Classificate 1v1 online: trova un avversario, elo per personaggio, con il rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Stanze online con gli altri giocatori, con il rollback.',
            'mnu_top_collection': 'Impostazioni', 'mnu_top_help_collection': 'Impostazioni del gioco. Dentro, premi + per le impostazioni di SSBU Arena.',
            'mnu_top_tip_eshop': 'Esci', 'mnu_top_notices': 'Esci', 'mnu_top_help_eshop': 'Chiudi SSBU Arena.'},
-    'en': {'mnu_top_spirits': 'Battle Arena', 'mnu_top_help_spirits': 'Squad Strike in an online room: 3 fighters each, 1 stock each, with rollback.',
+    'en': {'mnu_top_help_spirits': 'Spirits are not part of SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Ranked 1v1 online: find an opponent, an elo per fighter, with rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Online rooms with other players, with rollback.',
            'mnu_top_collection': 'Settings', 'mnu_top_help_collection': "The game's settings. Inside, press + for the SSBU Arena settings.",
            'mnu_top_tip_eshop': 'Exit', 'mnu_top_notices': 'Exit', 'mnu_top_help_eshop': 'Close SSBU Arena.'},
-    'fr': {'mnu_top_spirits': 'Battle Arena', 'mnu_top_help_spirits': 'Squad Strike dans une salle en ligne : 3 combattants chacun, 1 vie chacun, avec le rollback.',
+    'fr': {'mnu_top_help_spirits': 'Les esprits ne font pas partie de SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Classé 1v1 en ligne : trouvez un adversaire, un elo par combattant, avec le rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Salles en ligne avec les autres joueurs, avec le rollback.',
            'mnu_top_collection': 'Paramètres', 'mnu_top_help_collection': "Paramètres du jeu. À l'intérieur, appuyez sur + pour les paramètres de SSBU Arena.",
            'mnu_top_tip_eshop': 'Quitter', 'mnu_top_notices': 'Quitter', 'mnu_top_help_eshop': 'Fermer SSBU Arena.'},
-    'es': {'mnu_top_spirits': 'Battle Arena', 'mnu_top_help_spirits': 'Squad Strike en una sala en línea: 3 luchadores cada uno, 1 vida cada uno, con rollback.',
+    'es': {'mnu_top_help_spirits': 'Los espíritus no forman parte de SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Clasificatoria 1v1 en línea: encuentra un rival, un elo por luchador, con rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Salas en línea con otros jugadores, con rollback.',
            'mnu_top_collection': 'Ajustes', 'mnu_top_help_collection': 'Ajustes del juego. Dentro, pulsa + para los ajustes de SSBU Arena.',
            'mnu_top_tip_eshop': 'Salir', 'mnu_top_notices': 'Salir', 'mnu_top_help_eshop': 'Cerrar SSBU Arena.'},
-    'de': {'mnu_top_spirits': 'Battle Arena', 'mnu_top_help_spirits': 'Squad Strike in einem Online-Raum: je 3 Kämpfer, je 1 Leben, mit Rollback.',
+    'de': {'mnu_top_help_spirits': 'Die Geister sind kein Teil von SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Ranglistenkämpfe 1v1 online: finde einen Gegner, ein Elo pro Kämpfer, mit Rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Online-Räume mit anderen Spielern, mit Rollback.',
            'mnu_top_collection': 'Optionen', 'mnu_top_help_collection': 'Die Spieloptionen. Drücke darin +, um die Einstellungen von SSBU Arena zu öffnen.',
            'mnu_top_tip_eshop': 'Beenden', 'mnu_top_notices': 'Beenden', 'mnu_top_help_eshop': 'SSBU Arena schließen.'},
-    'nl': {'mnu_top_spirits': 'Battle Arena', 'mnu_top_help_spirits': 'Squad Strike in een online kamer: 3 vechters elk, 1 leven elk, met rollback.',
+    'nl': {'mnu_top_help_spirits': 'Spirits maken geen deel uit van SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Ranked 1v1 online: vind een tegenstander, een elo per vechter, met rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Online kamers met andere spelers, met rollback.',
            'mnu_top_collection': 'Opties', 'mnu_top_help_collection': 'De opties van het spel. Druk daarin op + voor de instellingen van SSBU Arena.',
            'mnu_top_tip_eshop': 'Afsluiten', 'mnu_top_notices': 'Afsluiten', 'mnu_top_help_eshop': 'SSBU Arena afsluiten.'},
-    'ru': {'mnu_top_spirits': 'Battle Arena', 'mnu_top_help_spirits': 'Squad Strike в онлайн-комнате: по 3 бойца, по 1 жизни, с роллбэком.',
+    'ru': {'mnu_top_help_spirits': 'Духи не входят в SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Рейтинговые бои 1v1 онлайн: найдите соперника, эло для каждого бойца, с роллбэком.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Онлайн-комнаты с другими игроками, с роллбэком.',
            'mnu_top_collection': 'Настройки', 'mnu_top_help_collection': 'Настройки игры. Внутри нажмите +, чтобы открыть настройки SSBU Arena.',
@@ -488,7 +488,7 @@ def main():
             raise ValueError('Lua chunk round-trip changed ' + name)
         outputs[SCRIPTS + name + '.lc'] = transform(source)
     outputs[MESSAGES] = msbt_patch.apply_grow(arc.get(MESSAGES, a.region), LABELS[REGIONS.get(a.region, ('en-US', 'en'))[1]])
-    print('routes: Arena, Online Ranked, Online Rooms, Settings, Exit; labels for region %d' % a.region)
+    print('routes: Spirits closed, Online Ranked, Online Rooms, Settings, Exit; labels for region %d' % a.region)
     for relative, content in outputs.items():
         dest = a.out / relative
         dest.parent.mkdir(parents=True, exist_ok=True)

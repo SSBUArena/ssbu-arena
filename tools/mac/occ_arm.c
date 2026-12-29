@@ -15,6 +15,11 @@
  * At a block's start the registers some instruction may read before a write or a call are in their homes (H), those of
  * them that may be dirty are counted dirty (Din), and every other one that anything may still read is right in the context.
  *
+ * In.marks: what the function wrote is marked in the runtime's table (runtime.h R1_BT: a byte for 256 bytes), see emit_mark. A store at
+ * SP plus a constant is not (a stack's pages are watched). A mark speaks for the block of its address and the MARK_REACH bytes from it,
+ * so one mark at the lowest address serves stores close together. The marks come after their stores and before anything that leaves the
+ * block or calls. The idea, the block's size and the reach are AlephZeroChill's (osu-dragoon, GPL-3.0; Dragoon, MIT).
+ *
  * Compiled with OCC_TEST (tools/dev/mac/occarena.py), In.fault plants one mistake, FAULT(n) below, one for each kind of thing
  * done here: the comparison with the lifter's C must find every one; and each block gets a way in of its own (In.way). */
 #include <stdint.h>
@@ -50,6 +55,7 @@ typedef struct {
     u64 stops;                           /* OCC_TEST: each block counts down the word before the context, and at 0 stops (occ_stopped) */
     u64 track;                           /* each function writes its address into the context (Ctx.fn: crash reports) */
     u64 vecnan;                          /* the vectors' NaNs are neon_vec.h's (RECOMP_NEON_VEC on Windows): Arm's own; else neon.h's */
+    u64 marks;                           /* 0 none; 1 strb; 2 stlrb: the mark is not seen before its stores by another thread either (a save that does not hold it) */
 } In;
 #ifdef OCC_TEST
 #define FAULT(n) (j->in->fault == (n))
@@ -74,9 +80,11 @@ enum { K_PLAIN, K_NOP, K_CONST, K_ADDI, K_MEM, K_B, K_BCOND, K_CBZ, K_TBZ, K_BL,
 enum { R = 1, W = 2 };
 typedef struct { u8 pos, g, rw; } Fld;
 typedef struct {
-    u32 w; u8 k, nf, fr, fw, sf, mode, rd, rn, rm, why, keep; Fld f[4];             /* keep: a call the flags live over */
+    u32 w; u8 k, nf, fr, fw, sf, mode, rd, rn, rm, why, keep, st, stsz, atomic, coalesced; Fld f[4];     /* keep: a call the flags live over; st: a store, of stsz bytes */
     u64 use, def; i64 imm; u32 target;
 } Ins;
+typedef struct { u32 at; u8 rn, count; i32 d; } Mark;        /* after instruction at: the block of register rn + d */
+#define MARK_REACH 128                   /* (runtime.h R1_REACH) */
 enum { M_OFF, M_POST, M_PRE, M_REG, M_STRUCT };
 typedef struct { u32 first, end, at; u8 lead; u64 H, L, Din, gen, kill, Huse, Hkill, Luse, Lkill; u32 succ[2]; u8 nsucc; u32 tab; u8 call; } Blk;
 typedef struct { u32 at, blk; u8 kind; } Fix;     /* kind 0: imm26, 1: imm19, 2: imm14, 3: a table's word (base in at2) */
@@ -97,6 +105,7 @@ typedef struct {
     u64 inreg, dirty, konst; u64 k[32]; i32 ag[2]; u8 alast;
     const char *why[16]; u32 nwhy;
     Cold *cold; u32 ncold, ccold; u32 cl, cld;    /* cl, cld: vector registers no float, no double of which is x86's own NaN (0xFFC00000, 0xFFF8...) */
+    Mark *mk; u32 nmk, cmk, mk_next;
     u8 left, far; int t1;                /* far: every conditional jump over a long one (a nearer one did not reach) */
 } J;
 #define GROW(p, n, c, m) do { if ((n) + (m) > (c)) { (c) = ((n) + (m)) * 2 + 64; (p) = realloc((p), (size_t)(c) * sizeof *(p)); if (!(p)) abort(); } } while (0)
@@ -212,7 +221,7 @@ static void mem(J *j, Ins *x, u32 pc) {
         if (!n) BAD
         if (!single && !q && n > 1 && (w >> 10 & 3) == 3 && op != 2 && op != 6 && op != 7 && op != 10) { x->k = K_LEAVE; return; }
         for (int i = 0; i < n; i++) { u64 m = V((rt + i) & 31); if (load) { x->def |= m; if (single && op >> 2 != 3) x->use |= m; } else x->use |= m; }
-        x->mode = M_STRUCT; x->rm = 255; x->use |= G(rn);
+        x->mode = M_STRUCT; x->rm = 255; x->use |= G(rn); if (!load) { x->st = 1; x->stsz = (u8)total; }
         if (post) { x->def |= G(rn); x->rm = (u8)(w >> 16 & 31); x->imm = total; if (x->rm != 31) x->use |= G(x->rm); }
         return;
     }
@@ -222,7 +231,8 @@ static void mem(J *j, Ins *x, u32 pc) {
         if (o1) { if (o2 || size < 2) BAD x->k = K_LEAVE; return; }
         if (o2) {
             x->mode = M_OFF; x->w = w = w | 0x1F0000 | 0x7C00 | 0x8000;                /* (ldlar, stllr: as ldar, stlr) */
-            x->use |= G(rn); fld(x, 0, zr(rt), load ? W : R); return;
+            x->use |= G(rn); fld(x, 0, zr(rt), load ? W : R); if (!load) { x->st = 1; x->stsz = (u8)(1u << size); x->atomic = 1; }
+            return;
         }
         x->k = load ? K_LXR : K_SXR; x->rd = (u8)(w >> 16 & 31); x->use |= G(rn); x->mode = (u8)size; x->sf = w >> 15 & 1;
         x->rm = (u8)rt;
@@ -249,6 +259,7 @@ static void mem(J *j, Ins *x, u32 pc) {
         if (m == 0) { x->w = w |= 1u << 24; m = 2; }                                   /* (ldnp, stnp: as ldp, stp) */
         x->imm = sx(w >> 15 & 127, 7) * (1 << sh); x->mode = m == 1 ? M_POST : m == 3 ? M_PRE : M_OFF;
         x->use |= G(rn); if (x->mode != M_OFF) x->def |= G(rn);
+        if (!load) { x->st = 1; x->stsz = (u8)(2u << sh); }
         if (v) { u64 q = V(rt) | V(rt2); if (load) x->def |= q; else x->use |= q; }
         else { fld(x, 0, zr(rt), load ? W : R); fld(x, 10, zr(rt2), load ? W : R); }
         if (load && !v && ((x->mode != M_OFF && (rt == rn || rt2 == rn) && rn != 31))) x->k = K_LEAVE;
@@ -280,6 +291,7 @@ static void mem(J *j, Ins *x, u32 pc) {
     }
     if (v) { if (load) x->def |= V(rt); else x->use |= V(rt); }
     else fld(x, 0, zr(rt), load ? W : R);
+    if (!load) { x->st = 1; x->stsz = (u8)(1u << bits); }
     if (load && !v && (x->mode == M_POST || x->mode == M_PRE) && rt == rn && rn != 31) x->k = K_LEAVE;
 }
 
@@ -538,6 +550,102 @@ static void plain(J *j, Ins *x) {                                               
     for (int i = 0; i < x->nf; i++) if (x->f[i].rw & W) wrote(j, x->f[i].g, out[i]);
     vdid(j, x->def);
 }
+/* The mark of the store at host register src (runtime.h R1_BT_OF: 1 TiB + (address >> 8, its low 29 bits)), made in dst; t is written.
+ * Never the flags. */
+static void emit_mark(J *j, int src, int dst, int t) {
+    if (!j->in->marks || FAULT(49)) return;
+    e(j, 0xD3400000 | 8u << 16 | (8u + 28) << 10 | (u32)src << 5 | (u32)dst);          /* ubfx dst, src, #8, #29 */
+    e(j, 0xB2400000 | 24u << 16 | (u32)dst << 5 | (u32)dst);                           /* orr dst, dst, #1 << 40 */
+    e(j, 0x52800020 | (u32)t);                                                         /* mov wt, #1 */
+    e(j, (j->in->marks == 1 ? 0x39000000u : 0x089FFC00u) | (u32)dst << 5 | (u32)t);    /* strb / stlrb wt, [dst] */
+}
+static int by_place(const void *a, const void *b) { const Mark *p = a, *q = b; return p->at < q->at ? -1 : p->at > q->at; }
+static int plain_store(const Ins *x, i64 *d, int *size) {
+    if (x->k != K_MEM || !x->st || x->atomic || x->mode == M_REG) return 0;
+    if (x->mode == M_STRUCT && x->rm != 255 && x->rm != 31) return 0;
+    *d = (x->mode == M_POST || x->mode == M_STRUCT) ? 0 : x->imm;
+    *size = x->stsz;
+    return 1;
+}
+typedef struct { u32 rn, age, last; i64 lo, hi, cum; u8 count; } MGroup;
+static void flush_mgroup(J *j, MGroup *g) {
+    GROW(j->mk, j->nmk, j->cmk, 1);
+    Mark m = { g->last, (u8)g->rn, g->count, (i32)(g->lo - g->cum) };
+    j->mk[j->nmk++] = m;
+}
+static void flush_all_mgroups(J *j, MGroup *g, int *ng) {
+    for (int q = 0; q < *ng; q++) flush_mgroup(j, &g[q]);
+    *ng = 0;
+}
+/* where the marks of the stores with a plain base go: those of a block with the same base, not further apart than a mark reaches, share one */
+static void plan_marks(J *j) {
+    j->nmk = j->mk_next = 0;
+    for (u32 b = 0; b < j->nb; b++) {
+        Blk *blk = &j->b[b]; MGroup g[16]; int ng = 0; u32 age[32] = {0}, from = j->nmk; i64 cum[32] = {0};
+        for (u32 i = blk->first; i < blk->end; i++) {
+            Ins *x = &j->i[i]; i64 d; int size, k = -1;
+            int barrier = x->k == K_BL || x->k == K_BLR || x->k == K_SVC || x->k == K_TRAP
+                       || x->k == K_FENCE || x->k == K_CLREX || x->k == K_LXR || x->k == K_SXR || x->atomic;
+            if (barrier) {
+                flush_all_mgroups(j, g, &ng);
+                for (int r = 0; r < 32; r++) age[r]++, cum[r] = 0;
+                continue;
+            }
+            if (plain_store(x, &d, &size)) {
+                x->coalesced = 1;
+                if (x->rn < 31) {
+                    i64 lo = cum[x->rn] + d, hi = lo + size;
+                    for (int q = 0; q < ng && k < 0; q++) if (g[q].rn == x->rn && g[q].age == age[x->rn]) {
+                        i64 a = g[q].lo < lo ? g[q].lo : lo, z = g[q].hi > hi ? g[q].hi : hi;
+                        i64 rel = a - cum[x->rn];
+                        if (z - a <= MARK_REACH && rel > -(1 << 23) && rel < (1 << 23)) {
+                            k = q; g[q].lo = a; g[q].hi = z;
+                            if (g[q].count < 255) g[q].count++;
+                        }
+                    }
+                    if (k < 0) {
+                        if (ng == 16) { flush_mgroup(j, &g[0]); memmove(g, g + 1, sizeof g - sizeof *g); ng = 15; }
+                        k = ng++; g[k].rn = x->rn; g[k].age = age[x->rn]; g[k].lo = lo; g[k].hi = hi; g[k].count = 1;
+                    }
+                }
+            }
+            int wb_const = x->k == K_MEM && ((x->mode == M_POST || x->mode == M_PRE) || (x->mode == M_STRUCT && x->rm == 31));
+            for (u32 w = (u32)x->def; w; w &= w - 1) {
+                int r = __builtin_ctz(w);
+                if (r >= 31) continue;
+                i64 delta = 0; int tracked = 0;
+                if (r == x->rn && wb_const) delta = x->imm, tracked = 1;
+                else if (x->k == K_ADDI && x->rd == r && x->rn == r) delta = x->imm, tracked = 1;
+                if (tracked) {
+                    i64 ncum = cum[r] + delta;
+                    for (int q = 0; q < ng; ) {
+                        i64 rel = g[q].lo - ncum;
+                        if (g[q].rn == (u32)r && g[q].age == age[r] && (rel <= -(1 << 23) || rel >= (1 << 23))) {
+                            flush_mgroup(j, &g[q]); memmove(g + q, g + q + 1, (size_t)(ng - q - 1) * sizeof *g); ng--;
+                        } else q++;
+                    }
+                    cum[r] = ncum;
+                } else {
+                    age[r]++; cum[r] = 0;
+                }
+            }
+            if (k >= 0) { g[k].last = i; g[k].cum = cum[g[k].rn]; }
+        }
+        flush_all_mgroups(j, g, &ng);
+        if (j->nmk - from > 1) qsort(j->mk + from, j->nmk - from, sizeof(Mark), by_place);
+    }
+}
+static void marks_after(J *j, u32 q) {
+    while (j->mk_next < j->nmk && j->mk[j->mk_next].at < q) j->mk_next++;
+    for (; j->mk_next < j->nmk && j->mk[j->mk_next].at == q; j->mk_next++) {
+        const Mark *mk = &j->mk[j->mk_next];
+        if (FAULT(50) && mk->count > 1) continue;
+        int g = rd(j, mk->rn, T0);
+        j->ag[0] = -1;
+        if (mk->d) { addi(j, AREG[0], g, mk->d); g = AREG[0]; }
+        emit_mark(j, g, AREG[0], T2);
+    }
+}
 static void memop(J *j, Ins *x) {
     u32 w = x->w; int g = x->rn;
     /* (the operands first: a slot's register must not land where the address is) */
@@ -564,6 +672,22 @@ static void memop(J *j, Ins *x) {
         }
     }
     e(j, w);
+    if (j->in->marks && x->st && !x->coalesced) {
+        int ai = b == AREG[0] ? 1 : 0, a = AREG[ai];
+        j->ag[ai] = -1;
+        mov(j, a, b);
+        if (x->mode == M_REG) {
+            int rm_h = (int)(w >> 16 & 31), opt = (int)(w >> 13 & 7), sh = (w >> 12 & 1) ? __builtin_ctz(x->stsz) : 0;
+            e(j, 0x8B200000 | (u32)rm_h << 16 | (u32)opt << 13 | (u32)sh << 10 | (u32)a << 5 | (u32)a);
+        } else if (x->mode == M_POST) {
+            if (g == SP) addi(j, a, a, -x->imm);
+        } else if (x->mode == M_PRE) {
+            if (g != SP) addi(j, a, a, x->imm);
+        } else if (x->mode == M_OFF && x->imm) {
+            addi(j, a, a, x->imm);
+        }
+        if (!(FAULT(51) && x->mode == M_REG)) emit_mark(j, a, a, T0);
+    }
     for (int i = 0; i < x->nf; i++) if (x->f[i].rw & W) wrote(j, x->f[i].g, out[i]);
     vdid(j, x->def);
     if (!wb || (FAULT(9) && pair)) return;
@@ -821,6 +945,7 @@ static void insn(J *j, Ins *x, u32 pc, u32 next) {
         int v = rd(j, x->rm == 31 ? ZR : x->rm, T1);
         u32 f1 = j->nc; e(j, 0); e(j, 0x92800000 | T0); if (!FAULT(27)) stx(j, T0, j->ctx, C_EXADDR); ldx(j, T0, j->ctx, C_EXVAL);
         e(j, 0x08E0FC00 | (u32)x->mode << 30 | T0 << 16 | b << 5 | v);                 /* casal T0, v, [b] */
+        if (j->in->marks) { int a = AREG[b == AREG[0]]; j->ag[a == AREG[1]] = -1; emit_mark(j, b, a, T2); }
         /* (the bits compared are the store's, as in stx##N: the load before it may have been a wider one) */
         ldx(j, T2, j->ctx, C_EXVAL); e(j, (x->mode < 3 && !FAULT(37) ? 0x4A000000 : 0xCA000000) | T2 << 16 | T0 << 5 | T0);
         if (x->mode < 2 && !FAULT(37)) e(j, (x->mode ? 0x53003C00 : 0x53001C00) | T0 << 5 | T0);     /* uxth, uxtb */
@@ -956,6 +1081,7 @@ static void function(J *j, const Fn *f, u8 *dry) {                     /* dry: o
         j->c[at] = 0xB4000001 | (j->nc - at) << 5;                                     /* cbz x1, f_ */
     }
     j->body = j->nc; u32 f0 = j->catcher ? 0 : j->body; (void)f0;
+    if (in->marks) plan_marks(j);
     prologue(j); if (j->framed) mov(j, j->ctx, 0);
     if (in->track) { movk(j, T0, in->base + f->start); stx(j, T0, j->ctx, C_FN); }
     if (flin && !FAULT(4)) flagsin(j);
@@ -974,7 +1100,7 @@ static void function(J *j, const Fn *f, u8 *dry) {                     /* dry: o
 #endif
         for (u32 q = k->first; q < k->end; q++) { x = &j->i[q];
             if (x->keep) { e(j, 0xD53B4200 | T0); stx(j, T0, 31, j->flslot); }          /* mrs x14, nzcv */
-            insn(j, x, f->start + 4 * q, next); if (x->keep && !FAULT(38)) { ldx(j, T0, 31, j->flslot); e(j, 0xD51B4200 | T0); }
+            insn(j, x, f->start + 4 * q, next); if (in->marks) marks_after(j, q); if (x->keep && !FAULT(38)) { ldx(j, T0, 31, j->flslot); e(j, 0xD51B4200 | T0); }
             if (j->left) { free(fl); return; } }
         if (ends(x)) continue;
         if (next != ~0u) { if (x->k != K_BCOND && x->k != K_CBZ && x->k != K_TBZ && x->k != K_TRAP) conform(j, wantH(j, next), wantC(j, next)); }
@@ -1018,7 +1144,7 @@ uint64_t occ_compile(In *in) {
         in->stats[0] += j->n; in->stats[1] += j->nc; in->stats[2]++; put(j, &in->fn[q]);
     }
     int bad = in->stats[2] ? obj_write(j->o, in->path) : 0; obj_free(j->o);
-    free(j->i); free(j->b); free(j->blk_of); free(j->c); free(j->fix); free(j->ext); free(j->tabat); free(j->cold); free(j);
+    free(j->i); free(j->b); free(j->blk_of); free(j->c); free(j->fix); free(j->ext); free(j->tabat); free(j->cold); free(j->mk); free(j);
     return bad ? ~0ull : in->stats[2];
 }
 

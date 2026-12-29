@@ -35,8 +35,9 @@ TOOLS = ('occ.py', 'occ_tables.py', 'occ_opt.c', 'occ_marks.S', 'occ_lift.py') +
 LIFTERS = ('recomp.py', 'recomp_eh.py', 'genflags.py', os.path.join('ro_study', 'recomp_nro.py'), os.path.join('ro_study', 'nro_eh.py'), os.path.join('ro_study', 'nro_entries.json'))
 MAY = {'main': {'R1_MARK', 'R1_GAMEDLL', 'RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', 'GAME_NOCRT'}, 'nro': {'R1_MARK', 'GAME_NOCRT'}}
 LINUX = sys.platform.startswith('linux')
-if LINUX:                                                  # (no rollback there yet: a build without the page marks; NEON's vector forms or not: the same bits)
-    MAY = {'main': {'RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', '_GNU_SOURCE'}, 'nro': {'_GNU_SOURCE'}}
+if LINUX:                                                  # (with the marks or without: setup.py RECOMP_LINUX_MARKS; NEON's vector forms or not: the same bits)
+    _r1 = {'R1_MARK'} if '-DR1_MARK' in os.environ.get('RECOMP_CFLAGS', '').split() else set()
+    MAY = {'main': {'RECOMP_ICACHE', 'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', '_GNU_SOURCE'} | (_r1 and _r1 | {'R1_GAMEDLL'}), 'nro': {'_GNU_SOURCE'} | _r1}
 MAY_LACK = {'GAME_NOCRT'} | ({'RECOMP_NEON_VEC', 'RECOMP_NEON_EST', '_GNU_SOURCE'} if LINUX else set())
 on = lambda: os.environ.get('RECOMP_OCC', '') not in ('', '0')
 

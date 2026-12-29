@@ -1,77 +1,95 @@
-/* The stores of the code occ_opt.c writes: compare, mark the page, store. runtime.h's wr / wrv / stl (R1_MARK, and with
- * R1_GAMEDLL the compare of R1_MARKCMP) as routines, the one place that code marks pages in. test_marks.c runs each beside
- * runtime.h's own over every offset in a page, both windows and their ends, r1_mcmp 0 and 1.
+/* The stores of the code occ_opt.c writes, as routines: the one place that code marks what it wrote in. test_marks.c runs each beside
+ * runtime.h's own over every offset in a page.
  *
  *   occ_w8 .. occ_w64       r11 the address, r10 the value (its low bits): a plain store
  *   occ_l8 .. occ_l64       the same, ordered (stlr): marks without a compare
  *   occ_w128_0 .. _4        16 bytes from xmm0 .. xmm4; xmm5 and r10 are theirs
  *
- * They keep every other register; EFLAGS, r10 and r11 not. The script modules' (no R1_GAMEDLL) mark at every store.
- * As in runtime.h the page is marked before the store is made: a store may fault (the ring's pages that are read-only
- * until their first write), and the mark is there by then.
- * The quick way (nothing changed) is a leaf; the other pushes a register and has its unwind data. */
+ * They keep every other register; EFLAGS, r10 and r11 not. An ordered store is a plain one on x86.
+ *
+ * The game library's (R1_GAMEDLL) set one byte for each 256-byte block in the table at R1_BT (runtime.h: what a mark covers): compare,
+ * store, mark. A store that changes nothing is not made. The mark comes after the store: a thread stopped between the two has its store
+ * found at the next sweep.
+ *
+ * The script modules' mark the page of a store in the runtime's maps, both pages of one over a page's end, at every store and before
+ * it: a store may fault (the ring's pages that are read-only until their first write), and the mark is there by then.
+ *
+ * Without R1_MARK: the stores alone. The two systems of x86-64 differ in the lines about each routine (Windows' COFF, Linux's ELF) and
+ * in occ_target's arguments. */
 
 #ifdef __ELF__
-/* Linux: the build has no page marks yet (R1_MARK), so the same routines are the stores alone. An ordered store is a plain one on
- * x86. occ_target's arguments are System V's: rsi the guest address, rdx the site's cache word; it keeps rdi, rsi, rdx. */
-#ifdef R1_MARK
-#error "occ_marks.S: the page marks are not written for ELF yet"
-#endif
-.macro STORE name, ins:vararg
+.macro ROUTINE name
     .globl  \name
     .hidden \name
     .type   \name, @function
     .p2align 4
 \name:
-    .cfi_startproc
-    \ins
-    retq
-    .cfi_endproc
-    .size   \name, . - \name
 .endm
-    .text
-    STORE   occ_l8, movb %r10b, (%r11)
-    STORE   occ_l16, movw %r10w, (%r11)
-    STORE   occ_l32, movl %r10d, (%r11)
-    STORE   occ_l64, movq %r10, (%r11)
-    STORE   occ_w8, movb %r10b, (%r11)
-    STORE   occ_w16, movw %r10w, (%r11)
-    STORE   occ_w32, movl %r10d, (%r11)
-    STORE   occ_w64, movq %r10, (%r11)
-    STORE   occ_w128_0, movups %xmm0, (%r11)
-    STORE   occ_w128_1, movups %xmm1, (%r11)
-    STORE   occ_w128_2, movups %xmm2, (%r11)
-    STORE   occ_w128_3, movups %xmm3, (%r11)
-    STORE   occ_w128_4, movups %xmm4, (%r11)
-#ifdef RECOMP_ICACHE
-    .globl  occ_target
-    .hidden occ_target
-    .hidden rt_ic_miss
-    .type   occ_target, @function
-    .p2align 4
-occ_target:
-    .cfi_startproc
-    movq    (%rdx), %rax
-    leaq    rt_ic_miss(%rip), %r9
-    testq   %rax, %rax
-    je      1f
-    movabsq $-0x7100000000, %r10
-    addq    %rsi, %r10
-    movq    %rax, %r11
-    shrq    $32, %r11
-    cmpq    %r10, %r11
-    jne     1f
-    movslq  %eax, %rax
-    addq    %r9, %rax
-    retq
-1:  movq    %r9, %rax
-    retq
-    .cfi_endproc
-    .size   occ_target, . - occ_target
-#endif
-    .section .note.GNU-stack, "", @progbits
+#define GUEST %rsi
+#define WORD %rdx
 #else
+.macro ROUTINE name
+    .globl  \name
+    .def \name; .scl 2; .type 32; .endef
+    .p2align 4
+\name:
+.endm
+#define GUEST %rdx
+#define WORD %r8
+#endif
 
+    .text
+#if defined(R1_GAMEDLL) || !defined(R1_MARK)
+#ifdef R1_MARK
+.macro BLOCK
+    shrq    $8, %r11
+    andl    $0x1fffffff, %r11d
+    movb    $1, 0x10000000(%r11)
+.endm
+.macro STORE bits, cmp, mov, reg
+    ROUTINE occ_w\bits
+    \cmp    \reg, (%r11)
+    jne     occ_l\bits
+    retq
+    ROUTINE occ_l\bits
+    \mov    \reg, (%r11)
+    BLOCK
+    retq
+.endm
+.macro WIDE k
+    ROUTINE occ_w128_\k
+    movdqu  (%r11), %xmm5
+    pcmpeqb %xmm\k, %xmm5
+    pmovmskb %xmm5, %r10d
+    cmpl    $0xffff, %r10d
+    je      1f
+    movups  %xmm\k, (%r11)
+    BLOCK
+1:  retq
+.endm
+#else
+.macro STORE bits, cmp, mov, reg
+    ROUTINE occ_w\bits
+    \mov    \reg, (%r11)
+    retq
+    ROUTINE occ_l\bits
+    \mov    \reg, (%r11)
+    retq
+.endm
+.macro WIDE k
+    ROUTINE occ_w128_\k
+    movups  %xmm\k, (%r11)
+    retq
+.endm
+#endif
+    STORE   8, cmpb, movb, %r10b
+    STORE   16, cmpw, movw, %r10w
+    STORE   32, cmpl, movl, %r10d
+    STORE   64, cmpq, movq, %r10
+#else
+#ifdef __ELF__                          /* the module's own (nro_shim.c), which the program looks up by name: exported, and never another library's */
+    .protected r1_lo1, r1_n1, r1_n2, r1_m1, r1_m2
+#endif
 /* the page of address off(%r11), if it is in a window; rax is free */
 .macro MARK off
     leaq    \off(%r11), %rax
@@ -94,6 +112,12 @@ occ_target:
 
 /* name: marks and stores; bytes; the store instruction with its operand */
 .macro MARKED name, bytes, ins:vararg
+#ifdef __ELF__
+    ROUTINE \name
+    .cfi_startproc
+    pushq   %rax
+    .cfi_adjust_cfa_offset 8
+#else
     .globl  \name
     .def \name; .scl 2; .type 32; .endef
     .p2align 4
@@ -102,6 +126,7 @@ occ_target:
     pushq   %rax
     .seh_stackalloc 8
     .seh_endprologue
+#endif
     MARK    0
 .if \bytes > 1
     movl    %r11d, %eax
@@ -111,87 +136,30 @@ occ_target:
 .endif
 20: \ins
     popq    %rax
+#ifdef __ELF__
+    .cfi_adjust_cfa_offset -8
+#endif
     retq
 .if \bytes > 1
+#ifdef __ELF__
+    .cfi_adjust_cfa_offset 8
+#endif
 21: MARK    (\bytes - 1)
     jmp     20b
 .endif
+#ifdef __ELF__
+    .cfi_endproc
+#else
     .seh_endproc
+#endif
 .endm
 
-    .text
     MARKED  occ_l8, 1, movb %r10b, (%r11)
     MARKED  occ_l16, 2, movw %r10w, (%r11)
     MARKED  occ_l32, 4, movl %r10d, (%r11)
     MARKED  occ_l64, 8, movq %r10, (%r11)
-
-#ifdef R1_GAMEDLL
-.macro PLAIN name, slow, cmp:vararg
-    .globl  \name
-    .def \name; .scl 2; .type 32; .endef
-    .p2align 4
-\name:
-    \cmp
-    jne     \slow
-    cmpl    $0, r1_mcmp(%rip)
-    je      \slow
-.endm
-    PLAIN   occ_w8, occ_l8, cmpb %r10b, (%r11)
-    movb    %r10b, (%r11)
-    retq
-    PLAIN   occ_w16, occ_l16, cmpw %r10w, (%r11)
-    movw    %r10w, (%r11)
-    retq
-    PLAIN   occ_w32, occ_l32, cmpl %r10d, (%r11)
-    movl    %r10d, (%r11)
-    retq
-    PLAIN   occ_w64, occ_l64, cmpq %r10, (%r11)
-    movq    %r10, (%r11)
-    retq
-.macro WIDE k
-    MARKED  occ_m128_\k, 16, movups %xmm\k, (%r11)
-    .globl  occ_w128_\k
-    .def occ_w128_\k; .scl 2; .type 32; .endef
-    .p2align 4
-occ_w128_\k:
-    movdqu  (%r11), %xmm5
-    pcmpeqb %xmm\k, %xmm5
-    pmovmskb %xmm5, %r10d
-    cmpl    $0xffff, %r10d
-    jne     occ_m128_\k
-    cmpl    $0, r1_mcmp(%rip)
-    je      occ_m128_\k
-    movups  %xmm\k, (%r11)
-    retq
-.endm
-
-/* call_indirect with RECOMP_ICACHE (runtime.h): rdx the guest address, r8 the site's cache word; rax: the function to call
- * with rcx = c, rdx, r8. Keeps rcx, rdx, r8. */
-    .globl  occ_target
-    .def occ_target; .scl 2; .type 32; .endef
-    .p2align 4
-occ_target:
-    movq    (%r8), %rax
-    leaq    rt_ic_miss(%rip), %r9
-    testq   %rax, %rax
-    je      1f
-    movabsq $-0x7100000000, %r10
-    addq    %rdx, %r10
-    movq    %rax, %r11
-    shrq    $32, %r11
-    cmpq    %r10, %r11
-    jne     1f
-    movslq  %eax, %rax
-    addq    %r9, %rax
-    retq
-1:  movq    %r9, %rax
-    retq
-#else
 .macro ALWAYS name, is
-    .globl  \name
-    .def \name; .scl 2; .type 32; .endef
-    .p2align 4
-\name:
+    ROUTINE \name
     jmp     \is
 .endm
     ALWAYS  occ_w8, occ_l8
@@ -207,4 +175,30 @@ occ_target:
     WIDE 2
     WIDE 3
     WIDE 4
-#endif                                                      /* __ELF__ */
+
+#if defined(RECOMP_ICACHE) || (defined(R1_GAMEDLL) && !defined(__ELF__))
+/* call_indirect with RECOMP_ICACHE (runtime.h): the guest address and the site's cache word are the call's second and third arguments;
+ * rax: the function to call with the same three. Keeps the first three arguments. */
+#ifdef __ELF__
+    .hidden rt_ic_miss
+#endif
+    ROUTINE occ_target
+    movq    (WORD), %rax
+    leaq    rt_ic_miss(%rip), %r9
+    testq   %rax, %rax
+    je      1f
+    movabsq $-0x7100000000, %r10
+    addq    GUEST, %r10
+    movq    %rax, %r11
+    shrq    $32, %r11
+    cmpq    %r10, %r11
+    jne     1f
+    movslq  %eax, %rax
+    addq    %r9, %rax
+    retq
+1:  movq    %r9, %rax
+    retq
+#endif
+#ifdef __ELF__
+    .section .note.GNU-stack, "", @progbits
+#endif

@@ -33,6 +33,7 @@ GAME_ENV_OFF = ('ONLINE ONLINE_CODE ONLINE_NAME ONLINE_DIRECT NICKNAME RB_NET R1
 RULES = ['characters/competitive/ui/param/database/%s.prc' % n for n in ('ui_stage_db', 'ui_item_db', 'ui_rule_db')]
 TREES = ('work/nro_bin_eh_o2', 'work/fonts_open', 'binaries', 'sysdata', 'characters/arena_menu', 'characters/competitive')
 TRANSLATOR = 'ssbu_glslang' + host.LIB_EXT
+SKIP_LIST = 'prog_skip.bin'                                                          # the programs the shader preparation leaves out
 
 
 def read_json(path):
@@ -177,9 +178,13 @@ def own_install():
     return root if os.path.basename(os.path.dirname(TREE)) == 'versions' and is_install(root) else None
 
 
+CHOSEN = None                                                  # --install-dir
+
+
 def find():
-    """the install to work on: the one this program lies in, else the one this computer remembers"""
-    root = own_install()
+    """the install to work on: the one named with --install-dir (never another one instead of it), else the one this program lies in,
+    else the one this computer remembers"""
+    root = CHOSEN or own_install()
     if not root:
         try:
             with open(remembered_file(), encoding='utf-8') as f:
@@ -260,7 +265,7 @@ class Install:
     # -------------------------------------------------------------------------------------------------- the files' list
     def write_list(self):
         """<build>/files.sha256 as scripts/verify.py writes it on Windows: '<sha256> <size> <path>'; how many"""
-        rels = ['work/' + n for n in (host.GAME_EXE, host.GAME_LIB, TRANSLATOR) if os.path.isfile(os.path.join(self.work, n))]
+        rels = ['work/' + n for n in (host.GAME_EXE, host.GAME_LIB, TRANSLATOR, SKIP_LIST) if os.path.isfile(os.path.join(self.work, n))]
         for t in TREES:
             for d, dirs, files in os.walk(os.path.join(self.build, t)):
                 dirs.sort()
@@ -360,9 +365,9 @@ class Install:
         return os.path.join(self.build, 'cache', 'vk')
 
     def shader_key(self):
-        """what a preparation is valid for: the game's program and the graphics drivers"""
-        st = os.stat(self.exe)
-        return '%d-%d-%s' % (st.st_size, st.st_mtime_ns, host.gpu_key())
+        """what a preparation is valid for: the game's program, the list of what it leaves out and the graphics drivers"""
+        st, skip = os.stat(self.exe), os.path.join(self.work, SKIP_LIST)
+        return '%d-%d-%s-%s' % (st.st_size, st.st_mtime_ns, sha256(skip)[:8] if os.path.isfile(skip) else 'all', host.gpu_key())
 
     def shaders_ready(self):
         try:
@@ -409,8 +414,9 @@ class Install:
         if not save.exists(saves):
             os.makedirs(saves, exist_ok=True)
             tmp = tempfile.mkdtemp(prefix='makesave_', dir=self.build)
-            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_PREP='0', SSBU_VK_PREWARM='0', SSBU_VK_LOAD_AT_START='0',
-                                SSBU_VK_CACHE=os.path.join(tmp, 'vk'), SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
+            env = self.game_env(False, SSBU_SKIP_MOVIES='1', SSBU_AUDIO_MUTE='1', SSBU_VK_LOAD_AT_START='0', SSBU_REPLAY_MODES='', SSBU_REPLAY_STATE='0')
+            if not self.shaders_ready():                               # its own throwaway cache: this start prepares nothing
+                env.update(SSBU_VK_PREP='0', SSBU_VK_PREWARM='0', SSBU_VK_CACHE=os.path.join(tmp, 'vk'))
             env.pop('SSBU_SEQ', None)
             try:
                 for _run in range(2):                                  # a commit cut in its second half is finished by the next start
