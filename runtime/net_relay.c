@@ -1283,6 +1283,22 @@ static void rq_tick(uint64_t t) {                       /* (client thread, joine
     hdr(p, T_RULES); s64(p + 4, g_cookie); p[12] = 1; p[13] = g_rq_path; p[14] = g_rq_ver; s32(p + 15, g_rq_hash); p[19] = g_rq_flags;
     tx(p, (int)sizeof p, &g_lobby); g_rq_tx = t;
 }
+/* (29/12) the fighter chosen on the game's Online select, for the lobby's Ranked search by rating (a rating is per fighter, and the game's
+ * own search does not name it):
+ *  24 RULES        client: cookie u64, op u8 (2 = the fighter chosen), path u8 (1), version u8 (1), ui_chara u64
+ * Three times at each change (250 ms apart), again when the player comes back to the Online modes. No answer. An older lobby reads op 1 only
+ * and drops it; without it the lobby takes the fighter played last. SSBU_SEARCH_FIGHTER=0: never sent. */
+static void fg_tick(uint64_t t) {                       /* (client thread, joined) */
+    static int on = -1, left; static uint64_t last, tx_at, ch;
+    if (on < 0) { const char *e = getenv("SSBU_SEARCH_FIGHTER"); on = !e || e[0] != '0'; }
+    if (!on || t - tx_at < 250) return;
+    uint64_t online_search_fighter(void); uint64_t now = online_search_fighter(); tx_at = t;
+    if (now != last) { last = now; if (now) { ch = now; left = 3; say("online select: fighter %016llx (told the lobby for the Ranked search)", (unsigned long long)now); } }
+    if (left <= 0) return;
+    uint8_t p[4 + 8 + 3 + 8]; left--;
+    hdr(p, T_RULES); s64(p + 4, g_cookie); p[12] = 2; p[13] = 1; p[14] = 1; s64(p + 15, ch);
+    tx(p, (int)sizeof p, &g_lobby);
+}
 static void rq_state(const uint8_t *b, int n) {        /* (client thread) a RULES_STATE body */
     if (!g_rq_on || n < 5 || g32(b) != g_rq_hash) return;
     int k = n - 5 < 96 ? n - 5 : 96; memcpy(g_rq_text, b + 5, (size_t)k); g_rq_text[k] = 0;
@@ -1909,6 +1925,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         if (g_joined && t - (uint64_t)g_rooms_wanted < 5000 && t - g_rooms_sent >= 2000) rooms_ask(t);     /* O1: while someone looks */
         if (g_joined) mm_tick(t);                                                                         /* O2 */
         if (g_joined) rk_tick(t);                                                                         /* (0.2.53) a ranked RESULT */
+        if (g_joined) fg_tick(t);                                                                         /* (29/12) the fighter chosen */
         if (g_joined) rq_tick(t);                                                                         /* (0.2.84) the rules at the queue */
         struct sockaddr_in from;
         int flen = sizeof from;

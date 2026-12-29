@@ -728,6 +728,14 @@ void online_mastery_hooks(void) {                      /* debug_mode.c, with the
     int a = hook_install(GA(0x7103726120ULL), ms_scene_hook, NULL, &g_ms_orig_scene);
     printf("[mastery] hook on the scene change 0x7103726120 (id %d): the Online select's mastery card (SSBU_MASTERY_CSS)\n", a); fflush(stdout);
 }
+/* (29/12) the fighter the player has chosen on the Online select (player 1's panel, as mastery_css_get): 0 outside the Online modes, before
+ * the game's memory is there, or for a choice that is no fighter (none, random). net_relay.c tells the lobby (Ranked search by rating). */
+uint64_t online_search_fighter(void) {
+    uint32_t seq = 0; uint64_t ch = 0; SIZE_T got;
+    if (!ReadProcessMemory(GetCurrentProcess(), (void *)(uintptr_t)GA(0x71053040f0ULL), &seq, 4, &got) || seq >> 24 != 0x07) return 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), (void *)(uintptr_t)(GA(0x7105307770ULL) + 0x38), &ch, 8, &got)) return 0;
+    return ms_key_of_chara(ch) ? ch : 0;
+}
 int mastery_css_get(char *name, int nn, char *key, int nk, uint32_t *total, int *known) {
     if (!mastery_css_on() || !g_ms_online_css || !g_ms_orig_scene) return 0;
     uint64_t panel = GA(0x7105307770ULL), ch = 0;      /* debug_mode.c PANEL(0): + 0x38 the ui_chara of player 1's panel */

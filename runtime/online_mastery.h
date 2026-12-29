@@ -27,6 +27,7 @@ int mastery_total(const char *key, uint32_t *total);
 const char *mastery_name(const char *key);
 void online_mastery_verdict(uint64_t gid, const uint8_t *body, int n);      /* net_relay.c rk_verdict */
 void online_mastery_room(uint64_t gid, const uint8_t *mp, int n);           /* (0.2.58) the "MP" block version 2 of a room match's VERDICT */
+uint64_t online_search_fighter(void);        /* (29/12) net_relay.c fg_tick: the fighter chosen on the Online select, 0 none */
 void online_mastery_hooks(void);             /* debug_mode.c */
 void online_mastery_fake_end(void);          /* online_elo.c fight end (TEST: SSBU_MASTERY_FAKE) */
 void ms_fake_tick(void);
