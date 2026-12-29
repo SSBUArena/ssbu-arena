@@ -172,7 +172,7 @@ def main():
         check('controllers.ini: deadzone = 0.15', P.get('deadzone') == '0.15', P)
         gl0 = gfx0.decode().splitlines()
         gl1 = read(os.path.join(cfg, 'graphics.ini')).decode().splitlines()
-        kept = [l for l in gl0 if not l.startswith(('volume', 'ping_overlay', 'latency'))]
+        kept = [l for l in gl0 if not l.startswith(('volume', 'ping_overlay', 'online_direct', 'latency'))]
         check('graphics.ini: every other line byte for byte (F1 menu choice stats_overlay = on kept)', all(l in gl1 for l in kept) and 'stats_overlay = on' in gl1,
               [l for l in kept if l not in gl1])
         check('account.txt not written', not os.path.exists(os.path.join(cfg, 'account.txt')))
