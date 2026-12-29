@@ -494,7 +494,7 @@ static void *g_dec_live[MAX_LIVE_DEC];
  * the system at once and that copy would fault. The WebM token slots (8 x 64 bytes) are freed as before. */
 static void *volatile g_h264_mem_grace;
 
-typedef struct { uint64_t magic; IMFSample *s; int64_t ts; uint64_t gen; } Token;   /* gen = Ext::gen when it was read */
+typedef struct { uint64_t magic; IMFSample *s; int64_t ts; uint64_t gen; int track; } Token;   /* gen = Ext::gen when it was read */
 
 static const GUID GUID_Vorbis = {0x8D2FD10B, 0x5841, 0x4a6b, {0x89, 0x05, 0x58, 0x8F, 0xEC, 0x1A, 0xDE, 0xD9}};
 
@@ -1141,7 +1141,7 @@ static void ext_Read(Ctx *c) {                        /* (Buffer *out): the samp
     if (r == ST_OK) {
         uint64_t base = rd64(b + B_BASE), cap = rd64(b + B_CAP);
         if (base && cap >= sizeof(Token) && !e->pend_consumed) {
-            Token t = {TOKEN_MAGIC, e->pending, e->pend_us, e->gen};
+            Token t = {TOKEN_MAGIC, e->pending, e->pend_us, e->gen, e->pend_track};
             memcpy((void *)(uintptr_t)base, &t, sizeof t);
             wr32(b + B_OFFSET, 0);
             wr32(b + B_SIZE, (uint32_t)sizeof t);
@@ -1753,6 +1753,15 @@ static void dec_SendInputBufferForDecode(Ctx *c) {    /* (int index, int offset,
         sample = t.s;
         if (ts <= 0) ts = t.ts;
         if (d->ext && t.gen != d->ext->gen) stale = 1;      /* read before the last SeekTo */
+        /* A SeekTo between a feed thread's GetTrackIndexForAvailableData and its Read (a movie that starts over): the next sample is
+         * then the other track's. The audio decoder was given a picture, the video decoder a sound block of 2304 bytes, and the copy of
+         * "the picture" ran 1.4 MB past it. Refused as one from before the seek. SSBU_MOVIE_TRACK_CHECK=0: as before. */
+        static int chk = -1; if (chk < 0) { const char *v = getenv("SSBU_MOVIE_TRACK_CHECK"); chk = !(v && v[0] == '0'); }
+        if (chk && !stale && d->ext && t.track != d->track) {
+            static volatile LONG n; LONG k = InterlockedIncrement(&n);
+            stale = 1;
+            if (k <= 5) printf("movie: Decoder(%s): a sample of track %d, not %d, read as the movie started over: left out (%ld so far)\n", d->is_video ? "video" : "audio", t.track, d->track, k);
+        }
     } else if (!(flags & FLAG_EOS) && !d->warned_token) {
         d->warned_token = 1;
         printf("movie: Decoder(%s): input buffer %d holds no sample token (size %d): dropped\n", d->is_video ? "video" : "audio", i, size);
@@ -1867,7 +1876,9 @@ static size_t copy_sample(Dec *d, OutBuf *s, unsigned char *dst, size_t cap) {
             if (!b2 && len != need && h > 0) pitch = (long)((len * 2 / 3) / (size_t)rows);   /* tightly packed rows of another stride */
             if (pitch < w) pitch = w;
             if (cap < need) { if (!d->warned_small) { d->warned_small = 1; printf("movie: game buffer of %zu bytes is smaller than a %dx%d NV12 frame (%zu)\n", cap, w, h, need); } }
-            else {
+            else if (!b2 && (size_t)pitch * ((size_t)rows + uvrows - 1) + (size_t)w > len) {      /* never read past the sample's end */
+                static volatile LONG n; if (InterlockedIncrement(&n) <= 5) printf("movie: a decoded picture of %lu bytes is smaller than %dx%d: left out\n", (unsigned long)len, w, h);
+            } else {
                 const unsigned char *src = data;
                 for (int y = 0; y < h; y++) memcpy(dst + (size_t)y * w, src + (size_t)y * pitch, (size_t)w);
                 const unsigned char *uv = src + (size_t)pitch * rows;
