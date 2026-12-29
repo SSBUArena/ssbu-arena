@@ -39,6 +39,7 @@ int menu_wndproc(void *hwnd, unsigned msg, uintptr_t w, intptr_t l) {
     return 0;
 }
 void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note) { (void)on; (void)frac; (void)title; (void)detail; (void)eta; (void)note; }
+void menu_loading_kirby_ready(int ready) { (void)ready; }
 int menu_loading_active(void) { return 0; }
 int menu_frame(int width, int height, MenuDraw *out) { (void)width; (void)height; (void)out; return 0; }
 const unsigned char *menu_font_rgba(int *w, int *h) { *w = *h = 0; return NULL; }

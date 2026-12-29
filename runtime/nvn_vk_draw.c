@@ -4647,6 +4647,8 @@ static void prep_first_hold(LONG64 frame) {
     if (g_prep_state == 2 || g_prep_state == 3) { done = 1; if (loadall) printf("nvn_vk_prep: SHADERS LOADED AT START: everything was in memory before the game's first frame (%lld): no wait\n", (long long)frame); return; }
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk(), tlog = t0, tprog = t0, dn_last = -1;
+    PrepEta pe;
+    prep_eta_reset(&pe);
     int stopped = 0, stuck = 0;
     done = 1;
     if (loadall) printf("nvn_vk_prep: LOADING SHADERS: the game is held at its first frame (%lld) until every container of the game's data is in memory (%lld of %lld stage jobs done, %d of %d files read so far); %d workers at normal priority\n", (long long)frame, (long long)g_pq_done, (long long)g_pq_queued, g_prep_read, g_prep_nfiles, g_pw_nthread);
@@ -4660,31 +4662,24 @@ static void prep_first_hold(LONG64 frame) {
         if (g_making_stuck) { if (loadall) stuck = 1; else stopped = 2; break; }      /* the driver never came back from a pipeline (nvn_vk_m4.c making_watch) */
         g_prep_urgent = 1;
         WakeAllConditionVariable(&g_jq_cv);
-        LONG64 dn = g_pq_done, qd = g_pq_queued, left_files = g_prep_nfiles - g_prep_read;
-        LONG64 hd, ht;                             /* (amd-start-hold) SSBU_VK_HOLD_COUNT: jobs + the pipelines of earlier runs still being made (nvn_vk_m4.c hold_progress) */
-        hold_progress(&hd, &ht);
-        if (hold_count_on()) { dn = hd; qd = ht; left_files = 0; }      /* the same formulas below, with the counts of what the game waits for */
-        double el = (double)(tk() - t0) / (double)fq.QuadPart, f;
+        int store_phase = 0, pct = 0, eta = -1;
+        LONG64 dn = 0, tot = 0;
+        double el = (double)(tk() - t0) / (double)fq.QuadPart, f = 0.0, raw_s = -1.0;
+        char eta_txt[48] = "";
+        prep_work_progress(loadall, &store_phase, &f, &dn, &tot);
         if (loadall) {   /* a safety net, never seen: no job done and no file read for 30 s = let the game go on (the loading screens make the rest) */
             if (dn + g_prep_read != dn_last) { dn_last = dn + g_prep_read; tprog = tk(); }
             else if (tk() - tprog > 30 * fq.QuadPart) { stuck = 1; break; }
         }
-        /* the store (reading data.arc) is the first tenth; then jobs done of jobs known + about 90 a file not read yet */
-        if (st == 5 || !g_prep_nfiles) f = 0.10 * (double)g_store_pct / 100.0;
-        else f = 0.10 + 0.90 * (qd > 0 ? (double)dn / (double)(qd + left_files * 90) : 0.0);
-        if (f > 0.999) f = 0.999;
-        int pct = (int)(f * 100.0), eta = f > 0.03 && el > 3 ? (int)(el * (1.0 - f) / f) : -1;
-        if (loadall) f = qd > 0 ? (double)dn / (double)(qd + left_files * 90) : 0.0;
-        if (f > 0.999) f = 0.999;
-        pct = (int)(f * 100.0); eta = f > 0.03 && el > 3 ? (int)(el * (1.0 - f) / f) : -1;
+        prep_eta_step(&pe, loadall, store_phase, el, f, &pct, &eta, &raw_s, eta_txt, sizeof eta_txt);
         snprintf(g_ovl.text[0], sizeof g_ovl.text[0], loadall ? "LOADING SHADERS %d %%" : "PREPARING SHADERS %d %%", pct);
-        if (st == 5 || !g_prep_nfiles) snprintf(g_ovl.text[1], sizeof g_ovl.text[1], "READING THE GAME DATA");
-        else snprintf(g_ovl.text[1], sizeof g_ovl.text[1], "%lld / %lld", (long long)dn, (long long)(qd + left_files * 90));
-        if (eta >= 0) snprintf(g_ovl.text[2], sizeof g_ovl.text[2], "ABOUT %d:%02d LEFT", eta / 60, eta % 60); else snprintf(g_ovl.text[2], sizeof g_ovl.text[2], "TIME LEFT: ...");
+        if (store_phase) snprintf(g_ovl.text[1], sizeof g_ovl.text[1], "READING THE GAME DATA");
+        else g_ovl.text[1][0] = 0;
+        snprintf(g_ovl.text[2], sizeof g_ovl.text[2], "%s", eta_txt);
         snprintf(g_ovl.text[3], sizeof g_ovl.text[3], loadall ? "NO SHADER LOADING BEFORE A FIGHT" : "FIRST START ONLY");
         int painted = display_splash_prep(pct, eta, loadall);
-        if (!painted) present_progress((float)f);      /* before the first frame the window's loading screen shows it */
-        if (tk() - tlog > 10 * fq.QuadPart) { tlog = tk(); printf("nvn_vk_prep: %s screen: %d %%, %lld of about %lld stages, %.0f s so far, about %d s left\n", loadall ? "loading" : "first-run", pct, (long long)dn, (long long)(qd + left_files * 90), el, eta); fflush(stdout); }
+        if (!painted) present_progress((float)pe.max_f);      /* before the first frame the window's loading screen shows it */
+        if (tk() - tlog >= 10 * fq.QuadPart) { tlog = tk(); printf("nvn_vk_prep: %s screen: %d %%, work %.4f (%lld / %lld), %.1f s so far, shown \"%s\" (raw eta %.0f s)\n", loadall ? "loading" : "first-run", pct, pe.max_f, (long long)dn, (long long)tot, el, eta_txt, raw_s); fflush(stdout); }
 #ifdef _WIN32
         Sleep(100);
 #else

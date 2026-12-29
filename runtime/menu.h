@@ -27,14 +27,15 @@ void menu_popup(const char *title, const char *text);
 int  menu_wndproc(void *hwnd, unsigned msg, uintptr_t w, intptr_t l);
 
 /* render thread (nvn_vk_menu.c) */
-typedef struct { float clip[4]; uint32_t idx_off, vtx_off, count; } MenuCmd;
+typedef struct { float clip[4]; uint32_t idx_off, vtx_off, count, tex; } MenuCmd;
 typedef struct {
     const void *vtx; const uint16_t *idx; const MenuCmd *cmd;   /* vertices: 20 bytes each (pos x y, uv u v, colour RGBA8) */
     int nvtx, nidx, ncmd;
     float disp_w, disp_h;
 } MenuDraw;
-/* Mac/Linux shader loading / preparation screen (ImGui + Arena logo, no GDI+ / Kirby asset) */
+/* Mac/Linux shader loading / preparation screen (ImGui + Kirby Inhale atlas, fallback to Arena logo) */
 void menu_loading_set(int on, float frac, const char *title, const char *detail, const char *eta, const char *note);
+void menu_loading_kirby_ready(int ready);
 int  menu_loading_active(void);
 
 int  menu_frame(int width, int height, MenuDraw *out);      /* 1 = something to draw this frame (out filled, valid until the next call) */

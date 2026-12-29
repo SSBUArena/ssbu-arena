@@ -150,7 +150,7 @@ static void la_paint(HWND h, HDC dc) {
         const char *n = strstr(note, "shaders, ");
         if (n && sscanf(n + 9, "%d of %d", &a, &b) == 2 && b > 0) { pct = a * 100 / b; loading = strstr(note, "oading") != NULL; }
     }
-    int below = pct >= 0 ? fh * 3 : 0;     /* the shader hold: room under the animation for its bar and line */
+    int below = pct >= 0 ? fh * 4 : 0;     /* the shader hold: room under the animation for its bar, % and time line */
     float ox = (float)(cw - margin - iw - r.left), oy = (float)(ch - margin - ih - below - r.top);
     void *g = NULL;
     if (LA.from_hdc(m, &g) == 0 && g) {
@@ -176,6 +176,15 @@ static void la_paint(HWND h, HDC dc) {
         int ty = by + bh + fh / 3, tx = bx1 - sn.cx;                                  /* under the bar, the % ending where the bar ends */
         SetTextColor(m, RGB(0x65, 0xC7, 0xFF)); TextOutA(m, tx, ty, num, (int)strlen(num));
         SetTextColor(m, RGB(0xEE, 0xF3, 0xF7)); TextOutA(m, tx - sw.cx, ty, what, (int)strlen(what));
+        if (!loading && g_splash_prep_eta >= 0) {
+            char eta_txt[48];
+            if (g_splash_prep_eta < 60) snprintf(eta_txt, sizeof eta_txt, "less than a minute left");
+            else snprintf(eta_txt, sizeof eta_txt, "about %d min left", g_splash_prep_eta / 60);
+            SelectObject(m, LA.font);
+            SIZE se; GetTextExtentPoint32A(m, eta_txt, (int)strlen(eta_txt), &se);
+            SetTextColor(m, RGB(0xA6, 0xC1, 0xD8));
+            TextOutA(m, bx1 - se.cx, ty + (sn.cy > sw.cy ? sn.cy : sw.cy) + fh / 6, eta_txt, (int)strlen(eta_txt));
+        }
         SelectObject(m, of);
     } else if (note[0]) {
         HFONT of = (HFONT)SelectObject(m, LA.font);

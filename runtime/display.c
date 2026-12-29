@@ -400,10 +400,11 @@ static void splash_paint(HWND h) {
             RECT r = {bx + (pos < 0 ? 0 : pos), track.top, bx + (pos + seg > bw ? bw : pos + seg), track.bottom}; run = r;
         }
         if (run.right > run.left) { HBRUSH rb = CreateSolidBrush(RGB(232, 40, 40)); FillRect(m, &run, rb); DeleteObject(rb); }
-        if (prep) {                                                       /* under the bar: time left, and that it happens once */
+        if (prep) {                                                       /* under the bar: rounded time left, and that it happens once */
             char l2[96];
             const char *why = g_splash_prep_load ? "niente attese prima delle partite" : "solo al primo avvio";
-            if (g_splash_prep_eta >= 0) snprintf(l2, sizeof l2, "circa %d:%02d rimanenti  -  %s", g_splash_prep_eta / 60, g_splash_prep_eta % 60, why);
+            if (!g_splash_prep_load && g_splash_prep_eta == 30) snprintf(l2, sizeof l2, "less than a minute left  -  %s", why);
+            else if (!g_splash_prep_load && g_splash_prep_eta >= 60) snprintf(l2, sizeof l2, "about %d min left  -  %s", g_splash_prep_eta / 60, why);
             else snprintf(l2, sizeof l2, "%s", why);
             RECT r5 = {0, track.bottom + sm / 2, w, track.bottom + sm / 2 + sm * 2};
             SetTextColor(m, RGB(140, 140, 150)); DrawTextA(m, l2, -1, &r5, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
@@ -1662,23 +1663,10 @@ void display_refresh_info(double *hz, int *lock_k) {
     *lock_k = (int)g_lock_k;
 }
 
-/* nvn_vk_store.c: a note in the window's title while the first start reads the game data (minutes on a slow disk, before
- * the game shows any frame: issue #57 looked like a black screen); NULL puts the normal title back */
+/* nvn_vk_store.c / nvn_vk_m4.c: Windows loading_anim.c still reads the percent from this note; keep the note and never
+ * write preparation or loading text into the window title on any system. */
 void display_title_note(const char *note) {
-    la_note(note);                                         /* U3: the line beside the loading animation */
-#ifdef _WIN32
-    if (!g_hwnd) return;
-    char t[400];
-    if (note && note[0]) snprintf(t, sizeof t, "%s - %s", g_title, note); else snprintf(t, sizeof t, "%s", g_title);
-    SetWindowTextA(g_hwnd, title_stats() ? t : g_title);
-#elif defined(__APPLE__)                                   /* no Kirby GDI+ loading screen on macOS: show progress in the title bar */
-    if (!g_hwnd) return;
-    char t[400];
-    if (note && note[0]) snprintf(t, sizeof t, "%s - %s", g_title, note); else snprintf(t, sizeof t, "%s", g_title);
-    SetWindowTextA(g_hwnd, t);
-#else
-    (void)note;
-#endif
+    la_note(note);                                         /* U3: the line beside the loading animation (Windows) */
 }
 
 #include "perf_bench.c"                                /* (0.2.58) the player benchmark (SSBU_BENCH_OUT): nothing runs without it */
