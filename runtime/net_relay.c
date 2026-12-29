@@ -623,6 +623,7 @@ typedef struct {
     char name[NAME_LEN + 1];
     uint64_t secret, since, last_ack, last_rx, next_hello, acks_window;      /* last_rx: when anything last came straight from it */
     int state, via, ncand, acks, rtt, learnt;         /* learnt: cand[2] is used */
+    int heard, answers, strange;                      /* told when no path opens: its hellos, its answers to ours, its hellos from an address not known */
     uint64_t learnt_at;
     Cand cand[3];                                     /* through its router (as the lobby sees it), then on its own LAN; [2] where its hellos really come from */
 } Peer;
@@ -676,11 +677,14 @@ static void tx_now(const void *p, int n, const struct sockaddr_in *to) {
 #ifdef _WIN32
     enum { NOW = 0 };
 #else
-    enum { NOW = MSG_DONTWAIT };                      /* (never held in the system: a datagram that cannot leave now is a lost one) */
+    enum { NOW = MSG_DONTWAIT };                      /* (never held in the system for long: a datagram that cannot leave within 2 ms is a lost one) */
 #endif
-    int lobby = same_at(to, &g_lobby);
+    int lobby = same_at(to, &g_lobby), busy = 0;
     for (int go = 0; go <= lobby; go++) {             /* (to the lobby once more: the error can be an earlier datagram's) */
         if (sendto(g_sock, (const char *)p, n, NOW, (const struct sockaddr *)to, sizeof *to) >= 0) return;
+#ifndef _WIN32
+        if ((errno == EAGAIN || errno == EWOULDBLOCK) && busy++ < 20) { usleep(100); go--; continue; }      /* (macOS: another thread is sending with this socket, 4 in 1400) */
+#endif
         tx_failed(WSAGetLastError(), lobby, n);
     }
 }
@@ -884,7 +888,7 @@ static void read_peers(const uint8_t *p, int n) {               /* PEERS body */
         if (same) {
             q->state = old->state; q->via = old->via; q->since = old->since; q->last_ack = old->last_ack; q->last_rx = old->last_rx; q->rtt = old->rtt;
             q->next_hello = old->next_hello; q->acks = old->acks; q->acks_window = old->acks_window;
-            q->learnt = old->learnt; q->learnt_at = old->learnt_at;
+            q->learnt = old->learnt; q->learnt_at = old->learnt_at; q->heard = old->heard; q->answers = old->answers; q->strange = old->strange;
             memcpy(q->cand, old->cand, sizeof q->cand);
         } else {
             q->state = PS_PUNCHING;
@@ -912,7 +916,8 @@ static void peers_tick(uint64_t t) {
             snprintf(lines[nl++], sizeof lines[0], "direct path to %s went quiet: through the lobby", q->name);
         } else if (q->state == PS_PUNCHING && t - q->since >= PUNCH_FOR_MS) {
             q->state = PS_RELAYED;
-            snprintf(lines[nl++], sizeof lines[0], "no direct path to %s (router or firewall): through the lobby", q->name);
+            snprintf(lines[nl++], sizeof lines[0], "no direct path to %s (router or firewall): through the lobby [hellos heard %d, from another address %d, answers %d]", q->name,
+                     q->heard, q->strange, q->answers);
         }
         if (t >= q->next_hello) {
             q->next_hello = t + (q->state == PS_PUNCHING ? 200 : q->state == PS_DIRECT ? HELLO_MS : t - q->since < PUNCH_FOR_MS ? 400 : 5000);
@@ -949,9 +954,11 @@ static Peer *peer_at(uint64_t secret, const struct sockaddr_in *from, int *cand)
 static Peer *peer_learn(uint64_t secret, uint32_t ip, const struct sockaddr_in *from, uint64_t t, int *cand) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("SSBU_ONLINE_DIRECT_LEARN"); on = !(e && *e == '0'); }
-    for (int i = 0; on && i < g_npeers; i++) {
+    for (int i = 0; i < g_npeers; i++) {
         Peer *q = &g_peers[i];
         if (q->secret != secret || q->ip != ip) continue;
+        q->strange++;
+        if (!on) return NULL;
         if (q->learnt && ((q->state == PS_DIRECT && q->via == 2) || t - q->learnt_at < 2000)) return NULL;
         memset(&q->cand[2], 0, sizeof q->cand[2]);
         q->cand[2].at = *from; q->learnt = 1; q->learnt_at = t;
@@ -997,6 +1004,7 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
     if (!q && !ack && to_ip == g_ip) q = peer_learn(secret, from_ip, from, t, &c);
     if (q && q->ip == from_ip && to_ip == g_ip) {
         Cand *k = &q->cand[c];
+        if (ack) q->answers++; else q->heard++;
         if (ack) {
             uint64_t asked = word == k->hello ? k->hello_at : word == k->prev ? k->prev_at : 0;
             if (word && asked && t - asked < 2000) {

@@ -122,6 +122,7 @@ def cases(exe, d):
     bad = 0
     for name, good, l, ps in run:
         (a, ta), (b, tb) = result(ps[0]), result(ps[1]); l.end = True
+        if l.c and l.c[0]['name'].rstrip(b'\0') == b'b': a, b, ta, tb = b, a, tb, ta          # (a = the one that was there first: the one the cases are about)
         ok = bool(a and b and a['heard'] and b['heard'] and good(a, b, l)); bad += not ok
         print('%-4s %-36s opened %s/%s ms, longest silence %s/%s ms' % ('ok' if ok else 'FAIL', name, a.get('opened_ms'), b.get('opened_ms'), a.get('longest_gap_ms'), b.get('longest_gap_ms')))
         if not ok: print('--- a\n%s\n--- b\n%s' % (ta[-3500:], tb[-3500:]))
