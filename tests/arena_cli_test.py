@@ -200,6 +200,7 @@ class Folders(unittest.TestCase):
 
     def test_repair_settings_uninstall(self):
         self.install()
+        self.assertEqual(self.cli('--action', 'prepare-shaders')[1]['result'], 'prepared')      # (the first save is made with the shaders: --keep-saves below)
         os.remove(self.root + '/current/build/work/' + host.GAME_LIB)
         self.assertEqual(self.cli('--play', '--offline')[1]['action'], 'repair-files')
         self.assertEqual(self.cli('--action', 'repair-files')[1]['result'], 'repaired')
