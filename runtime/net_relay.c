@@ -605,6 +605,7 @@ static struct sockaddr_in g_lobby;
 static volatile LONG g_joined, g_players, g_rooms, g_ping = -1, g_searching = -1, g_code_players = -1;
 static volatile uint32_t g_ip;
 static uint64_t g_nonce, g_cookie, g_last_pong, g_unjoined_since;
+static int g_unanswered, g_tried, g_rejoining;        /* (client thread) PINGs since the lobby's last PONG; a direct path was tried; rescue()'s JOIN has no answer yet */
 static uint32_t g_lan_ip;
 static uint16_t g_lan_port;
 static int g_loopback;
@@ -621,9 +622,11 @@ typedef struct {
     uint32_t ip;
     char name[NAME_LEN + 1];
     uint64_t secret, since, last_ack, last_rx, next_hello, acks_window;      /* last_rx: when anything last came straight from it */
-    int state, via, ncand, acks, rtt;
-    Cand cand[2];                                     /* through its router (as the lobby sees it), then on its own LAN */
+    int state, via, ncand, acks, rtt, learnt;         /* learnt: cand[2] is used */
+    uint64_t learnt_at;
+    Cand cand[3];                                     /* through its router (as the lobby sees it), then on its own LAN; [2] where its hellos really come from */
 } Peer;
+static int has_cand(const Peer *q, int c) { return c == 2 ? q->learnt : c < q->ncand; }
 static SRWLOCK g_peers_lock = SRWLOCK_INIT;
 static Peer g_peers[MAX_PEERS];
 static int g_npeers;
@@ -651,7 +654,36 @@ long long net_lobby_heard_ms(void) { uint64_t p = g_last_pong; return g_cfg > 0 
 long long net_game_heard_at(void) { return (long long)g_in_game_ms; }      /* (SSBU_QUIT_NOTICE, rb_net.c) GetTickCount64 of the game's own traffic last received, 0 = never */
 int net_lobby_gone(void) { return g_cfg > 0 && !g_joined && ms_now() - g_unjoined_since > GONE_AFTER_MS; }
 
-static void tx_now(const void *p, int n, const struct sockaddr_in *to) { sendto(g_sock, (const char *)p, n, 0, (const struct sockaddr *)to, sizeof *to); }
+/* (29/12) a datagram the system did not take: counted (the "traffic" lines), and the first one of each reason is told, never with an address */
+static volatile LONG64 g_tx_failed, g_tx_failed_lobby;
+static void tx_failed(int e, int lobby, int n) {
+    static volatile LONG said[8];
+    LONG key = (LONG)e * 2 + lobby + 1;
+    InterlockedIncrement64(lobby ? &g_tx_failed_lobby : &g_tx_failed);
+    for (int i = 0; i < 8; i++) {
+        LONG was = InterlockedCompareExchange(&said[i], key, 0);
+        if (was == key) return;
+        if (was) continue;
+#ifdef _WIN32
+        say("the system did not send a datagram of %d bytes to %s: error %d", n, lobby ? "the lobby" : "another player", e);
+#else
+        say("the system did not send a datagram of %d bytes to %s: error %d (%s)", n, lobby ? "the lobby" : "another player", e, strerror(e));
+#endif
+        return;
+    }
+}
+static void tx_now(const void *p, int n, const struct sockaddr_in *to) {
+#ifdef _WIN32
+    enum { NOW = 0 };
+#else
+    enum { NOW = MSG_DONTWAIT };                      /* (never held in the system: a datagram that cannot leave now is a lost one) */
+#endif
+    int lobby = same_at(to, &g_lobby);
+    for (int go = 0; go <= lobby; go++) {             /* (to the lobby once more: the error can be an earlier datagram's) */
+        if (sendto(g_sock, (const char *)p, n, NOW, (const struct sockaddr *)to, sizeof *to) >= 0) return;
+        tx_failed(WSAGetLastError(), lobby, n);
+    }
+}
 
 /* TEST SWITCH SSBU_NET_SIM=<ms>[,<loss %>[,<jitter ms>]] (R3, default off): every datagram this game sends is held <ms>
  * (+ 0..<jitter> ms, order kept) and <loss> % of them are dropped, so two games on one PC see a long-distance link:
@@ -659,7 +691,7 @@ static void tx_now(const void *p, int n, const struct sockaddr_in *to) { sendto(
 typedef struct SimPkt { struct SimPkt *next; double due; int n; struct sockaddr_in to; uint8_t b[]; } SimPkt;
 static int g_sim = -1; static double g_sim_ms, g_sim_loss, g_sim_jit, g_sim_last_due; static uint32_t g_sim_rng = 0x2545F491u;
 static SimPkt *g_sim_head, *g_sim_tail; static SRWLOCK g_sim_lock = SRWLOCK_INIT; static CONDITION_VARIABLE g_sim_cv = CONDITION_VARIABLE_INIT;
-static volatile LONG64 g_sim_sent, g_sim_dropped;
+static volatile LONG64 g_sim_sent, g_sim_dropped, g_sim_queued;
 static double sim_now(void) { static LARGE_INTEGER f; LARGE_INTEGER t; if (!f.QuadPart) QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); return t.QuadPart * 1000.0 / f.QuadPart; }
 static DWORD WINAPI sim_thread(LPVOID u) {
     (void)u;
@@ -706,6 +738,7 @@ static void tx(const void *p, int n, const struct sockaddr_in *to) {
     if (g_sim_tail) g_sim_tail->next = q; else g_sim_head = q;
     g_sim_tail = q;
     ReleaseSRWLockExclusive(&g_sim_lock);
+    InterlockedIncrement64(&g_sim_queued);
     WakeConditionVariable(&g_sim_cv);
 }
 
@@ -826,6 +859,7 @@ static void read_peers(const uint8_t *p, int n) {               /* PEERS body */
     char lines[MAX_PEERS][120];
     int nl = 0;
     memset(next, 0, sizeof next);
+    if (count) g_tried = 1;
     AcquireSRWLockExclusive(&g_peers_lock);
     for (int i = 0; i < count; i++) {
         const uint8_t *e = p + 5 + i * PEER_LEN, *a = e + 4 + NAME_LEN;
@@ -850,6 +884,7 @@ static void read_peers(const uint8_t *p, int n) {               /* PEERS body */
         if (same) {
             q->state = old->state; q->via = old->via; q->since = old->since; q->last_ack = old->last_ack; q->last_rx = old->last_rx; q->rtt = old->rtt;
             q->next_hello = old->next_hello; q->acks = old->acks; q->acks_window = old->acks_window;
+            q->learnt = old->learnt; q->learnt_at = old->learnt_at;
             memcpy(q->cand, old->cand, sizeof q->cand);
         } else {
             q->state = PS_PUNCHING;
@@ -882,7 +917,7 @@ static void peers_tick(uint64_t t) {
         if (t >= q->next_hello) {
             q->next_hello = t + (q->state == PS_PUNCHING ? 200 : q->state == PS_DIRECT ? HELLO_MS : t - q->since < PUNCH_FOR_MS ? 400 : 5000);
             if (q->state == PS_DIRECT) hello(q, q->via, t);
-            else for (int c = 0; c < q->ncand; c++) hello(q, c, t);
+            else for (int c = 0; c < 3; c++) if (has_cand(q, c)) hello(q, c, t);
         }
     }
     if (g_log >= 1 && t - last_report >= 10000 && (g_out_relay || g_out_direct || g_in_relay || g_in_direct)) {
@@ -891,16 +926,37 @@ static void peers_tick(uint64_t t) {
                  (long long)g_out_relay, (long long)g_out_direct, (long long)g_in_relay, (long long)g_in_direct, g_npeers,
                  g_npeers ? (fresh(&g_peers[0], t) ? ", first direct" : ", first relayed") : "");
     }
+    int report = last_report == t;
     ReleaseSRWLockExclusive(&g_peers_lock);
     for (int i = 0; i < nl; i++) say("%s", lines[i]);
+    if (report && (g_tx_failed || g_tx_failed_lobby)) say("traffic: not sent by the system: %lld to the lobby, %lld to players", (long long)g_tx_failed_lobby, (long long)g_tx_failed);
+    if (report && g_sim > 0) say("traffic: TEST line: %lld in, %lld out, %lld lost on purpose", (long long)g_sim_queued, (long long)g_sim_sent, (long long)g_sim_dropped);
 }
 
 /* (peers lock held) the introduced player whose secret this is, if it came from one of its addresses */
 static Peer *peer_at(uint64_t secret, const struct sockaddr_in *from, int *cand) {
     for (int i = 0; i < g_npeers; i++) {
         if (g_peers[i].secret != secret) continue;
-        for (int c = 0; c < g_peers[i].ncand; c++) if (same_at(&g_peers[i].cand[c].at, from)) { *cand = c; return &g_peers[i]; }
+        for (int c = 0; c < 3; c++) if (has_cand(&g_peers[i], c) && same_at(&g_peers[i].cand[c].at, from)) { *cand = c; return &g_peers[i]; }
         return NULL;
+    }
+    return NULL;
+}
+
+/* (29/12, SSBU_ONLINE_DIRECT_LEARN, default 1; 0 = as before) (peers lock held) a hello with this pair's secret from an address the lobby did not
+ * give: that player's PC has two connections, or its router uses another port towards us. It is answered there too. Not while the direct path
+ * runs over the one learnt before, and one in 2 s at most. */
+static Peer *peer_learn(uint64_t secret, uint32_t ip, const struct sockaddr_in *from, uint64_t t, int *cand) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_ONLINE_DIRECT_LEARN"); on = !(e && *e == '0'); }
+    for (int i = 0; on && i < g_npeers; i++) {
+        Peer *q = &g_peers[i];
+        if (q->secret != secret || q->ip != ip) continue;
+        if (q->learnt && ((q->state == PS_DIRECT && q->via == 2) || t - q->learnt_at < 2000)) return NULL;
+        memset(&q->cand[2], 0, sizeof q->cand[2]);
+        q->cand[2].at = *from; q->learnt = 1; q->learnt_at = t;
+        *cand = 2;
+        return q;
     }
     return NULL;
 }
@@ -938,6 +994,7 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
     char line[160] = "";
     AcquireSRWLockExclusive(&g_peers_lock);
     Peer *q = peer_at(secret, from, &c);
+    if (!q && !ack && to_ip == g_ip) q = peer_learn(secret, from_ip, from, t, &c);
     if (q && q->ip == from_ip && to_ip == g_ip) {
         Cand *k = &q->cand[c];
         if (ack) {
@@ -950,7 +1007,7 @@ static void from_player(const uint8_t *p, int n, const struct sockaddr_in *from)
                     q->state = PS_DIRECT;
                     q->next_hello = t;                               /* relayed, the next one can be 5 s away: without answers meanwhile it went quiet again */
                     q->via = c;
-                    snprintf(line, sizeof line, "%s: direct path %s (%d ms)", q->name, c ? "at home" : "over the internet", q->rtt);
+                    snprintf(line, sizeof line, "%s: direct path %s (%d ms)", q->name, c == 2 ? "at the address its hellos come from" : c ? "at home" : "over the internet", q->rtt);
                 }
             }
         } else {
@@ -1531,6 +1588,48 @@ static void bind_client(int loopback_only) {    /* (client thread) binds g_sock;
     if (!getsockname(g_sock, (struct sockaddr *)&a, &len)) g_lan_port = ntohs(a.sin_port);
     g_lan_ip = loopback_only ? INADDR_LOOPBACK : outbound_ip();
 }
+static SOCKET client_socket(void) {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return s;
+    DWORD timeout = 50, bytes = 0;
+    BOOL off = FALSE;
+    int big = 1 << 20;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout);
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&big, sizeof big);
+#ifdef __APPLE__
+    big = 65536;                                 /* (macOS: 9216, and a longer datagram is refused) */
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char *)&big, sizeof big);
+#endif
+    WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, NULL, 0, &bytes, NULL, NULL);   /* (no ICMP errors on receive) */
+    return s;
+}
+/* (29/12, SSBU_ONLINE_DIRECT_RESCUE, default 1; 0 = as before) (client thread) a direct path was tried, there is none, and the lobby no longer
+ * answers this game's PINGs: whatever the try did to this connection, the room must not pay for it. A new socket takes over at once; its JOIN has
+ * the same nonce, so the lobby keeps this game's place, address and room (a game whose router gave it a new port does the same). No more direct
+ * paths until the game is started again. In time for the room's host (it lets a silent player go after 6 s) and for a match (5 s). */
+#define MUTE_MS 2500
+static int muted(uint64_t t) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SSBU_ONLINE_DIRECT_RESCUE"); on = !(e && *e == '0'); }
+    if (!on || !g_tried || !g_direct || g_mode != NET_MODE_LOBBY || g_unanswered < 2 || t - g_last_pong < MUTE_MS) return 0;
+    for (int i = 0; i < g_npeers; i++) if (fresh(&g_peers[i], t)) return 0;      /* (the players hear each other: it is the lobby that is away) */
+    return 1;
+}
+static void rescue(void) {
+    SOCKET s = client_socket();
+    if (s == INVALID_SOCKET) { g_direct = 0; return; }
+    struct sockaddr_in a = {0};
+    int len = sizeof a;
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = g_loopback ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
+    if (bind(s, (struct sockaddr *)&a, sizeof a)) { closesocket(s); g_direct = 0; return; }
+    if (!getsockname(s, (struct sockaddr *)&a, &len)) g_lan_port = ntohs(a.sin_port);
+    g_direct = 0; g_unanswered = 0; g_rejoining = 1;
+    AcquireSRWLockExclusive(&g_peers_lock); g_npeers = 0; g_peers_version = 0; ReleaseSRWLockExclusive(&g_peers_lock);
+    g_sock = s;                                  /* (the old one stays open: another thread may be sending with it) */
+    say("the lobby does not hear this game since the direct try: a new connection to it, and no more direct paths (not sent by the system: %lld to the lobby, %lld to players)",
+        (long long)g_tx_failed_lobby, (long long)g_tx_failed);
+}
 static int resolve(void) {
     if (!lookup(g_server, VNET_DEFAULT_PORT, &g_lobby)) return 0;
     bind_client((ntohl(g_lobby.sin_addr.s_addr) >> 24) == 127);      /* (lobby on this PC: loopback only) */
@@ -1979,8 +2078,10 @@ static DWORD WINAPI client_thread(LPVOID unused) {
               s16(p + 21, me < 0 ? 0xFFFF : me > 65534 ? 65534 : (uint16_t)me); }
             own_side_sent(t);
             tx(p, sizeof p, &g_lobby);
-            last_ping = t;
+            last_ping = t; g_unanswered++;
         }
+        if (g_joined && muted(t)) { rescue(); last_join = 0; }
+        if (g_joined && g_rejoining && t - last_join >= 500) { send_join(); last_join = t; }
         if (g_joined && t - g_last_pong > LOBBY_TIMEOUT_MS) {
             g_unjoined_since = t;
             InterlockedExchange(&g_joined, 0);
@@ -2015,10 +2116,12 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             g_last_pong = ms_now();
             last_ping = 0;
             if (!g_joined) { char a[16]; say("joined the lobby %s:%u as 10.13.%u.%u (code %s)", ip_text(ntohl(g_lobby.sin_addr.s_addr), a), ntohs(g_lobby.sin_port), g_ip >> 8 & 255, g_ip & 255, g_code); }
+            if (g_rejoining) { g_rejoining = 0; say("the lobby hears this game again: same place, same room"); }
+            g_unanswered = 0;
             InterlockedExchange(&g_joined, 1);
             break;
         case T_REJECT:
-            if (n >= 12 && g64(buf + 4) == g_nonce) {
+            if (n >= 12 && g64(buf + 4) == g_nonce && !g_joined) {      /* (joined: rescue()'s JOIN or a renewed pass; the place is kept) */
                 snprintf(g_reject, sizeof g_reject, "%.64s", (const char *)buf + 12);
                 say("the lobby refused: %s", g_reject);
                 Sleep(2000);
@@ -2026,7 +2129,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_PONG:
             if (n >= 16) {
-                g_last_pong = ms_now();
+                g_last_pong = ms_now(); g_unanswered = 0;
                 InterlockedExchange(&g_ping, (LONG)(g_last_pong - g64(buf + 4)));
                 own_side_pong(g64(buf + 4));             /* (0.2.68) the same round trip on the fine clock */
                 InterlockedExchange(&g_players, g16(buf + 12));
@@ -2106,14 +2209,8 @@ void net_start(void) {
         WSAStartup(MAKEWORD(2, 2), &wsa);
         g_nonce = rnd64();
         g_unjoined_since = ms_now();
-        g_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        g_sock = client_socket();
         if (g_sock != INVALID_SOCKET) {
-            DWORD timeout = 50, bytes = 0;
-            BOOL off = FALSE;
-            int big = 1 << 20;
-            setsockopt(g_sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout);
-            setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, (const char *)&big, sizeof big);
-            WSAIoctl(g_sock, SIO_UDP_CONNRESET, &off, sizeof off, NULL, 0, &bytes, NULL, NULL);   /* (no ICMP errors on receive) */
             sim_init();                                  /* SSBU_NET_SIM (test only) */
             HANDLE th = CreateThread(NULL, 0, client_thread, NULL, 0, NULL);
             if (th) { SetThreadDescription(th, L"online lobby client"); CloseHandle(th); }
