@@ -125,7 +125,7 @@ namespace Arena
                 case "input_delay": return;      // (0.2.89) Auto only: nothing to keep ("auto" is the only choice)
                 case "region": Regions.Setting = Regions.ById(v); return;      // ("auto": -1)
                 case "ping": Core.Ping = on; return;
-                case "rooms_relay": Core.RoomsRelay = on; return;      // graphics.ini online_direct; the game reads it at its start
+                case "rooms_relay": Core.RoomsRelay = on; Core.DirectTold = true; return;      // graphics.ini rooms_direct; the game reads it at its start
                 case "crash_reports": Core.CrashReports = on; return;
                 case "record_ranked": Core.RecMatchmaking = on; return;
                 case "record_rooms": Core.RecLdn = on; return;
@@ -178,6 +178,7 @@ namespace Arena
             it["applies"] = d.Applies;
             it["shared_with_opensmash"] = d.Shared;
             if (d.Id == "region" && RegionLock() is string why) it["locked"] = why;
+            if (d.Id == "rooms_relay") it["asked"] = Core.DirectTold;      // false: say it before the first online start, then --settings-set the answer
             return it;
         }
 
@@ -231,7 +232,7 @@ namespace Arena
                 if (v != null && running && d.Applies == "next_start") { v = null; why = "game_running"; }
                 if (v == null) { rejected.Add(new Dictionary<string, object> { { "id", kv.Key }, { "why", why } }); continue; }
                 applied.Add(d.Id);
-                if (Value(d.Id) == v) continue;
+                if (Value(d.Id) == v && !(d.Id == "rooms_relay" && !Core.DirectTold)) continue;      // (the first answer is written also when it changes nothing)
                 Apply(d.Id, v, ref pad, ref dz);
                 changed.Add(d.Id);
                 if (d.Applies == "live") live = true; else nextStart = true;

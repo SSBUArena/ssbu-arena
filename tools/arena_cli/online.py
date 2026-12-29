@@ -318,7 +318,7 @@ def profile_icon(it, name, tools, note):
 
 
 def game_env(it, pipe, passes, where, auto):
-    """Core.Launch's online part: our lobby only, always with rollback; the rooms' straight path is graphics.ini's (online_direct, the setting rooms_relay)"""
+    """Core.Launch's online part: our lobby only, always with rollback; the rooms' straight path is graphics.ini's (rooms_direct, the setting rooms_relay)"""
     t = pipe.current()
     passes.write(t)
     env = dict(SSBU_ONLINE=where, SSBU_ONLINE_REGION_AUTO='1' if auto else '0', SSBU_ONLINE_TICKET=t.text, SSBU_ONLINE_TICKET_FILE=passes.path,

@@ -47,11 +47,15 @@
  *   SSBU_ONLINE=1 | <host:port>      online_server = <host:port>      the lobby (default 127.0.0.1:39500); 0/off = off
  *   SSBU_ONLINE_NAME                 online_name                      name in the lobby's log (default Player-xxxx)
  *   SSBU_ONLINE_CODE                 online_code                      lobby code: only players with the same code meet
- *   SSBU_ONLINE_DIRECT=0             online_direct = off              "Always use the relay" (launcher, Settings > Online): every
+ *   SSBU_ONLINE_DIRECT=0             rooms_direct = off               "Always use the relay" (launcher, Settings > Online): every
  *                                                                     datagram goes through the lobby, no player learns this
  *                                                                     one's internet address nor this one another's, and datagrams
- *                                                                     that do not come from the lobby are dropped. Default ON on a
- *                                                                     lobby server (2026-12-29): the players of one Local Wireless
+ *                                                                     that do not come from the lobby are dropped. No key: the same,
+ *                                                                     the player was not told yet that the others see the address
+ *                                                                     (who tells them writes the key with the answer: the launcher,
+ *                                                                     OpenSmash's Ranked card, the F1 menu). (online_direct, written
+ *                                                                     by older menus without a question, is not read.)
+ *   SSBU_ONLINE_DIRECT=1             rooms_direct = on                (2026-12-29) the players of one Local Wireless
  *                                                                     room play straight to each other when the lobby introduces
  *                                                                     them and their routers let them, rollback included; Online
  *                                                                     Matchmaking and Ranked always go through the lobby
@@ -115,7 +119,7 @@ static uint64_t rnd64(void) {
 }
 
 /* ---------------------------------------------------------------- configuration */
-static int g_cfg = -1, g_log = 1, g_direct = 0;      /* g_direct: on by default on a lobby server (online_direct above) */
+static int g_cfg = -1, g_log = 1, g_direct = 0;      /* g_direct: rooms_direct above */
 extern int g_game_build;             /* hostrt.c: 0 = 13.0.4, 1 = 13.0.5, 2 = 13.0.2 (hostrt.h GAME_13_0_*), -1 before main.elf is read */
 const char *game_build_name(void);   /* hostrt.c */
 static char g_server[256], g_name[NAME_LEN + 1], g_code[NAME_LEN + 1] = "public", g_build[BUILD_LEN + 1] = NET_BUILD_DEFAULT;
@@ -526,9 +530,9 @@ static void configure(void) {
     if ((e = getenv("SSBU_ONLINE_PASS_WARN"))) g_pass_warn = !is_off(e);
     if ((e = getenv("SSBU_ONLINE_CODE")) && *e) snprintf(g_code, sizeof g_code, "%s", e);
     else if (ini_value("online_code", v, sizeof v) && *v) snprintf(g_code, sizeof g_code, "%s", v);
-    g_direct = g_mode == NET_MODE_LOBBY;
+    g_direct = 0;                      /* never before the player was told: rooms_direct is written with the answer */
     if ((e = getenv("SSBU_ONLINE_DIRECT"))) g_direct = !is_off(e);
-    else if (ini_value("online_direct", v, sizeof v)) g_direct = !is_off(v);
+    else if (ini_value("rooms_direct", v, sizeof v)) g_direct = !is_off(v);
     if ((e = getenv("SSBU_ONLINE_PORT")) && atoi(e) > 0 && atoi(e) < 65536) g_local_port = (uint16_t)atoi(e);
     if ((e = getenv("SSBU_ONLINE_LOG"))) g_log = atoi(e);
     mods_scan();                       /* O1: the mods this game loads (their names and hashes go to the lobby) */

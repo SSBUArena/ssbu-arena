@@ -265,7 +265,7 @@ class Play(unittest.TestCase):
         self.assertEqual((ret, lines[-1]['result'], self.in_file), (0, 'played', self.first), lines)
         e = self.env
         self.assertEqual([e.get('SSBU_' + n) for n in ('ONLINE_TICKET', 'ONLINE_NAME', 'ONLINE_CODE', 'ONLINE_DIRECT', 'RB_NET', 'RB', 'ONLINE_REGION_AUTO')],
-                         [self.first, 'Some One', 'public', None, 'net', '1', '1'])      # ONLINE_DIRECT: graphics.ini online_direct decides
+                         [self.first, 'Some One', 'public', None, 'net', '1', '1'])      # ONLINE_DIRECT: graphics.ini rooms_direct decides
         self.assertRegex(e['SSBU_ONLINE'], r'^[a-z0-9.-]+:39010$')
         with open(e['SSBU_MASTERY_FILE']) as f:
             self.assertIn('\nmario 7\n', f.read())
@@ -275,6 +275,17 @@ class Play(unittest.TestCase):
         for t in (self.text, self.log):
             self.assertNotIn('abab', t)
             self.assertNotIn(e['SSBU_ONLINE'].split(':')[0], t)
+
+    def test_rooms_relay(self):
+        """no answer yet: relayed and "asked": false; the first answer is written whatever it is"""
+        s, gfx = self.it.settings, self.it.settings.path(settings.GFX)
+        row = lambda: next(i for g in s.groups() for i in g['items'] if i['id'] == 'rooms_relay')
+        settings.ini_set(gfx, None, {'online_direct': 'on'})              # an older menu's key: not an answer
+        self.assertEqual((row()['value'], row()['asked'], s.unasked('rooms_relay'), s.unasked('ping')), (True, False, True, False))
+        s.set('rooms_relay', 'true')
+        self.assertEqual((settings.ini_get(gfx, None, 'rooms_direct'), row()['value'], row()['asked']), ('off', True, True))
+        s.set('rooms_relay', 'false')
+        self.assertEqual((settings.ini_get(gfx, None, 'rooms_direct'), row()['value'], row()['asked']), ('on', False, True))
 
     def test_crash(self):
         self.it.settings.set('crash_reports', 'true')

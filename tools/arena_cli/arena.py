@@ -128,7 +128,7 @@ def settings_set(a, out):
             rejected.append({'id': sid, 'why': why})
             continue
         applied.append(sid)
-        if value != s.get(sid):
+        if value != s.get(sid) or s.unasked(sid):
             s.set(sid, value)
             changed.append(sid)
             applies = 'next_start' if d.get('applies') == 'next_start' else applies or d.get('applies')

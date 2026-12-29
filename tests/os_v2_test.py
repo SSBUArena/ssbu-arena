@@ -145,13 +145,14 @@ def main():
         g = last(ls)
         it = items(g)
         check('settings-get: v2 line, ok, groups', rc == 0 and g.get('v') == 2 and g.get('ev') == 'settings' and g.get('ok') is True and len(g.get('groups', [])) == 8, out[:300])
-        check('settings-get: values from the files (volume 80, fps on, deadzone 10)', it.get('volume', {}).get('value') == 80 and it.get('fps', {}).get('value') is True and it.get('rooms_relay', {}).get('value') is False
+        check('settings-get: values from the files (volume 80, fps on, deadzone 10)', it.get('volume', {}).get('value') == 80 and it.get('fps', {}).get('value') is True and it.get('rooms_relay', {}).get('value') is True and it['rooms_relay'].get('asked') is False
               and it.get('deadzone', {}).get('value') == 10, {k: it.get(k, {}).get('value') for k in ('volume', 'fps', 'deadzone')})
         check('settings-get: shared with OpenSmash = region, ping, crash_reports', sorted(k for k, v in it.items() if v.get('shared_with_opensmash')) == ['crash_reports', 'ping', 'region'])
         check('settings-get: (0.2.89) a saved input_delay = 4 is auto, the only choice', it.get('input_delay', {}).get('value') == 'auto'
               and [c[0] for c in it.get('input_delay', {}).get('choices', [])] == ['auto'], it.get('input_delay'))
         check('launcher.ini: (0.2.89) input_delay = 4 written back to automatic', ini(os.path.join(cfg, 'launcher.ini')).get('input_delay') == 'automatic',
               read(os.path.join(cfg, 'launcher.ini')))
+        check('graphics.ini: no rooms_direct before the player answered', 'rooms_direct' not in ini(os.path.join(cfg, 'graphics.ini')))
         rev0 = g.get('rev')
         gfx0 = read(os.path.join(cfg, 'graphics.ini'))
 
@@ -168,11 +169,11 @@ def main():
         P = ini(os.path.join(cfg, 'controllers.ini'))
         check('launcher.ini: input_delay = automatic, ping = off', L.get('input_delay') == 'automatic' and L.get('ping') == 'off', L)
         check('graphics.ini: volume = 55, ping_overlay = off', G.get('volume') == '55' and G.get('ping_overlay') == 'off', G)
-        check('graphics.ini: always use the relay = online_direct off', G.get('online_direct') == 'off', G)
+        check('graphics.ini: always use the relay, the first answer: rooms_direct = off', G.get('rooms_direct') == 'off', G)
         check('controllers.ini: deadzone = 0.15', P.get('deadzone') == '0.15', P)
         gl0 = gfx0.decode().splitlines()
         gl1 = read(os.path.join(cfg, 'graphics.ini')).decode().splitlines()
-        kept = [l for l in gl0 if not l.startswith(('volume', 'ping_overlay', 'online_direct', 'latency'))]
+        kept = [l for l in gl0 if not l.startswith(('volume', 'ping_overlay', 'rooms_direct', 'latency'))]
         check('graphics.ini: every other line byte for byte (F1 menu choice stats_overlay = on kept)', all(l in gl1 for l in kept) and 'stats_overlay = on' in gl1,
               [l for l in kept if l not in gl1])
         check('account.txt not written', not os.path.exists(os.path.join(cfg, 'account.txt')))
@@ -180,7 +181,7 @@ def main():
         rc, ls, out = run(exe, '--settings-get')
         it = items(last(ls))
         check('settings-get again shows the new values', it['input_delay']['value'] == 'auto' and it['volume']['value'] == 55 and it['ping']['value'] is False
-              and it['deadzone']['value'] == 15, {k: it[k]['value'] for k in ('input_delay', 'volume', 'ping', 'deadzone')})
+              and it['deadzone']['value'] == 15 and it['rooms_relay']['value'] is True and it['rooms_relay']['asked'] is True, {k: it[k]['value'] for k in ('input_delay', 'volume', 'ping', 'deadzone')})
         rc, ls, out = run(exe, '--settings-set', stdin=json.dumps({'input_delay': 'auto', 'volume': 55}))
         r = last(ls)
         check('the same request again: nothing changed, same bytes', rc == 0 and r.get('changed') == [] and sorted(r.get('applied')) == ['input_delay', 'volume']

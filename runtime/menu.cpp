@@ -1031,7 +1031,7 @@ static void online_init(void) {
     if (!O.join[0]) ini_read("online_join", O.join, sizeof O.join);
     if (!ini_read("online_server", O.server, sizeof O.server) || off_word(O.server)) snprintf(O.server, sizeof O.server, "%s", ONLINE_DEFAULT_LOBBY);
     if (ini_read("online_upnp", v, sizeof v)) O.upnp = !off_word(v);
-    if (ini_read("online_direct", v, sizeof v)) O.relay_only = off_word(v);
+    O.relay_only = !ini_read("rooms_direct", v, sizeof v) || off_word(v);      /* no key: not chosen yet, relayed (net_relay.c) */
     /* what this run started with: the online code's own answer (SSBU_ONLINE wins over the file) */
     O.last_mode = O.mode;
     O0 = O;
@@ -1043,7 +1043,7 @@ static void online_save(void) {
     if (O.mode == 3) ini("online_join", O.join[0] ? O.join : "");
     if (O.mode == 4) ini("online_server", O.server[0] ? O.server : "off");
     ini("online_upnp", O.upnp ? "on" : "off");
-    ini("online_direct", O.relay_only ? "off" : "on");
+    if (O.relay_only != O0.relay_only) ini("rooms_direct", O.relay_only ? "off" : "on");      /* only a choice is written */
     printf("menu: online settings written: online_mode = %s%s%s (used at the next start)\n", k_online_mode[O.mode], O.mode == 3 ? ", online_join = " : O.mode == 4 ? ", online_server = " : "",
            O.mode == 3 ? O.join : O.mode == 4 ? O.server : "");
     fflush(stdout);
@@ -1204,14 +1204,14 @@ static void arena_region_setting(void) {
     help("Auto measures the ping to each server and uses the closest. Players on different servers do not see each other: rooms "
          "and matchmaking are per server, so to play with a friend both pick the same region. Used from the next start of the game.");
 }
-/* "Always use the relay": graphics.ini online_direct = off, the key the launcher's Settings > Online writes and reads back too */
+/* "Always use the relay": graphics.ini rooms_direct = off, the key the launcher's Settings > Online writes and reads back too; no key: on */
 static int g_rooms_relay = -1, g_rooms_relay0;      /* -1: not read yet */
 static void arena_relay_setting(void) {
     char v[32];
-    if (g_rooms_relay < 0) g_rooms_relay = g_rooms_relay0 = ini_read("online_direct", v, sizeof v) && off_word(v);
+    if (g_rooms_relay < 0) g_rooms_relay = g_rooms_relay0 = !ini_read("rooms_direct", v, sizeof v) || off_word(v);
     if (onoff("rr", g_rooms_relay != 0, true)) {
         g_rooms_relay = !g_rooms_relay;
-        ini("online_direct", g_rooms_relay ? "off" : "on");
+        ini("rooms_direct", g_rooms_relay ? "off" : "on");
         printf("menu: always use the relay = %s (used at the next start)\n", k_onoff[g_rooms_relay]);
         fflush(stdout);
     }

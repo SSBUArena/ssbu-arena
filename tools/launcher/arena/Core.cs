@@ -63,9 +63,9 @@ namespace Arena
         // settings (launcher.ini and the game's ini files)
         public static string Nickname = "", Saves;
         public static bool Online = true, Ping = true, Competitive = true;
-        /// <summary>"Always use the relay": graphics.ini online_direct = off (runtime/net_relay.c). Off by default: rooms go straight between the players when they can</summary>
-        public static bool RoomsRelay;
-        /// <summary>launcher.ini direct_told = 1: the message about direct rooms was shown (MainWindow.Play_Click, once)</summary>
+        /// <summary>"Always use the relay": graphics.ini rooms_direct = off (runtime/net_relay.c). Off once the player was told: rooms go straight between the players when they can</summary>
+        public static bool RoomsRelay = true;
+        /// <summary>graphics.ini has rooms_direct: the player was told about direct rooms and answered (MainWindow.Play_Click, OpenSmash's Ranked card, the box in Settings, the in-game menu); until then everything is relayed</summary>
         public static bool DirectTold;
         // (replays) which matches the game records (runtime: SSBU_REPLAY_MODES), and whether online ones go to the Arena server
         public static bool RecMatchmaking = true, RecLdn = true, RecArena = true, RecLocal = true;      // (0.2.37) no upload switches: a replay goes to the server only when made public
@@ -251,7 +251,6 @@ namespace Arena
             // graphics.ini online_region (LoadGfx); online_server = host:port, written by hand, is a server that wins over it
             Regions.IniServer = string.IsNullOrWhiteSpace(Get(L, "online_server")) ? null : Get(L, "online_server").Trim();
             Ping = Get(L, "ping") != "off";
-            DirectTold = Get(L, "direct_told") == "1";
             StageBg = Get(L, "stage_bg") == "off" ? 1 : Get(L, "stage_bg") == "custom" ? 2 : 0;
             CloseToTray = Get(L, "close_to_tray") == "on";
             CompleteSaveChosen = Get(L, "complete_save_choice") == "1";
@@ -335,7 +334,8 @@ namespace Arena
             ShaderWait = sw == "hold" ? 1 : sw == "skip" ? 2 : 0;
             if (ShaderWait == 1 && WaitOldComment() >= 0 && WaitMigrate()) ShaderWait = 0;
             if (Get(G, "ping_overlay") != null) Ping = Get(G, "ping_overlay") != "off";      // (0.2.8) the in-game menu's choice wins: one switch in both places
-            RoomsRelay = OffWord(Get(G, "online_direct"));      // the in-game menu writes the same key
+            DirectTold = Get(G, "rooms_direct") != null;
+            RoomsRelay = !DirectTold || OffWord(Get(G, "rooms_direct"));      // the in-game menu writes the same key
             Regions.Setting = Regions.ById(Get(G, "online_region"));      // (server region) one key for the launcher and the game; the in-game menu's choice wins
             if (Regions.ById(Get(G, "online_region_last")) >= 0) Regions.Last = Regions.ById(Get(G, "online_region_last"));
             gfxSeen = GfxValues().Where(kv => Get(G, kv.Key) != null).ToDictionary(kv => kv.Key, kv => kv.Value);      // a key not in the file yet is written
@@ -395,7 +395,8 @@ namespace Arena
                 { "window", new[] { "windowed", "borderless", "fullscreen" }[Math.Max(0, Math.Min(2, WindowMode))] },
                 { "latency", "normal" },        // input latency: always normal (the option is gone)
                 { "shader_load", ShaderLoadValue() }, { "shader_wait", new[] { "auto", "hold", "skip" }[Math.Max(0, Math.Min(2, ShaderWait))] }, { "volume", Volume.ToString() }, { "stats_overlay", Fps ? "on" : "off" }, { "ping_overlay", Ping ? "on" : "off" },
-                { "online_region", Regions.Id(Regions.Setting) }, { "online_direct", RoomsRelay ? "off" : "on" } };
+                { "online_region", Regions.Id(Regions.Setting) } };
+            if (DirectTold) gfx["rooms_direct"] = RoomsRelay ? "off" : "on";      // no key before the answer
             var m = Regex.Match(WindowSize.Trim(), @"^(\d{3,5})\s*[xX*]\s*(\d{3,5})$");
             if (m.Success) { gfx["width"] = m.Groups[1].Value; gfx["height"] = m.Groups[2].Value; }
             return gfx;
@@ -449,7 +450,6 @@ namespace Arena
             SharedFile.WriteAllLines(LauncherIni, new[] {
                 "# written by the launcher", "saves = " + Saves, "nickname = " + n,
                 "online = " + (Online ? "on" : "off"), "online_choice = 1",
-                "direct_told = " + (DirectTold ? "1" : "0"),
                 "server = " + Server.Trim(), Regions.IniServer != null ? "online_server = " + Regions.IniServer : "# online_server = host:port   (a server set by hand: wins over the region)", "ping = " + (Ping ? "on" : "off"), OpenSmashPath != null ? "opensmash_path = " + OpenSmashPath : "# opensmash_path = <folder>   (OpenSmash Ultimate's folder or launcher exe, when the OpenSmash tab does not find it)", "shaders = " + ShaderStamp, "input_delay = automatic", "crash_reports = " + (CrashReports ? "on" : "off"), "telemetry = " + (Telemetry ? "on" : "off"), "close_to_tray = " + (CloseToTray ? "on" : "off"), "complete_save = " + (CompleteSave ? "on" : "off"), "complete_save_choice = " + (CompleteSaveChosen ? "1" : "0"), "shader_load = " + new[] { "auto", "start", "loading" }[ShaderLoad], "stage_bg = " + new[] { "original", "off", "custom" }[StageBg],
                 "replay_matchmaking = " + (RecMatchmaking ? "on" : "off"), "replay_ldn = " + (RecLdn ? "on" : "off"), "replay_arena = " + (RecArena ? "on" : "off"),
                 "replay_local = " + (RecLocal ? "on" : "off"), "gc_switch = " + (GcSwitch ? "on" : "off"),

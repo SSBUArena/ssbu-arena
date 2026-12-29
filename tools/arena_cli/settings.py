@@ -36,7 +36,7 @@ WHERE = {
     'complete_save': (LAUNCHER, None, 'complete_save', 'true', ON_OFF),
     'region': (GFX, None, 'online_region', 'auto', None),
     'ping': (GFX, None, 'ping_overlay', 'true', ON_OFF),
-    'rooms_relay': (GFX, None, 'online_direct', 'false', OFF_ON),      # "Always use the relay": runtime/net_relay.c
+    'rooms_relay': (GFX, None, 'rooms_direct', 'true', OFF_ON),        # "Always use the relay": runtime/net_relay.c; no key: not asked yet
     'window': (GFX, None, 'window', 'windowed', None),
     'aspect': (GFX, None, 'aspect', 'keep', None),
     'shader_wait': (GFX, None, 'shader_wait', 'auto', None),
@@ -168,6 +168,10 @@ class Settings:
         except ValueError:
             return default
 
+    def unasked(self, sid):
+        """the player was not told yet about direct rooms: relayed until the first answer, which is written whatever it is"""
+        return sid == 'rooms_relay' and ini_get(self.path(GFX), None, 'rooms_direct') is None
+
     def set(self, sid, value):
         if sid == 'input_delay':
             return
@@ -217,6 +221,8 @@ class Settings:
                     if k in d:
                         it[k] = d[k]
                 it.update(help=d['help'], applies=d.get('applies'), shared_with_opensmash=d.get('shared'))
+                if d['id'] == 'rooms_relay':
+                    it['asked'] = not self.unasked(d['id'])
                 items.append(it)
             if items:
                 out.append({'id': gid, 'title': title, 'items': items})

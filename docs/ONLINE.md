@@ -114,7 +114,7 @@ environment variables or keys in `config\graphics.ini`; environment variables ar
 | `SSBU_ONLINE_SERVER` (launcher: also `online_server` in `launcher.ini`) | A server written by hand for the launcher: it wins over the region |
 | `SSBU_ONLINE_NAME` / `online_name` | Your name in the room and in the server's log |
 | `SSBU_ONLINE_CODE` / `online_code` | The server's pool of players; the launcher uses `public` |
-| `SSBU_ONLINE_DIRECT=0` / `online_direct = off` | "Always use the relay": no direct connection between players in rooms. Default `on`; the launcher and the in-game menu write the key |
+| `SSBU_ONLINE_DIRECT=0/1` / `rooms_direct = off/on` | `off`: "Always use the relay", no direct connection between players in rooms. Without the key: `off` too, because the player was not told yet that the others see the address; the launcher's message, OpenSmash's Ranked card (`--settings-set rooms_relay`) and the in-game menu write it with the answer |
 | `SSBU_ONLINE_TICKET` | The signed ticket of the player's account (the launcher asks for it at sign-in) |
 | `SSBU_NET_PING=0/1` | The ping on screen in online matches |
 | `SSBU_NET_PENALTY=game` | The game's own online penalty and its temporary bans ("unsporting behaviour or disconnected"), as the game has them (tests). Unset (the default): off, nobody is banned, whatever happened in a match; the game's penalty records are dropped as soon as they are written, with a `[net] penalty:` line in the log (`SSBU_NET_PENALTY_LOG=0`: none). `runtime/online_penalty.c`, the same change as OpenSmash's |
