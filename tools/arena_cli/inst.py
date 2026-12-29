@@ -114,6 +114,27 @@ def tree_id(tree, files):
     return '%s-%s' % (version_of(tree), h.hexdigest()[:10])
 
 
+class TimeLeft:
+    """the seconds a shader preparation still takes, from its ##prep lines: None until some of the shaders are made (reading the game's data
+    comes first and says nothing about them), then never more than what was said before"""
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.t0, self.said, self.at = clock, None, None, 0
+
+    def now(self, d):
+        done, total, t = d.get('done') or 0, d.get('total') or 0, self.clock()
+        if d.get('phase') != 'shaders' or total <= 0:
+            return None if self.said is None else int(self.said)
+        if self.t0 is None:
+            self.t0, self.done0 = t, done
+        part = (done - self.done0) / max(1, total - self.done0)
+        if t - self.t0 >= 20 and part >= 0.03:
+            left = (t - self.t0) * (1 - part) / part
+            # (it falls at most three times as fast as the clock: one quick stretch does not promise an end that then waits)
+            self.said = left if self.said is None else min(self.said, max(left, self.said - 3 * (t - self.at), 0))
+            self.at = t
+        return None if self.said is None else int(self.said)
+
+
 # ----------------------------------------------------------------------------------------------------- processes we start
 def run(cmd, line, env=None, cwd=None, nice=0, tied=True, until=None, started=None):
     """runs a program, each line of its output given to line(); until(): true = it is ended (every 0.25 s); started(pid). -> its exit code (128 + n
@@ -378,9 +399,38 @@ class Install:
         return os.path.join(self.build, 'cache', 'vk')
 
     def shader_key(self):
-        """what a preparation is valid for: the game's program, the list of what it leaves out and the graphics drivers"""
-        st, skip = os.stat(self.exe), os.path.join(self.work, SKIP_LIST)
-        return '%d-%d-%s-%s' % (st.st_size, st.st_mtime_ns, sha256(skip)[:8] if os.path.isfile(skip) else 'all', host.gpu_key())
+        """what a preparation is valid for: the game's program, its lists (what is left out, the pipelines that come with it), the game's
+        data, the picture's size (1 or not) and the graphics card with its driver"""
+        def one(p):
+            try:
+                st = os.stat(p)
+                return '%d-%d' % (st.st_size, st.st_mtime_ns)
+            except OSError:
+                return '0'
+        lists = [os.path.join(self.work, n) for n in (SKIP_LIST, 'pipes_seed_mac.bin' if host.MAC else 'pipes_seed.bin')]
+        try:
+            scale = float(settings.ini_get(self.settings.path(settings.GFX), None, 'resolution_scale') or 1) == 1
+        except ValueError:
+            scale = True
+        return '_'.join([one(self.exe)] + [sha256(p)[:8] if os.path.isfile(p) else 'none' for p in lists] +
+                        [one(os.path.join(self.dump, 'romfs', 'data.arc')), 'x1' if scale else 'scaled', host.gpu_key()])
+
+    # shader_state.txt beside the prepared shaders: "<failed | not_supported> <key>", of the last preparation that did not end well
+    def shaders_state(self):
+        """'ready', 'needed', 'failed' (twice, as this computer is now: the player may play all the same) or 'not_supported' (this graphics
+        card makes them while playing). Only files are looked at, no game is started"""
+        if self.shaders_ready():
+            return 'ready'
+        try:
+            with open(os.path.join(self.shader_cache(), 'shader_state.txt'), encoding='utf-8') as f:
+                state, _, key = f.read().strip().partition(' ')
+            return state if state in ('failed', 'not_supported') and key == self.shader_key() else 'needed'
+        except OSError:
+            return 'needed'
+
+    def shaders_not_made(self, state):
+        os.makedirs(self.shader_cache(), exist_ok=True)
+        write_text(os.path.join(self.shader_cache(), 'shader_state.txt'), '%s %s\n' % (state, self.shader_key()))
 
     def shaders_ready(self):
         try:
@@ -392,17 +442,19 @@ class Install:
 
     def prepare_shaders(self, progress, note, nice=0):
         """every shader of the game made now, hidden (SSBU_PREPARE_ONLY; an interrupted preparation goes on where it was).
-        progress(percent, seconds left, detail). -> 'prepared', 'not_supported' (this graphics card makes them while playing)"""
+        progress(percent, seconds left, detail): the time left is said once it is known and never rises.
+        -> 'prepared', 'not_supported' (this graphics card makes them while playing)"""
         if self.shaders_ready():
             return 'prepared'
         self.settings.before_play()
-        tail = []
+        tail, left = [], TimeLeft()
 
         def line(s):
             if s.startswith('##prep '):
                 try:
                     d = json.loads(s[7:])
-                    progress(d.get('pct'), d.get('eta') if (d.get('eta') or 0) > 0 else None, '%s/%s' % (d.get('files'), d.get('nfiles')) if d.get('nfiles') else None)
+                    if d.get('state') == 'running':
+                        progress(d.get('pct'), left.now(d), '%s/%s' % (d.get('files'), d.get('nfiles')) if d.get('nfiles') else None)
                 except ValueError:
                     pass
             elif s.strip():
@@ -418,9 +470,11 @@ class Install:
                 write_text(os.path.join(self.shader_cache(), 'prepared_for.txt'), self.shader_key() + '\n')
                 return 'prepared'
             if code == 3:
+                self.shaders_not_made('not_supported')
                 return 'not_supported'
             stuck = stuck + 1 if code == 5 else 0
             tries += not 0 < stuck <= 8                                # 5: the driver never came back from one pipeline, left out from now on
+        self.shaders_not_made('failed')
         raise Stop(41, 'The shaders could not be prepared (exit code %d); last lines: %s' % (code, ' | '.join(tail)), hint='graphics')
 
     # --------------------------------------------------------------------------------------------------------- the save

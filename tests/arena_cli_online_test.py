@@ -208,7 +208,7 @@ class Play(unittest.TestCase):
         it = types.SimpleNamespace(
             root=d, tree=REPO, build=os.path.join(d, 'build'), dump=d, work=d, exe=os.path.join(d, 'build', 'work', 'ssbu_native'), mark={}, info={'version': '1.0', 'commit': 'c'},
             settings=settings.Settings(os.path.join(d, 'data', 'config'), os.path.join(d, 'data', 'saves')), path=lambda *p: os.path.join(d, *p),
-            has_online=lambda: self.online, check_files=lambda: [], menu_missing=lambda: False, shaders_ready=lambda: True, make_save=lambda note: True,
+            has_online=lambda: self.online, check_files=lambda: [], menu_missing=lambda: False, shaders_ready=lambda: True, shaders_state=lambda: 'ready', make_save=lambda note: True,
             game_env=lambda show, **more: dict(os.environ, **more), start=lambda env, line, **how: self.game(env, line, **how))
         self.it = it
         for m, n, v in ((arena, 'installed', lambda: it), (arena, 'alone', lambda *a: []), (inst, 'lock', lambda n: types.SimpleNamespace(held=lambda: False)),

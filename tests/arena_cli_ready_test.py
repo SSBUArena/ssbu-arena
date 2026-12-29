@@ -432,6 +432,13 @@ class Ready(Temp):
         ready.urllib.request.urlopen = gone
         self.assertIn('internet', self.stops(21, ready.get_kit, ('https://x/k', sha(data)), self.root, self.said.append, self.said.append))
 
+    def test_no_network(self):
+        def gone(rq, timeout):
+            raise OSError('no network')
+        self.set(ready.urllib.request, 'urlopen', gone)
+        self.assertIn('Nothing was written', self.stops(21, ready.kit_reachable, ('https://x/k', 'b' * 64), self.root))
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'deps')))
+
     def test_packages(self):
         it = types.SimpleNamespace(mark={}, path=lambda *p: os.path.join(self.root, *p))
         tools = setup_run.Tools(it, None)
@@ -522,6 +529,70 @@ class Ready(Temp):
         icd, env = put(os.path.join(self.d, 'MoltenVK_icd.json'), b'{}'), {}
         host.game_env(env, self.d)
         self.assertEqual(env, {'VK_DRIVER_FILES': icd})
+
+
+class Shaders(Temp):
+    """the preparation before Play: what the launcher is told, and that nothing asks for a game's start"""
+    def setUp(self):
+        super().setUp()
+        self.it = it = inst.Install(self.d, os.path.join(self.d, 'versions', 'a'))
+        self.set(host, 'gpu_key', lambda: self.card)
+        self.card, self.codes, self.starts = 'card', [], 0
+        os.makedirs(it.work, exist_ok=True)
+        with open(it.exe, 'w') as f:
+            f.write('game')
+        it.start = self.game
+        it.game_env = lambda show, **more: dict(more)
+        self.set(inst.settings.Settings, 'before_play', lambda s: None)
+
+    def game(self, env, line, **how):
+        self.starts += 1
+        self.assertEqual(env['SSBU_PREPARE_ONLY'], '1')
+        line('##prep {"state":"running","phase":"data","pct":4,"eta":3,"done":0,"total":100,"files":0,"nfiles":9}')
+        code = self.codes.pop(0)
+        if code == 0:
+            os.makedirs(self.it.shader_cache(), exist_ok=True)
+            open(os.path.join(self.it.shader_cache(), 'prepared_v7.txt'), 'w').close()
+        return code
+
+    def prepare(self, *codes):
+        self.codes, said = list(codes), []
+        return self.it.prepare_shaders(lambda *a: said.append(a), lambda s: None), said
+
+    def test_states(self):
+        it = self.it
+        self.assertEqual(it.shaders_state(), 'needed')
+        done, said = self.prepare(1, 0)                                  # one failure is tried again
+        self.assertEqual((done, it.shaders_state(), said[0]), ('prepared', 'ready', (4, None, '0/9')))
+        self.card = 'another driver'
+        self.assertEqual(it.shaders_state(), 'needed')
+        self.assertIn('exit code 1', self.stops(41, self.prepare, 1, 1))
+        self.assertEqual(it.shaders_state(), 'failed')
+        self.card = 'a third'                                            # what failed was that driver's
+        self.assertEqual((it.shaders_state(), self.prepare(3)[0], it.shaders_state()), ('needed', 'not_supported', 'not_supported'))
+        self.assertEqual(self.prepare(0)[0], 'prepared')
+        for name in ('pipes_seed_mac.bin' if host.MAC else 'pipes_seed.bin', inst.SKIP_LIST):
+            with open(os.path.join(it.work, name), 'w') as f:
+                f.write('a new list')
+            self.assertEqual(it.shaders_state(), 'needed', name)
+            self.prepare(0)
+        starts = self.starts
+        self.assertEqual((it.shaders_state(), self.prepare()[0], self.starts), ('ready', 'prepared', starts))
+        inst.shutil.rmtree(it.shader_cache())
+        self.assertEqual(it.shaders_state(), 'needed')
+
+    def test_time_left(self):
+        now = [0.0]
+        left, said = inst.TimeLeft(lambda: now[0]), []
+        done = 0
+        while done < 1000:                                               # quick at first, then slow, then quick again
+            now[0] += 0.5
+            done += 4 if done < 300 else 0.5 if done < 600 else 2
+            said.append(left.now({'phase': 'shaders', 'done': done, 'total': 1000}))
+        known = [s for s in said if s is not None]
+        self.assertEqual(known, sorted(known, reverse=True))
+        self.assertTrue(said[0] is None and known[-1] < 60, known[-1])
+        self.assertIsNone(inst.TimeLeft().now({'phase': 'data', 'pct': 5, 'eta': 9}))
 
 
 class Window(Temp):

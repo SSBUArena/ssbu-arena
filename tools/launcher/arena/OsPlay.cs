@@ -195,7 +195,8 @@ namespace Arena
             }
 
             // the shaders first, with progress (MainWindow.StartPrep): the game then starts without the long wait
-            if (Core.CanPrepare() && Core.NeedsPrepare()) Prepare();
+            // (OpenSmash has them prepared before it offers Play; here only when the driver changed since)
+            if (Core.ShadersState() == "needed") Prepare();
 
             // (make-save) no save yet: the game makes it first, hidden (MainWindow.Start); a failure is logged and the game makes it at its start
             if (Core.NeedsMakeSave())
@@ -379,8 +380,11 @@ namespace Arena
             DateTime last = DateTime.MinValue;
             oo.Emit(OsProtocol.Event2("progress", "phase", "shaders", "title", "Preparing the shaders", "percent", 0, "eta_s", null, "detail", null));
             int code = -1;
+            // (a preparation that failed is tried once more: it goes on from where it was)
+            for (int tries = 0; tries < 2 && code != 0 && code != 3; tries++)
             using (var ended = new ManualResetEventSlim(false))
             {
+                if (tries > 0) Updater.Log("shader preparation failed (OpenSmash): exit code " + code + ", tried again");
                 Process p;
                 try
                 {
@@ -401,6 +405,7 @@ namespace Arena
                 p.Dispose();
             }
             if (code == 0) { Core.ShaderStamp = Core.ShaderKey(); if (outp == null) Save(); else { Core.NoAccountFile = true; Core.Save(); } Updater.Log("shaders prepared (OpenSmash)"); return; }
+            Core.ShadersNotMade(code == 3 ? "not_supported" : "failed");
             if (code == 3) { oo.Emit(OsProtocol.Event2("info", "msg", "this graphics card prepares its shaders while playing (no stage libraries): nothing to do here")); return; }
             var tail = Core.PrepareLogTail(8);
             string help = MainWindow.GlslangHelp(tail);

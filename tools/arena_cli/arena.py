@@ -96,6 +96,7 @@ def status_line(it, out, code):
              build_dir=it.build, exe=it.path('SSBU-Arena'), game_version='13.0.5', shared_from=it.mark.get('shared_from'), cleanup='A',
              update_pending=it.link('pending') is not None, protocol=PROTOCOL, min_protocol=MIN_PROTOCOL, commands=COMMANDS,
              online=bool(it.ready() and it.has_online()), shaders=bool(it.ready() and it.shaders_ready()),
+             shaders_state=it.shaders_state() if it.ready() else None,
              game_running=bool(it.game_pids()), launcher_open=False, setup_running=inst.lock('setup').held(), play_running=inst.lock('play').held(),
              settings_rev=it.settings.rev())
     return code
@@ -175,6 +176,11 @@ def crash_report(it, out, code, crash, before, log):
     out.emit('crash_report', **kv)
 
 
+def prepare_shaders(it, out):
+    out.progress('shaders', 'Preparing the shaders', 0)
+    return it.prepare_shaders(lambda pct, eta, detail: out.progress('shaders', 'Preparing the shaders', pct or 0, eta, detail), out.note)
+
+
 def play(a, out):
     it = installed()
     held = alone(it, False)                                                         # noqa: F841  (held to the end)
@@ -212,17 +218,20 @@ def play(a, out):
         if a.ticket_stdin:
             pipe.first.wait(10)
         pipe.current()
-    if it.info.get('shaders') != 'not_supported' and not it.shaders_ready():
-        out.progress('shaders', 'Preparing the shaders', 0)
-        done = it.prepare_shaders(lambda pct, eta, detail: out.progress('shaders', 'Preparing the shaders', pct or 0, eta, detail), out.note)
-        it.save_info(shaders=done)
-        if done == 'not_supported':
-            out.info('this graphics card prepares its shaders while playing: nothing to do here')
+    # the launcher has them prepared before it offers Play; another caller, or a driver changed since: now, hidden. Never a reason not to play
+    if it.shaders_state() == 'needed':
+        try:
+            if prepare_shaders(it, out) == 'not_supported':
+                out.info('this graphics card prepares its shaders while playing: nothing to do here')
+        except Stop as e:
+            out.info('%s. The game makes them while it is played' % e)
     out.progress('launch', 'Starting SSBU Arena')
     it.settings.before_play()
     if not it.make_save(out.note):
         out.info('the save file could not be made before the start: the game makes it now')
     ui = {} if menu or it.menu_missing() else {'SSBU_COMPETITIVE_UI': '1', 'SSBU_MENU': '1'}
+    if not it.shaders_ready():
+        ui['SSBU_VK_PREPARE'] = 'background'                                        # no preparation in the game's window: they are made behind the menus
     passes = online.PassFile(os.path.join(it.build, 'cache', 'online_pass.txt'), pipe, out)
     passes.remove()
     if not a.offline:
@@ -285,9 +294,10 @@ def action(a, out):
             again(a, it, out)
             result = 'repaired'
     elif a.action == 'prepare-shaders':
-        out.progress('shaders', 'Preparing the shaders', 0)
-        result = it.prepare_shaders(lambda pct, eta, detail: out.progress('shaders', 'Preparing the shaders', pct or 0, eta, detail), out.note)
-        it.save_info(shaders=result)
+        result = prepare_shaders(it, out)
+        out.progress('finish', 'Preparing the save file')                           # (in seconds now that the shaders are there)
+        if not it.make_save(out.note):
+            out.info('the save file could not be made now: the game makes it at its first start')
     elif a.action == 'delete-shaders':
         out.progress('shaders', 'Deleting the prepared shaders')
         shutil.rmtree(it.shader_cache(), ignore_errors=True)

@@ -1169,11 +1169,44 @@ namespace Arena
             try { var fi = new FileInfo(Exe); k = fi.Length + "-" + fi.LastWriteTimeUtc.Ticks; } catch { }
             try
             {
-                using (var q = new System.Management.ManagementObjectSearcher("SELECT DriverVersion FROM Win32_VideoController"))
-                    foreach (var o in q.Get()) k += "-" + o["DriverVersion"];
+                using (var q = new System.Management.ManagementObjectSearcher("SELECT Name, DriverVersion FROM Win32_VideoController"))
+                    foreach (var o in q.Get()) k += "-" + o["Name"] + "-" + o["DriverVersion"];
+            }
+            catch { }
+            // (what else the runtime's own marker is named after or thrown away for: its lists, the game's data, the picture's size 1 or not)
+            foreach (var f in new[] { Path.Combine(Work, "pipes_seed.bin"), Path.Combine(Work, "prog_skip.bin"), Path.Combine(RomFS ?? "", "data.arc") })
+                try { var fi = new FileInfo(f); k += "-" + (fi.Exists ? fi.Length + "." + fi.LastWriteTimeUtc.Ticks : "0"); } catch { }
+            try
+            {
+                string scale = Get(ReadIni(GfxIni), "resolution_scale");
+                k += scale == null || double.TryParse(scale, NumberStyles.Float, CultureInfo.InvariantCulture, out double x) && x == 1 ? "-x1" : "-scaled";
             }
             catch { }
             return k;
+        }
+
+        // cache\vk\shader_state.txt: "<failed | not_supported> <key>", of the last preparation that did not end well
+        static string ShaderStateFile { get { return Path.Combine(VkCache, "shader_state.txt"); } }
+
+        /// <summary>"ready", "needed", "failed" (twice, as this PC is now: the player may play all the same) or "not_supported" (the game makes
+        /// them while it is played). Only files are looked at, no game is started</summary>
+        public static string ShadersState()
+        {
+            if (!NeedsPrepare()) return "ready";
+            try
+            {
+                string s = File.Exists(ShaderStateFile) ? File.ReadAllText(ShaderStateFile).Trim() : "";
+                int at = s.IndexOf(' ');
+                if (at > 0 && s.Substring(at + 1) == ShaderKey() && (s.StartsWith("failed ") || s.StartsWith("not_supported "))) return s.Substring(0, at);
+            }
+            catch { }
+            return CanPrepare() ? "needed" : "not_supported";
+        }
+
+        public static void ShadersNotMade(string state)
+        {
+            try { Directory.CreateDirectory(VkCache); File.WriteAllText(ShaderStateFile, state + " " + ShaderKey() + "\n"); }
+            catch (Exception e) { Updater.Log("shader state not written: " + e.Message); }
         }
 
         /// <summary>the preparation should run before a match: never made, or made for another exe or driver (a run with
@@ -1382,6 +1415,8 @@ namespace Arena
             {   int tag = MyTagSlot(out string why);      // (0.2.78) the player's own name tag (runtime/my_tag.c); "" / unset = off
                 if (tag > 0) env["SSBU_ARENA_MY_TAG"] = tag.ToString();
                 Updater.Log("PLAY: my name tag " + (tag > 0 ? "entry " + tag : "off") + (why != null ? " (" + why + ")" : "")); }
+            // the shaders are prepared before Play. Where that did not go, they are made behind the menus: never a preparation in the game's window
+            if (NeedsPrepare() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SSBU_VK_PREPARE"))) env["SSBU_VK_PREPARE"] = "background";
             env["SSBU_SHOW"] = "1";          // the window, whatever the exe is called (display.c shows it by default only for some names)
             string run = Exe;
             // online through the lobby server (runtime/net_relay.c), relay only; rollback (runtime/rb_net.c) in Smash > Versus

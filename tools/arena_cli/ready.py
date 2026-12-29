@@ -126,6 +126,18 @@ def compiler(opensmash, root):
     return 'download', KIT_FILE
 
 
+def kit_reachable(src, root):
+    """before anything is written: the kit was downloaded before, or its server answers. Stop 21 without a connection"""
+    if os.path.isfile(os.path.join(root, KIT) + '.tar.xz'):
+        return
+    try:
+        with urllib.request.urlopen(urllib.request.Request(src[0], method='HEAD'), timeout=15):
+            pass
+    except OSError as e:
+        raise Stop(21, "This computer has no compiler and SSBU Arena's build tools could not be reached (%s). Check the internet connection, "
+                       'then retry. Nothing was written' % e)
+
+
 def get_kit(src, root, note, progress):
     """OpenSmash's build kit downloaded, checked and unpacked into <install>/deps/linux-kit -> its folder"""
     url, sha = src

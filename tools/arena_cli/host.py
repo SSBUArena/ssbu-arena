@@ -282,5 +282,12 @@ def gpu_key():
             pass
     for d in ('/usr/lib64', '/usr/lib/x86_64-linux-gnu', '/usr/lib'):
         for p in sorted(glob.glob(d + '/libvulkan_*.so')):
-            h.update(('%s %d' % (p, os.path.getsize(p))).encode())
+            st = os.stat(p)
+            h.update(('%s %d %d' % (p, st.st_size, st.st_mtime_ns)).encode())
+    for p in sorted(glob.glob('/sys/class/drm/card*/device/uevent')):              # the graphics cards
+        try:
+            with open(p) as f:
+                h.update(''.join(n for n in f if n.startswith('PCI_')).encode())
+        except OSError:
+            pass
     return h.hexdigest()[:12]

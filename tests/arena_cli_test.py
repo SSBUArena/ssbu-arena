@@ -166,24 +166,30 @@ class Folders(unittest.TestCase):
     def test_install_update_interrupted(self):
         self.assertEqual(self.cli('--os-status')[0], 40)
         code, last = self.install()
-        self.assertEqual((code, last['result'], last['shaders'], self.played()), (0, 'installed', 'prepared', 'a'), last)
+        self.assertEqual((code, last['result'], last['shaders_state'], self.played()), (0, 'installed', 'needed', 'a'), last)
         percents = [x['percent'] for x in self.lines if x['ev'] == 'progress' and x['percent'] is not None]
         self.assertEqual(percents, sorted(percents))
+        # the shaders are a step of their own: stopped, then done; the save comes with them
+        self.fail_at = 'shaders'
+        self.assertEqual(self.cli('--action', 'prepare-shaders')[0], 130)
+        self.assertEqual(self.cli('--os-status')[1]['shaders_state'], 'needed')
+        self.fail_at = None
+        self.assertEqual(self.cli('--action', 'prepare-shaders')[1]['result'], 'prepared')
+        self.assertEqual(self.cli('--os-status')[1]['shaders_state'], 'ready')
         with open(save.save_file(self.root + '/data/saves'), 'rb') as f:
             d = f.read()
         self.assertTrue(all(d[save.FLAGS + 8 * n] == 1 for n in range(save.BASE_FIGHTERS)))
         self.assertEqual(self.install()[1]['result'], 'up_to_date')
         self.assertEqual(self.built, ['a'])
         inst.TREE = self.tree('b')
-        for where, expect in (('build', 31), ('shaders', 130)):
-            self.fail_at = where
-            self.assertEqual(self.install()[0], expect)
-            st = self.cli('--os-status')[1]
-            self.assertTrue(st['ready'] and st['update_pending'] and st['shaders'], st)
-            self.assertEqual(self.played(), 'a')
-            self.assertEqual((self.cli('--play', '--offline')[1]['result']), 'played')
+        self.fail_at = 'build'
+        self.assertEqual(self.install()[0], 31)
+        st = self.cli('--os-status')[1]
+        self.assertTrue(st['ready'] and st['update_pending'] and st['shaders'], st)
+        self.assertEqual(self.played(), 'a')
+        self.assertEqual((self.cli('--play', '--offline')[1]['result']), 'played')
         inst.TREE = self.tree('c')                              # the interrupted one is of other sources: its space comes back at the start
-        self.assertEqual(self.install()[0], 130)
+        self.assertEqual(self.install()[0], 31)
         self.assertEqual((len(os.listdir(self.root + '/versions')), self.played()), (2, 'a'))
         self.fail_at = None
         code, last = self.install()

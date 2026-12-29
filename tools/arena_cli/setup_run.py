@@ -28,7 +28,7 @@ STEPS = [('deps', 'Check the tools', 3), ('stage', 'Copy the sources', 1), ('con
          ('compile', 'Compile the game', 130), ('nro', 'Compile the script modules', 60), ('link', 'Link the game', 5),
          ('rollback', 'Rollback', 0), ('check', 'Self-tests', 6),
          ('menu', 'SSBU Arena menu', 15), ('verify', "Check OpenSmash Ultimate's game data", 5),
-         ('shaders', 'Prepare the shaders', 900), ('save', 'Prepare the save file', 40), ('files', 'Record the files (for Check and repair)', 5)]
+         ('files', 'Record the files (for Check and repair)', 5)]
 
 
 # ---------------------------------------------------------------------------------------------------------- where it goes
@@ -262,7 +262,7 @@ class Bar:
         before, here = sum(s[2] for s in STEPS[:i] if s[0] in self.todo), STEPS[i][2]
         after = sum(s[2] for s in STEPS[i + 1:] if s[0] in self.todo)
         left = (eta if eta is not None else here * (1 - part)) + after
-        phase = phase or ('build' if i < self.names.index('menu') else 'shaders' if self.step == 'shaders' else 'finish')
+        phase = phase or ('build' if i < self.names.index('menu') else 'finish')
         self.out.progress(phase, STEPS[i][1], self.first + (99 - self.first) * (before + here * part) / total, int(left), detail, self.step)
 
 
@@ -516,23 +516,6 @@ def drop_old_versions(it, *keep):
             shutil.rmtree(os.path.join(folder, n), ignore_errors=True)
 
 
-def prepare(it, out, bar, nice):
-    """every shader and then the save, before the first start (with the shaders ready the game makes its save in seconds; without them
-    it would make hundreds first); -> 'prepared', 'not_supported', or 'at_start' with the reason in the log"""
-    bar.begin('shaders')
-    bar.show()
-    try:
-        done = it.prepare_shaders(lambda pct, eta, detail: bar.show((pct or 0) / 100, eta, detail), out.note, nice)
-    except Stop as e:
-        out.info('%s. They are prepared before the first start instead' % e)
-        done = 'at_start'
-    bar.begin('save')
-    bar.show()
-    if not it.make_save(out.note):
-        out.info('the save file could not be made now: the game makes it at its first start')
-    return done
-
-
 def setup(a, out, repair=False):
     """--setup-from-opensmash; repair: the version played is made whole again where it is. -> the fields of the done line"""
     t0 = time.time()
@@ -556,6 +539,8 @@ def setup(a, out, repair=False):
         want_space(root, (NEED_AGAIN if repair or os.path.isdir(old.path('versions', tree_id)) else NEED_UPDATE) + more)
     else:
         want_space(root, NEED_NEW + more)
+    if how and how[0] == 'download':
+        ready.kit_reachable(how[1], root)
     if a.dry_run:
         if not info and not how:                                # (how: the packages come with the setup, which then looks at the game data)
             again_with(Tools(inst.Install(root), a.tools))
@@ -582,7 +567,7 @@ def setup(a, out, repair=False):
         again_with(tools)
     linked = link_data(it, folder, out.note)
     whole = it.ready() and tree == played and not linked and not it.check_files()
-    if whole and (it.shaders_ready() or it.info.get('shaders') == 'not_supported') and save.exists(it.settings.saves()):
+    if whole:
         with LoadingPicture(it, tools, out.note, 0):
             result = 'up_to_date'
     else:
@@ -593,10 +578,6 @@ def setup(a, out, repair=False):
             tools.llvm = ready.llvm(how, root, out.note, lambda detail: out.progress('tools', 'Preparing the build tools', 4, detail=detail))
         bar = Bar(out)
         verify = Verify(it) if unread(it) else None
-        if it.shaders_ready():
-            bar.skip('shaders')
-        if save.exists(it.settings.saves()):
-            bar.skip('save')
         if verify:
             verify.start()
         else:
@@ -619,12 +600,11 @@ def setup(a, out, repair=False):
                     raise damaged(verify.why)
                 if verify.why:
                     raise Stop(11, "OpenSmash Ultimate's game data cannot be shared: %s" % verify.why)
-            shaders = prepare(it, out, bar, nice)
             if checks:
                 t_wait = time.time()
                 checks.join()
                 if time.time() - t_wait >= 0.5:
-                    out.note('deferred self-tests waited %.1fs after prepare' % (time.time() - t_wait))
+                    out.note('deferred self-tests waited %.1fs' % (time.time() - t_wait))
                 if checks.why:
                     sp = os.path.join(it.build, 'state.json')
                     st = inst.read_json(sp)
@@ -640,7 +620,7 @@ def setup(a, out, repair=False):
         bar.begin('files')
         bar.show()
         it.write_list()
-        it.save_info(built=True, shaders=shaders, built_at=time.strftime('%Y-%m-%d %H:%M:%S'))
+        it.save_info(built=True, built_at=time.strftime('%Y-%m-%d %H:%M:%S'))
         result = 'repaired' if repair else 'installed' if not played else 'updated' if tree != played else 'repaired'
     # from here the new version is the one played
     it.set_link('current', tree)
@@ -649,4 +629,4 @@ def setup(a, out, repair=False):
     os.makedirs(os.path.dirname(inst.remembered_file()), exist_ok=True)
     inst.write_text(inst.remembered_file(), root + '\n')
     return dict(result=result, percent=100, install_dir=root, exe=start, version=it.info.get('version'), game_version=info['version'],
-                shared_from=info['root'], cleanup='A', shaders=it.info.get('shaders'), secs=round(time.time() - t0))
+                shared_from=info['root'], cleanup='A', shaders_state=it.shaders_state(), secs=round(time.time() - t0))
