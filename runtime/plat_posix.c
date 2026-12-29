@@ -284,8 +284,9 @@ typedef struct PlatObj {
     /* threads */
     pthread_t th; pid_t tid; DWORD exit_code; int started;
     LPTHREAD_START_ROUTINE fn; LPVOID arg;
+    struct PlatTeb *teb;             /* the thread block (below) */
 #ifdef __APPLE__
-    mach_port_t port; volatile LONG held; struct PlatTeb *teb;      /* SuspendThread / GetThreadContext; the thread block */
+    mach_port_t port; volatile LONG held;      /* SuspendThread / GetThreadContext */
 #endif
     /* files, finds, mappings */
     int fd;
@@ -310,26 +311,38 @@ static PlatObj *obj_new(int kind) {
     pthread_cond_init(&o->cv, &g_cv_mono);
     return o;
 }
-#ifdef __APPLE__
 /* What the rollback engine reads of another thread, at the places of Windows' thread block (TEB): the bounds of the stack it
  * runs on, its fiber, its id. Written by the thread itself only, and never freed (5 KB a thread): another thread may read it. */
 typedef struct PlatTeb { uint64_t r0, stack_base, stack_limit, r18, fiber, r28[4], tid; uint8_t r50[0x1478 - 0x50]; uint64_t stack_low; void *fls[32]; volatile int busy; } PlatTeb;
 _Static_assert(offsetof(PlatTeb, stack_base) == 0x08 && offsetof(PlatTeb, fiber) == 0x20 && offsetof(PlatTeb, tid) == 0x48 && offsetof(PlatTeb, stack_low) == 0x1478, "TEB layout");
 static __thread PlatTeb *t_teb;
+static __thread void *t_entry;                    /* thread_tramp's frame */
 static PlatTeb *teb_get(void) {
     PlatTeb *t = t_teb;
     if (t) return t;
     t = calloc(1, sizeof *t);
+#ifdef __APPLE__
     pthread_t me = pthread_self();
     t->stack_base = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(me);
     t->stack_low = t->stack_limit = t->stack_base - pthread_get_stacksize_np(me);
+#else
+    /* The top of a thread CreateThread made is its first frame, not the end of the block: glibc keeps the thread's own
+     * structure and its thread-local variables there, and a rollback that saves the stack up to its top would put an old
+     * copy of them back (OpenSmash 0.6.0: a crash in the next wait). */
+    pthread_attr_t a; void *base = NULL; size_t size = 0;
+    if (!pthread_getattr_np(pthread_self(), &a)) { pthread_attr_getstack(&a, &base, &size); pthread_attr_destroy(&a); }
+    t->stack_base = t_entry ? (uint64_t)(uintptr_t)t_entry : (uint64_t)(uintptr_t)base + size;
+    t->stack_low = t->stack_limit = (uint64_t)(uintptr_t)base;
+#endif
     t->tid = GetCurrentThreadId();
     return t_teb = t;
 }
-static void thread_known(PlatObj *o) { o->teb = teb_get(); o->port = pthread_mach_thread_np(o->th); }      /* called by the thread itself */
-#else
-static void thread_known(PlatObj *o) { (void)o; }
+static void thread_known(PlatObj *o) {             /* called by the thread itself */
+    o->teb = teb_get();
+#ifdef __APPLE__
+    o->port = pthread_mach_thread_np(o->th);
 #endif
+}
 static void obj_release(PlatObj *o) {
     if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL)) return;
     if (o->fd >= 0) close(o->fd);
@@ -348,6 +361,7 @@ static __thread PlatObj *t_self;
 static void *thread_tramp(void *p) {
     PlatObj *o = p;
     t_self = o;
+    t_entry = __builtin_frame_address(0);
 #ifdef __APPLE__
     o->th = pthread_self();                                /* (pthread_create may not have written it yet) */
 #endif
@@ -467,6 +481,9 @@ BOOL K32QueryWorkingSetEx(HANDLE p, void *out, DWORD cb) {
     }
     return TRUE;
 }
+#else
+DWORD SuspendThread(HANDLE h) { (void)h; return (DWORD)-1; }      /* pthreads cannot stop another thread: failure, which every caller (diagnostics) handles */
+#endif
 /* the part of ntdll's NtQueryInformationThread(ThreadBasicInformation) the engine reads: where the thread block is */
 static LONG plat_query_thread(HANDLE h, int cls, void *out, ULONG n, ULONG *got) {
     PlatTeb *t = h == PSEUDO_THREAD ? teb_get() : is_obj(h) && ((PlatObj *)h)->kind == PO_THREAD && !((PlatObj *)h)->signaled ? ((PlatObj *)h)->teb : NULL;
@@ -474,9 +491,6 @@ static LONG plat_query_thread(HANDLE h, int cls, void *out, ULONG n, ULONG *got)
     memset(out, 0, n); memcpy((char *)out + 8, &t, 8); if (got) *got = n;
     return 0;
 }
-#else
-DWORD SuspendThread(HANDLE h) { (void)h; return (DWORD)-1; }      /* pthreads cannot stop another thread: failure, which every caller (diagnostics) handles */
-#endif
 HANDLE GetCurrentThread(void) { return PSEUDO_THREAD; }
 HANDLE GetCurrentProcess(void) { return PSEUDO_PROCESS; }
 DWORD GetCurrentThreadId(void) { static __thread DWORD id; if (!id) id = (DWORD)os_tid(); return id; }
@@ -2014,8 +2028,8 @@ FARPROC GetProcAddress(HMODULE m, LPCSTR name) {
         if (!strcmp(name, "BCryptCloseAlgorithmProvider")) return (FARPROC)bc_close;
         return NULL;
     }
-#ifdef __APPLE__                                           /* (r1_state.c, r1_ring.c ask ntdll / kernel32 for these) */
-    if (!m && !strcmp(name, "NtQueryInformationThread")) return (FARPROC)plat_query_thread;
+    if (!m && !strcmp(name, "NtQueryInformationThread")) return (FARPROC)plat_query_thread;      /* (r1_state.c, r1_ring.c ask ntdll / kernel32 for these) */
+#ifdef __APPLE__
     if (!m && !strcmp(name, "K32GetProcessMemoryInfo")) return (FARPROC)(K32GetProcessMemoryInfo);
 #endif
     return dlsym(m ? m : RTLD_DEFAULT, name);
