@@ -301,10 +301,16 @@ class DeferredChecks(threading.Thread):
         tz = os.path.join(self.it.build, 'sysdata', 'zoneinfo')
         if os.path.isdir(tz):
             e['SSBU_TZDIR'] = tz
-        host.game_env(e)
+        host.game_env(e, self.it.work)
         return e
 
     def run(self):
+        try:
+            self.checks()
+        except Exception as e:                                                      # noqa: BLE001  (never a check that quietly did not run)
+            self.why = 'they could not be run: %s: %s' % (type(e).__name__, e)
+
+    def checks(self):
         t_all = time.time()
         scratch = os.path.join(self.it.build, 'selftest_userdata_pad')
         logs = os.path.join(self.it.build, 'logs')
