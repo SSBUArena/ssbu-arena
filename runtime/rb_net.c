@@ -2131,6 +2131,11 @@ void rbn_result_info(uint32_t *fin_f, uint32_t *fin_ck, uint32_t *agree_f, uint3
     if (g_hs_have_prop) { chara[0] = g_hs_prop.m.chara[0]; chara[1] = g_hs_prop.m.chara[1]; memcpy(stage, g_hs_prop.m.stage, 8); }
     ReleaseSRWLockShared(&g_hs_lock);
 }
+/* "0 rollbacks" alone reads like a perfect line: a match without the ring says so in its summary (the telemetry line has "noring") */
+static const char *rb_off_word(void) {
+    LONG pm = g_peer_mode; int peer = pm >= 0 && (pm & 0x80);
+    return g_lockstep ? "; rollback OFF: memory (this game)" : peer ? "; rollback OFF: memory (the other game)" : "";
+}
 /* (10/12, rb-delay-telemetry) rb_rollback.c at the end of a rollback match: its line appended to SSBU_RB_TELEMETRY_FILE (default
  * rb_matches.jsonl in the working folder, build\\work); the launcher sends it once the game is closed. One small write per match. */
 void rbn_tel_write(RbTelRb *r) {
@@ -2153,8 +2158,8 @@ void rbn_tel_write(RbTelRb *r) {
     long sz = (fseek(f, 0, SEEK_END), ftell(f));
     if (sz >= 0 && sz + (long)n > RBT_FILE_MAX) { fclose(f); printf("[rbnet] telemetry: %s is full (%ld bytes): this match not written\n", path, sz); fflush(stdout); return; }
     fwrite(line, 1, n, f); fclose(f);
-    printf("[rbnet] telemetry: match %d (id %08x) written to %s (%zu bytes): delay %d (%s), rtt p50 %d ms, %lld rollbacks, %lld frames again\n",
-           g_match_n, g_match_id, path, n, d.played, d.setting == 1 ? "auto" : d.setting == 2 ? "fixed" : "builtin", rbt_rtt_q(&h, 0.5), r->rollbacks, r->frames_again);
+    printf("[rbnet] telemetry: match %d (id %08x) written to %s (%zu bytes): delay %d (%s), rtt p50 %d ms, %lld rollbacks, %lld frames again%s\n",
+           g_match_n, g_match_id, path, n, d.played, d.setting == 1 ? "auto" : d.setting == 2 ? "fixed" : "builtin", rbt_rtt_q(&h, 0.5), r->rollbacks, r->frames_again, rb_off_word());
     fflush(stdout);
 }
 void rbn_report(FILE *o, long long frames) {
@@ -2162,8 +2167,8 @@ void rbn_report(FILE *o, long long frames) {
     if (g_hlog) fflush(g_hlog);
     fprintf(o, "[rbnet] report (match %d, id %08x): %lld frames; delay %d; round trip mean %.1f ms (best %.1f, %lld samples); clock offset estimate %.1f ms, time-sync corrections %lld\n",
             g_match_n, g_match_id, frames, g_delay, g_rtt_n ? g_rtt_sum / g_rtt_n / 1000.0 : -1.0, g_rtt_min_us > 0 ? g_rtt_min_us / 1000.0 : -1.0, g_rtt_n, rb_ts_offset() / 1000.0, g_ts_n);
-    fprintf(o, "[rbnet] report: pads given %lld, predicted %lld (%.1f%%), mispredictions %lld; finalized frames %lld; checksums compared %lld, DESYNCS %lld (first %lld)\n",
-            g_stat_padget, g_stat_pred, g_stat_padget ? 100.0 * g_stat_pred / g_stat_padget : 0.0, g_stat_mis, g_hfinal_upto, g_check_ok + g_desync, g_desync, g_desync_first);
+    fprintf(o, "[rbnet] report: pads given %lld, predicted %lld (%.1f%%), mispredictions %lld; finalized frames %lld; checksums compared %lld, DESYNCS %lld (first %lld)%s\n",
+            g_stat_padget, g_stat_pred, g_stat_padget ? 100.0 * g_stat_pred / g_stat_padget : 0.0, g_stat_mis, g_hfinal_upto, g_check_ok + g_desync, g_desync, g_desync_first, rb_off_word());
     {   char t[320]; fp_odd_text(t, sizeof t); fprintf(o, "[rbnet] report: floating point mode: %s\n", t); }
     fprintf(o, "[rbnet] report: pad check of the final simulations: %lld pad values differ from the final ones (first frame %lld)\n", g_padcheck_bad, g_padcheck_first);
     fprintf(o, "[rbnet] report: packets sent %lld (failed %lld), received %lld (bad %lld, queue full %lld); remote pads up to %d, local up to %d\n",
