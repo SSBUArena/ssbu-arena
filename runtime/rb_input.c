@@ -10,14 +10,17 @@ static struct {
     RbPad pad[RB_RING]; int frame[RB_RING];       /* real pads received */
     RbPad pred[RB_RING]; int pframe[RB_RING];     /* what was used for frames not received yet */
     int latest;                                   /* newest frame with every earlier one received */
+    RbPad hint[RB_RING]; int hframe[RB_RING], hseq[RB_RING];      /* hints received */
+    RbPad old[RB_RING]; uint8_t hinted[RB_RING];  /* a guess a hint changed: what it would have been */
 } g_r[RB_MAX_PLAYERS];
+static RbHintStat g_hs;
 
 void rb_input_reset(int nplayers, int local, int delay) {
     memset(g_lpad, 0, sizeof g_lpad); memset(g_lframe, 0, sizeof g_lframe); memset(g_r, 0, sizeof g_r);
     g_np = nplayers < 1 ? 1 : nplayers > RB_MAX_PLAYERS ? RB_MAX_PLAYERS : nplayers;
     g_local = local;
     g_delay = delay < 0 ? 0 : delay > 15 ? 15 : delay;
-    g_llatest = g_mismatch = 0;
+    g_llatest = g_mismatch = 0; memset(&g_hs, 0, sizeof g_hs);
 }
 int rb_input_delay(void) { return g_delay; }
 
@@ -49,10 +52,22 @@ void rb_input_remote_put(int p, int frame, RbPad pad) {
     g_r[p].pad[frame & M] = pad; g_r[p].frame[frame & M] = frame;
     while (g_r[p].frame[(g_r[p].latest + 1) & M] == g_r[p].latest + 1) g_r[p].latest++;
     if (g_r[p].pframe[frame & M] == frame) {                       /* this frame ran on a guess: was it right? */
-        if (!rb_pad_equal(&g_r[p].pred[frame & M], &pad) && (!g_mismatch || frame < g_mismatch)) g_mismatch = frame;
+        int right = rb_pad_equal(&g_r[p].pred[frame & M], &pad);
+        if (!right && (!g_mismatch || frame < g_mismatch)) g_mismatch = frame;
         g_r[p].pframe[frame & M] = 0;
+        g_hs.frames++;
+        if (g_r[p].hinted[frame & M]) { int was = rb_pad_equal(&g_r[p].old[frame & M], &pad); g_hs.other++; if (right && !was) g_hs.saved++; if (was && !right) g_hs.harmed++; }
     }
 }
+void rb_input_remote_hint(int p, int frame, int seq, RbPad pad) {
+    if (p < 0 || p >= g_np || p == g_local || frame < 1) return;
+    g_hs.got++;
+    if (frame <= g_r[p].latest || g_r[p].frame[frame & M] == frame) { g_hs.late++; return; }      /* the real pad is here */
+    if (frame > g_r[p].latest + RB_RING / 2) return;               /* no hint can be that far ahead */
+    if (g_r[p].hframe[frame & M] == frame && (int16_t)(seq - g_r[p].hseq[frame & M]) <= 0) return;      /* doubled or overtaken */
+    g_r[p].hint[frame & M] = rb_pad_rest(pad); g_r[p].hframe[frame & M] = frame; g_r[p].hseq[frame & M] = seq;
+}
+void rb_input_hint_stat(RbHintStat *o) { *o = g_hs; }
 int rb_input_remote_latest(int p) { return p >= 0 && p < g_np ? g_r[p].latest : 0; }
 
 RbPad rb_input_get(int p, int frame, int *predicted) {
@@ -61,9 +76,15 @@ RbPad rb_input_get(int p, int frame, int *predicted) {
     if (p < 0 || p >= g_np) return zero;
     if (p == g_local) { RbPad out = zero; rb_input_local_get(frame, &out); return out; }
     if (g_r[p].frame[frame & M] == frame) return g_r[p].pad[frame & M];
-    /* not received: the newest real pad before it, repeated */
-    RbPad guess = zero;
-    for (int f = frame - 1; f >= 1 && f > frame - RB_RING; f--) if (g_r[p].frame[f & M] == f) { guess = g_r[p].pad[f & M]; break; }
+    /* not received: the newest real pad before it, repeated; or the newest hint, when it is about a frame after that pad */
+    RbPad guess = zero, hint = zero; int hinted = 0;
+    for (int f = frame; f >= 1 && f > frame - RB_RING; f--) {
+        if (g_r[p].frame[f & M] == f) { guess = g_r[p].pad[f & M]; break; }
+        if (!hinted && g_r[p].hframe[f & M] == f) { hint = g_r[p].hint[f & M]; hinted = 1; }
+    }
+    if (hinted && rb_pad_equal(&hint, &guess)) hinted = 0;
+    g_r[p].old[frame & M] = guess; g_r[p].hinted[frame & M] = (uint8_t)hinted;
+    if (hinted) guess = hint;
     g_r[p].pred[frame & M] = guess; g_r[p].pframe[frame & M] = frame;
     if (predicted) *predicted = 1;
     return guess;

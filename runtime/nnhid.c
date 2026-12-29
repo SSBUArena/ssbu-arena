@@ -749,6 +749,19 @@ static void pad_any_merge(int kind, PadRead *r) {           /* r = port 1's own 
     *r = s[g_any_src];
     r->buttons = all;
 }
+static int gctrig_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_GCTRIG"); v = !(e && e[0] == '0'); } return v; }
+/* (Arena, rb_net.c rbn_hint_look) what this game's player holds right now in an online rollback match, as the next poll of port 1 would
+ * give it: a look, not a poll (no sampling number, no input sequence, no "used last" change). 0 = nothing to say: test scripts, XInput
+ * (its state is read once per clock tick: a look would make the real poll older), no match. st = lx ly rx ry */
+int nnhid_look(uint64_t *b, int st[4]) {
+    int any = pad_any_on();
+    if (scripted_run() || !sdl_on() || (any && !g_any_merging)) return 0;
+    PadRead s, r; uint64_t all = 0; memset(&r, 0, sizeof r);
+    for (int p = 0; p < (any ? 8 : 1); p++) { read_slot((uint32_t)p, 1, p != 0, &s); all |= s.buttons; if (p == (any ? g_any_src : 0)) r = s; }
+    if (gctrig_on()) { if (r.gc_l > 0x7fff / 4) all |= 1ull << BTN_L; if (r.gc_r > 0x7fff / 4) all |= 1ull << BTN_R; }
+    *b = all; st[0] = r.lx; st[1] = r.ly; st[2] = r.rx; st[3] = r.ry;
+    return 1;
+}
 /* kind: 0 = a style the controller is not reported in (zeroed), 1 = NpadFullKeyState (Pro Controller, 0x28 bytes), 2 = NpadGcState (0x30 bytes:
  * the same first 0x24 bytes, then analog trigger L at +0x24 and R at +0x28, 0..0x7fff; the layout follows libnx / suyu, NOT VERIFIED on a console). */
 static void fill_pad(uint64_t out, uint32_t id, int kind) {
@@ -794,7 +807,7 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     int lx = pr.lx, ly = pr.ly, rx = pr.rx, ry = pr.ry, wired = pr.wired;
     trig_l = pr.trig_l; trig_r = pr.trig_r; gc_l = pr.gc_l; gc_r = pr.gc_r;
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
-    static int gct = -1; if (gct < 0) { const char *e = getenv("SSBU_RB_GCTRIG"); gct = !(e && e[0] == '0'); }
+    int gct = gctrig_on();
     int rbg_pad_synced(int id);                          /* rb_rollback.c: this port's pad is the same on both games (online rollback match) */
     if (gct && id == 0 && r1_on() && rbg_pad_synced(0)) {     /* (OpenSmash phase, Rsoto95 1888e14) a GameCube trigger past 25% is also L / R */
         if (gc_l > 0x7fff / 4) buttons |= 1ull << BTN_L;
@@ -929,6 +942,7 @@ static uint32_t npad_style(uint32_t id) {
     if (sdl_on() && nnpad_is_gc((int)id) && nnpad_gc_native() && (g_supported_styles & STYLE_GC)) return STYLE_GC;
     return STYLE_FULLKEY;
 }
+int nnhid_npad_gc(int player) { return player >= 0 && player < 8 && npad_style((uint32_t)player) == STYLE_GC; }      /* (rb_net.c) the game reads this player's sticks as a GameCube controller's */
 static void hid_GetNpadStyleSet(Ctx *c) {   /* (const NpadIdType &) */
     uint32_t id = rd32(A0);
     uint32_t r = npad_style(id);
