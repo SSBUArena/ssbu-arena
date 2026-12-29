@@ -150,7 +150,7 @@ namespace Arena
             AccTier.Foreground = r.TierBrush;
             AccRating.Text = RankedAccount.R(r.Rating);
             AccSub.Text = (r.PerFighter && r.Best != null ? "Best fighter: " + r.BestName + "   ·   " : "")
-                        + (r.SeasonName ?? RankedAccount.Season.Name) + " season" + (r.Gm ? "   ·   Grandmaster: top " + RankedAccount.Season.GmTopN + (r.RegionName != null ? " of " + r.RegionName : "") : "")
+                        + RankedAccount.SeasonText(r.SeasonName) + (r.Gm ? "   ·   Grandmaster: top " + RankedAccount.Season.GmTopN + (r.RegionName != null ? " of " + r.RegionName : "") : "")
                         + (myAccFailed ? "   ·   " + AsOf : "");
             // placement: n of 5 as 5 segments
             bool placing = !r.Placed && !r.Gm;

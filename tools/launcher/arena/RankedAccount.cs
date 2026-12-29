@@ -197,6 +197,13 @@ namespace Arena
         public static AccSeason Season { get { lock (tiersLock) return season ?? new AccSeason { PlacementN = PlacementGamesOfTiers, GmTopN = Fallback.Last().Param ?? 20 }; } }
         public static bool TiersRead { get { lock (tiersLock) return tiers != null; } }
 
+        /// <summary>"Launch season", "Season 1" (a name that says it already)</summary>
+        public static string SeasonText(string name)
+        {
+            string n = string.IsNullOrWhiteSpace(name) ? Season.Name : name.Trim();
+            return n.IndexOf("season", StringComparison.OrdinalIgnoreCase) >= 0 ? n : n + " season";
+        }
+
         /// <summary>public.ranked_tiers and the active public.ranked_seasons row, once per run (again on the next call when the tiers
         /// failed). Off the UI thread.</summary>
         public static void LoadTiers()
