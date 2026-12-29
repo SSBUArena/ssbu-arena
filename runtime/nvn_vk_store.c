@@ -45,7 +45,20 @@ static struct {
     char dir[240];
     int nthread;
     volatile LONG fail;
+    int listed;                         /* the places of nvn_vk_store_list.h are read, not the whole archive */
+    volatile LONG nlisted;
+    FILE *dump;                         /* SSBU_VK_STORE_DUMP */
 } VKS;
+
+/* (29/12) WHERE THE CONTAINERS ARE. Of the 16.4 GB of 13.0.5's data.arc about 1 GB holds shaders, always at the same places. The list
+ * (nvn_vk_store_list.h: place, size and fingerprint of each compressed file, nothing of its content) is made by one whole read with
+ * SSBU_VK_STORE_DUMP=<file> and tools/vk/store_list.py. It is used only for an archive of exactly that size; each file's fingerprint is
+ * checked before it is opened and the numbers found must be the list's: at the first difference everything is thrown away and the whole
+ * archive is read as before. SSBU_VK_STORE_LIST=0: always the whole archive. */
+typedef struct { uint64_t at; uint32_t size; uint64_t fp; } VksPlace;
+#include "nvn_vk_store_list.h"
+static __declspec(thread) uint64_t t_vks_found[1024]; static __declspec(thread) int t_vks_nfound;      /* (the dump) what the file being read holds */
+static void vks_note(uint64_t h) { if (VKS.dump && t_vks_nfound < 1024) t_vks_found[t_vks_nfound++] = h; }
 
 static uint64_t vks_dctx_new(void) {
     uint8_t *d = calloc(1, VKS_DCTX_SIZE);
@@ -62,6 +75,7 @@ static void vks_dctx_free(Ctx *c, uint64_t d) { c->x[0] = d; call_guest(c, VKS_Z
 static void vks_keep(const uint8_t *blob, uint32_t size, int raw) {
     uint64_t h = fnv(0xcbf29ce484222325ULL, blob, size) ^ ((uint64_t)size << 40);
     char path[400];
+    vks_note(h);
     EnterCriticalSection(&VKS.lock);
     int k;
     for (k = 0; k < VKS.nseen; k++) if (VKS.seen[k] == h) break;
@@ -107,6 +121,7 @@ static void vks_nush_in(const uint8_t *buf, size_t len) {
     if (np) {
         char path[400];
         snprintf(path, sizeof path, "%s/%016llx.nush", VKS.dir, (unsigned long long)(fnv(0xcbf29ce484222325ULL, out, n) ^ ((uint64_t)n << 40)));
+        vks_note(fnv(0xcbf29ce484222325ULL, out, n) ^ ((uint64_t)n << 40));
         FILE *f = fopen(path, "wb");
         if (!f || fwrite(out, 1, n, f) != n) InterlockedIncrement(&VKS.fail);
         if (f) fclose(f);
@@ -164,7 +179,7 @@ static uint64_t vks_frame(Ctx *c, const uint8_t *src, uint64_t avail, const uint
         if (out[2] == 0 && in[2] == before && ++calls > 4) { ok = 0; break; }       /* no progress: the archive ends inside the frame */
         if (in[2] >= in[1] && ret != 0 && out[2] == 0) { ok = 0; break; }
     }
-    if (buf && n >= 0x60) { InterlockedExchangeAdd64(&VKS.bytes_dec, (LONG64)n); if (m == VKS_HBSS) vks_nush_in(buf, n); else vks_containers_in(buf, n); }     /* like the Python tool: what was decoded is searched even when the frame broke */
+    if (buf && n >= 0x60) { InterlockedExchangeAdd64(&VKS.bytes_dec, (LONG64)n); if (m != VKS_HBSS) vks_containers_in(buf, n); else if (ok) vks_nush_in(buf, n); }     /* like the Python tool: what was decoded is searched even when the frame broke; a material file only whole: a linked archive is read 512 KB first and its cut start went into the store as a second file */
     if (ok) used = in[2];
     free(buf);
     vks_dctx_free(c, d);
@@ -188,6 +203,50 @@ static uint64_t vks_far_arcl(Ctx *c, uint64_t at, uint64_t fo, uint64_t flen) {
         InterlockedDecrement64(&VKS.opened); InterlockedDecrement64(&VKS.wanted);     /* (counted again by the next try) */
         want *= 4;
     }
+}
+/* n bytes of the archive at `at` */
+static int vks_read(uint64_t at, uint8_t *b, uint64_t n) {
+    if (at + n > VKS.total) return 0;
+    if (VKS.arcl) return arcl_pread(at, b, n) == n;
+    uint64_t fo = at & ~0xffffull;
+    const uint8_t *v = MapViewOfFile(VKS.map, FILE_MAP_READ, (DWORD)(fo >> 32), (DWORD)fo, (SIZE_T)(at + n - fo));
+    if (!v) return 0;
+    memcpy(b, v + (at - fo), (size_t)n);
+    UnmapViewOfFile(v);
+    return 1;
+}
+static void vks_dump(uint64_t at, uint64_t used) {      /* one line of the dump: place, size, fingerprint, what was found */
+    uint8_t *b = t_vks_nfound && used ? malloc((size_t)used) : NULL;
+    if (b && vks_read(at, b, used)) {
+        uint64_t fp = fnv(0xcbf29ce484222325ULL, b, (uint32_t)used);
+        EnterCriticalSection(&VKS.lock);
+        fprintf(VKS.dump, "%llu %llu %016llx", (unsigned long long)at, (unsigned long long)used, (unsigned long long)fp);
+        for (int k = 0; k < t_vks_nfound; k++) fprintf(VKS.dump, " %016llx", (unsigned long long)t_vks_found[k]);
+        fprintf(VKS.dump, "\n");
+        LeaveCriticalSection(&VKS.lock);
+    }
+    free(b);
+}
+static DWORD WINAPI vks_list_thread(void *arg) {
+    Ctx *c = calloc(1, sizeof *c);
+    size_t stack_size = 4u << 20;
+    uint8_t *stack = _aligned_malloc(stack_size, 16);
+    (void)arg;
+    if (!c || !stack) { InterlockedIncrement(&VKS.fail); return 1; }
+    c->x[31] = (uint64_t)(uintptr_t)(stack + stack_size - 256);
+    for (;;) {
+        LONG64 i = InterlockedIncrement64(&VKS.next_slice) - 1;
+        if (i >= VKS_NPLACE || g_m4_quit || VKS.fail) break;
+        const VksPlace *p = &vks_place[i];
+        uint8_t *b = malloc(p->size);
+        if (!b || !vks_read(p->at, b, p->size) || fnv(0xcbf29ce484222325ULL, b, p->size) != p->fp || vks_frame(c, b, p->size, b, p->size) != p->size) InterlockedIncrement(&VKS.fail);
+        else InterlockedIncrement(&VKS.nlisted);
+        free(b);
+        InterlockedExchangeAdd64(&VKS.scanned, (LONG64)(VKS.total / VKS_NPLACE));      /* (the percentage) */
+    }
+    _aligned_free(stack);
+    free(c);
+    return 0;
 }
 static DWORD WINAPI vks_thread(void *arg) {
     Ctx *c = calloc(1, sizeof *c);
@@ -242,15 +301,19 @@ static DWORD WINAPI vks_thread(void *arg) {
                 }
                 if (VKS.arcl) {                                                       /* the linked archive: read, not mapped */
                     InterlockedDecrement64(&VKS.opened);                              /* vks_frame counts it again */
+                    t_vks_nfound = 0;
                     used = vks_far_arcl(c, lo + p, fo, flen);
+                    if (VKS.dump) vks_dump(lo + p, used);
                     if (used > 4) p += used - 1;
                     continue;
                 }
                 fv = MapViewOfFile(VKS.map, FILE_MAP_READ, (DWORD)(fo >> 32), (DWORD)fo, (SIZE_T)flen);
                 if (!fv) { InterlockedIncrement(&VKS.fail); continue; }
                 InterlockedDecrement64(&VKS.opened);                                 /* vks_frame counts it again */
+                t_vks_nfound = 0;
                 used = vks_frame(c, fv + (lo + p - fo), flen - (lo + p - fo), fv + (lo + p - fo), flen - (lo + p - fo));
                 UnmapViewOfFile(fv);
+                if (VKS.dump) vks_dump(lo + p, used);
                 if (used > 4) p += used - 1;                                          /* the frame is done: go on behind it */
             } else if (m == 0x48534E42u && p + 0x60 <= vlen && q[0xC] == 0xff && q[0xD] == 0xfe) {       /* a container stored without compression */
                 uint32_t size;
@@ -320,10 +383,13 @@ static int vks_build(const char *dir) {
     if (VKS.nthread > 12) VKS.nthread = 12;
     if (VKS.nthread < 2) VKS.nthread = 2;
     if (getenv("SSBU_VK_STORE_THREADS") && atoi(getenv("SSBU_VK_STORE_THREADS")) > 0 && atoi(getenv("SSBU_VK_STORE_THREADS")) <= 32) VKS.nthread = atoi(getenv("SSBU_VK_STORE_THREADS"));
-    printf("nvn_vk_store: no container store in %s: reading %s (%.1f GB) with the game's own zstd decoder on %d threads (frame %lld)\n", dir, arc, (double)VKS.total / 1073741824.0, VKS.nthread, (long long)nvn_front_frame_next());
+    { const char *e = getenv("SSBU_VK_STORE_DUMP"); if (e && *e) VKS.dump = fopen(e, "w"); e = getenv("SSBU_VK_STORE_LIST");
+      VKS.listed = !VKS.dump && VKS_NPLACE > 0 && VKS.total == VKS_LIST_TOTAL && !(e && e[0] == '0'); }
+again:
+    printf("nvn_vk_store: no container store in %s: reading %s%s (%.1f GB) with the game's own zstd decoder on %d threads (frame %lld)\n", dir, VKS.listed ? "the known places of " : "", arc, (double)VKS.total / 1073741824.0, VKS.nthread, (long long)nvn_front_frame_next());
     fflush(stdout);
     HANDLE th[32];
-    for (int i = 0; i < VKS.nthread; i++) th[i] = CreateThread(NULL, 0, vks_thread, NULL, 0, NULL);
+    for (int i = 0; i < VKS.nthread; i++) th[i] = CreateThread(NULL, 0, VKS.listed ? vks_list_thread : vks_thread, NULL, 0, NULL);
     for (;;) {
         DWORD w = WaitForMultipleObjects((DWORD)VKS.nthread, th, TRUE, 500);
         if (w != WAIT_TIMEOUT) break;
@@ -336,6 +402,15 @@ static int vks_build(const char *dir) {
         }
     }
     for (int i = 0; i < VKS.nthread; i++) CloseHandle(th[i]);
+    if (VKS.listed && !g_m4_quit && (VKS.fail || VKS.nlisted != VKS_NPLACE || VKS.ncont != VKS_LIST_NCONT || VKS.nnush != VKS_LIST_NNUSH || VKS.nnushp != VKS_LIST_NPROG)) {
+        printf("nvn_vk_store: the known places do not fit this archive (%d of %d read, %d containers, %d material files with %d programs): the whole archive is read\n",
+               (int)VKS.nlisted, VKS_NPLACE, (int)VKS.ncont, (int)VKS.nnush, (int)VKS.nnushp);
+        VKS.listed = 0; VKS.fail = 0; VKS.nseen = 0; VKS.ncont = VKS.nnush = VKS.nnushp = 0;
+        VKS.next_slice = VKS.frames = VKS.opened = VKS.wanted = VKS.hits = VKS.dup = VKS.raw = VKS.bad = VKS.bytes_out = VKS.bytes_dec = VKS.scanned = 0;
+        goto again;
+    }
+    if (VKS.dump) { fclose(VKS.dump); VKS.dump = NULL; }
+    if (VKS.listed) VKS.scanned = (LONG64)VKS.total;
     if (VKS.map) CloseHandle(VKS.map);
     if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh);
     display_title_note(NULL);
