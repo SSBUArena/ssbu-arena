@@ -25,8 +25,8 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SYSTEMS = ('macos', 'linux')
-MUST = ('tools/arena_cli/arena.py', 'tools/arena_cli/online.py', 'tools/arena_cli/ready.py', 'scripts/setup.py', 'runtime/net_region.h', 'scripts/linux/install_deps.sh')
-EXE = 'ssbu_native'
+MUST = ('tools/arena_cli/arena.py', 'tools/arena_cli/online.py', 'tools/arena_cli/ready.py', 'tools/arena_cli/requirements.txt', 'scripts/setup.py', 'runtime/net_region.h', 'scripts/linux/install_deps.sh')
+RUN = ('prebuilt/ssbu_native', 'prebuilt/opt', 'prebuilt/llc')
 
 
 def git(*a):
@@ -87,7 +87,7 @@ def pack(out, commit, system, runtime, files):
             z.addfile(m, io.BytesIO(data) if data is not None else None)
         for n, data in sorted(more.items()):
             e = tarfile.TarInfo(n)
-            e.size, e.mode = len(data), 0o755 if n == 'prebuilt/' + EXE else 0o644
+            e.size, e.mode = len(data), 0o755 if n in RUN else 0o644
             z.addfile(e, io.BytesIO(data))
     with open(path, 'rb') as f:
         return path, {'file': os.path.basename(path), 'sha256': hashlib.sha256(f.read()).hexdigest()}

@@ -3,7 +3,7 @@ scripts/make_release_posix.py): a compiler for the game's code and a few Python 
 Everything of it goes into <install>/deps; OpenSmash Ultimate's folder is only read. Standard library only."""
 import json
 import os
-import runpy
+import re
 import shlex
 import shutil
 import subprocess
@@ -15,10 +15,14 @@ import inst
 from proto import Stop
 
 FOLDER = 'prebuilt'
-# (module, what pip installs): the build's, the menu's (Pillow) and the one that reads a "Save disk space" install (pycryptodome).
-# OpenSmash Ultimate's own Python runs all of it: what it has is not installed again
-PACKAGES = (('numpy', 'numpy>=2,<3'), ('lz4.block', 'lz4>=4.3'), ('zstandard', 'zstandard>=0.23'), ('PIL.Image', 'Pillow>=11'), ('Crypto.Cipher.AES', 'pycryptodome>=3.20'))
+# (module, package): the build's, the menu's (Pillow) and the one that reads a "Save disk space" install (pycryptodome). OpenSmash
+# Ultimate's own Python runs all of it: what it has is not installed again. Versions and SHA-256: requirements.txt beside this file
+PACKAGES = (('numpy', 'numpy'), ('lz4.block', 'lz4'), ('zstandard', 'zstandard'), ('PIL.Image', 'Pillow'), ('Crypto.Cipher.AES', 'pycryptodome'))
+PINS = os.path.join(inst.HERE, 'requirements.txt')
 KIT = os.path.join('deps', 'linux-kit')                                              # OpenSmash's build kit, the same place in its folder and in ours
+# the kit whose clang opt and llc in the download belong to (scripts/make_release_posix.py LLVM): whatever kit OpenSmash uses later, this one
+KIT_FILE = ('https://github.com/OpenSmash-Ultimate/OpenSmash-Ultimate/releases/download/linux-kit-test1/opensmash-linux-kit-test1-x86_64.tar.xz',
+            '972bde3692057bcd811181afed574c5b1cd2c5ec858d1d1b64c76ff3d2967f97')
 KIT_GB = 1.0                                                                          # about what it takes, unpacked
 
 
@@ -44,6 +48,13 @@ def missing(python, env):
     return [p for m, p in PACKAGES if m in names]
 
 
+def pins(names):
+    """requirements.txt's entries of these packages"""
+    with open(PINS, encoding='utf-8') as f:
+        entries = re.split(r'\n(?=[A-Za-z])', f.read())[1:]
+    return ''.join(e.rstrip('\n') + '\n' for e in entries if e.split('==')[0] in names)
+
+
 def packages(python, env, to, note):
     """what is missing installed into the folder to (it is on env's PYTHONPATH), nothing else touched"""
     need = missing(python, env)
@@ -51,47 +62,45 @@ def packages(python, env, to, note):
         return
     note('Python packages: ' + ', '.join(need))
     os.makedirs(to, exist_ok=True)
-    code = inst.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary', ':all:', '--no-deps', '--upgrade', '--target', to] + need, note, env=env)
+    wanted = to + '_missing.txt'
+    inst.write_text(wanted, pins(need))
+    code = inst.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary', ':all:', '--no-deps', '--require-hashes', '--upgrade', '--target', to,
+                     '-r', wanted], note, env=env)
+    os.remove(wanted)
     need = missing(python, env)
     if need:
         raise Stop(21, 'Python packages could not be installed (%s; pip ended with code %d). Check the internet connection, then retry' % (', '.join(need), code))
 
 
 # ---------------------------------------------------------------------------------------------------------- the compiler
+def llvm_major():
+    """(Linux) the LLVM whose opt and llc are in the download"""
+    v = inst.read_json(os.path.join(inst.TREE, FOLDER, 'manifest.json')).get('llvm') or '0'
+    return int(v.split('.')[0])
+
+
 def kit_here(root):
-    """the build kit unpacked in root/deps/linux-kit and its clang runs"""
+    """the build kit unpacked in root/deps/linux-kit, when its clang runs and is the one opt and llc in the download go with"""
     d = os.path.join(root, KIT)
-    return d if os.path.isfile(os.path.join(d, 'version.txt')) and host.clang_major(os.path.join(d, 'llvm', 'bin', 'clang')) >= 19 else None
-
-
-def kit_source(opensmash):
-    """(address, SHA-256) of the kit this OpenSmash Ultimate uses (its tools/linux/kit.py says them), or None"""
-    try:
-        k = runpy.run_path(os.path.join(opensmash, 'tools', 'linux', 'kit.py'))
-        return (k['URL'], k['SHA256']) if k['URL'].startswith('https://') and len(k['SHA256']) == 64 else None
-    except Exception:                                                                 # noqa: BLE001  (not there, or another shape)
-        return None
+    return d if os.path.isfile(os.path.join(d, 'version.txt')) and host.clang_major(os.path.join(d, 'llvm', 'bin', 'clang')) == llvm_major() else None
 
 
 def compiler(opensmash, root):
     """what compiles the game's code on this computer, found before anything is written: ('mac', None), ('system', its bin folder),
-    ('kit', the kit's folder) or ('download', (address, SHA-256)). Stop 21 when there is nothing"""
+    ('kit', the kit's folder) or ('download', (address, SHA-256)). Stop 21 when a Mac has nothing"""
     if host.MAC:
         why = host.mac_compiler_missing()
         if why:
             raise Stop(21, why + ': open Terminal, run "xcode-select --install", then retry')
         return 'mac', None
-    d = host.system_llvm()
+    d = host.system_llvm(llvm_major())
     if d:
         return 'system', d
     for r in (opensmash, root):
         d = kit_here(r)
         if d:
             return 'kit', d
-    src = kit_source(opensmash)
-    if src:
-        return 'download', src
-    raise Stop(21, 'SSBU Arena needs a C compiler: install clang 19 or newer with lld and llvm, or update OpenSmash Ultimate, then retry')
+    return 'download', KIT_FILE
 
 
 def get_kit(src, root, note, progress):
@@ -155,4 +164,4 @@ def llvm(how, root, note, progress):
 def describe(d):
     """for the log: what the program was made from"""
     m = inst.read_json(os.path.join(d, 'manifest.json'))
-    return json.dumps({k: m.get(k) for k in ('target', 'source_commit', 'built')})
+    return json.dumps({k: m.get(k) for k in ('target', 'source_commit', 'built', 'llvm')})

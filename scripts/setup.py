@@ -750,7 +750,12 @@ def linux_clang(cx):
                 [os.path.join(d, n), '--version'], capture_output=True, text=True).stdout for n in ('opt', 'llc'))
         except OSError:
             return False
-    llvm = find_first([a.llvm19, os.path.dirname(os.path.realpath(clang)), '/usr/lib/llvm-%d/bin' % major, '/usr/bin'], is_llvm)
+    if cx.runtime_dir:                               # the package's own (make_release_posix.py), for a compiler that comes without them
+        for n in ('opt', 'llc'):
+            p = os.path.join(cx.runtime_dir, n)
+            if os.path.isfile(p) and not os.access(p, os.X_OK):      # (a zip unpacked by Python)
+                os.chmod(p, 0o755)
+    llvm = find_first([a.llvm19, os.path.dirname(os.path.realpath(clang)), '/usr/lib/llvm-%d/bin' % major, '/usr/bin', cx.runtime_dir], is_llvm)
     if llvm:
         cx.tools['llvm19'] = llvm
         say('  opt / llc (LLVM %d): %s' % (major, llvm))
@@ -1457,7 +1462,7 @@ def link_posix_runtime(cx):
     cx.run('link', [sys.executable, 'build.py', 'gamedll'], env=cx.env(**{k: v for k, v in build_env(cx).items() if k != 'RECOMP_NRO_SUFFIX'}))
     with open(os.path.join(cx.runtime_dir, 'manifest.json')) as f:
         files = json.load(f)['files']
-    names = [n for n in files if not n.startswith(('LICENSE', 'README', 'THIRD'))]
+    names = [n for n in files if not n.startswith(('LICENSE', 'README', 'THIRD')) and n not in ('opt', 'llc')]
     for name in names:
         dst = os.path.join(cx.work, name)
         if os.path.lexists(dst):                                  # (a new file, never written over: a running program or library keeps the old one)
