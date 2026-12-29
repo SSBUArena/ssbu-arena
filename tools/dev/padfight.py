@@ -91,10 +91,11 @@ def run(out, sysarg, build, exe, only, more={}):
         n = len(lines(y)) // (3 if 'ice_climber' in match else 2) if PLAIN else len(re.findall(r'^f \d+ h ', z, re.M))
         crash = [k for k in ('HOST EXCEPTION', 'GUEST TRAP', 'r1: CRASH') if k in y or k in x]
         impossible = re.findall(r'rollbacks impossible \(state not in the ring\) (\d+)', x)
-        ok = n >= FRAMES - 60 and not crash and not any(map(int, impossible))
+        seeded = '[loopseed] fight set-up: seed' in y      # without it the fight hangs on what this system's menus drew: not to be compared with another system
+        ok = n >= FRAMES - 60 and not crash and not any(map(int, impossible)) and seeded
         bad += not ok
         print('fight %d (%s, pads %d late): %s: %d frames, exit %s, %.0f s%s; rollbacks %s, impossible %s' % (
-            i, match, late, 'ok' if ok else 'NOT OK', n, r, time.time() - t, ', ' + ', '.join(crash) if crash else '',
+            i, match, late, 'ok' if ok else 'NOT OK', n, r, time.time() - t, ''.join(', ' + k for k in crash) + ('' if seeded else ', THE FIXED SEED WAS NOT SET'),
             re.findall(r'RB NET report: \d+ real frames, (\d+) rollbacks', x), impossible), flush=True)
         for w in re.findall(r'^.*(?:game code:|floating point mode|PAD CHECK|pad check of).*$', y, re.M)[:6]:
             print('   ', w[:240])

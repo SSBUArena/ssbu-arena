@@ -2253,6 +2253,8 @@ static void bacss_init(void) {
     if (getenv("SSBU_ONLINE_LYT_TRACE")) for (int k = 0; k < 6; k++) hook_install(GA(k_lyt_fns[k]), lyt_trace_hook, (void *)(intptr_t)k, &g_lyt_orig[k]);      /* (0.2.52, research) */
     if (getenv("SSBU_ONLINE_RB_PROBE")) printf("[online] A3 probe: hooks %d %d %d %d\n", hook_install(GA(0x71017547f0ULL), probe_h0, NULL, &g_orig_pr[0]), hook_install(GA(0x7101754990ULL), probe_h1, NULL, &g_orig_pr[1]),
                                                hook_install(GA(0x7101755300ULL), probe_h2, NULL, &g_orig_pr[2]), hook_install(GA(0x71016d78d0ULL), probe_h3, NULL, &g_orig_pr[3]));
+    {   uint64_t rbn_loop_seed(void);                   /* (test) loop_seed_setup's place of its own: it stood on Battle Arena's hook, and went away with that mode (29/12) */
+        if (rbn_loop_seed() && !g_orig_fight_setup) printf("[loopseed] hook on the fight set-up 0x71014d8620: id %d\n", hook_install(GA(0x71014d8620ULL), fight_setup_hook, NULL, &g_orig_fight_setup)); }
     {   int online_rb_on(void);                         /* (online-mm A3) the network player fields of the records written back after the fight set-up */
         if (online_rb_on() && !g_orig_fight_setup) printf("[online] A3: hook on the fight set-up 0x71014d8620: id %d\n", hook_install(GA(0x71014d8620ULL), fight_setup_hook, NULL, &g_orig_fight_setup));
         if (online_rb_on()) printf("[online] A3: hook on the station check 0x710179eb70: id %d\n", hook_install(GA(0x710179eb70ULL), station_local_hook, NULL, &g_orig_station_local));
