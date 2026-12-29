@@ -487,35 +487,7 @@ static void spv_ext(const uint32_t *w, size_t n) {
 #else
 #define spv_ext(w, n) ((void)0)
 #endif
-#ifdef __APPLE__
-/* The SPIR-V files are kept compressed: LZFSE over the words' four byte planes, a quarter of the size (2.4 GB -> 0.6 for every
- * shader of the game), 0.04 ms to open one. A file: 'SPZ1', the size when open, the data, zeros up to a whole word. */
-#define SPZ_MAGIC 0x315A5053u
-static uint32_t *spz_open(const uint32_t *p, size_t n, size_t *size) {      /* the words (free them), NULL when it is not such a file */
-    size_t raw = n > 8 && p[0] == SPZ_MAGIC ? p[1] : 0, m = raw / 4;
-    if (!m || raw % 4 || raw > 64u << 20) return NULL;
-    uint8_t *pl = malloc(raw), *w = malloc(raw);
-    if (!pl || !w || compression_decode_buffer(pl, raw, (const uint8_t *)(p + 2), n - 8, NULL, COMPRESSION_LZFSE) != raw) { free(pl); free(w); return NULL; }
-    for (size_t i = 0; i < m; i++) for (size_t k = 0; k < 4; k++) w[4 * i + k] = pl[k * m + i];
-    free(pl);
-    *size = raw;
-    return (uint32_t *)w;
-}
-static int spz_write(FILE *fp, const uint32_t *words, size_t m) {           /* 0: nothing written (it did not get smaller, no memory) */
-    const uint8_t *w = (const uint8_t *)words;
-    uint8_t *pl = malloc(4 * m), *z = calloc(1, 4 * m + 8);
-    size_t n = 0;
-    if (pl && z) {
-        for (size_t i = 0; i < m; i++) for (size_t k = 0; k < 4; k++) pl[k * m + i] = w[4 * i + k];
-        n = compression_encode_buffer(z + 8, 4 * m, pl, 4 * m, NULL, COMPRESSION_LZFSE);
-        uint32_t head[2] = {SPZ_MAGIC, (uint32_t)(4 * m)};
-        memcpy(z, head, 8);
-        if (n) { n = (n + 8 + 3) & ~(size_t)3; if (fwrite(z, 1, n, fp) != n) n = 0; }
-    }
-    free(pl); free(z);
-    return n != 0;
-}
-#endif
+#include "nvn_vk_spz.h"                            /* the SPIR-V records, packed */
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
     char path[VKC_PATH];
     VkShaderModule mod = NULL;
@@ -524,10 +496,11 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     const uint32_t *pw = vkp_get(0x100, h, &pn);
     if (pw) {
         if (g_offline) return (VkShaderModule)(uintptr_t)1;
-#ifdef __APPLE__
+#ifdef __linux__
+        const void *view = pw; size_t viewn = pn;
+#endif
         uint32_t *open_ = spz_open(pw, pn, &pn);
         if (open_) pw = open_;
-#endif
         if (pn > 20 && pn % 4 == 0 && pw[0] == 0x07230203) {
             LONG64 pm = g_pw_profile ? tk() : 0;
             if (g_pw_profile) { g_pw_profile->spv_ticks += pm - pt; g_pw_profile->spvs++; g_pw_profile->bytes += (long)pn; }
@@ -535,25 +508,24 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
             ci.codeSize = pn; ci.pCode = pw; spv_ext(pw, pn / 4);
             if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
             if (g_pw_profile) { g_pw_profile->module_ticks += tk() - pm; g_pw_profile->modules++; }
-#ifdef __APPLE__
             free(open_);
-#endif
 #ifdef __linux__
-            view_drop(pw, pn);                     /* read once: 1.05 GB of the pack stayed in the process after a start */
+            view_drop(view, viewn);                /* read once: 1.05 GB of the pack stayed in the process after a start */
 #endif
             return mod;
         }
-#ifdef __APPLE__
         free(open_);
-#endif
     }
     void *jw = NULL;
     if (vkj_get(0x100, h, &jw, &pn)) {              /* the pack being written */
+        uint32_t *open_ = g_offline ? NULL : spz_open(jw, pn, &pn);
+        if (open_) { free(jw); jw = open_; }
         const uint32_t *w = jw;
-        if (pn > 20 && pn % 4 == 0 && w[0] == 0x07230203) {
+        if (g_offline) mod = (VkShaderModule)(uintptr_t)1;
+        else if (pn > 20 && pn % 4 == 0 && w[0] == 0x07230203) {
             VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            ci.codeSize = pn; ci.pCode = w; if (!g_offline) spv_ext(w, pn / 4);
-            if (g_offline) mod = (VkShaderModule)(uintptr_t)1; else if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
+            ci.codeSize = pn; ci.pCode = w; spv_ext(w, pn / 4);
+            if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
         }
         free(jw);
         if (mod) return mod;
@@ -565,10 +537,8 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
     uint32_t *words = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
     int whole = words && fread(words, 1, (size_t)n, fp) == (size_t)n;
-#ifdef __APPLE__
     size_t un; uint32_t *open_ = whole ? spz_open(words, (size_t)n, &un) : NULL;
     if (open_) { free(words); words = open_; n = (long)un; }
-#endif
     if (whole && words[0] == 0x07230203) {
         LONG64 pm = g_pw_profile ? tk() : 0;
         if (g_pw_profile) { g_pw_profile->spv_ticks += pm - pt; g_pw_profile->spvs++; g_pw_profile->bytes += n; }
@@ -580,6 +550,20 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     free(words); fclose(fp);
     return mod;
 }
+/* the SPIR-V of a stage into the cache, packed: the pack being written, or a small file of its own (whole or not there). Any thread. */
+static void spv_keep(uint64_t h, const uint32_t *words, size_t m) {
+    char path[VKC_PATH], tmp[VKC_PATH + 32];
+    size_t n = 4 * m;
+    void *z = spz_pack(words, m, &n);
+    const void *d = z ? z : (const void *)words;
+    if (!vkj_put(0x100, h, d, n)) {
+        snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+        snprintf(tmp, sizeof tmp, "%s/spv/t%lx_%016llx", vkc_dir(), (unsigned long)GetCurrentThreadId(), (unsigned long long)h);      /* (a name vkp_list does not take) */
+        FILE *fp = fopen(tmp, "wb");
+        if (fp) { int ok = fwrite(d, 1, n, fp) == n; ok = !fclose(fp) && ok; if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) remove(tmp); }
+    }
+    free(z);
+}
 #ifdef __APPLE__
 /* The shader module a pipeline is made of: the stage's SPIR-V tidied by the optimiser (vk_glslang_shim.c), which gives
  * MoltenVK and Metal much less text to read. Done once for each stage that a pipeline uses and kept in the cache under a
@@ -588,6 +572,7 @@ static uint32_t *spv_words(uint64_t h, size_t *count) {          /* malloc'ed, N
     size_t pn = 0;
     uint32_t *own = NULL;
     const uint32_t *pw = vkp_get(0x100, h, &pn);
+    if (!pw && vkj_get(0x100, h, (void **)&own, &pn)) pw = own;
     if (!pw) {
         char path[VKC_PATH];
         snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
@@ -609,23 +594,23 @@ static uint32_t *spv_words(uint64_t h, size_t *count) {          /* malloc'ed, N
     return w;
 }
 #define MOD_LATER ((VkShaderModule)(uintptr_t)1)      /* v->mod of a graphics stage whose module is made by stage_mod: 24,787 modules in memory took 2.5 GB */
+#define SPV_SLIM 0x534C494D534C494DULL                /* the tidied SPIR-V of h is kept as h ^ this */
+static void spv_slim(uint32_t *w, size_t *n) {
+    LONG64 t0 = tk(); size_t n0 = *n;
+    g_spirv_slim(w, n);
+    InterlockedAdd64(&g_slim_tk, tk() - t0); InterlockedIncrement64(&g_slim_n); InterlockedAdd64(&g_slim_in, (LONG64)n0 * 4); InterlockedAdd64(&g_slim_out, (LONG64)*n * 4);
+}
 static int mod_later(int s) { return s != 5 && g_spirv_slim && !g_offline; }
 static VkShaderModule stage_mod(VStage *v) {
     if (!g_spirv_slim || !v->spv || g_offline) return v->mod;
     AcquireSRWLockExclusive(&v->slim_lk);
     if (!v->slim_done) {
-        uint64_t h = v->spv ^ 0x534C494D534C494DULL;
+        uint64_t h = v->spv ^ SPV_SLIM;
         size_t n = 0;
         uint32_t *w = spv_words(h, &n);
         if (!w && (w = spv_words(v->spv, &n)) != NULL) {
-            char path[VKC_PATH], tmp[VKC_PATH + 32];
-            LONG64 t0 = tk(); size_t n0 = n;
-            g_spirv_slim(w, &n);
-            InterlockedAdd64(&g_slim_tk, tk() - t0); InterlockedIncrement64(&g_slim_n); InterlockedAdd64(&g_slim_in, (LONG64)n0 * 4); InterlockedAdd64(&g_slim_out, (LONG64)n * 4);
-            snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
-            snprintf(tmp, sizeof tmp, "%s.%lx", path, (unsigned long)GetCurrentThreadId());
-            FILE *fp = fopen(tmp, "wb");
-            if (fp) { int ok = spz_write(fp, w, n) || fwrite(w, 4, n, fp) == n; ok = !fclose(fp) && ok; if (!ok || rename(tmp, path)) remove(tmp); }
+            spv_slim(w, &n);
+            spv_keep(h, w, n);
         }
         if (w) {
             VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -651,7 +636,7 @@ static VkShaderModule spv_have(uint64_t h) {        /* any thread: (VkShaderModu
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? (VkShaderModule)(uintptr_t)1 : NULL;
 }
 static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *what, uint64_t *spv_hash, int nomod) {      /* any thread */
-    char path[VKC_PATH], log[2000];
+    char log[2000];
     uint32_t *words = NULL;
     size_t count = 0;
     VkShaderModule mod = NULL;
@@ -659,12 +644,7 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     *spv_hash = h;
     if ((mod = nomod ? spv_have(h) : module_from_spv(h)) != NULL) { InterlockedIncrement64(&R.modules); return mod; }
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
-    snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
-    FILE *fp = vkj_put(0x100, h, words, count * 4) ? NULL : fopen(path, "wb");
-#ifdef __APPLE__
-    if (fp && spz_write(fp, words, count)) { fclose(fp); fp = NULL; }
-#endif
-    if (fp) { fwrite(words, 4, count, fp); fclose(fp); }
+    spv_keep(h, words, count);
     if (g_offline || nomod) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = count * 4; ci.pCode = words; spv_ext(words, count);

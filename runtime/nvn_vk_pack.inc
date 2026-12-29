@@ -130,8 +130,8 @@ static void vkp_clean(void) {
  * the pack's header and index at its start: at the end of the preparation the index is written there and the file renamed; no record is
  * copied. Each record has a head of its own ('SPKR', kind, size, 0, hash): a stopped preparation goes on from the whole records found
  * (its last 4 MB at most are lost). The small files stay the way of everything made outside the preparation, and of a record that does
- * not fit. SSBU_VK_PACK_DIRECT=0: small files, as before. (The Mac packs its SPIR-V when it writes the file, spz_write: not used there.) */
-#ifdef __linux__
+ * not fit. SSBU_VK_PACK_DIRECT=0: small files, as before. */
+#ifndef _WIN32
 #include <sys/file.h>
 #endif
 #define VKJ_FILE "shaders_new.pack"
@@ -167,7 +167,6 @@ static void vkj_free(void) {
 }
 /* before the workers start. A new one only for the preparation alone and an empty cache; one that was left by a stop always */
 static void vkj_open(int prepare_only) {
-#ifndef __APPLE__
     const char *e = getenv("SSBU_VK_PACK_DIRECT");
     if (!vkp_on() || g_vkp_index || VKJ.on || (e && e[0] == '0')) return;
     int there = GetFileAttributesA(vkc_file(VKJ_FILE)) != INVALID_FILE_ATTRIBUTES;
@@ -179,7 +178,7 @@ static void vkj_open(int prepare_only) {
     }
     VKJ.f = CreateFileA(vkc_file(VKJ_FILE), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (VKJ.f == INVALID_HANDLE_VALUE) { VKJ.f = NULL; return; }      /* (Windows: another game has it) */
-#ifdef __linux__
+#ifndef _WIN32
     if (flock(plat_handle_fd(VKJ.f), LOCK_EX | LOCK_NB)) { CloseHandle(VKJ.f); VKJ.f = NULL; return; }
 #endif
     VKJ.r = malloc(VKJ_CAP * sizeof *VKJ.r); VKJ.bucket = calloc(65536, sizeof *VKJ.bucket); VKJ.buf = malloc(VKJ_BUF);
@@ -198,9 +197,6 @@ static void vkj_open(int prepare_only) {
     if (VKJ.n) printf("nvn_vk_pack: %s goes on: %u records, %llu MB\n", VKJ_FILE, VKJ.n, (unsigned long long)(VKJ.pos >> 20));
     else printf("nvn_vk_pack: the preparation writes its records into one file, %s (SSBU_VK_PACK_DIRECT=0: small files)\n", VKJ_FILE);
     fflush(stdout);
-#else
-    (void)prepare_only;
-#endif
 }
 /* 1: the record is in the file being made (0: the caller writes its small file) */
 static int vkj_put(uint32_t kind, uint64_t h, const void *d, size_t n) {
