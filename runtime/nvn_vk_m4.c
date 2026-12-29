@@ -2155,6 +2155,17 @@ static void job_prog(Job *j) {
     }
     LeaveCriticalSection(&g_sh_lock);
 }
+/* (29/12) With the shipped list the look-ahead makes no pipeline of its own: what a draw needs is in the list and was made before
+ * the first frame. It only comes near a draw's state (see "Not followed" at the look-ahead): in an online match it made 10 to 20
+ * pipelines in the fight that no draw used (pipes.bin, written at a pipeline's first draw, did not grow). One that waits in the background queue is still
+ * brought forward; one the list lacks is made at its draw. SSBU_VK_SCANPIPE=2: as before, 0: never one of its own. */
+static int g_seed_on;                              /* the shipped list is in use (below) */
+static int scan_makes(void) {
+    static int m = -1;
+    if (m < 0) { const char *e = getenv("SSBU_VK_SCANPIPE"); m = e && *e ? atoi(e) : 1; }
+    return m == 2 || (m == 1 && !g_seed_on);
+}
+static LONG64 g_scan_not;                          /* asked for by the look-ahead and not made (scan_makes) */
 static void job_draw(Job *j) {                     /* a draw the look-ahead met whose stages were not all made yet */
     int how;
     VStage *fs = NULL;
@@ -2172,7 +2183,7 @@ static void job_draw(Job *j) {                     /* a draw the look-ahead met 
     int mine = 0;
     EnterCriticalSection(&g_sh_lock);
     Pipe *p = pipe_find(&k, h);
-    if (!p) { p = pipe_new(&k, vs, fs, h, 1); mine = 1; } else if (p->state == 0) { p->state = 1; mine = 1; }
+    if (!p) { if (scan_makes()) { p = pipe_new(&k, vs, fs, h, 1); mine = 1; } else g_scan_not++; } else if (p->state == 0) { p->state = 1; mine = 1; }
     LeaveCriticalSection(&g_sh_lock);
     if (mine) { pipe_build(p); InterlockedIncrement64(&g_w_pipes); }
 }
@@ -3286,7 +3297,8 @@ static void scan_draw(Scan *s, unsigned prim) {
         uint64_t h = fnv(0xcbf29ce484222325ULL, &k, sizeof k);
         EnterCriticalSection(&g_sh_lock);
         Pipe *pf = pipe_find(&k, h);
-        if (!pf || pf->state == 0) {               /* not there, or waiting in the background queue: to the front */
+        if (!pf && !scan_makes()) g_scan_not++;
+        else if (!pf || pf->state == 0) {          /* not there, or waiting in the background queue: to the front */
             Job *j = calloc(1, sizeof *j);
             j->kind = 1; j->pipe = pf ? pf : pipe_new(&k, vs, fs, h, 0);
             job_push_front(j);
@@ -3413,6 +3425,7 @@ static void m4_report(void) {
 #endif
     printf("nvn_vk_m4: workers: %lld programs handed over, %lld stages made by them, %lld pipelines made by them; look-ahead: %lld pipelines and %lld draws with stages still to make sent ahead, %.0f ms of reading in all; blind prediction: %lld keys, %lld used; pass signatures %d; nvnProgramSetShaders held its caller %lld times, %.0f ms in all\n",
            (long long)g_w_progs, (long long)g_w_stages, (long long)g_w_pipes, (long long)g_scan_pipes, (long long)g_scan_jobs, (double)g_tm[9] * k, (long long)g_pred_made, (long long)g_pred_used, g_nsig, (long long)g_set_held, (double)g_set_held_tk * k);
+    if (g_scan_not) printf("nvn_vk_m4: look-ahead: %lld pipelines not made (the shipped list is in use: a draw that needs one makes it; SSBU_VK_SCANPIPE=2: made ahead)\n", (long long)g_scan_not);
     printf("nvn_vk_cscan: searches for a container header: %lld made (%lld given up at their time budget); answered by an interval a failed search had proved empty: %lld at once, %lld after looking at the steps above it\n", (long long)g_cs_search, (long long)g_cs_gaveup, (long long)g_cs_neg_hit, (long long)g_cs_neg_ext);
     printf("nvn_vk_cscan: container scan %s: %lld containers scanned (%d known), %lld variations, %lld handed to the workers (%lld KB of code copied), %lld pairs found, %.0f ms of the guest threads' time; pipelines made for a container's pass signatures: %lld (counted in the keys above), background jobs %lld queued / %lld done\n",
            g_cscan ? "on" : "off (SSBU_VK_CSCAN=0)", (long long)g_cs_scans, g_ncont, (long long)g_cs_vars, (long long)g_cs_jobs, (long long)(g_cs_bytes >> 10), (long long)g_cs_pairs, (double)g_cs_tk * k, (long long)g_cs_pred, (long long)g_bq_queued, (long long)g_bq_done);
