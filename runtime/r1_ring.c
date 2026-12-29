@@ -283,7 +283,7 @@ static void rg_touch(uint32_t id) {
  * holds marks (a page = 1 MB of the game's memory; those ever written since the base) is read, 16 bytes for a page of the game. A marked
  * page's byte is set in *pm1 / *pm2 as the DLL's own page marks used to be, its blocks are added to g_bm1 / g_bm2. On main and the copy helpers.
  * A mark in a page's last block may be of a store that ends in the next page: that page is marked only if its first bytes changed. */
-static double g_bt_ms; static long long g_bt_folds, g_bt_tpages, g_bt_marked, g_bt_blocks, g_bt_spills; static int g_bt_parts; static long g_bt_now;
+static double g_bt_ms; static long long g_bt_folds, g_bt_tpages, g_bt_marked, g_bt_blocks, g_bt_spills; static int g_bt_parts; static long g_bt_now; static long long g_bt_late;
 static volatile LONG64 g_bt_k[3]; static int cp_par(void (*fn)(int k)); static int lb_is_pending(uint32_t id);
 static int bt_spilled(uint32_t id) {                    /* the first bytes of page id, R1_REACH of them, differ from their newest value (or it is not known) */
     if (!g_rg_ready) return 1;
@@ -292,10 +292,10 @@ static int bt_spilled(uint32_t id) {                    /* the first bytes of pa
     const uint8_t *src = rg_src(id);
     return src == NULL || src == (uint8_t *)1 || memcmp(src, rg_addr(id), R1_REACH) != 0;
 }
-static void bt_fold_part(int k) {
-    __m128i z = _mm_setzero_si128(); long a = g_bt_now * k / g_bt_parts, b = g_bt_now * (k + 1) / g_bt_parts; long long marked = 0, blocks = 0, spills = 0;
+static void bt_fold_pages(const uint32_t *more, long a, long b) {      /* the list's from a to b; more: these pages instead (bt_missed) */
+    __m128i z = _mm_setzero_si128(); long long marked = 0, blocks = 0, spills = 0;
     for (long i = a; i < b; i++) {
-        uint32_t p = __atomic_load_n(&g_bt_list[i], __ATOMIC_ACQUIRE); if (!p) continue;      /* (being added: its mark is found at the next sweep) */
+        uint32_t p = more ? more[i] + 1 : __atomic_load_n(&g_bt_list[i], __ATOMIC_ACQUIRE); if (!p) continue;      /* (being added: bt_missed has it) */
         uint8_t *t = (uint8_t *)(uintptr_t)(R1_BT + ((uint64_t)--p << 12)); uint64_t at = (uint64_t)p << 20; at += at - R1_IMG_OFF < WN2 ? R1_LOW : g_r1_low;
         int w = at - WIN2 < WN2; uint8_t *map = w ? *pm2 : *pm1; uint16_t *bm = w ? g_bm2 : g_bm1; uint64_t j0 = (at - (w ? WIN2 : (uint64_t)(uintptr_t)g_win1)) >> 12, np = w ? WN2 >> 12 : g_wn1 >> 12;
         int in = j0 < np;
@@ -315,10 +315,12 @@ static void bt_fold_part(int k) {
     }
     InterlockedExchangeAdd64(&g_bt_k[0], marked); InterlockedExchangeAdd64(&g_bt_k[1], blocks); InterlockedExchangeAdd64(&g_bt_k[2], spills);
 }
+static void bt_fold_part(int k) { bt_fold_pages(NULL, g_bt_now * k / g_bt_parts, g_bt_now * (k + 1) / g_bt_parts); }
 static void bt_fold(void) {
     double t0 = now_ms(); long n = g_bt_n; if (n > (long)BT_PAGES) n = BT_PAGES;
     g_bt_now = n; g_bt_parts = g_ncp > 0 ? g_ncp + 1 : 1;
     if (!cp_par(bt_fold_part)) { g_bt_parts = 1; bt_fold_part(0); }
+    if (g_bt_busy) { static uint32_t more[BT_PAGES]; long m = bt_missed(more, BT_PAGES); bt_fold_pages(more, 0, m); g_bt_late += m; }      /* (a thread held while it opens a page of the table) */
     g_bt_folds++; g_bt_tpages += n; g_bt_marked = g_bt_k[0]; g_bt_blocks = g_bt_k[1]; g_bt_spills = g_bt_k[2]; g_bt_ms += now_ms() - t0;
 }
 /* every page marked since the last sweep, in both windows (the same block lists as mark_sweep); marks cleared */
