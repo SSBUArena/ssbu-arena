@@ -384,9 +384,9 @@ static void splash_paint(HWND h) {
         int prep = g_splash_prep_pct >= 0;
         char txt[64], right[48] = "";
         if (prep) {
-            snprintf(txt, sizeof txt, "%s%.*s", g_splash_prep_load ? "Caricamento shader" : "Preparazione shader", (int)(el / 400 % 4), "...");
+            snprintf(txt, sizeof txt, "%s%.*s", g_splash_prep_load ? "Loading shaders" : "Preparing shaders", (int)(el / 400 % 4), "...");
             snprintf(right, sizeof right, "%d %%", g_splash_prep_pct);
-        } else snprintf(txt, sizeof txt, "Caricamento%.*s", (int)(el / 400 % 4), "...");
+        } else snprintf(txt, sizeof txt, "Loading%.*s", (int)(el / 400 % 4), "...");
         int bw = w / 3, bx = (w - bw) / 2, bh = sm / 3 > 3 ? sm / 3 : 3;
         RECT r4 = {bx, by, bx + bw, by + sm * 2};
         SetTextColor(m, RGB(200, 200, 205)); DrawTextA(m, txt, -1, &r4, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
@@ -402,7 +402,7 @@ static void splash_paint(HWND h) {
         if (run.right > run.left) { HBRUSH rb = CreateSolidBrush(RGB(232, 40, 40)); FillRect(m, &run, rb); DeleteObject(rb); }
         if (prep) {                                                       /* under the bar: rounded time left, and that it happens once */
             char l2[96];
-            const char *why = g_splash_prep_load ? "niente attese prima delle partite" : "solo al primo avvio";
+            const char *why = g_splash_prep_load ? "no waits before a match" : "first start only";
             if (!g_splash_prep_load && g_splash_prep_eta == 30) snprintf(l2, sizeof l2, "less than a minute left  -  %s", why);
             else if (!g_splash_prep_load && g_splash_prep_eta >= 60) snprintf(l2, sizeof l2, "about %d min left  -  %s", g_splash_prep_eta / 60, why);
             else snprintf(l2, sizeof l2, "%s", why);

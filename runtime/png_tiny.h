@@ -3,6 +3,7 @@
 #ifndef PNG_TINY_H
 #define PNG_TINY_H
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 

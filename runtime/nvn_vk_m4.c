@@ -2444,6 +2444,10 @@ static void prep_eta_step(PrepEta *e, int loadall, int store_phase, double el, d
     *out_raw_s = -1.0;
     if (txt_n) out_txt[0] = 0;
     if (loadall || store_phase) return;            /* normal start load and store scan: no ETA line */
+    if (e->shown_min >= 0) {                       /* once a time is shown it stays while no fresh speed is known (a slow stretch): the line must not come and go */
+        *out_eta_s = e->shown_min ? e->shown_min * 60 : 30;
+        if (txt_n) snprintf(out_txt, txt_n, e->shown_min ? "about %d min left" : "less than a minute left", e->shown_min);
+    }
     if (sw_on()) {
         int r = g_sw_round;
         if (r != e->last_round) {
@@ -4102,7 +4106,7 @@ static DWORD WINAPI prep_main(void *arg) {
         seed_late_queue();                         /* (amd-start-hold) the list's pipelines are not in the start-up prewarm: made here instead */
 #ifdef __APPLE__
         g_sw_round = 3;
-    sw_last();
+        sw_last();
 #endif
         return 0;
     }
