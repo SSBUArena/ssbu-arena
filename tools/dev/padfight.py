@@ -128,7 +128,7 @@ def run(out, sysarg, build, exe, only, more={}):
     return bool(bad)
 
 
-def net(who, out, sysarg, build, exe, only, seat=None):
+def net(who, out, sysarg, build, exe, only, seat=None, more={}):
     """One side of a real match over the network with rollback: who = host[:<port>] or join:<address>:<port>. The lobby is inside the host's
     game: no server. Or both lobby:<address>:<port>, with seat 1 and 2 (only the bots differ: the lobby pairs the two games and says who is
     player 1; both call out, so no firewall has to let anybody in). The two games must be told to trust each other (their code numbers differ on two systems): NETCODE, tests only."""
@@ -162,6 +162,7 @@ def net(who, out, sysarg, build, exe, only, seat=None):
             env['SSBU_NET_SIM'] = '40,1,5'
         if not sysarg:
             env.update(SSBU_R1_GAMEDLL='ssbu_game_r1.dll', SSBU_NRO_BIN='nro_bin_eh_o2r1', SSBU_RB_TLS='2')
+        env.update(more)
         cmd = [sys.executable, os.path.join(ROOT, 'scripts', 'run.py'), '--build', build, '--userdata', at('userdata'), '--log', at('game.log'),
                '--seconds', '1500'] + ([sysarg] if sysarg else []) + (['--exe', exe] if exe else [])
         with open(at('run.txt'), 'w') as f:
@@ -257,14 +258,14 @@ def main():
         print(__doc__)
         return 2
     opt = lambda n: a[a.index(n) + 1] if n in a else None  # noqa: E731
+    more = dict(a[i + 1].split('=', 1) for i, x in enumerate(a) if x == '--env')
     if '--net' in a:
         if opt('--net').startswith('lobby:') and opt('--seat') not in ('1', '2'):
             print(__doc__)
             return 2
-        return net(opt('--net'), a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x], opt('--seat'))
+        return net(opt('--net'), a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x], opt('--seat'), more=more)
     if '--frames' in a:
         FRAMES = int(opt('--frames'))
-    more = dict(a[i + 1].split('=', 1) for i, x in enumerate(a) if x == '--env')
     return run(a[1], next((x for x in ('--mac', '--linux') if x in a), None), opt('--build'), opt('--exe'), [int(x) for x in (opt('--only') or '').split(',') if x], more)
 
 
