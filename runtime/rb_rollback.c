@@ -1363,6 +1363,12 @@ static void rbg_step_body(Ctx *c) {
         rbg_peer_gone_check(i);                         /* (SSBU_ONLINE_PEER_GONE_S) also while waiting here (its pings may go on without pads) */
         if (g_rbg_pg) break;                            /* (SSBU_ONLINE_PEER_GONE_S) decided: no wait for the other game any more */
         if (rbn_peer_gone()) { if (!g_rbg_gone++) LOG("r1: RB NET: no message from the other player for 5 s at frame %lld: going on alone (guesses)\n", i); break; }
+        {   int rbn_peer_over(void), ov = rbn_peer_over();
+            if (ov) {                                   /* (29/12) a room: its fight is over, or it stands still: not for ever */
+                if (!g_rbg_gone++) { int nnldn_text_it(void); void menu_popup(const char *title, const char *text); int it = nnldn_text_it();
+                    LOG("r1: RB NET: no pads from the other player for %s at frame %lld, its pings go on (%s): going on alone (guesses)\n", ov == 1 ? "SSBU_ROOM_PEER_OVER_S" : "SSBU_ROOM_PEER_STILL_S", i, ov == 1 ? "its match is over" : "it stands still");
+                    menu_popup(it ? "Partita non pi\xc3\xb9 in comune" : "No longer the same match", it ? "L'altro giocatore non \xc3\xa8 pi\xc3\xb9 in questa partita. Qui va avanti da sola." : "The other player is no longer in this match. It goes on alone here."); }
+                break; } }
         if (!stalled) { stalled = 1; ts = now_ms(); g_rbg_stalls++; r1_ring_let_go(); }
         {   /* while waiting: our newest pads again every 50 ms (a lost datagram must not leave both games waiting), a line every 2 s */
             static double last_tx, last_log; double now = now_ms();
