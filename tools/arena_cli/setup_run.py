@@ -4,6 +4,7 @@ A new version is made beside the one played (inst.py says the folders); the link
 and its shaders are prepared. A setup that stops anywhere leaves the old version as it was, and the next one goes on."""
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -215,7 +216,7 @@ class Tools:
             os.symlink(os.path.relpath(self.it.path('deps'), tree), link)
         if self.kit or os.path.isfile(self.it.path('deps', 'ready.txt')):
             return
-        if inst.run(host.fetch_deps(tree), note, env=self.env(), cwd=tree) != 0:
+        if inst.run(host.fetch_deps(tree), note, env=dict(self.env(), PYTHON=sys.executable), cwd=tree) != 0:
             raise Stop(21, "SSBU Arena's private build tools could not be prepared (see logs/os_setup.log)")
         inst.write_text(self.it.path('deps', 'ready.txt'), 'ok\n')
 
@@ -247,7 +248,7 @@ class Bar:
         before, here = sum(s[2] for s in STEPS[:i] if s[0] in self.todo), STEPS[i][2]
         after = sum(s[2] for s in STEPS[i + 1:] if s[0] in self.todo)
         left = (eta if eta is not None else here * (1 - part)) + after
-        phase = phase or ('build' if i < self.names.index('menu') else 'finish')
+        phase = phase or ('build' if i < self.names.index('menu') else 'shaders' if self.step == 'shaders' else 'finish')
         self.out.progress(phase, STEPS[i][1], self.first + (99 - self.first) * (before + here * part) / total, int(left), detail, self.step)
 
 
@@ -357,7 +358,8 @@ START = '''#!/bin/sh
 # starts SSBU Arena's command line program (tools/arena_cli/arena.py, --help) of the version installed here
 here=$(cd "$(dirname "$0")" && pwd -P)
 python="$here/deps/venv/bin/python"
-[ -x "$python" ] || python=python3
+[ -x "$python" ] || python=%s
+[ -x "$python" ] || python=${SSBU_ARENA_PYTHON:-python3}
 for v in current pending; do
     [ -f "$here/$v/tools/arena_cli/arena.py" ] && exec "$python" -B "$here/$v/tools/arena_cli/arena.py" "$@"
 done
@@ -429,7 +431,7 @@ def setup(a, out, repair=False):
     if tree != played:
         it.set_link('pending', tree)
     start = it.path('SSBU-Arena')
-    inst.write_text(start, START)
+    inst.write_text(start, START.replace('%s', shlex.quote(sys.executable)))            # (OpenSmash's own Python: a Mac may have no other)
     os.chmod(start, 0o755)
 
     if not info:

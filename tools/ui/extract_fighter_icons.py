@@ -203,9 +203,16 @@ def all_icons(arc, out):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--arc', type=Path, required=True)
-    ap.add_argument('--out', type=Path, required=True)
+    out = ap.add_mutually_exclusive_group(required=True)
+    out.add_argument('--out', type=Path)
+    out.add_argument('--numbers', type=Path, help='only the numbers of the icons, in this file: <fighter>=<number>, icon_<number>=<number> (tools/arena_cli)')
     a = ap.parse_args()
     arc = Arc(str(a.arc))
+    if a.numbers:
+        rows = prc_rows(arc.get('ui/param/database/ui_profile_icon_db.prc'))
+        have = dict(icon_numbers(arc), **{'icon_%d' % r[F_INDEX]: r[F_INDEX] for r in rows if F_INDEX in r})
+        a.numbers.write_text(''.join('%s=%d\n' % kv for kv in have.items()))
+        return
     a.out.mkdir(parents=True, exist_ok=True)
     made = 0
     for f in FIGHTERS:

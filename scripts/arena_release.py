@@ -11,7 +11,9 @@ A release is one commit of this repository plus its files on GitHub Releases (ta
                             (os-protocol-v2) protocol / min_protocol: the hand-off protocol of this launcher (OsProtocol.cs:
                             --os-status says the same); required (--required): OpenSmash Ultimate's card says the update is
                             needed, not only offered (a protocol change, or a fix the ranked server will ask for)
-    SHA256SUMS              (os-light) "<sha256>  <file>" of the three above, the sha256sum format: what another program that
+    ssbu-arena-src-<c>.tar.gz  the sources of the release commit, for Linux and macOS (scripts/make_cli_package.py; "cli" in
+                            arena-release.json, with the systems the release is for: --cli-systems, none = neither)
+    SHA256SUMS              (os-light) "<sha256>  <file>" of the files above, the sha256sum format: what another program that
                             downloads SSBU-Arena.exe (OpenSmash Ultimate's launcher) checks it against
 At every start the launcher reads arena-release.json of the latest release: a higher version replaces the launcher, another
 commit runs scripts/install.py (the sources go to the release's commit, scripts/update.py follows the latest release; the
@@ -91,6 +93,7 @@ def main():
     ap.add_argument('version', help='x.y.z (higher than the last release: the launchers compare it)')
     ap.add_argument('--publish', action='store_true', help='push, tag and create the GitHub release')
     ap.add_argument('--notes', default='', help='release notes (players see them on the release page)')
+    ap.add_argument('--cli-systems', default='none', help='macos,linux: the systems besides Windows this release is for (none: neither)')
     ap.add_argument('--required', action='store_true', help='(os-protocol-v2) arena-release.json "required": true: OpenSmash '
                     'Ultimate says the update is needed before SSBU Arena plays from it (default: offered)')
     ap.add_argument('--asset', action='append', default=[], help='another file for the release (repeatable): e.g. a build tool zip '
@@ -166,16 +169,23 @@ def main():
     info = {'version': a.version, 'commit': commit, 'launcher': {'file': 'SSBU-Arena.exe', 'sha256': sha256(exe)},
             'runtime': {'file': pkg_name, 'sha256': pkg_sha, 'source_commit': base}}
     info.update(protocol_info(a.required))      # (os-protocol-v2)
+    files = [exe, pkg]
+    systems = [s for s in a.cli_systems.split(',') if s and s != 'none']
+    if systems:
+        import make_cli_package
+        src, info['cli'] = make_cli_package.make(DIST, commit, systems)
+        files.append(src)
     rel_json = os.path.join(DIST, 'arena-release.json')
+    files.append(rel_json)
     with open(rel_json, 'w', newline='\n') as f:
         json.dump(info, f, indent=1)
     sums = os.path.join(DIST, 'SHA256SUMS')
     with open(sums, 'w', newline='\n') as f:
-        for p in (exe, pkg, rel_json):
+        for p in files:
             f.write('%s  %s\n' % (sha256(p), os.path.basename(p)))
     say('')
     say('release %s: commit %s (runtime from %s)' % (tag, commit[:10], base[:10]))
-    for p in (exe, pkg, rel_json, sums):
+    for p in files + [sums]:
         say('  %-24s %8.1f KB  %s' % (os.path.basename(p), os.path.getsize(p) / 1024.0, sha256(p)))
 
     # 4. publish
@@ -190,7 +200,7 @@ def main():
     for f in a.asset:
         if not os.path.isfile(f):
             sys.exit('--asset %s: no such file' % f)
-    run(['gh', 'release', 'create', tag, '--repo', GITHUB, '--title', 'SSBU Arena ' + a.version, '--notes', notes, exe, pkg, rel_json, sums] + a.asset)
+    run(['gh', 'release', 'create', tag, '--repo', GITHUB, '--title', 'SSBU Arena ' + a.version, '--notes', notes] + files + [sums] + a.asset)
     say('published: https://github.com/%s/releases/tag/%s' % (GITHUB, tag))
     return 0
 
