@@ -1258,6 +1258,14 @@ def marks_env(on, gamedll=False):
                                   **({'RECOMP_R1_GAMEDLL': '1'} if gamedll else {}))
 
 
+def library_marks(cx):
+    """(Linux, macOS) does the built game library have the write marks as the build asks for them? game_shim_r1.c alone has r1_blocks. The
+    name of the file is one for both: on 29/12 a Mac played an evening on one without them, 60 MB copied at every load of a rollback."""
+    import mmap
+    with open(os.path.join(cx.work, game_lib(cx)), 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        return (m.find(b'r1_blocks') >= 0) == (build_env(cx).get('RECOMP_SHIM') == 'game_shim_r1.c')
+
+
 def build_env(cx):
     if cx.linux:                 # (RECOMP_LINUX_MARKS=0: a game without the marks, so without the rollback, r1_state.c)
         return cx.env(RECOMP_GEN='gen_eh_o2', RECOMP_OBJ='obj_eh_o1', RECOMP_DLL=game_lib(cx), RECOMP_NRO_SUFFIX='_eh_o2', RECOMP_TARGET='linux', RECOMP_INLINE=inline_flag(cx),
@@ -1490,6 +1498,8 @@ def link_posix_runtime(cx):
             raise Fail('%s does not match the runtime package after copying' % name)
     if not os.path.exists(os.path.join(cx.work, game_lib(cx))):
         raise Fail('%s was not produced' % game_lib(cx))
+    if not library_marks(cx):
+        say('  WARNING: %s does not have the write marks this build asks for: online rollback will be slow' % game_lib(cx))
     if cx.linux:
         copy_logo(cx)                                             # the window's icon, the loading picture and the menu's fonts (display.c, loading_anim.c, menu.cpp)
     say('  %s from the runtime package; %s %.0f MB linked here' % (', '.join(names), game_lib(cx), os.path.getsize(os.path.join(cx.work, game_lib(cx))) / 1048576.0))
@@ -1976,6 +1986,11 @@ def main():
         if gone:
             say('%s missing from %s although the build was finished (an antivirus may have removed it: Windows Security > '
                 'Protection history): it is made again' % (', '.join(gone), cx.work))
+            for s in ('compile', 'link', 'check'):
+                done.pop(s, None)
+        elif cx.posix and not library_marks(cx):
+            say('%s was not made as this build makes it (the write marks of the rollback): it is made again' % game_lib(cx))
+            os.remove(os.path.join(cx.work, game_lib(cx)))
             for s in ('compile', 'link', 'check'):
                 done.pop(s, None)
     if getattr(a, 'rollback', False):

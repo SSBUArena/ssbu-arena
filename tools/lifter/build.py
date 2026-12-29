@@ -502,7 +502,15 @@ def compile_game_data(objdir, shim, sdk_only=False):
     os.makedirs(objdir, exist_ok=True)
     newest_h = max([os.path.getmtime(os.path.join(HERE, h)) for h in os.listdir(HERE) if h.endswith('.h')] + [os.path.getmtime(os.path.abspath(__file__))])
     flags = ['-c', '-O1', '-w', '-fno-strict-aliasing', '-DSDKLIFT_GEN', '-I', HERE, '-I', GEN] + NOCRT_FLAGS + PLAT_FLAGS + os.environ.get('RECOMP_DATA_CFLAGS', '').split()
-    jobs, objs = [], []
+    # (29/12) the flags are written beside each object (<object>.flags): made with others (the write marks on or off), it is made again. By the
+    # dates alone a library with the marks could keep lifted SDK code without them, whose writes the rollback would not see.
+    want, jobs, objs = repr((CLANG, flags)), [], []
+    def old(o, t):
+        try:
+            with open(o + '.flags', encoding='utf-8') as f:
+                return f.read() != want or os.path.getmtime(o) < t
+        except OSError:
+            return True
     occ = os.environ.get('RECOMP_OCC', '') not in ('', '0')          # (scripts/setup.py turns it on: then sdklift_gen.c is in several files, build_opt.py)
     for src in [os.path.join(HERE, 'sdklift_gen.c')] if sdk_only else [shim] + [os.path.join(HERE, n) for n in GAME_DATA_SOURCES if not (occ and n == 'sdklift_gen.c')]:
         if not os.path.exists(src):
@@ -511,7 +519,7 @@ def compile_game_data(objdir, shim, sdk_only=False):
         if TARGET_MACOS and os.path.basename(src) == 'sdklift_gen.c':
             for part in sdklift_parts(objdir):
                 objs.append(part[:-2] + '.obj')
-                if not os.path.exists(objs[-1]) or os.path.getmtime(objs[-1]) < max(os.path.getmtime(part), newest_h):
+                if old(objs[-1], max(os.path.getmtime(part), newest_h)):
                     jobs.append([CLANG] + flags + [part, '-o', objs[-1]])
             continue
         # a shim other than the default gets an object of its own name: setup.py --rollback links game_shim_r1.c into the
@@ -519,14 +527,22 @@ def compile_game_data(objdir, shim, sdk_only=False):
         name = '_shim' if os.path.basename(shim) == 'game_shim_eh.c' else '_shim_' + os.path.basename(shim)[:-2]
         obj = os.path.join(objdir, (name if src == shim else os.path.basename(src)[:-2]) + '.obj')
         objs.append(obj)
-        if not os.path.exists(obj) or os.path.getmtime(obj) < max(os.path.getmtime(src), newest_h):
+        # (sdklift_gen.obj: when build_opt.py's pipeline made it, its own stamp _sdk_pipe.txt answers for the flags)
+        if old(obj, max(os.path.getmtime(src), newest_h)) if not (os.path.basename(src) == 'sdklift_gen.c' and os.path.exists(os.path.join(objdir, '_sdk_pipe.txt'))) \
+                else not os.path.exists(obj) or os.path.getmtime(obj) < max(os.path.getmtime(src), newest_h):
             jobs.append([CLANG] + flags + [src, '-o', obj])
     failed = 0
+    for argv in jobs:                        # (a build stopped half way: no object with another one's flags beside it)
+        if os.path.exists(argv[-1] + '.flags'):
+            os.remove(argv[-1] + '.flags')
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for argv, r in zip(jobs, pool.map(lambda a: subprocess.run(a, capture_output=True, text=True, errors='replace'), jobs)):
             if r.returncode:
                 failed += 1
                 print('FAILED %s\n%s' % (os.path.basename(argv[-3]), (r.stdout + r.stderr)[-3000:]))
+            else:
+                with open(argv[-1] + '.flags', 'w', encoding='utf-8') as f:
+                    f.write(want)
     if occ:
         objs += sorted(os.path.join(objdir, n) for n in os.listdir(objdir) if n.startswith('sdklift_gen_') and n.endswith('.obj'))
     return None if failed else objs

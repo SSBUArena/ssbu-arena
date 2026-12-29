@@ -1396,7 +1396,11 @@ static HMODULE mark_dll(void) {                         /* the game library, if 
 }
 static int mark_bind(void) {
     HMODULE m = mark_dll();
-    if (!m) { LOG("r1: MARK: the game DLL with marks is not loaded: off\n"); return 0; }
+    if (!m) { LOG("r1: MARK: the game DLL with marks is not loaded: off\n");
+#ifndef _WIN32
+        {   static int said; if (!said++) printf("WARNING: THIS GAME LIBRARY HAS NO WRITE MARKS: every rollback copies about 60 MB and is several times slower. Make it again: scripts/setup.py --from compile\n"); fflush(stdout); }      /* (29/12) */
+#endif
+        return 0; }
     pm1 = (uint8_t **)GetProcAddress(m, "r1_m1"); pm2 = (uint8_t **)GetProcAddress(m, "r1_m2");
     plo1 = (uint64_t *)GetProcAddress(m, "r1_lo1"); pn1 = (uint64_t *)GetProcAddress(m, "r1_n1"); pn2 = (uint64_t *)GetProcAddress(m, "r1_n2");
     if (!pm1 || !pm2 || !plo1 || !pn1 || !pn2) { LOG("r1: MARK: the DLL has no r1_m1.. exports: off\n"); return 0; }
