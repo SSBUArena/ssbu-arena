@@ -724,9 +724,9 @@ void online_mastery_hooks(void) {                      /* debug_mode.c, with the
         int a = hook_install(GA(0x7101a1c070ULL), mp_set_hook, NULL, &g_mp_orig_set);
         printf("[mastery] the Online select's GSP panel: peak rating and mastery points (SSBU_MASTERY_PANEL, hook 0x7101a1c070 id %d)\n", a); fflush(stdout);
     }
-    if (!mastery_css_on() || g_ms_orig_scene) return;
+    if (g_ms_orig_scene || (!mastery_css_on() && !env_on("SSBU_SEARCH_FIGHTER", 1))) return;      /* (29/12) also for the fighter told to the lobby (online_search_fighter) */
     int a = hook_install(GA(0x7103726120ULL), ms_scene_hook, NULL, &g_ms_orig_scene);
-    printf("[mastery] hook on the scene change 0x7103726120 (id %d): the Online select's mastery card (SSBU_MASTERY_CSS)\n", a); fflush(stdout);
+    printf("[mastery] hook on the scene change 0x7103726120 (id %d): the Online select known (SSBU_SEARCH_FIGHTER, SSBU_MASTERY_CSS)\n", a); fflush(stdout);
 }
 /* (29/12) the fighter the player has chosen on the Online select (player 1's panel, as mastery_css_get): 0 outside the Online modes, before
  * the game's memory is there, or for a choice that is no fighter (none, random). net_relay.c tells the lobby (Ranked search by rating). */
