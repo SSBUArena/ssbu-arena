@@ -639,11 +639,14 @@ int ga_code_check(uint64_t r) {
 #ifdef __APPLE__
 /* macOS: rollback and run-ahead are new here and stay off unless SSBU_RB=1 asks for them */
 const char *const g_rb_1305_text = "Rollback is still off on macOS (SSBU_RB=1 turns it on).";
+#elif !defined(_WIN32)
+/* Linux: the same, until its tests with rollback are done */
+const char *const g_rb_1305_text = "Rollback is still off on Linux (SSBU_RB=1 turns it on).";
 #else
 const char *const g_rb_1305_text = "Online matches with rollback are not supported on game update 13.0.5 yet.";
 #endif
 int game_rb_blocked(void) {
-#ifdef __APPLE__
+#ifndef _WIN32
     static int on = -1;
     if (on < 0) { const char *m = getenv("SSBU_RB"); on = m && m[0] == '1'; }
     if (!on) return 1;

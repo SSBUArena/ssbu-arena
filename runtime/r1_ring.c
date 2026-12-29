@@ -496,7 +496,7 @@ static void rg_sweep_tt(void (*fn)(uint32_t id, int w, size_t j)) {
     }
 }
 static RgSlot *g_rg_cur; static int g_rg_fail_now; static int g_rgs_left;
-#ifdef __APPLE__
+#ifndef _WIN32
 static void lb_first_write(uint32_t id, int fault); static void lb_drain(void);
 #endif
 #include "rb_learned.c"                              /* R4: the learned-set save (the ring on the normal, unmarked game build) */
@@ -1681,7 +1681,7 @@ static int lb_id(const uint8_t *a, uint32_t *id) {
     if ((uintptr_t)a >= WIN2 && (uintptr_t)a < WIN2 + WN2) { *id = (uint32_t)(g_rg_n1 + (((uintptr_t)a - WIN2) >> 12)); return 1; }
     return 0;
 }
-#ifdef __APPLE__
+#ifndef _WIN32
 /* With the library's marks (g_blocks) there is no learned set: the lazy base holds its pages by itself, whole host pages (16 KB; plat/rb_mac.h
  * plat_ro_*). The first write to one takes the base value of its pages that are still pending, then it is writable; the copy threads let
  * go of a host page when none of its pages is pending any more. */
@@ -1738,7 +1738,7 @@ static int lb_take(uint32_t id) {
         else if (lb_commit(id)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
         else if (g_rg_nomem != 2) { g_rg_nomem = 2; LOG("r1: SHADOW COW: a shadow commit FAILED (out of memory): no rollback ring for the rest of this session\n"); }
     } else if (lb_commit(id) && memcmp(sh, a, PG)) { memcpy(sh, a, PG); InterlockedIncrement64(&g_lb_copied); }
-#ifndef __APPLE__                                       /* (macOS: whoever holds it opens it: ls_open_host, or lb_host_open below) */
+#ifdef _WIN32                                       /* (macOS: whoever holds it opens it: ls_open_host, or lb_host_open below) */
     DWORD old; VirtualProtect(a, PG, PAGE_READWRITE, &old);
 #endif
     MemoryBarrier(); g_lb_st[id] = LB_DONE;
@@ -1798,7 +1798,7 @@ static LONG CALLBACK lb_veh(EXCEPTION_POINTERS *e) {
 /* r1_wrote / r1_on_commit / r1_on_decommit: the pages of a range taken before the host or the kernel writes or drops them */
 static void lb_open(uint64_t a, uint64_t n) {
     if (!g_lb_active || !n) return;
-#ifdef __APPLE__
+#ifndef _WIN32
     if (g_lb_holds) { plat_ro_open((void *)(uintptr_t)a, n); return; }      /* (lb_host_open takes them) */
 #endif
     for (uint64_t p = a & ~(uint64_t)(PG - 1); p < a + n; p += PG) { uint32_t id; if (lb_id((const uint8_t *)(uintptr_t)p, &id) && lb_take(id)) InterlockedIncrement64(&g_lb_by_hook); }
@@ -1831,12 +1831,12 @@ static void lb_work(void) {
             if (!mine[j - k]) { j++; continue; }
             size_t r = j + 1;
             while (r < e && mine[r - k] && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (g_lb_list[j] < g_rg_n1)) r++;
-#ifndef __APPLE__
+#ifdef _WIN32
             DWORD old; VirtualProtect(lb_page(g_lb_list[j]), (r - j) * PG, PAGE_READWRITE, &old); np++;
 #endif
             MemoryBarrier();
             for (size_t q = j; q < r; q++) g_lb_st[g_lb_list[q]] = LB_DONE;
-#ifdef __APPLE__
+#ifndef _WIN32
             if (g_lb_holds) { lb_host_let_go(g_lb_list[j], r - j); np++; }
 #endif
             if (InterlockedAdd64(&g_lb_left, -(LONG64)(r - j)) == 0) lb_finished();
@@ -1856,7 +1856,7 @@ static DWORD WINAPI lb_thread(void *p) {
 static int lb_wanted(void) {
     if (g_lb_on < 0) {
         const char *e = getenv("SSBU_RB_LAZY"); g_lb_on = !(e && e[0] == '0');
-#ifdef __APPLE__
+#ifndef _WIN32
         if (!ls_on() && !g_blocks) g_lb_on = 0;          /* (its pages are held by the learned set, or with the library's marks by itself) */
 #endif
         e = getenv("SSBU_RB_LAZY_THREADS"); g_lb_nth = e ? atoi(e) : 4; if (g_lb_nth < 1) g_lb_nth = 1; if (g_lb_nth > 16) g_lb_nth = 16;
@@ -1874,7 +1874,7 @@ static int lb_prepare(size_t np) {
         g_lb_st = VirtualAlloc(NULL, g_rg_n1 + g_rg_n2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); rt_memtag("rb_lazybase_state", g_lb_st, g_rg_n1 + g_rg_n2);
         g_lb_go = CreateSemaphoreA(NULL, 0, 64, NULL);
         if (!g_lb_st || !g_lb_go) { g_lb_on = 0; LOG("r1: LAZY BASE: allocation FAILED: the shadow is brought up to date during the hold\n"); return 0; }
-#ifdef __APPLE__
+#ifndef _WIN32
         if (!ls_on()) {
             g_lb_holds = plat_ro_region(g_win1, g_wn1, lb_host_open) && plat_ro_region((void *)(uintptr_t)WIN2, WN2, lb_host_open);
             if (!g_lb_holds) { g_lb_on = 0; LOG("r1: LAZY BASE: the windows cannot be held read-only: the shadow is brought up to date during the hold\n"); return 0; }
@@ -1903,7 +1903,7 @@ static void lb_add(uint8_t *a, int xrw) {
 static void lb_start(long long frame, double hold_t0) {
     double t0 = now_ms();
     static int early = -1; if (early < 0) { const char *e = getenv("SSBU_LB_EARLY"); early = !(e && e[0] == '0'); }
-#ifdef __APPLE__
+#ifndef _WIN32
     if (g_lb_holds) early = 1;                           /* (a held page is opened once: its base value is taken there or never) */
 #endif
     g_lb_next = 0; g_lb_left = (LONG64)g_lb_n + (early ? 1 : 0); g_lb_copied = g_lb_by_fault = g_lb_by_hook = 0; g_lb_kept = 0; g_lb_frame = frame;
@@ -1920,7 +1920,7 @@ static void lb_start(long long frame, double hold_t0) {
     for (size_t j = 0; j < g_lb_n; ) {                    /* runs of consecutive pages inside plain read-write ranges (collect): one call each */
         size_t r = j + 1;
         while (r < g_lb_n && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (g_lb_list[j] < g_rg_n1)) r++;
-#ifdef __APPLE__                                        /* the learned set holds them already (its protection comes first); one it does not hold: taken now */
+#ifndef _WIN32                                        /* the learned set holds them already (its protection comes first); one it does not hold: taken now */
         r = j + 1;
         int held = g_ls_st && g_ls_st[g_lb_list[j]] == 1;
         while (r < g_lb_n && r - j < 4096 && (g_ls_st && g_ls_st[g_lb_list[r]] == 1) == held) r++;
@@ -1934,7 +1934,7 @@ static void lb_start(long long frame, double hold_t0) {
         if (!VirtualProtect(lb_page(g_lb_list[j]), (r - j) * PG, PAGE_READONLY, &old)) {      /* (should not happen) taken now */
 #endif
             bad++;
-#ifdef __APPLE__
+#ifndef _WIN32
             for (size_t q = j; q < r; q++) eager += (size_t)lb_take(g_lb_list[q]);
 #else
             for (size_t q = j; q < r; q++) { uint32_t id = g_lb_list[q]; uint8_t *p = lb_page(id), *sh = lb_shadow(id); if (memcmp(sh, p, PG)) memcpy(sh, p, PG); g_lb_st[id] = LB_DONE; if (early) InterlockedDecrement64(&g_lb_left); else g_lb_left--; eager++; }
@@ -1976,7 +1976,7 @@ static void lb_cow_end_work(const char *why) {
             while (r < g_lb_n && g_lb_list[r] == g_lb_list[r - 1] + 1 && (g_lb_list[r] < g_rg_n1) == (id < g_rg_n1) && r - j < 4096
                    && g_lb_st[g_lb_list[r]] == LB_PENDING && __sync_val_compare_and_swap((volatile char *)&g_lb_st[g_lb_list[r]], (char)LB_PENDING, (char)LB_BUSY) == LB_PENDING) r++;
             uint8_t *a = lb_page(id), *e = a + (r - j) * PG;
-#ifdef __APPLE__
+#ifndef _WIN32
             if (g_lb_holds) { a = e; runs++; }              /* (let go below, once the pages are done) */
 #endif
             for (uint8_t *p = a; p < e; ) {                 /* by the OS's regions: only committed read-only parts */
@@ -1989,7 +1989,7 @@ static void lb_cow_end_work(const char *why) {
             }
             MemoryBarrier();
             for (size_t q = j; q < r; q++) g_lb_st[g_lb_list[q]] = LB_DONE;
-#ifdef __APPLE__
+#ifndef _WIN32
             if (g_lb_holds) lb_host_let_go(id, r - j);
 #endif
             freed += r - j; j = r;
@@ -2030,7 +2030,7 @@ void r1_ring_match_end(void) {
     if (g_lb_end_th) { if (WaitForSingleObject(g_lb_end_th, 0) != WAIT_OBJECT_0) return; CloseHandle(g_lb_end_th); g_lb_end_th = NULL; }      /* (this pass is being ended already) */
     lb_cow_end("the match is over", 1);
 }
-#ifdef __APPLE__
+#ifndef _WIN32
 /* a page is about to be written for the first time (plat/rb_learned_mac.h) */
 static void lb_first_write(uint32_t id, int fault) {
     if (!g_lb_st || !(g_lb_vehon || g_lb_active) || (g_lb_st[id] != LB_PENDING && g_lb_st[id] != LB_BUSY)) return;
@@ -2094,7 +2094,7 @@ int r1_ring_rebase(long long frame, Ctx *c) {
     }
     tq[3] = now_ms();
     long long wrote = 0;
-#ifdef __APPLE__
+#ifndef _WIN32
     ls_rebase();                                          /* (the hold on the pages comes first: it serves the lazy base too) */
 #endif
     if (lazy) { if (g_ncj) cp_run_big(); lb_start(frame, t1); wrote = -1; }      /* (0.2.11) the lazy base: the copy threads bring the shadow up to date behind the game */
@@ -2159,7 +2159,7 @@ int r1_ring_rebase(long long frame, Ctx *c) {
     fibers_save();
     nvn_r1_cb_save();
     rg_meta_capture(s, c);
-#ifndef __APPLE__                                       /* (macOS: done above) */
+#ifdef _WIN32                                       /* (macOS: done above) */
     ls_rebase();                                          /* R4: the windows read-only again, the learned set emptied */
 #endif
     unpark();
@@ -2287,7 +2287,7 @@ static uint64_t hs_parts(void) {
         for (LONG k = 0; k < g_nlmod; k++) {
             if (!g_lmod_f[k]) continue;
             uint8_t *b = (uint8_t *)g_lmod[k];
-#ifndef __APPLE__
+#ifdef _WIN32
             IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
             IMAGE_SECTION_HEADER *sh = IMAGE_FIRST_SECTION(nt);
             for (int si = 0; si < nt->FileHeader.NumberOfSections; si++)
