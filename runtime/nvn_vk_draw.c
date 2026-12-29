@@ -351,7 +351,7 @@ static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
     for (int pass = 0; pass < 2; pass++) {
         for (int b = 0; b < g_nblk; b++) {
             VBlock *k = g_blk[b];
-            if (!k || k->type != type || k->cls != cls || (full && (!pass || k->used))) continue;
+            if (!k || k->type != type || k->cls != cls || (full && k->used)) continue;
             for (int i = 0; i < k->nfree; i++) {
                 uint64_t start = (k->fr[i].off + al - 1) / al * al, end = k->fr[i].off + k->fr[i].size;
                 if (start + rq.size > end) continue;
