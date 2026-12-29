@@ -607,6 +607,9 @@ int main(int argc, char **argv) {
     g_elf = argc > 1 ? argv[1] : "..\\binaries\\13.0.4\\main.elf";
     stdout_setup();                                      /* (0.2.85) buffered + flushed every 50 ms by a helper (above); SSBU_STDOUT_BUF=0: unbuffered */
     print_build_identity();
+#ifdef __linux__
+    { void plat_huge_code(void); plat_huge_code(); }     /* SSBU_HUGE_CODE (plat_posix.c): before the first thread that runs the game's code */
+#endif
     { int r1_marks_start(void); if (!r1_marks_start()) { fprintf(stderr, "the place in memory of the game's write marks (0x%llx, %llu MB) is taken: the game cannot run\n", (unsigned long long)R1_BT, (unsigned long long)(R1_BT_BYTES >> 20)); return 1; } }      /* r1_table.h: before any code of the game */
     launch_defaults();
     { void hwwatch_start(void); hwwatch_start(); }      /* TEST ONLY: SSBU_HWWATCH (nvn_vk_wd.c) */
