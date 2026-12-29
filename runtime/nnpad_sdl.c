@@ -314,6 +314,10 @@ static ULONGLONG file_mtime(const char *path) {
     if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) return 0;
     return ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
 }
+#include "file_look.h"
+static volatile LONG64 g_cfg_seen;                /* the file's time as the thread below saw it last (0: not looked yet, or no file) */
+static int g_cfg_watch;                           /* 1: that thread runs */
+static DWORD WINAPI cfg_watch(void *path) { for (;;) { Sleep(1000); file_look_slow(); InterlockedExchange64(&g_cfg_seen, (LONG64)file_mtime(path)); } }
 static void cfg_path(char *out) {
     const char *e = getenv("SSBU_CONFIG");
     if (e && e[0]) { snprintf(out, MAX_PATH, "%s", e); return; }
@@ -522,10 +526,19 @@ static void poll_devices(void) {                  /* lock held */
     }
 }
 static void check_config(int force) {             /* lock held */
-    ULONGLONG now = GetTickCount64();
-    if (!force && now - g_last_cfg_check < 1000) return;
-    g_last_cfg_check = now;
-    ULONGLONG mt = file_mtime(g_cfg.path);
+    ULONGLONG mt;
+    if (g_cfg_watch && !force) {                  /* the game's thread never asks the disk here (file_look.h) */
+        static ULONGLONG acted;                   /* each time seen once: a look older than our own write of the file must not load it again and again */
+        mt = (ULONGLONG)g_cfg_seen;
+        if (mt == acted) return;
+        acted = mt;
+    } else {
+        ULONGLONG now = GetTickCount64();
+        if (!force && now - g_last_cfg_check < 1000) return;
+        g_last_cfg_check = now;
+        file_look_slow();
+        mt = file_mtime(g_cfg.path);
+    }
     if (!mt || mt == g_cfg.mtime) return;
     char before[8][40]; int bn[8];
     memcpy(before, g_cfg.pguid, sizeof before); memcpy(bn, g_cfg.pnone, sizeof bn);
@@ -556,6 +569,10 @@ int nnpad_init(void) {
     g_init_ms = GetTickCount64();
     QueryPerformanceFrequency(&g_qpf);
     cfg_load(1);
+    if (file_look_on(1)) {
+        static char p[MAX_PATH]; snprintf(p, sizeof p, "%s", g_cfg.path);
+        HANDLE th = CreateThread(NULL, 0, cfg_watch, p, 0, NULL); if (th) { CloseHandle(th); g_cfg_watch = 1; }
+    }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
