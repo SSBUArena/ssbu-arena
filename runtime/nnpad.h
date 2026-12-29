@@ -26,6 +26,7 @@ int  nnpad_get_any(int player, NnPadState *out); /* (0.2.86) the same, also for 
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
 void nnpad_swap(int a, int b);                   /* SwapNpadAssignment */
+const char *nnpad_face_label(int b);              /* the label on the controller's button that acts as Pro button b (0 A, 1 B); NULL = none */
 int  nnpad_keyboard_player(void);                /* 0..7, -1 = nobody; fixed once resolved (see controllers.ini) */
 int  nnpad_kb_vk(int idx);                       /* configured virtual key: 0..15 = Pro buttons, 16..19 = left stick left/up/right/down, 20..23 = right stick; 0 = unbound */
 int  nnpad_tool(int argc, char **argv);          /* --pad-test / --pad-map <n> / SSBU_PAD_TEST: returns the exit code, or -1 if this is no tool request */

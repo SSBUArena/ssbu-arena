@@ -646,6 +646,24 @@ unsigned nnpad_menu_keys(void) {                      /* bit 0: a Home / Guide b
     unlock();
     return r;
 }
+const char *nnpad_face_label(int b) {                 /* what is printed on the first controller's button that acts as Pro button b (0 A, 1 B, 2 X, 3 Y); NULL = no controller or not a face button */
+    static const char *const names[] = {NULL, "A", "B", "X", "Y", "Cross", "Circle", "Square", "Triangle"};      /* SDL_GamepadButtonLabel */
+    const char *r = NULL;
+    if (!g_sdl_ok) return NULL;
+    lock();
+    for (int i = 0; i < MAXDEV; i++) {
+        const Dev *d = &g_dev[i];
+        if (!d->used || d->ignored || !d->gp) continue;
+        Src s[4];
+        if (prof_map(d, b, s, NULL) > 0 && !s[0].raw && s[0].kind == SK_BTN) {
+            int l = SDL_GetGamepadButtonLabel(d->gp, (SDL_GamepadButton)s[0].idx);
+            if (l > 0 && l < (int)(sizeof names / sizeof names[0])) r = names[l];
+        }
+        break;
+    }
+    unlock();
+    return r;
+}
 static void dev_state(const Dev *d, NnPadState *o) {      /* lock held */
     float dz = EFF(d, dz), outer = EFF(d, outer), trig = EFF(d, trig);
     float v[4];

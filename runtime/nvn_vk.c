@@ -292,6 +292,14 @@ static int vk_surface_soft(VkResult r) {
 static int g_has_fse;                                 /* (M105) set by vkd_device_info when VK_EXT_full_screen_exclusive is enabled */
 static int g_inst_caps2;                              /* (M105) VK_KHR_get_surface_capabilities2 is enabled on the instance */
 #endif
+#ifndef _WIN32
+static int g_win_w, g_win_h;                          /* the window size the swapchain was made for; 0 when the surface has a size of its own */
+/* Wayland leaves the size to us and never reports a resized window (no OUT_OF_DATE, no SUBOPTIMAL): it is asked for here */
+static int window_resized(void) {
+    int w = 0, h = 0;
+    return V.swapchain && g_win_w && SDL_GetWindowSizeInPixels((SDL_Window *)V.hwnd, &w, &h) && w > 0 && h > 0 && (w != g_win_w || h != g_win_h);
+}
+#endif
 /* Returns 0 when there is nothing to present to (a minimised window has a zero-sized surface). */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
@@ -303,7 +311,8 @@ static int swapchain_create(void) {
 #ifdef _WIN32
     if (ext.width == 0xffffffffu) { RECT rc; GetClientRect(V.hwnd, &rc); ext.width = (uint32_t)rc.right; ext.height = (uint32_t)rc.bottom; }
 #else
-    if (ext.width == 0xffffffffu) { int w = 0, h = 0; SDL_GetWindowSizeInPixels((SDL_Window *)V.hwnd, &w, &h); ext.width = (uint32_t)w; ext.height = (uint32_t)h; }   /* Wayland leaves the size to us */
+    g_win_w = g_win_h = 0;
+    if (ext.width == 0xffffffffu) { SDL_GetWindowSizeInPixels((SDL_Window *)V.hwnd, &g_win_w, &g_win_h); ext.width = (uint32_t)g_win_w; ext.height = (uint32_t)g_win_h; }   /* Wayland leaves the size to us */
 #endif
     if (ext.width < caps.minImageExtent.width) ext.width = caps.minImageExtent.width;
     if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;

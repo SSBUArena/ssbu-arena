@@ -49,6 +49,7 @@
 extern char **environ;
 #endif
 #include "imgui.h"
+#include "imgui_internal.h"                            /* NavInitWindow: the focus into a section */
 #include "net_stats.h"
 extern "C" uint32_t net_match_host(void);      /* net_relay.c / net_off.c: the matched host (the F1 table marks its room) */
 extern "C" {
@@ -525,7 +526,11 @@ static ImVec4 hexc(unsigned rgb, float a = 1.0f) { return ImVec4(((rgb >> 16) & 
 #define AR_ACCENT 0x65C7FF
 #define AR_LINE 0x233041
 static int arena_font_path(const char *name, char *out, size_t n) {
+#ifdef _WIN32
     static const char *const dirs[] = {"arena_fonts", "..\\..\\tools\\launcher\\arena\\Assets\\Fonts", "../../tools/launcher/arena/Assets/Fonts"};
+#else
+    static const char *const dirs[] = {"arena_fonts", "../../tools/launcher/arena/Assets/Fonts"};      /* ImGui opens the file itself: no backslashes */
+#endif
     char exe[MAX_PATH] = "";
 #ifdef _WIN32
     DWORD k = GetModuleFileNameA(NULL, exe, MAX_PATH);
@@ -581,6 +586,10 @@ static void arena_mark(ImDrawList *dl, float x, float y, float h, ImU32 col) {
 }
 /* a controller hint at the top right: a round button glyph and its word */
 static float arena_hint(ImDrawList *dl, float right, float y, const char *glyph, const char *word) {
+    if (!strcmp(glyph, "A") || !strcmp(glyph, "B")) {      /* buttons act by position: on an Xbox-like pad Pro A is the button marked B */
+        const char *l = nnpad_face_label(glyph[0] == 'A' ? B_A : B_B);
+        if (l) glyph = l;
+    }
     ImFont *f = ImGui::GetFont();
     float fs = ImGui::GetFontSize(), r = fs * 0.62f;
     ImVec2 wsz = f->CalcTextSizeA(fs, FLT_MAX, 0.0f, word), gsz = f->CalcTextSizeA(fs * 0.72f, FLT_MAX, 0.0f, glyph);
@@ -594,6 +603,7 @@ static float arena_hint(ImDrawList *dl, float right, float y, const char *glyph,
     return x - fs * 1.6f;
 }
 
+static void fonts_make(int h);
 static void im_init(int h) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
@@ -602,8 +612,22 @@ static void im_init(int h) {
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.BackendPlatformName = "ssbu_menu (display.c window messages)";
     io.BackendRendererName = "nvn_vk_menu (Vulkan, dynamic rendering)";
-    ImGui::StyleColorsDark();
+#ifndef _WIN32
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = clip_set;      /* the system clipboard, through the window thread */
+    ImGui::GetPlatformIO().Platform_GetClipboardTextFn = clip_get;
+#endif
+    fonts_make(h);
+    QueryPerformanceFrequency(&g_qpf);
+    g_im_ready = 1;
+}
+/* the fonts and sizes for a window h pixels high: at the start and again when the height changed (nvn_vk_menu.c uploads the atlas again) */
+static void fonts_make(int h) {
+    ImGuiIO &io = ImGui::GetIO();
+    io.Fonts->Clear();
+    g_font_title = NULL;
     ImGuiStyle &st = ImGui::GetStyle();
+    st = ImGuiStyle();
+    ImGui::StyleColorsDark();
     st.WindowRounding = 6.0f; st.FrameRounding = 4.0f; st.GrabRounding = 4.0f; st.WindowBorderSize = 1.0f;
     st.Colors[ImGuiCol_WindowBg].w = 0.92f;
     float px = (float)h / 40.0f;
@@ -628,8 +652,6 @@ static void im_init(int h) {
         struct stat st;
         if (stat(fonts[i], &st) == 0 && S_ISREG(st.st_mode)) { snprintf(font, sizeof font, "%s", fonts[i]); f = io.Fonts->AddFontFromFileTTF(font, px); }
     }
-    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = clip_set;      /* the system clipboard, through the window thread */
-    ImGui::GetPlatformIO().Platform_GetClipboardTextFn = clip_get;
 #endif
     if (!f) { ImFontConfig c; c.SizePixels = px; io.Fonts->AddFontDefault(&c); }
     arena_fonts(io, px, &f, font, sizeof font);
@@ -638,8 +660,6 @@ static void im_init(int h) {
     int bpp = 0;
     io.Fonts->GetTexDataAsRGBA32(&g_font_px, &g_font_w, &g_font_h, &bpp);
     io.Fonts->SetTexID((ImTextureID)1);
-    QueryPerformanceFrequency(&g_qpf);
-    g_im_ready = 1;
     printf("menu: Dear ImGui %s ready: font %s %.0f px, atlas %dx%d\n", ImGui::GetVersion(), f ? font : "(built-in)", px, g_font_w, g_font_h);
     fflush(stdout);
 }
@@ -1372,7 +1392,7 @@ static void sec_dlc(void) {
     int entries = 0;
     for (int i = 0; i < g_dlc_n; i++) entries += g_dlc[i].entry;
     if (!entries) help("No entry in the list: no add-on content is owned (DLC fighters, stages and costumes stay locked).");
-    ImGui::BeginChild("dlc", ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 1.5f), ImGuiChildFlags_None);
+    ImGui::BeginChild("dlc", ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 1.5f), ImGuiChildFlags_NavFlattened);
     for (int i = 0; i < g_dlc_n; i++) {
         DlcLine *d = &g_dlc[i];
         if (!d->entry) continue;
@@ -1742,6 +1762,16 @@ static void exit_game(void) {                              /* F1 -> Exit game: t
 /* The settings as SSBU Arena's screen: the whole window, nothing to move or resize; the sections on the left (L / R, or the
  * d-pad and A on the list), the chosen one on a card on the right, the controller hints at the top. B goes back (menu_frame). */
 static int g_back_blocked;                         /* last frame: an item in use or a popup open: B is theirs, it does not close */
+static bool nav_in_child(void) {                    /* the focus is in a list of its own (the table of buttons, the log): B leaves that first */
+    ImGuiWindow *w = ImGui::GetCurrentContext()->NavWindow;
+    return w && w->RootWindowForNav != w->RootWindow;
+}
+static void focus_next_item(void) {
+    ImGuiWindow *w = ImGui::GetCurrentContext()->NavWindow;
+    if (!w) return;
+    ImGui::NavInitWindow(w, true);
+    ImGui::SetNavCursorVisible(true);
+}
 static void draw_arena(int cw, int ch) {
     ImGuiIO &io = ImGui::GetIO();
     const float W = io.DisplaySize.x, H = io.DisplaySize.y, fs = ImGui::GetFontSize();
@@ -1779,14 +1809,26 @@ static void draw_arena(int cw, int ch) {
     float body_h = ImGui::GetContentRegionAvail().y;
     /* the sections */
     float nav_w = (W - 2 * padx) * 0.21f;
+    /* Between the list and the card the focus is moved here: ImGui's own step to the left or right finds nothing when no field is level with the row */
+    static int row = -1;                               /* last frame: the section with the focus, and the focused item */
+    static ImGuiID nav_last, left_from;
+    ImGuiContext &g = *ImGui::GetCurrentContext();
+    bool enter = false, back = g_section_req >= 0 || (left_from && (g.NavId == left_from || !g.NavId));      /* into the card; to the list */
+    left_from = 0;
+    if (row < 0 && !g.ActiveId && !g.OpenPopupStack.Size && !nav_in_child() && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false)))
+        left_from = nav_last;                          /* looked at in the next frame: did ImGui find something on the left? */
+    int row_now = -1;
     ImGui::BeginChild("##nav", ImVec2(nav_w, body_h), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar);      /* flattened: the d-pad moves between the list and the card */
     for (int i = 0; i < SEC_N; i++) {
         ImVec2 p = ImGui::GetCursorScreenPos();
         float rh = fs * 2.1f;
         bool sel = g_section == i;
         ImGui::PushID(i);
+        if (back && sel) focus_next_item();
         if (sel) dl = ImGui::GetWindowDrawList(), dl->AddRectFilled(p, ImVec2(p.x + nav_w - fs * 0.6f, p.y + rh), ImGui::GetColorU32(hexc(0x142030)), 5.0f);
-        if (ImGui::Selectable("##sec", false, 0, ImVec2(nav_w - fs * 0.6f, rh))) { g_section = i; }
+        if (ImGui::Selectable("##sec", false, 0, ImVec2(nav_w - fs * 0.6f, rh))) { g_section = i; enter = !ImGui::IsMouseReleased(ImGuiMouseButton_Left); }
+        if (row == i && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) || ImGui::IsKeyPressed(ImGuiKey_RightArrow, false))) { g_section = i; enter = true; ImGui::NavMoveRequestCancel(); }
+        if (ImGui::IsItemFocused()) row_now = i;
         dl = ImGui::GetWindowDrawList();
         if (sel) dl->AddRectFilled(ImVec2(p.x, p.y + rh * 0.22f), ImVec2(p.x + 3.0f, p.y + rh * 0.78f), ImGui::GetColorU32(hexc(AR_ACCENT)), 1.5f);
         dl->AddText(ImVec2(p.x + fs * 0.9f, p.y + (rh - fs) * 0.5f), ImGui::GetColorU32(sel ? hexc(AR_TEXT) : hexc(AR_MUTED)), k_sections[i]);
@@ -1807,6 +1849,8 @@ static void draw_arena(int cw, int ch) {
     float foot = ImGui::GetFrameHeightWithSpacing() * (restart_pending() ? 2.4f : 1.4f);
     ImGui::BeginChild("body", ImVec2(0, -foot), ImGuiChildFlags_NavFlattened);
     ImGui::PushItemWidth(fs * 16);
+    row = row_now;
+    if (enter) focus_next_item();
     switch (g_section) {
     case SEC_DISPLAY: sec_display(cw, ch); break;
     case SEC_GRAPHICS: sec_graphics(); break;
@@ -1847,6 +1891,7 @@ static void draw_arena(int cw, int ch) {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
     g_section_req = -1;
+    nav_last = g.NavId;
     ImGui::End();
 }
 
@@ -2559,7 +2604,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off */
 #endif
     if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !in_options && !mastery_wants_draw() && !g_shot_req) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
-    if (!g_im_ready) im_init(height);
+    if (!g_im_ready) im_init(height); else if ((float)height != g_base_h) fonts_make(height);
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)width, (float)height);
     io.FontGlobalScale = g_base_h > 0 ? (float)height / g_base_h : 1.0f;
@@ -2570,6 +2615,8 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     int n = q_take(ev, 256);
     for (int i = 0; i < n && g_open; i++) {
         Ev &e = ev[i];
+        /* Steam's desktop layout sends arrow keys, Enter and Escape for a controller the menu already reads itself */
+        if (b && ((e.type == EV_KEY && e.b) || e.type == EV_CHAR)) continue;
         if (e.type == EV_KEY && g_capture >= 0 && e.b) {                      /* a new keyboard binding */
             if (e.a != VK_ESCAPE) { nnpad_kb_bind(g_capture, e.a); char nm[16]; nnpad_vk_name(e.a, nm, sizeof nm); printf("menu: keyboard %s bound to %s\n", nnpad_target_name(g_capture), nm); fflush(stdout); g_capture = -1; }
             else capture_cancel("Esc");
@@ -2586,7 +2633,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         case EV_CHAR: io.AddInputCharacter((unsigned int)e.a); break;      /* a code point (SDL's text is UTF-8) */
 #endif
         case EV_KEY:
-            if (e.a == VK_ESCAPE && e.b && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(NULL, ImGuiPopupFlags_AnyPopupId)) { menu_request_toggle(); break; }
+            if (e.a == VK_ESCAPE && e.b && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen((const char *)NULL, ImGuiPopupFlags_AnyPopupId)) { menu_request_toggle(); break; }
             if (e.a == VK_CONTROL) io.AddKeyEvent(ImGuiMod_Ctrl, e.b != 0);
             if (e.a == VK_SHIFT) io.AddKeyEvent(ImGuiMod_Shift, e.b != 0);
             if (e.a == VK_MENU) io.AddKeyEvent(ImGuiMod_Alt, e.b != 0);
@@ -2652,7 +2699,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     mastery_draw();                                      /* (22/11) online_mastery.c */
     if (g_shot_req) ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2(1, 1), IM_COL32(0, 0, 0, 1));      /* (TEST pictures: one draw, so the frame is read back) */
     if (g_open && !osk_active()) { if (g_ba_screen) draw_squad(); else if (arena_ui()) draw_quick(); else draw_arena(width, height); }
-    g_back_blocked = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen(NULL, ImGuiPopupFlags_AnyPopupId) || g_q_confirm == 1;      /* B answers "no" to the exit question asked from the menu (from the tile, B closes it) */
+    g_back_blocked = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen((const char *)NULL, ImGuiPopupFlags_AnyPopupId) || g_q_confirm == 1 || nav_in_child();      /* B answers "no" to the exit question asked from the menu (from the tile, B closes it) */
     ImGui::Render();
 #ifndef _WIN32
     InterlockedExchange(&g_text_want, g_open && io.WantTextInput ? 1 : 0);      /* a text box is active: SDL's text input on (window thread) */

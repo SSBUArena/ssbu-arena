@@ -28,6 +28,12 @@ const char *nvn_vk_device_name(void) { return V.props.deviceName; }
 static void menu_vk_views_drop(void) {             /* nvn_vk.c swapchain_destroy: the device is idle, the swapchain is about to go */
     for (int i = 0; i < 16; i++) if (g_mu.views[i]) { vkDestroyImageView(V.device, g_mu.views[i], NULL); g_mu.views[i] = NULL; }
     g_mu.views_sc = NULL;
+    if (g_mu.font_ok) {                            /* the atlas is made for the window's height (menu.cpp): uploaded again for the next swapchain */
+        vkDestroyImageView(V.device, g_mu.font_view, NULL); vkDestroySampler(V.device, g_mu.sampler, NULL);
+        vkDestroyImage(V.device, g_mu.font, NULL); vmem_free(g_mu.font_mem);
+        vkDestroyBuffer(V.device, g_mu.font_stage, NULL); vmem_free(g_mu.font_stage_mem);
+        g_mu.font_ok = 0;
+    }
 }
 static VkShaderModule mu_module(const uint32_t *code, size_t bytes) {
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};

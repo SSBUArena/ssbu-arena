@@ -4517,6 +4517,9 @@ swap: ;
     tp[1] = tk();
     { int d = display_present_depth(); while (g_pqn >= d) present_flush(); }      /* (0.2.38) room for this one: with the queue one stays kept */
     tp[2] = tk();                               /* session 14: a present still kept for its tick goes out before the next one is made */
+#ifndef _WIN32
+    if (window_resized()) g_pend_recreate = 1;
+#endif
     if (g_pend_recreate) { while (g_pqn) present_flush(); g_pend_recreate = 0; cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
     /* an extra present of a held loading screen: everything submitted so far is waited for first, so that the semaphore pair
      * taken below has no pending operation (validation run s11v2: VUID-vkAcquireNextImageKHR-semaphore-01779, three times,
