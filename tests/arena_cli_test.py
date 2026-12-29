@@ -253,6 +253,8 @@ class Moved(unittest.TestCase):
         tree = first + '/versions/v1'
         shutil.copytree(CLI, tree + '/tools/arena_cli', ignore=shutil.ignore_patterns('__pycache__'))
         shutil.copytree(os.path.join(REPO, 'scripts'), tree + '/scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        os.makedirs(tree + '/tools/nro')
+        shutil.copy2(os.path.join(REPO, 'tools', 'nro', 'arc_file.py'), tree + '/tools/nro')          # (scripts/shared_gamedata.py's)
         inst.write_json(os.path.join(first, inst.MARK), {'format': 1})
         inst.Install(first).set_link('current', tree)
         inst.write_text(first + '/SSBU-Arena', setup_run.START.replace('%s', shlex.quote(sys.executable)))
