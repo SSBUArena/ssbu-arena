@@ -1908,13 +1908,14 @@ static void install_crash_handler(void);
 static void crash_signal(int sig, siginfo_t *si, void *uc) {
 #ifdef __APPLE__
     int plat_fault(int, siginfo_t *, void *);
-    if (plat_fault(sig, si, uc)) {                  /* the write watch, or a page the rollback engine holds: a first write, resolved */
+    if (plat_fault(sig, si, uc)) return;            /* the write watch, the mark table, or a page the rollback engine holds */
+    signal(sig, SIG_DFL);                           /* a real crash: no SA_RESETHAND, so keep a fault in the report from looping */
 #else
     if ((sig == SIGSEGV || sig == SIGBUS) && plat_write_fault(si->si_addr)) {
-#endif
         install_crash_handler();                    /* SA_RESETHAND took the handler away on entry */
         return;
     }
+#endif
     ucontext_t *u = uc;
     uintptr_t rip = UC_PC(u), rsp = UC_SP(u), bad = (uintptr_t)si->si_addr;
     printf("\nHOST SIGNAL %d (%s) at address %p\n", sig, sig == SIGSEGV ? "segmentation fault" : sig == SIGBUS ? "bus error" : sig == SIGILL ? "illegal instruction" : sig == SIGFPE ? "arithmetic" : "?", si->si_addr);
@@ -1952,7 +1953,11 @@ static void install_crash_handler(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = crash_signal;
+#ifdef __APPLE__
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;          /* no SA_RESETHAND: write-watch and mark-table SIGBUS faults arrive on many threads at once */
+#else
     sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+#endif
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL);
 }
