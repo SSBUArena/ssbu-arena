@@ -1059,7 +1059,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
 
 /* ---------------------------------------------------------------- pipelines */
 typedef struct { uint32_t vs, fs, chanmask, sample_mask; int32_t cfmt[8], dfmt; uint8_t topo_class, ncolor, samples, poly, a2c, dclamp, logic, sshade, blend_on, pad[3]; uint8_t blend[8][8]; PKEY_VI } PKey;
-typedef struct Pipe { PKey k; VkPipeline p, p_fast; /* p_fast: the pipeline linked at once, after the optimised one took its place */ VkPipelineLayout layout; VkDescriptorSetLayout dl[2]; int nb[2], push0; VStage *vs, *fs; volatile LONG state; uint8_t recorded, predicted, used, libbed, lib_how; struct Pipe *next; } Pipe;      /* libbed: linked from libraries (layout and set layouts belong to the pair library); lib_how: 0 the pair library was there, 1 compiled by this build, 2 waited for */      /* state: 0 queued for a worker, 1 being made, 2 made */
+typedef struct Pipe { PKey k; VkPipeline p, p_fast; /* p_fast: the pipeline linked at once, after the optimised one took its place */ VkPipelineLayout layout; VkDescriptorSetLayout dl[2]; int nb[2], push0; VStage *vs, *fs; volatile LONG state; uint8_t recorded, predicted, used, libbed, lib_how, listed; struct Pipe *next; } Pipe;      /* libbed: linked from libraries (layout and set layouts belong to the pair library); lib_how: 0 the pair library was there, 1 compiled by this build, 2 waited for */      /* state: 0 queued for a worker, 1 being made, 2 made */
 static Pipe *g_pipes[16384];                         /* the lists hold 15,000 (Windows, Linux) and 24,000 (Mac) */
 /* 2026-12-29: without extended dynamic state 3 the blend state is part of the key, for all eight targets. What a pipeline does not read is
  * cleared: the rows of targets the pass does not have and of targets that do not blend held whatever an earlier draw had left there, so
@@ -1480,6 +1480,10 @@ static double pipe_build0(Pipe *p) {
         making_begin("pipeline (link)", vk_pair_id(vs->h, fs ? fs->h : 0), vs->h, fs ? fs->h : 0);
         VkResult r = pw_graphics(g_pcache, &gi, &p->p);
         making_end();
+        if (r != VK_SUCCESS && p->listed) {        /* seed_link: not made ahead then; its draw links it, as without the list */
+            EnterCriticalSection(&g_sh_lock); p->p = VK_NULL_HANDLE; p->listed = p->recorded = 0; p->state = 0; WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock);
+            return -1;
+        }
         if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines, link of stage libraries (vertex stage %u, fragment stage %u, %d colour targets, depth format %d): %s", k->vs, k->fs, k->ncolor, k->dfmt, vk_result_name(r));
         LONG64 dt = tk() - t1;
         fb_note(1, &fb_all, dt);
@@ -1773,7 +1777,7 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     }
     if (!p) { p = pipe_new(k, vs, fs, h, 1); mine = 1; }
     else if (p->state == 0) { p->state = 1; mine = 1; was_queued = 1; }          /* queued, no worker has begun: made here rather than waited for behind the queue */
-    else if (p->state == 1) { waited = 1; t0 = tk(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
+    else if (p->state == 1) { waited = 1; t0 = tk(); while (p->state == 1) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); if (p->state == 0) { p->state = 1; mine = 1; } }      /* 0: a link of the list the driver refused (seed_link_job): made here */
     if (!p->used) {
         int idx, i = sig_note(k, &idx);
         PairRec *pr0 = pair_get(vs, fs);
@@ -2380,6 +2384,7 @@ typedef struct { uint64_t hp; uint32_t key[4], fo; int32_t stage; } SeedStage;
 typedef struct { uint32_t compute, has_fs; SeedStage vs, fs; PKey k; } SeedRec;
 static PipeRec *g_seed_pr;                          /* the seed as records of this device (kept for seed_after_prep) */
 static uint32_t g_seed_id;                          /* (all shaders) the list's own hash: part of the preparation's marker, a new list is prepared */
+static int g_seed_link;                            /* the list is read for its links only (seed_link_all); g_seed_on stays 0 */
 static int g_seed_n, g_seed_on, g_seed_late;        /* late: (amd-start-hold) not merged into the start-up prewarm (seed_late_mode) */
 static SeedStage *g_seed_var;                       /* the variants it names with a key or forced outputs, sorted by hp (prep_seed_variants) */
 static int g_seed_nvar;
@@ -2621,12 +2626,20 @@ static int sw_later(Job *j, int bg) {
 #endif
 /* prewarm_start, before the workers: the seed's entries as pipes.bin records of this device, appended to g_pw_rec; the
  * caller sorts and removes the duplicates. */
+/* (29/12) WITH PIPELINE LIBRARIES (NVIDIA) every shader is in memory before the first frame, but the link of a pair's libraries was made at
+ * its first draw, also in a fight: 7 in a match on a stage not played before. Now the list's pairs are linked behind the loading screen too,
+ * on the workers, once the libraries are there (seed_link_all). A pair whose stages are not in memory, or whose link the driver refuses, is
+ * linked at its draw as before. SSBU_VK_SEED_LINK=0: none, as before. */
+static int seed_link_on(void) {
+    const char *e = getenv("SSBU_VK_SEED_LINK");
+    return D.has_gpl && gpl_sep() && !gpl_opt_on() && !g_offline && !(e && e[0] && !atoi(e));
+}
 static void seed_load(void) {
     const char *e = getenv("SSBU_VK_SEED");
     char path[300];
-    int want = e && e[0] ? strcmp(e, "0") != 0 : !D.has_gpl;
+    int links = !(e && e[0]) && seed_link_on(), want = e && e[0] ? strcmp(e, "0") != 0 : !D.has_gpl || links;
     if (getenv("SSBU_VK_SEED_OUT") && getenv("SSBU_VK_SEED_OUT")[0] && !(e && e[0])) want = 0;      /* a collection run reads no seed (its stages would come from records: no code hash) */
-    if (!want) { printf("nvn_vk_seed: the shipped pipeline list is not read (%s)\n", e && e[0] ? "SSBU_VK_SEED=0" : D.has_gpl ? "pipeline libraries are in use: a draw links, no list needed" : "SSBU_VK_SEED_OUT: a collection run"); return; }
+    if (!want) { printf("nvn_vk_seed: the shipped pipeline list is not read (%s)\n", e && e[0] ? "SSBU_VK_SEED=0" : D.has_gpl ? "pipeline libraries are in use: a draw links" : "SSBU_VK_SEED_OUT: a collection run"); return; }
     if (e && e[0] && strcmp(e, "1")) snprintf(path, sizeof path, "%s", e);
     else {
         char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, MAX_PATH);
@@ -2691,6 +2704,11 @@ static void seed_load(void) {
 #ifdef __APPLE__
     sw_open();
 #endif
+    if (links) {
+        free(g_seed_var); g_seed_var = NULL; g_seed_nvar = 0; g_seed_link = 1;
+        printf("nvn_vk_seed: %s: %d pipelines of the shipped list (%d depth formats mapped to this GPU's): linked from the stage libraries before the game's first frame, where shader_load = start (SSBU_VK_SEED_LINK=0: each at its first draw)\n", path, g_seed_n, nd24);
+        return;
+    }
     {   int late = seed_late_mode();
         if (late && prep_planned()) {              /* (amd-start-hold) not into the start-up prewarm: seed_after_prep / seed_late_queue */
             g_seed_on = 1; g_seed_late = late;
@@ -2826,6 +2844,63 @@ static int seed_hold_load(void) {
     fflush(stdout);
     return 1;
 }
+/* seed_link_all's jobs: SEED_LINKS entries each. The stages are only looked up: nothing is read from the disk but a stage's record,
+ * no module and no library is made here. */
+#define SEED_LINKS 128
+static LONG64 g_sl_made, g_sl_had, g_sl_nostage, g_sl_other, g_sl_refused;
+static VStage *seed_link_stage(int s, uint64_t vh) {      /* the stage in memory that serves this variant, its library ready; else NULL */
+    StageRec r;
+    EnterCriticalSection(&g_sh_lock);
+    VStage *v = pw_stage_find(s, vh), *busy;
+    LeaveCriticalSection(&g_sh_lock);
+    if (!v && stage_rec_read(s, vh, &r)) {
+        EnterCriticalSection(&g_sh_lock);
+        v = vstage_find(r.hb, s, r.code_len, r.key, r.fo, &busy);
+        LeaveCriticalSection(&g_sh_lock);
+    }
+    return v && v->state == 2 && v->ok ? v : NULL;
+}
+static void seed_link_job(int first) {
+    LONG64 made = 0, had = 0, nostage = 0, other = 0, refused = 0;
+    for (int i = first; i < g_seed_n && i < first + SEED_LINKS && !g_m4_quit; i++) {
+        const PipeRec *r = &g_seed_pr[i];
+        if (r->compute || r->k.sshade) { other++; continue; }
+        VStage *vs = seed_link_stage(0, r->vs_h), *fs = vs && r->fs_h ? seed_link_stage(1, r->fs_h) : NULL;
+        if (!vs || (r->fs_h && !fs) || (fs ? vs->lib_state != 2 || !vs->lib || fs->lib_state != 2 || !fs->lib : vs->lib2_state != 2 || !vs->lib2)) { nostage++; continue; }
+        if (!stage_fits_universal(vs) || (fs && !stage_fits_universal(fs))) { other++; continue; }
+        PKey k = r->k;
+        k.vs = vs->id; k.fs = fs ? fs->id : 0;
+        uint64_t h = fnv(0xcbf29ce484222325ULL, &k, sizeof k);
+        int mine = 0;
+        EnterCriticalSection(&g_sh_lock);
+        Pipe *p = pipe_find(&k, h);
+        if (!p) { p = pipe_new(&k, vs, fs, h, 1); p->recorded = p->listed = 1; mine = 1; }
+        LeaveCriticalSection(&g_sh_lock);
+        if (!mine) had++; else if (pipe_build(p) < 0) refused++; else made++;
+    }
+    InterlockedAdd64(&g_sl_made, made); InterlockedAdd64(&g_sl_had, had); InterlockedAdd64(&g_sl_nostage, nostage); InterlockedAdd64(&g_sl_other, other); InterlockedAdd64(&g_sl_refused, refused);
+}
+static void seed_link_all(void) {                  /* prep_main of a prepared start with shader_load = start, while the game is held: every library is in memory */
+    if (!g_seed_link || !g_seed_n || !g_prep_loadall || g_m4_quit) return;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    PROCESS_MEMORY_COUNTERS_EX a, b;
+    memset(&a, 0, sizeof a); a.cb = sizeof a; b = a;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&a, sizeof a);
+    LONG64 t0 = tk();
+    g_prep_urgent = 1;
+    EnterCriticalSection(&g_sh_lock);
+    for (int i = 0; i < g_seed_n; i += SEED_LINKS) { Job *j = calloc(1, sizeof *j); j->kind = 11; j->cont = i; j->prep = 2; job_push_prep(j); }
+    WakeAllConditionVariable(&g_jq_cv);
+    while (g_pq_done < g_pq_queued && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 200);
+    LeaveCriticalSection(&g_sh_lock);
+    LONG64 t1 = tk();
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&b, sizeof b);
+    printf("nvn_vk_seed: the list's links before the game's first frame: %lld made, %lld were there already, %lld without their stages in memory, %lld not a link (compute, sample shading), %lld refused by the driver; %.0f ms; process memory %+.1f MB private, %+.1f MB working set\n",
+           (long long)g_sl_made, (long long)g_sl_had, (long long)g_sl_nostage, (long long)g_sl_other, (long long)g_sl_refused, (double)(t1 - t0) * 1000.0 / (double)fq.QuadPart,
+           ((double)b.PrivateUsage - (double)a.PrivateUsage) / 1048576.0, ((double)b.WorkingSetSize - (double)a.WorkingSetSize) / 1048576.0);
+    fflush(stdout);
+    if (!g_m4_quit) { free(g_seed_pr); g_seed_pr = NULL; }      /* every job is done and nothing else reads it (g_seed_on is 0) */
+}
 static void seed_late_queue(void) {
     if (!g_seed_on || !g_seed_late || !g_seed_n || g_m4_quit) return;
     if (g_seed_queued) return;
@@ -2874,6 +2949,7 @@ static void pw_job_run(Job *j, Pipe *p, int bg) {
 #ifdef __APPLE__
     else if (j->kind == 10) { int i = pcs_plan_next(); if (i >= 0) seed_job(i); }
 #endif
+    else if (j->kind == 11) seed_link_job(j->cont);
     else if (j->kind == 9) seed_job(j->cont);      /* (amd-shader-prep) a pipeline of the seed list, after the preparation */
     else if (p) { pipe_build(p); InterlockedIncrement64(&g_w_pipes); }
     int pk = j->prep == 1;
@@ -4401,6 +4477,7 @@ static DWORD WINAPI prep_main(void *arg) {
     printf("nvn_vk_prep: into the cache only: %lld stage variants (%lld read from a record of an earlier run, the others translated now), %lld stage libraries compiled and released, %lld met again in a later variation, %lld left to the game's own path (already handed over); worker time: %.0f s stages, %.0f s libraries; at most %d workers at a time (%d in a fight)\n",
            (long long)g_prep_stages, (long long)g_prep_fromrec, (long long)g_prep_libs, (long long)g_prep_dup, (long long)g_prep_had, (double)g_prep_tr_tk / (double)fq.QuadPart, (double)g_prep_lib_tk / (double)fq.QuadPart, g_prep_cap, g_prep_fight_cap);
     if (g_xprog) printf("nvn_vk_xprog: %lld variations and programs of content outside Arena left out, %lld of them handed over by the game itself\n", (long long)g_xprog_left, (long long)g_xprog_game);
+    if (whole && g_prep_marked) seed_link_all();
     if (whole && g_prep_marked && seed_hold_load()) { g_seed_late = 2; mod_sweep_start(); }      /* (all shaders) nothing left for the background pass */
     if (g_prep_loadall) g_prep_urgent = 0;
     if (whole && g_prep_marked) { g_prep_state = 2; vkp_after_load(); prep_line(g_prep_loadall ? "FINISHED: every container of the game's data is in memory (shader_load = start)" : "FINISHED (the containers kept in memory; the rest was prepared by an earlier run)"); seed_late_queue(); }
