@@ -403,7 +403,10 @@ namespace Arena
 
             // 4d. OpenSmash's game data, the check install.py makes again before it links (an install with its own copy keeps it)
             bool own = File.Exists(Path.Combine(build, @"dump\romfs\data.arc")) && oldGame == null && !GameUpdate.Refused(SharedData.Version(build));
-            if (!own)
+            // (an update: the scripts here are still the older ones, and their answer does not count - 0.2.92's refuse game data read in place
+            // from the encrypted file. install.py gets this release's first, and those check the data before they link it)
+            bool update = !fresh && r != null && Updater.GameOutdated(r);
+            if (!own && !update)
             {
                 Phase(o, "check", 8, "Checking OpenSmash Ultimate's game data");
                 string whyNot = CheckShared(py, root, os);
@@ -421,7 +424,6 @@ namespace Arena
             catch (Exception e) { Info(o, "the cleanup setting could not be written: " + e.Message); }
 
             // 5. install.py
-            bool update = !fresh && r != null && Updater.GameOutdated(r);
             var args = new StringBuilder("-u scripts\\install.py --no-gui --progress-json");
             if (!a.Shortcuts) args.Append(" --no-shortcuts");
             if (!update) args.Append(" --no-self-update");
