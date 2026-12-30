@@ -208,6 +208,32 @@ def default_jobs():
     return jobs
 
 
+def repair_on():
+    """(fix/install-repair) SSBU_INSTALL_REPAIR=0: a damaged state.json / manifest.json stops the setup, as 0.2.95"""
+    return os.environ.get('SSBU_INSTALL_REPAIR', '1') not in ('', '0')
+
+
+def read_state(path):
+    """state.json, {} when there is none. (fix/install-repair) One left empty or damaged (the PC went off while it was written) is no
+    state either: kept beside as state.json.damaged and made again; it stopped every try with a JSONDecodeError (0.2.92)."""
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        if isinstance(d, dict) or not repair_on():
+            return d
+    except ValueError:
+        if not repair_on():
+            raise
+    say('  %s is empty or damaged: the setup makes it again (the steps are checked from the first one)' % path)
+    try:
+        os.replace(path, path + '.damaged')
+    except OSError:
+        pass                                 # (save() writes over it)
+    return {}
+
+
 class Ctx:
     def __init__(self, a):
         self.a = a
@@ -221,10 +247,7 @@ class Ctx:
         self.work = os.path.join(self.build, 'work')
         self.logs = os.path.abspath(a.logs) if getattr(a, 'logs', None) else os.path.join(self.build, 'logs')
         self.state_file = os.path.join(self.build, 'state.json')
-        self.state = {}
-        if os.path.exists(self.state_file):
-            with open(self.state_file) as f:
-                self.state = json.load(f)
+        self.state = read_state(self.state_file)
         if self.posix:
             # Linux / macOS: a compiler per CPU thread (at most 24). build_opt.py shares RAM - 4 GB among them by reservations
             # (most files need well under 1 GB, a few many GB), so RAM no longer caps the count: a 16 GB, 8-thread Steam Deck
@@ -245,6 +268,17 @@ class Ctx:
 
     def save(self):
         os.makedirs(self.build, exist_ok=True)
+        if repair_on():                      # (fix/install-repair) whole or not at all: written beside, on the disk, then in its place
+            tmp = self.state_file + '.tmp'
+            with open(tmp, 'w') as f:
+                json.dump(self.state, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            for _ in range(20):
+                try:
+                    return os.replace(tmp, self.state_file)
+                except PermissionError:      # another program is reading it just now
+                    time.sleep(0.05)
         with open(self.state_file, 'w') as f:
             json.dump(self.state, f, indent=1)
 
@@ -457,7 +491,8 @@ def load_runtime(cx, where):
         dst = os.path.join(cx.build, 'runtime')
         stamp = os.path.join(dst, '.from')
         key = '%s %d %d' % (where, os.path.getsize(where), int(os.path.getmtime(where)))
-        if not os.path.exists(stamp) or open(stamp).read() != key:
+        # (fix/install-repair) a manifest left empty or damaged counts as not unpacked: the package is unpacked again
+        if not os.path.exists(stamp) or open(stamp).read() != key or (repair_on() and not isinstance(read_manifest(dst), dict)):
             shutil.rmtree(dst, ignore_errors=True)
             try:
                 with zipfile.ZipFile(where) as z:
@@ -474,6 +509,8 @@ def load_runtime(cx, where):
     mf = os.path.join(where, 'manifest.json')
     if not os.path.isfile(mf):
         raise Fail('runtime package refused: %s is not a runtime package (no manifest.json)' % where)
+    if repair_on() and not isinstance(read_manifest(where), dict):
+        raise Fail('runtime package refused: manifest.json in %s is empty or damaged' % where)
     with open(mf) as f:
         m = json.load(f)
     for name, info in m.get('files', {}).items():

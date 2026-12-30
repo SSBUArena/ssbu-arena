@@ -46,13 +46,19 @@ files) after WindowSmash's tools/install_windowsmash.ps1 by SNO2207 (no licence 
 implementation.
 """
 import argparse
+import base64
 import collections
+import csv
+import glob
 import hashlib
+import http.client
+import importlib
 import json
 import os
 import queue
 import re
 import shutil
+import site
 import subprocess
 import sys
 import threading
@@ -528,6 +534,93 @@ def in_private_python():
     return (os.path.normcase(os.path.abspath(sys.prefix)) + os.sep).startswith(deps_py)
 
 
+# (fix/install-repair) pip's pinned wheel, as scripts/bootstrap.ps1 and tools/launcher/arena/PythonSetup.cs have it (tests/install_repair_test.py)
+PIP_NAME = 'pip-26.2.1-py3-none-any.whl'
+PIP_URL = 'https://files.pythonhosted.org/packages/f3/6e/1736e5b4ae2b778ef2f81c47d797de9f891d4d8acb047a24ca37a60294dd/' + PIP_NAME
+PIP_SHA = '71138adf1f4ca900cdb7d289c21b7494329f2332b6d85f0e1c42108c0384ed3e'
+SCRIPT_DIR_PTH = ("import sys, os; a = sys.argv[0] if sys.argv else ''; "
+                  "(a and os.path.isfile(a) and sys.path.insert(0, os.path.dirname(os.path.abspath(a))))")
+
+
+def repair_on():
+    """(fix/install-repair) SSBU_INSTALL_REPAIR=0: a damaged pip is not put back, a damaged state.json / manifest.json stops the
+    setup (setup.py), as 0.2.95"""
+    return os.environ.get('SSBU_INSTALL_REPAIR', '1') not in ('', '0')
+
+
+def pip_damage(site_dir):
+    """what is wrong with the pip unpacked in site_dir, by its own list of files (RECORD: a name and a SHA-256 each), or None. A setup
+    closed while pip was being unpacked leaves half of it, and `pip --version` can still answer then"""
+    infos = [n for n in os.listdir(site_dir) if re.fullmatch(r'pip-[\w.]+\.dist-info', n)] if os.path.isdir(site_dir) else []
+    if len(infos) != 1:
+        return 'it is not there whole' if not infos else 'two of them are there'
+    try:
+        with open(os.path.join(site_dir, infos[0], 'RECORD'), encoding='utf-8', newline='') as f:
+            rows = [r for r in csv.reader(f) if len(r) == 3 and r[1].startswith('sha256=')]
+    except (OSError, ValueError, csv.Error):
+        rows = []
+    if not any(r[0] == 'pip/__main__.py' for r in rows):
+        return 'its list of files is missing or damaged'
+    for name, sha, _ in rows:
+        try:
+            with open(os.path.join(site_dir, *name.split('/')), 'rb') as f:
+                got = base64.urlsafe_b64encode(hashlib.sha256(f.read()).digest()).decode().rstrip('=')
+        except OSError:
+            return '%s is missing' % name
+        if got != sha[len('sha256='):]:
+            return '%s is damaged' % name
+    return None
+
+
+def pip_again(why):
+    """deps\\python's pip from its wheel again (build\\downloads, else python.org's package site; SHA-256 checked), with what
+    bootstrap.ps1 does around it: a setup stopped there left these out too. Only files of our own private Python"""
+    py_dir = os.path.join(DEPS, 'python')
+    site_dir = os.path.join(py_dir, 'Lib', 'site-packages')
+    say('   pip in %s is damaged (%s): it is put there again' % (site_dir, why))
+    whl = os.path.join(REPO, 'build', 'downloads', PIP_NAME)
+    try:
+        if not os.path.isfile(whl) or hashlib.sha256(open(whl, 'rb').read()).hexdigest() != PIP_SHA:
+            os.makedirs(os.path.dirname(whl), exist_ok=True)
+            say('   downloading %s' % PIP_URL)
+            https.save(PIP_URL, whl + '.part')
+            got = hashlib.sha256(open(whl + '.part', 'rb').read()).hexdigest()
+            if got != PIP_SHA:
+                os.remove(whl + '.part')
+                raise Stop("Python's package installer (pip) does not match its SHA-256 (got %s): refused" % got, 'Start the installer again.')
+            os.replace(whl + '.part', whl)
+    except (OSError, http.client.HTTPException) as e:
+        raise Stop("Python's package installer (pip) in %s is damaged and could not be downloaded again (%s)" % (py_dir, e),
+                   'Check the internet connection and start again.')
+    try:
+        for pth in glob.glob(os.path.join(glob.escape(py_dir), 'python*._pth')):          # site-packages on
+            with open(pth, encoding='ascii', errors='replace') as f:
+                was = f.read()
+            now = re.sub(r'(?m)^[ \t]*#[ \t]*import site', 'import site', was)
+            if now != was:
+                with open(pth, 'w', encoding='ascii', errors='replace') as f:
+                    f.write(now)
+        for n in os.listdir(site_dir) if os.path.isdir(site_dir) else []:
+            if n == 'pip' or re.fullmatch(r'pip-[\w.]+\.dist-info', n):
+                shutil.rmtree(os.path.join(site_dir, n), ignore_errors=True)
+        os.makedirs(site_dir, exist_ok=True)
+        with zipfile.ZipFile(whl) as z:
+            z.extractall(site_dir)
+        pth = os.path.join(site_dir, 'ssbu_scriptdir.pth')
+        if not os.path.isfile(pth) or not os.path.getsize(pth):
+            with open(pth, 'w', encoding='ascii') as f:
+                f.write(SCRIPT_DIR_PTH + '\n')
+    except OSError as e:
+        raise Stop("Python's package installer (pip) in %s is damaged and could not be put there again (%s)" % (py_dir, e),
+                   "Close SSBU Arena's other windows, allow its folder in your antivirus, then start the installer again.")
+    bad = pip_damage(site_dir)
+    if bad:
+        raise Stop("Python's package installer (pip) in %s is damaged again right after it was put there (%s)" % (py_dir, bad),
+                   "An antivirus may be removing its files: allow SSBU Arena's folder in it, then start the installer again.")
+    if site_dir not in sys.path:
+        site.addsitedir(site_dir)
+
+
 def step_packages(cx):
     missing = []
     for p in PKGS:
@@ -545,6 +638,14 @@ def step_packages(cx):
     cmd += ['-r', req] if os.path.isfile(req) else missing
     say('   installing %s' % ' '.join(missing))
     rc, tail = stream(cmd, prefix='   ')
+    if rc and repair_on() and os.name == 'nt' and in_private_python():
+        # (fix/install-repair) a half unpacked pip ("No module named 'pip._vendor.rich'", 0.2.93) was called a missing internet
+        # connection, at every try: put back once, then asked once more
+        why = pip_damage(os.path.join(DEPS, 'python', 'Lib', 'site-packages'))
+        if why:
+            pip_again(why)
+            rc, tail = stream(cmd, prefix='   ')
+            importlib.invalidate_caches()
     if rc:
         raise Stop('pip could not install %s (code %d)' % (' '.join(missing), rc), 'Check the internet connection and start again.')
     return 'done', 'installed ' + ' '.join(missing)
