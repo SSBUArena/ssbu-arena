@@ -32,11 +32,14 @@ function Say([string]$text, [string]$buttons = 'OK', [string]$icon = 'Informatio
 }
 
 function Get-Verified([string]$url, [string]$file, [string]$sha) {
-    if (Test-Path $file) { if ((Get-FileHash $file -Algorithm SHA256).Hash -eq $sha.ToUpper()) { return } ; Remove-Item $file -Force }
+    if (Test-Path -LiteralPath $file) { if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $sha.ToUpper()) { return } ; Remove-Item -LiteralPath $file -Force }
     Write-Host "Downloading $url"
-    Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
-    $h = (Get-FileHash $file -Algorithm SHA256).Hash
-    if ($h -ne $sha.ToUpper()) { Remove-Item $file -Force; throw "SHA-256 mismatch for $(Split-Path -Leaf $file): got $h" }
+    # (0.2.96) by way of the temporary folder: -OutFile takes a folder named "... [NSZ]" for a pattern
+    $part = Join-Path ([IO.Path]::GetTempPath()) ("ssbu_" + [Guid]::NewGuid().ToString("N") + ".part")
+    Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing
+    Move-Item -LiteralPath $part $file -Force
+    $h = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    if ($h -ne $sha.ToUpper()) { Remove-Item -LiteralPath $file -Force; throw "SHA-256 mismatch for $(Split-Path -Leaf $file): got $h" }
 }
 
 # Files from a downloaded ZIP carry the Mark-of-the-Web; clear it so Windows does not block the scripts and tools.
@@ -49,7 +52,7 @@ function Unblock-Tree {
 }
 
 function Test-Private {
-    if (-not (Test-Path $pyExe)) { return $false }
+    if (-not (Test-Path -LiteralPath $pyExe)) { return $false }
     try {
         & $pyExe -c "import numpy, lz4, zstandard, PIL, unicorn, capstone, Crypto" 2>$null | Out-Null
         return $LASTEXITCODE -eq 0
@@ -61,7 +64,7 @@ function Test-Private {
 # rewrote): .NET's ZipFile instead. (If PowerShell still fails, the launcher makes the private Python itself:
 # Installer.PrepareTools -> PythonSetup.)
 function Expand-ZipFile([string]$Zip, [string]$Dest) {
-    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+    if ($Dest -notmatch '[][]' -and (Get-Command Expand-Archive -ErrorAction SilentlyContinue)) {      # ([ ] in the folder: a pattern for Expand-Archive too)
         try { Expand-Archive -LiteralPath $Zip -DestinationPath $Dest -Force; return } catch [System.Management.Automation.CommandNotFoundException] { }
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -86,18 +89,18 @@ function Get-MissingCommand($err) {
 
 function Install-Private {
     New-Item -ItemType Directory -Force $dl | Out-Null
-    if (-not (Test-Path $pyExe)) {
+    if (-not (Test-Path -LiteralPath $pyExe)) {
         $zip = Join-Path $dl "python-$pyVersion-embed-amd64.zip"
         Get-Verified $embedUrl $zip $embedSha
-        if (Test-Path $depsPy) { Remove-Item $depsPy -Recurse -Force }
+        if (Test-Path -LiteralPath $depsPy) { Remove-Item -LiteralPath $depsPy -Recurse -Force }
         New-Item -ItemType Directory -Force $depsPy | Out-Null
         Expand-ZipFile $zip $depsPy
     }
     # enable site-packages: pythonXY._pth has "#import site"
-    $pth = Get-ChildItem $depsPy -Filter 'python*._pth' | Select-Object -First 1
+    $pth = Get-ChildItem -LiteralPath $depsPy -Filter 'python*._pth' | Select-Object -First 1
     if (-not $pth) { throw 'python._pth not found in the embeddable package' }
-    $txt = (Get-Content $pth.FullName) -replace '^\s*#\s*import site', 'import site'
-    Set-Content -Path $pth.FullName -Value $txt -Encoding ASCII
+    $txt = (Get-Content -LiteralPath $pth.FullName) -replace '^\s*#\s*import site', 'import site'
+    Set-Content -LiteralPath $pth.FullName -Value $txt -Encoding ASCII
     # pip, from its pinned wheel: a wheel is a zip Python can run directly
     $whl = Join-Path $dl $pipName
     Get-Verified $pipUrl $whl $pipSha
@@ -106,12 +109,12 @@ function Install-Private {
     $site = Join-Path $depsPy 'Lib\site-packages'
     New-Item -ItemType Directory -Force $site | Out-Null
     $zipCopy = Join-Path $dl 'pip-wheel.zip'
-    Copy-Item $whl $zipCopy -Force
+    Copy-Item -LiteralPath $whl $zipCopy -Force
     Expand-ZipFile $zipCopy $site     # a wheel is a zip: unpacking it is installing pip
-    Remove-Item $zipCopy -Force
+    Remove-Item -LiteralPath $zipCopy -Force
     # The embeddable Python ignores the script's folder in sys.path (its ._pth file makes it isolated), but our scripts
     # import their neighbours. A .pth line puts the running script's folder first, as a normal Python does.
-    Set-Content -Path (Join-Path $site 'ssbu_scriptdir.pth') -Encoding ASCII -Value `
+    Set-Content -LiteralPath (Join-Path $site 'ssbu_scriptdir.pth') -Encoding ASCII -Value `
         "import sys, os; a = sys.argv[0] if sys.argv else ''; (a and os.path.isfile(a) and sys.path.insert(0, os.path.dirname(os.path.abspath(a))))"
     & $pyExe -m pip --version
     if ($LASTEXITCODE -ne 0) { throw "pip could not be installed (code $LASTEXITCODE)" }
@@ -122,7 +125,7 @@ function Install-Private {
 
 # --- the older way, kept as a fallback ---
 function Test-Python([string]$exe) {
-    if (-not $exe -or -not (Test-Path $exe)) { return $false }
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return $false }
     if ($exe -like '*\WindowsApps\*') { return $false }          # the Microsoft Store alias, not a Python
     try {
         & $exe -c "import sys, tkinter; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null | Out-Null
@@ -135,8 +138,8 @@ function Find-Python {
     try { $c += (& py -3 -c "import sys; print(sys.executable)" 2>$null) } catch {}
     try { $c += (Get-Command python.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }) } catch {}
     foreach ($root in @("$env:LOCALAPPDATA\Programs\Python", $env:ProgramFiles, 'C:\')) {
-        if (Test-Path $root) {
-            $c += Get-ChildItem $root -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
+        if (Test-Path -LiteralPath $root) {
+            $c += Get-ChildItem -LiteralPath $root -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
                   Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'python.exe' }
         }
     }
@@ -162,9 +165,9 @@ function Start-Fallback {
             exit 1
         }
     }
-    Set-Content -Path (Join-Path $repo 'build\python_path.txt') -Value $py -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $repo 'build\python_path.txt') -Value $py -Encoding ASCII
     $pyw = Join-Path (Split-Path -Parent $py) 'pythonw.exe'
-    if (-not (Test-Path $pyw)) { $pyw = $py }
+    if (-not (Test-Path -LiteralPath $pyw)) { $pyw = $py }
     if (-not $NoLaunch) { Start-Process -FilePath $pyw -ArgumentList "`"$repo\scripts\installer_gui.py`"" -WorkingDirectory $repo }
 }
 
@@ -177,7 +180,7 @@ try {
         catch { Write-Host "Private Python install failed: $($_.Exception.Message)$(Get-MissingCommand $_)"; Write-Host 'Trying a Python already on this PC instead ...' }
     }
     if ($ok) {
-        Set-Content -Path (Join-Path $repo 'build\python_path.txt') -Value $pyExe -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $repo 'build\python_path.txt') -Value $pyExe -Encoding ASCII
         if (-not $NoLaunch) {
             Start-Process -FilePath 'powershell.exe' -WorkingDirectory $repo -WindowStyle Hidden -ArgumentList @(
                 '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$repo\scripts\installer_window.ps1`"")

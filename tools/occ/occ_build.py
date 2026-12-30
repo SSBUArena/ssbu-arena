@@ -76,7 +76,7 @@ def code_text(folder=HERE, env=None):
     """What the switch adds to the DLL's game code (tools/lifter/game_code.py): our compiler, the hot list, the count."""
     env = os.environ if env is None else env
     hot = env.get('RECOMP_OCC_LIST')
-    lists = [hot] if hot else sorted(glob.glob(os.path.join(folder, 'hot', '*.txt')))
+    lists = [hot] if hot else sorted(glob.glob(os.path.join(glob.escape(folder), 'hot', '*.txt')))      # (escape: a folder named "... [NSZ]" is no pattern)
     return '%s count=%s refuse=%s' % (_digest([os.path.join(folder, n) for n in TOOLS[:-1]] + lists), env.get('RECOMP_OCC_COUNT', '0'), env.get('RECOMP_OCC_REFUSE', ''))
 
 
@@ -324,7 +324,7 @@ def lift(jobs):
     entries = {'main': None, **{e['name']: e for e in json.load(open(os.path.join(RO, 'nro_map.json')))}}
     common = _digest([os.path.join(HERE, n) for n in TOOLS] + [os.path.join(WORK, n) for n in LIFTERS] +
                      [os.path.join(WORK, n) for n in game_code.closure(WORK, game_code.DLL_HEADERS)]) + repr((f_main, f_nro, count) + (('no game fixes',) if os.environ.get('RECOMP_GAME_FIXES') == '0' else ()))
-    main_file = glob.glob(os.path.join(os.environ['RECOMP_BIN'], 'main.elf'))[0]
+    main_file = os.path.join(os.environ['RECOMP_BIN'], 'main.elf')
     refuse = left_list()
     for part in os.environ.get('RECOMP_OCC_REFUSE', '').split(';'):
         if ':' in part:

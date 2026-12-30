@@ -4,9 +4,11 @@
 
 Checks: a second build of a folder waits until the first has ended, also when the first is killed, and what a build starts does not wait; a failed step's
 reason is on the first line of its error, which install.py gives to the launcher; the lift tries once more after a damaged list of the script modules or a
-compiler DLL that cannot be loaded, and only then."""
+compiler DLL that cannot be loaded, and only then; our compiler's part of the game code's name is the same in a folder with [ ] in its name (0.2.95 stopped at
+the lift there, IndexError)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,6 +98,17 @@ def main():
         m = install.re.match(r'\s*FAILED at step (\w+): (.*)', 'FAILED at step lift: ' + e.splitlines()[0])
         check("... and in what the launcher's error keeps of it", 'no such thing' in m.group(2)[:400])
         setup.build_env, setup.step_modules = build_env, step_modules
+
+        occ = os.path.join(HERE, '..', 'tools', 'occ')
+        sys.path.insert(0, occ)
+        os.environ.setdefault('RECOMP_BIN', d)
+        import occ_build
+        there = os.path.join(d, 'Game [NSZ]', 'occ')
+        shutil.copytree(occ, there, ignore=shutil.ignore_patterns('__pycache__'))
+        a, b = occ_build.code_text(occ, {}), occ_build.code_text(there, {})
+        check('the game code has the same name in a folder with [ ]', a == b, (a, b))
+        text = open(os.path.join(occ, 'occ_build.py'), encoding='utf-8').read()
+        check('no other pattern on a whole path in occ_build.py', all('glob.escape' in l for l in text.splitlines() if 'glob.glob(' in l))
     print('ALL OK' if not fails else '%d FAILED' % fails)
     return bool(fails)
 
