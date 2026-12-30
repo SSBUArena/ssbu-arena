@@ -879,7 +879,7 @@ int nnalbum_selftest(Ctx *c) {
     char saved_dir[MAX_PATH], tmp[MAX_PATH], pattern[MAX_PATH];
     strcpy(saved_dir, g_album_dir);
     GetTempPathA(MAX_PATH, tmp);
-    snprintf(g_album_dir, MAX_PATH, "%sssbu_album_selftest", tmp);
+    snprintf(g_album_dir, MAX_PATH, "%sssbu_album_selftest_%lu", tmp, (unsigned long)GetCurrentProcessId());
     uint8_t *px = malloc(1280 * 720 * 4);
     for (int i = 0; i < 1280 * 720; i++) { px[i * 4] = (uint8_t)i; px[i * 4 + 1] = (uint8_t)(i >> 8); px[i * 4 + 2] = (uint8_t)(i >> 16); px[i * 4 + 3] = 0xff; }
     c->x[0] = P(px); c->x[1] = 1280 * 720 * 4; c->x[2] = 0; c->x[3] = 0; album_SaveScreenshot(c);

@@ -1223,7 +1223,7 @@ int nnpad_selftest(const NnHidHooks *h) {
     SDL_JoystickID id[10];
     SDL_Joystick *js[10];
     uint64_t btn; int32_t st[4]; uint32_t attr;
-    GetTempPathA(MAX_PATH, path); strcat(path, "ssbu_pad_selftest\\controllers.ini");
+    GetTempPathA(MAX_PATH - 64, path); snprintf(path + strlen(path), 64, "ssbu_pad_selftest_%lu\\controllers.ini", (unsigned long)GetCurrentProcessId());      /* (0.2.96) its own: with one for all, two tests at the same time rewrote each other's file and both failed */
     make_dirs(path);
     DeleteFileA(path);
     _putenv_s("SSBU_CONFIG", path);
@@ -1789,6 +1789,7 @@ int nnpad_selftest(const NnHidHooks *h) {
     settle();
     check(h->style(0) == 0 && h->style(7) == 0, "all pads detached: no player present");
     h->test_mode(0);
+    DeleteFileA(path); { char *s = strrchr(path, '\\'); if (s) { *s = 0; RemoveDirectoryA(path); } }
     printf("pad self-test: %d passed, %d failed\n", g_t_pass, g_t_fail);
     printf("PAD SELFTEST %s (%d/%d)\n", g_t_fail ? "FAILED" : "PASSED", g_t_pass, g_t_pass + g_t_fail);
     return g_t_fail;
