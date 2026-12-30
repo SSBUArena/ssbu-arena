@@ -2812,12 +2812,41 @@ static int pcs_plan_next(void) {                   /* -1: nothing left (cannot b
     return r;
 }
 #endif
+#ifdef _WIN32
+/* The order in which the workers take the list. The driver compiles a stage once and gives it to every pipeline that has it, but in the list's own order
+ * the entries of one vertex stage follow each other: several workers asked for the same stage at the same time, one compiled it, the others waited (AMD,
+ * RX 6800 XT, 10 workers: a third of their time). Now: the first entry of every vertex stage, those with a fragment stage not met yet before the others;
+ * then the second entry of each, and so on. The same entries, each once. SSBU_VK_LIST_ORDER=0: the list's own order, as before. */
+typedef struct { uint64_t h; int i, n, seen; } SeedOrd;
+static int seed_ord_h(const void *a, const void *b) { const SeedOrd *x = a, *y = b; return x->h != y->h ? (x->h < y->h ? -1 : 1) : x->i - y->i; }
+static int seed_ord_fh(const void *a, const void *b) { const SeedOrd *x = a, *y = b; return x->h != y->h ? (x->h < y->h ? -1 : 1) : x->n != y->n ? x->n - y->n : x->i - y->i; }
+static int seed_ord_n(const void *a, const void *b) { const SeedOrd *x = a, *y = b; return x->n != y->n ? x->n - y->n : x->seen != y->seen ? x->seen - y->seen : x->i - y->i; }
+static SeedOrd *seed_order(void) {                 /* NULL: as it stands (the caller frees it) */
+    const char *e = getenv("SSBU_VK_LIST_ORDER");
+    SeedOrd *o = (e && e[0] == '0') ? NULL : malloc((size_t)g_seed_n * sizeof *o);
+    if (!o) return NULL;
+    for (int i = 0; i < g_seed_n; i++) { o[i].h = g_seed_pr[i].vs_h; o[i].i = i; o[i].n = o[i].seen = 0; }
+    qsort(o, (size_t)g_seed_n, sizeof *o, seed_ord_h);
+    for (int i = 1; i < g_seed_n; i++) if (o[i].h == o[i - 1].h) o[i].n = o[i - 1].n + 1;
+    for (int i = 0; i < g_seed_n; i++) o[i].h = g_seed_pr[o[i].i].fs_h;
+    qsort(o, (size_t)g_seed_n, sizeof *o, seed_ord_fh);
+    for (int i = 1; i < g_seed_n; i++) o[i].seen = o[i].h == o[i - 1].h;
+    qsort(o, (size_t)g_seed_n, sizeof *o, seed_ord_n);
+    return o;
+}
+#endif
 static void seed_queue_all(void) {                 /* g_sh_lock held */
     int kind = 9;
 #ifdef __APPLE__
     if (pcs_plan()) kind = 10;
 #endif
+#ifdef _WIN32
+    SeedOrd *so = seed_order();
+    for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = kind; j->cont = so ? so[i].i : i; j->prep = 2; job_push_prep(j); }
+    free(so);
+#else
     for (int i = 0; i < g_seed_n; i++) { Job *j = calloc(1, sizeof *j); j->kind = kind; j->cont = i; j->prep = 2; job_push_prep(j); }
+#endif
 }
 /* (amd-start-hold) prep_main of a PREPARED start, once the start's shader loading is over (SSBU_VK_SEED_LATE=1): the seed's
  * pipelines as background jobs of the preparation queue, behind everything else. pw_stage's table of loads is freed by
@@ -3310,6 +3339,10 @@ static void prewarm_start(void) {
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     g_pw_nthread = (int)si.dwNumberOfProcessors - 2;
+#ifdef _WIN32
+    {   const char *o = getenv("SSBU_PREPARE_ONLY"), *w = getenv("SSBU_VK_PREP_ALL");      /* the hidden preparation draws nothing: every processor (11 % less time, 12 against 10). SSBU_VK_PREP_ALL=0: as before */
+        if (o && atoi(o) && !(w && w[0] == '0')) g_pw_nthread += 2; }
+#endif
     if (g_pw_nthread < 1) g_pw_nthread = 1;
     if (g_pw_nthread > 16) g_pw_nthread = 16;
     if (getenv("SSBU_VK_WORKERS") && atoi(getenv("SSBU_VK_WORKERS")) > 0 && atoi(getenv("SSBU_VK_WORKERS")) <= 16) g_pw_nthread = atoi(getenv("SSBU_VK_WORKERS"));

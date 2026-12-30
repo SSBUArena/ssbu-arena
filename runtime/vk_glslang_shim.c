@@ -58,20 +58,19 @@ __declspec(dllexport) void ssbu_spirv_slim(uint32_t *words, size_t *count) {    
 #endif
 __declspec(dllexport) void ssbu_spirv_free(uint32_t *words) { free(words); }
 
-/* The two short cuts below: macOS always, Linux unless SSBU_GLSLANG_LONG=1 (430 programs, i5-7400: 49.5 -> 26.5 ms each, every
- * SPIR-V the same byte for byte), Windows not yet. */
+/* The two short cuts below: macOS always, Linux and Windows unless SSBU_GLSLANG_LONG=1 (430 programs, i5-7400: 49.5 -> 26.5 ms
+ * each, every SPIR-V the same byte for byte). */
 static int shim_short(void) {
-#if defined(__APPLE__)
+#ifdef __APPLE__
     return 1;
-#elif defined(__linux__)
+#else
     static volatile int v = -1;
     if (v < 0) { const char *e = getenv("SSBU_GLSLANG_LONG"); v = !(e && *e == '1'); }
     return v;
-#else
-    return 0;
 #endif
 }
-/* The SPIR-V made smaller (spirv_simplify.h). Linux: on, SSBU_SPV_SIMPLE=0 off; elsewhere only with SSBU_SPV_SIMPLE=1. */
+/* The SPIR-V made smaller (spirv_simplify.h). Linux: on, SSBU_SPV_SIMPLE=0 off; elsewhere only with SSBU_SPV_SIMPLE=1 (AMD's Windows driver takes 2.2
+ * times as long with it: 4,821 pipelines in 242 s instead of 108, RX 6800 XT). */
 static int shim_simple(void) {
     static volatile int v = -1;
     if (v < 0) {
@@ -106,7 +105,7 @@ __declspec(dllexport) int ssbu_glsl_to_spirv(int stage, const char *src, uint32_
     glslang_shader_t *sh = glslang_shader_create(&in);
     glslang_program_t *pr = NULL;
     if (!sh) { if (log) snprintf(log, log_size, "glslang_shader_create failed"); return 0; }
-    /* macOS, Linux: the parser preprocesses too: once is enough (a quarter of the time); the same SPIR-V, byte for byte */
+    /* the parser preprocesses too: once is enough (a quarter of the time); the same SPIR-V, byte for byte */
     if (shim_short()) glslang_shader_set_preprocessed_code(sh, src);
     if ((!shim_short() && !glslang_shader_preprocess(sh, &in)) || !glslang_shader_parse(sh, &in)) {
         if (log) snprintf(log, log_size, "%s%s", glslang_shader_get_info_log(sh), glslang_shader_get_info_debug_log(sh));
