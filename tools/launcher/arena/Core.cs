@@ -910,6 +910,25 @@ namespace Arena
             return ArenaMenuFiles(out string why) ? null : why;
         }
 
+        static int menuRegionTried = -1;
+        /// <summary>(0.2.95) the menu is there but its texts are of another language than the one the game will show (its marker's region):
+        /// made again (EnsureArenaMenu), once for each language in this run; one that cannot be made again is still used</summary>
+        static bool ArenaMenuOtherLanguage(out string why)
+        {
+            why = null;
+            try
+            {
+                string marker = Path.Combine(ArenaMenuDir, "arena_menu.json");
+                if (!File.Exists(marker)) return false;
+                var m = Regex.Match(File.ReadAllText(marker), "\"region\"\\s*:\\s*(\\d+)");
+                int now = MenuRegion();
+                if (!m.Success || int.Parse(m.Groups[1].Value) == now || now == menuRegionTried) return false;
+                why = "made for another language (message file " + m.Groups[1].Value + ", now " + now + ")";
+                return true;
+            }
+            catch { return false; }
+        }
+
         static readonly object menuLock = new object();
         static string menuFailedWhy;            // (fix/launcher-0277) the last failure's reason and time (EnsureArenaMenu's cap)
         static DateTime menuFailedAt;
@@ -921,11 +940,12 @@ namespace Arena
         {
             lock (menuLock)
             {
-                if (ArenaMenuOk) return true;
-                if (Environment.GetEnvironmentVariable("SSBU_ARENA_MENU_AUTO") == "0") { Updater.Log("arena menu: not complete (" + ArenaMenuOffReason() + "); SSBU_ARENA_MENU_AUTO=0, not made"); return false; }
+                string otherLang = null;
+                if (ArenaMenuOk && !ArenaMenuOtherLanguage(out otherLang)) return true;
+                if (Environment.GetEnvironmentVariable("SSBU_ARENA_MENU_AUTO") == "0") { Updater.Log("arena menu: not complete (" + (ArenaMenuOffReason() ?? otherLang) + "); SSBU_ARENA_MENU_AUTO=0, not made"); return otherLang != null; }
                 if (!LightArc && !CompetitiveThere()) MakeCompetitive();
                 HasCompetitive = CompetitiveThere(); Competitive = LightArc || HasCompetitive;
-                string before = ArenaMenuOffReason();
+                string before = ArenaMenuOffReason() ?? otherLang;
                 if (before == null) return true;
                 // (fix/launcher-0277) SSBU_ARENA_MENU_RETRY_CAP=0: as 0.2.76, tried (and logged) at every file check. Otherwise not in a
                 // folder without SSBU Arena (nothing to make it with: 54 "FAILED" lines in 9 minutes, 0.2.74, a folder with a game exe
@@ -940,15 +960,21 @@ namespace Arena
                     return false;
                 }
                 menuVersionTried = true;
-                bool ok = Competitive && MakeArenaMenu();
+                menuRegionTried = MenuRegion();
+                bool ok = Competitive && MakeArenaMenu(menuRegionTried);
                 string after = ArenaMenuOffReason();
+                if (after == null && !ok && otherLang != null)      // (0.2.95) the menu of before is used, in its language
+                {
+                    Updater.Log("arena menu: was " + otherLang + "; NOT made again, used as it is, see " + Path.Combine(Build, @"logs\arena_menu.log"));
+                    return true;
+                }
                 Updater.Log("arena menu: was " + before + "; made again here: " + (after == null ? "OK" : "FAILED (" + after + "), see " + Path.Combine(Build, @"logs\arena_menu.log")));
                 if (after != null) { menuFailedWhy = after; menuFailedAt = DateTime.UtcNow; } else menuFailedWhy = null;
                 return ok && after == null;
             }
         }
 
-        static bool MakeArenaMenu()
+        static bool MakeArenaMenu(int region)
         {
             try
             {
@@ -957,7 +983,7 @@ namespace Arena
                 if (py == null || !File.Exists(py) || !File.Exists(script)) { Updater.Log("arena menu: no python or menu tool in " + Repo); return false; }
                 if (!ArcThere(arc)) { Updater.Log("arena menu: no data.arc (" + (arc ?? "no dump in state.json") + ")"); return false; }
                 Directory.CreateDirectory(Path.Combine(Build, "logs"));
-                var psi = new ProcessStartInfo(py, "-u \"" + script + "\" --out \"" + ArenaMenuDir + "\" --build \"" + Build + "\" --arc \"" + arc + "\"")
+                var psi = new ProcessStartInfo(py, "-u \"" + script + "\" --out \"" + ArenaMenuDir + "\" --build \"" + Build + "\" --arc \"" + arc + "\" --region " + region)
                 { WorkingDirectory = Repo, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
                 using (var p = Process.Start(psi))
                 {
@@ -967,10 +993,33 @@ namespace Arena
                     if (!done) { try { p.Kill(); } catch { } p.WaitForExit(5000); }
                     File.WriteAllText(Path.Combine(Build, @"logs\arena_menu.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + psi.FileName + " " + psi.Arguments + "\r\n"
                         + outp.Result + err.Result + "\r\nexit " + (done ? p.ExitCode.ToString() : "timeout") + "\r\n");
-                    return done && p.ExitCode == 0;
+                    if (done && p.ExitCode == 0) { MenuRelist(); return true; }
+                    return false;
                 }
             }
             catch (Exception e) { Updater.Log("arena menu: " + e.Message); return false; }
+        }
+
+        /// <summary>(0.2.95) the menu's lines of build\files.sha256 (scripts/verify.py) after it was made again here: else the next
+        /// "Check and repair" took its files for changed ones</summary>
+        static void MenuRelist()
+        {
+            try
+            {
+                string list = Path.Combine(Build, "files.sha256");
+                if (!File.Exists(list)) return;
+                var lines = File.ReadAllLines(list).Where(l => !(l.Split(new[] { ' ' }, 3).LastOrDefault() ?? "").StartsWith("characters/arena_menu/")).ToList();
+                using (var h = System.Security.Cryptography.SHA256.Create())
+                    foreach (var f in Directory.GetFiles(ArenaMenuDir, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                    {
+                        byte[] b = File.ReadAllBytes(f);
+                        lines.Add(string.Concat(h.ComputeHash(b).Select(x => x.ToString("x2"))) + " " + b.Length + " " + f.Substring(Build.TrimEnd('\\').Length + 1).Replace('\\', '/'));
+                    }
+                File.WriteAllText(list + ".tmp", string.Join("\n", lines) + "\n", new UTF8Encoding(false));
+                File.Copy(list + ".tmp", list, true);
+                File.Delete(list + ".tmp");
+            }
+            catch (Exception e) { Updater.Log("arena menu: the files' list was not updated: " + e.Message); }
         }
 
         public static List<Check> CheckFiles(out List<string> missingCodecs)
@@ -984,7 +1033,7 @@ namespace Arena
             bool arc = RomFS != null && (File.Exists(Path.Combine(RomFS, "data.arc")) || File.Exists(Path.Combine(RomFS, "data.arcp")) || File.Exists(Path.Combine(RomFS, "data.arcl")));
             r.Add(new Check(arc, arc ? "Game data (" + (LightArc ? "light archive" : SharedArc ? "shared with OpenSmash Ultimate" : "data.arc") + ")" : "data.arc not found (RomFS of the dump)"));
             // (0.2.50) without Arena's menu the game starts as the original game (original menu, full stats overlay): never silently
-            if (!ArenaMenuOk) EnsureArenaMenu();      // (0.2.50) made here (this runs in the background) when missing or incomplete
+            EnsureArenaMenu();      // (0.2.50) made here (this runs in the background) when missing or incomplete
             r.Add(ArenaMenuOk ? new Check(true, "Arena menu") : new Check(false, ArenaMenuMissingText));
             bool vk = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "vulkan-1.dll"));
             r.Add(new Check(vk, vk ? "Vulkan" : "Vulkan not found: update the graphics driver"));
@@ -1349,6 +1398,26 @@ namespace Arena
             }
         }
 
+        /// <summary>(0.2.95) this start comes from OpenSmash Ultimate's launcher (OsPlay.cs, OsActions.cs)</summary>
+        public static bool FromOpenSmash;
+        /// <summary>(0.2.95, GameLanguage.cs) the language chosen in the game's own menu (graphics.ini), null = auto</summary>
+        static string OwnLanguage() => GameLanguage.Known(Get(ReadIni(GfxIni), "language"));
+        /// <summary>(0.2.95) the language the game is given from OpenSmash Ultimate's settings; null: one is chosen in Arena, or none there,
+        /// or this Arena was neither installed nor started from OpenSmash</summary>
+        static string OpenSmashLanguage()
+        {
+            try
+            {
+                if (OwnLanguage() != null) return null;
+                string from = Arena.SharedData.LinkedFrom();
+                if ((from == null || !Directory.Exists(from)) && FromOpenSmash) from = Arena.SharedData.FindOpenSmash();
+                return GameLanguage.OfOpenSmash(from);
+            }
+            catch { return null; }
+        }
+        /// <summary>(0.2.95) the message file the Arena menu must be made from: the language the game will show</summary>
+        static int MenuRegion() => GameLanguage.Region(OwnLanguage() ?? OpenSmashLanguage(), GameLanguage.InSave(Saves), System.Globalization.CultureInfo.CurrentUICulture.Name);
+
         /// <summary>what every start of the game gets, a match or the shader preparation</summary>
         internal static void GameEnv(System.Collections.Specialized.StringDictionary env)      // (0.2.58: internal, Bench.cs)
         {
@@ -1359,6 +1428,8 @@ namespace Arena
             env["SSBU_LAUNCHER"] = Updater.Current.ToString(3);      // (0.2.50) the game logs whether the launcher started it (runtime/competitive.c)
             env["SSBU_USERDATA"] = Saves;
             env["SSBU_FONTS"] = Fonts;
+            string lang = OpenSmashLanguage();
+            if (lang != null && string.IsNullOrEmpty(env["SSBU_LANGUAGE"])) env["SSBU_LANGUAGE"] = lang;      // (0.2.95) GameLanguage.cs; also for the start that makes the save
             if (GcSwitch) env["SSBU_GC_SWITCH"] = "1";      // opt-in (Settings > Controllers): off leaves it as the environment has it, the game default is off
             env["SSBU_LOOSE_FILES"] = Competitive ? "1" : "0";      // build\characters\competitive (runtime/loose_files.c)
             if (!Telemetry) env["SSBU_RB_TELEMETRY"] = "0";      // (rb-delay-telemetry) the game writes no match line (runtime/rb_tel.h)

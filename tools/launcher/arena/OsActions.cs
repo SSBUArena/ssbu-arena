@@ -59,6 +59,7 @@ namespace Arena
         public static int Run(OsArgs a)
         {
             o = new OsOut(a.StatusFile);
+            Core.FromOpenSmash = true;
             string op = a.Mode == OsMode.Uninstall ? "uninstall" : a.ActionName;
             try
             {

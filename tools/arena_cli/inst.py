@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import game_language
 import host
 import save
 import settings
@@ -344,9 +345,46 @@ class Install:
             env['SSBU_STAGE_BG'] = 'off' if bg == 'black' else 'custom'
         modes = [m for m, k in (('local', 'record_local'), ('mm', 'record_ranked'), ('ldn', 'record_rooms'), ('arena', 'record_arena')) if s.get(k) == 'true']
         env.update(SSBU_REPLAY_MODES=','.join(modes), SSBU_REPLAY_STATE='1' if modes else '0')
+        lang = self.opensmash_language()
+        if lang and not env.get('SSBU_LANGUAGE'):
+            env['SSBU_LANGUAGE'] = lang                                # (0.2.95) game_language.py; also for the start that makes the save
         env.update(more)
         host.game_env(env, self.work)
         return env
+
+    def own_language(self):
+        """the language chosen in the game's own menu, None = auto"""
+        return game_language.known(settings.ini_get(os.path.join(self.data, 'config', settings.GFX), None, 'language'))
+
+    def opensmash_language(self):
+        """the language chosen in OpenSmash Ultimate, None when one is chosen in Arena or none there"""
+        return None if self.own_language() else game_language.of_opensmash(self.mark.get('shared_from'))
+
+    def menu_region(self):
+        """the message file the Arena menu must be made from"""
+        tag = next((v for v in map(os.environ.get, ('LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG')) if v and v not in ('C', 'POSIX')), '')
+        return game_language.region(self.own_language() or self.opensmash_language(), game_language.in_save(self.settings.saves()),
+                                    re.split('[.:@]', tag)[0].replace('_', '-'))                      # (as runtime/plat_posix.c locale_tag)
+
+    def menu_other_language(self):
+        """the menu that is there has the texts of another language than the one the game will show (its marker's region)"""
+        made = read_json(os.path.join(self.build, 'characters', 'arena_menu', 'arena_menu.json')).get('region')
+        return made is not None and made != self.menu_region()
+
+    def relist(self, folder):
+        """the files' list after this folder's files were made again (write_list, for them alone)"""
+        path = os.path.join(self.build, 'files.sha256')
+        try:
+            with open(path, encoding='utf-8') as f:
+                lines = [x for x in f.read().splitlines() if not x.split(' ', 2)[-1].startswith(folder + '/')]
+        except OSError:
+            return
+        for d, dirs, files in os.walk(os.path.join(self.build, folder)):
+            dirs.sort()
+            for n in sorted(files):
+                p = os.path.join(d, n)
+                lines.append('%s %d %s' % (sha256(p), os.path.getsize(p), os.path.relpath(p, self.build)))
+        write_text(path, '\n'.join(lines) + '\n')
 
     def start(self, env, line, **how):
         """the game run to its end; -> its exit code"""

@@ -231,6 +231,7 @@ def play(a, out):
         it.settings.before_play()
         if not it.make_save(out.note):
             out.info('the save file could not be made before the start: the game makes it now')
+        setup_run.menu_language(it, setup_run.Tools(it, a.tools), out.note)
     ui = {} if menu or it.menu_missing() else {'SSBU_COMPETITIVE_UI': '1', 'SSBU_MENU': '1'}
     if not it.shaders_ready():
         ui['SSBU_VK_PREPARE'] = 'background'                                        # no preparation in the game's window: they are made behind the menus
@@ -300,6 +301,7 @@ def action(a, out):
         out.progress('finish', 'Preparing the save file')                           # (in seconds now that the shaders are there)
         if not it.make_save(out.note):
             out.info('the save file could not be made now: the game makes it at its first start')
+        setup_run.menu_language(it, setup_run.Tools(it, a.tools), out.note)
     elif a.action == 'delete-shaders':
         out.progress('shaders', 'Deleting the prepared shaders')
         shutil.rmtree(it.shader_cache(), ignore_errors=True)

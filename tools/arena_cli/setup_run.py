@@ -478,11 +478,24 @@ def build(it, tools, out, bar, jobs, nice):
     return state['deferred']
 
 
+def menu_language(it, tools, note):
+    """the menu made again when the language of the game changed (in OpenSmash Ultimate, or in the game's own menu): a few seconds.
+    One that cannot be made again is used as it is"""
+    if it.menu_missing() or not it.menu_other_language():
+        return
+    out, region = os.path.join(it.build, 'characters', 'arena_menu'), it.menu_region()
+    if inst.run([tools.python, 'tools/ui/prepare_menu_classic.py', '--arc', os.path.join(it.dump, 'romfs', 'data.arc'), '--out', out,
+                 '--build', it.build, '--region', str(region)], note, env=tools.env(), cwd=it.tree) != 0:
+        return note("the menu could not be made again for the game's language: used as it is")
+    it.relist('characters/arena_menu')
+    note("the menu was made again for the game's language (message file %d)" % region)
+
+
 def make_menu(it, tools, note, nice=0):
     """SSBU Arena's rules and its menu, from the player's own game files"""
     chars, arc = os.path.join(it.build, 'characters'), os.path.join(it.dump, 'romfs', 'data.arc')
     for cmd in (['tools/competitive/make_competitive.py', '--arc', arc, '--out', chars],
-                ['tools/ui/prepare_menu_classic.py', '--arc', arc, '--out', os.path.join(chars, 'arena_menu'), '--build', it.build]):
+                ['tools/ui/prepare_menu_classic.py', '--arc', arc, '--out', os.path.join(chars, 'arena_menu'), '--build', it.build, '--region', str(it.menu_region())]):
         if inst.run([tools.python] + cmd, note, env=tools.env(), cwd=it.tree, nice=nice) != 0:
             raise Stop(31, "SSBU Arena's menu could not be made (%s; see the log)" % cmd[0], step='menu')
 

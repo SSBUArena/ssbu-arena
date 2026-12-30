@@ -59,6 +59,7 @@ namespace Arena
         public static int Run(OsArgs a)
         {
             o = new OsOut(null);
+            Core.FromOpenSmash = true;
             try
             {
                 if (a.Error != null) { o.Emit(OsProtocol.Error2(OsCode.BadArguments, a.Error)); return (int)OsCode.BadArguments; }

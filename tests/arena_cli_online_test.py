@@ -208,7 +208,7 @@ class Play(unittest.TestCase):
         it = types.SimpleNamespace(
             root=d, tree=REPO, build=os.path.join(d, 'build'), dump=d, work=d, exe=os.path.join(d, 'build', 'work', 'ssbu_native'), mark={}, info={'version': '1.0', 'commit': 'c'},
             settings=settings.Settings(os.path.join(d, 'data', 'config'), os.path.join(d, 'data', 'saves')), path=lambda *p: os.path.join(d, *p),
-            has_online=lambda: self.online, check_files=lambda: [], menu_missing=lambda: False, link=lambda name: d, shaders_ready=lambda: True, shaders_state=lambda: 'ready', make_save=lambda note: True,
+            has_online=lambda: self.online, check_files=lambda: [], menu_missing=lambda: False, menu_other_language=lambda: False, link=lambda name: d, shaders_ready=lambda: True, shaders_state=lambda: 'ready', make_save=lambda note: True,
             game_env=lambda show, **more: dict(os.environ, **more), start=lambda env, line, **how: self.game(env, line, **how))
         self.it, self.kirby = it, os.path.join(d, 'loading_kirby.png')            # (work is d here)
         with open(self.kirby, 'wb') as f:
