@@ -4465,8 +4465,9 @@ int net_ping_overlay(int *ms, int max);                 /* net_relay.c: the same
 int net_ping_match(void), net_ping_steady(void);        /* net_relay.c: a rollback match runs; SSBU_PING_STEADY */
 int net_ping_delay(void);                              /* net_relay.c: (0.2.52) the rollback match's input delay in frames, 0 = none */
 /* 2026-10-19: drawn the way fighting games show it next to the player (the owner's picture): a signal icon of four
- * bars and the number, both in the colour of the quality (green up to 60 ms, yellow up to 120, red above, or no answer),
- * with a dark outline; bars lit: 4 up to 40 ms, 3 up to 80, 2 up to 130, else 1. */
+ * bars and the number, both in the colour of the quality (green up to 30 ms, yellow up to 60, red above, or no answer),
+ * with a dark outline; bars lit: 4 up to 20 ms, 3 up to 40, 2 up to 65, else 1.
+ * (0.2.96) the number is one's own leg, half of what it was: so are the steps, and a colour says what it said before. */
 static void ovl_rect(uint32_t index, int x0, int y0, int x1, int y1, int layer) {
     int W = (int)V.extent.width, H = (int)V.extent.height;
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > W) x1 = W; if (y1 > H) y1 = H;
@@ -4489,7 +4490,7 @@ static void ldn_ping_text(uint32_t index, int x, int y, int dot, const char *t, 
 }
 static int ldn_ping_width(int dot, const char *t) { return 4 * dot + 3 * (dot * 3 / 2) + dot * 2 + (int)strlen(t) * 6 * dot; }      /* icon + gap + text */
 static void ldn_ping_item(uint32_t index, int x, int y, int dot, int ms) {    /* (x, y): top left; the icon is 7 dots high, as the text */
-    int layer = ms < 0 ? 4 : ms <= 60 ? 2 : ms <= 120 ? 3 : 4, lit = ms < 0 ? 0 : ms <= 40 ? 4 : ms <= 80 ? 3 : ms <= 130 ? 2 : 1;
+    int layer = ms < 0 ? 4 : ms <= 30 ? 2 : ms <= 60 ? 3 : 4, lit = ms < 0 ? 0 : ms <= 20 ? 4 : ms <= 40 ? 3 : ms <= 65 ? 2 : 1;
     int bw = dot, gap = dot / 2 > 1 ? dot / 2 : 1, o = dot / 2 > 1 ? dot / 2 : 1, H7 = 7 * dot;
     for (int i = 0; i < 4; i++) {
         int bx = x + i * (bw + gap), bh = H7 * (i + 1) / 4;
