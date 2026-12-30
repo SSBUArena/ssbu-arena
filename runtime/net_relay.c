@@ -2043,11 +2043,13 @@ static void mp_pong_tail(const uint8_t *p) {               /* the PONG's last 7 
 static volatile LONG64 g_seek_wish;                         /* until when (ms_now) the last wish holds; 0: none */
 static void mp_again(const uint8_t *p) {
     static int last; if (p[0] != 'M' || p[1] != 'S' || p[2] != 1 || !p[3] || p[3] == last) return;
-    last = p[3]; InterlockedExchange64(&g_seek_wish, (LONG64)ms_now() + 8000); say("search: the lobby asks to search again (another player waits alone too)");
+    last = p[3]; InterlockedExchange64(&g_seek_wish, (LONG64)ms_now() + 15000); say("search: the lobby asks to search again (another player waits alone too, or the opponent left)");
 }
 int net_seek_again(int done) { int on = g_seek_wish && ms_now() < (uint64_t)g_seek_wish; if (done || !on) InterlockedExchange64(&g_seek_wish, 0); return on; }
+static volatile LONG64 g_left_until; void net_left_say(void) { InterlockedExchange64(&g_left_until, (LONG64)ms_now() + 10000); say("search: the opponent left, a new search"); }      /* the player reads it for 10 s */
 int net_maxping_text(char *out, size_t n) {                /* what a searching player reads; 0 = nothing (menu.cpp) */
-    uint64_t t = ms_now(); if (!mp_searching(t) || !g_joined) return 0;
+    uint64_t t = ms_now(); if (t < (uint64_t)g_left_until) { snprintf(out, n, "Your opponent left. Searching for a new one..."); return 1; }
+    if (!mp_searching(t) || !g_joined) return 0;
     long l = g_mp_left - (long)((t - (uint64_t)g_mp_heard) / 1000); if (l < 0) l = 0;
     snprintf(out, n, "Max ping %ld: opens to everyone in %ld:%02ld", (long)g_mp_force, l / 60, l % 60); return 1;
 }

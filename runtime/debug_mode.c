@@ -2011,17 +2011,19 @@ static void padscr_hook(Ctx *c, void *user) {
 /* (0.2.96, 30/12) The online session's step, once a frame. A player alone in its waiting room searches again by the game's own clock: + 0x26a50 = after how
  * many seconds (its setting 1199, 120), + 0x26a48 = since when, and only while nobody else is there (+ 0xa000: a bit for each player) and nothing is
  * under way (+ 0x30, + 0x60, + 0x70). That happens once: the second room's clock is never set. Two players could so wait for ever, each in its own room.
- * When the lobby asks for it (net_relay.c mp_again), the clock is set as if its time were over: the step itself then does the rest, as ever. */
+ * When the lobby asks for it (net_relay.c mp_again), the clock is set as if its time were over: the step itself then does the rest, as ever.
+ * It asks too, once, when the opponent goes away after a match ("Rematch?"): who stayed read nothing and waited; now a line says it (net_left_say). */
 static ImportFn g_orig_seekstep;
 static void seek_again_hook(Ctx *c, void *user) {
-    (void)user; int net_seek_again(int done); uint64_t m = c->x[0]; static int test = -1, room_f; static uint64_t since;
+    (void)user; int net_seek_again(int done); uint64_t m = c->x[0]; static int test = -1, room_f, two; static uint64_t since;
     if (test < 0) { const char *e = getenv("SSBU_TEST_SEEKAGAIN"); test = e ? atoi(e) : 0; }      /* (tests: by itself after so many seconds alone) */
+    uint32_t who = rd32(m + 0xa000), n = 0; for (uint32_t b = who; b; b &= b - 1) n++;
+    if (n > 1) two = 1;                                 /* somebody was here with this player */
     if (net_seek_again(0) || test > 0) {
-        uint32_t who = rd32(m + 0xa000), n = 0; for (uint32_t b = who; b; b &= b - 1) n++;
         int free_ = !rd64(m + 0x30) && !rd64(m + 0x60) && !rd32(m + 0x70), alone = n == 1 && free_; uint64_t t = GetTickCount64();
         if (!alone) since = 0; else if (!since) since = t;
         if (alone && (net_seek_again(0) || t - since >= (uint64_t)test * 1000)) {
-            net_seek_again(1); since = 0;
+            void net_left_say(void); net_seek_again(1); since = 0; if (two) { two = 0; net_left_say(); }
             printf("[online] alone in the waiting room (state %u, the game's own clock %u s): searches again, %d\n", rd32(m + 0x269c0), rd32(m + 0x26a50), ++room_f); fflush(stdout);
             wr32(m + 0x26a50, 1); wr64(m + 0x26a48, 1); }
     }
