@@ -530,6 +530,17 @@ static int id_supported(uint32_t id) {
 }
 static int g_any_merging, g_any_force;                       /* (0.2.86) port 1 is built from every local source now (SSBU_RB_PAD_ANY, fill_pad); force: the pad self-test */
 static int room_after_on(void), online_after_on(void);
+/* (TEST ONLY) SSBU_TEST_PORT1_EMPTY=<2..8>: port 1 holds nothing for the whole run and the test scripts are player <n>'s controller, menus too:
+ * a player whose only controller sits in another place. (SSBU_TEST_RB_PAD_SLOT leaves port 1 connected, as every scripted run does: it
+ * could not show that the game never reads an empty port 1.) SSBU_TEST_PAD_GONE=<a>-<b>: that controller is unplugged from frame a of the
+ * online match to frame b. 0 = off */
+static int test_port1_empty(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_TEST_PORT1_EMPTY"); int n = e && *e ? atoi(e) - 1 : 0; v = n >= 1 && n <= 7 ? n : 0; if (v) { printf("hid: TEST: port 1 is empty, the input sequence is player %d's controller (SSBU_TEST_PORT1_EMPTY)\n", v + 1); fflush(stdout); } } return v; }
+static int test_pad_gone(uint32_t id) {
+    static int a = -1, b; long long rbn_now(void); int rbg_pad_synced(int);
+    if (a < 0) { const char *e = getenv("SSBU_TEST_PAD_GONE"); a = 0; if (!e || sscanf(e, "%d-%d", &a, &b) != 2) a = b = 0; }
+    if (!a || (int)id != test_port1_empty() || !rbg_pad_synced(0)) return 0;
+    long long f = rbn_now(); return f >= a && f < b;
+}
 static volatile LONG64 g_online_after_t0;                    /* an Online match ended at this tick and its result screen is still on (nnhid_online_after) */
 /* Is a controller connected as this npad id? Player 1 always exists in scripted runs (the script is its pad). */
 static int player_connected(uint32_t id) {
@@ -541,10 +552,11 @@ static int player_connected(uint32_t id) {
     }
     if (g_x_synth == 1 && id == 0) return x_present(g_source[id]);      /* synthetic pad run: player 1 exists only as that pad */
     if (g_x_synth == 2 && id == 1) return x_present(g_source[id]);      /* self-test: player 2 is the test pad, whatever the keyboard player is */
-    if (id == 0 && scripted_run()) return 1;
+    if (scripted_run() && (int)id == test_port1_empty() && !test_pad_gone(id)) return 1;      /* (0: player 1, as always) */
     { static int pf = -1; if (pf < 0) pf = getenv("SSBU_PADFIX") != NULL; if (id == 1 && pf) return 1; }      /* (test) rb_net.c rbn_padfix */
     { int r1_net_on(void); if (id == 1 && r1_net_on()) return 1; }      /* R3 online rollback (SSBU_RB_NET): port 2 is the other game's player */
     if (id == 0 && g_any_merging) return 1;                  /* (0.2.86) an online rollback match: port 1 is this game's player, whatever controller it plays with (SSBU_RB_PAD_ANY) */
+    if (id == 0 && test_port1_empty()) return 0;
     if (id < 2 && room_after_on()) return 1;                 /* (room fixes) the result screen uses both ports 1 and 2, fed from g_room_after_src */
     if ((int)id == g_keyboard_player) return 1;
     if (sdl_on()) return nnpad_present((int)id);
@@ -564,6 +576,7 @@ long nnhid_test_result(uint64_t *buttons) { *buttons = (uint64_t)g_test_seen; re
  * holds nothing): the case of the 0.2.85 reports. Returns the slot (0-based) the scripts drive now; 0 = player 1, as always. */
 static int g_test_pad_slot = -2;
 static int script_id(void) {
+    if (test_port1_empty()) return test_port1_empty();
     if (g_test_pad_slot == -2) { const char *e = getenv("SSBU_TEST_RB_PAD_SLOT"); int v = e && *e ? atoi(e) - 1 : 0; g_test_pad_slot = v >= 1 && v <= 7 ? v : 0;
         if (g_test_pad_slot) { printf("hid: TEST: in an online rollback match the input sequence is player %d's controller, port 1 holds nothing (SSBU_TEST_RB_PAD_SLOT)\n", g_test_pad_slot + 1); fflush(stdout); } }
     if (g_test_pad_slot > 0) { int r1_on(void), rbg_pad_synced(int); if ((r1_on() && rbg_pad_synced(0)) || room_after_on() || g_online_after_t0) return g_test_pad_slot; }
@@ -652,6 +665,7 @@ static void read_slot(uint32_t id, int kind, int raw, PadRead *o) {
     int lx = 0, ly = 0, rx = 0, ry = 0, wired = 1;
     unsigned trig_l = 0, trig_r = 0, gc_l = 0, gc_r = 0;
     int present = 0;
+    if ((id == 0 && test_port1_empty()) || test_pad_gone(id)) { memset(o, 0, sizeof *o); return; }
     if (!(g_x_synth == 1 && id == 0) && !(g_x_synth == 2 && id == 1) &&
         ((int)id == g_keyboard_player || ((int)id == script_id() && scripted_run()))) {    /* keyboard, and the test scripts on player 1 */
         present = 1;
@@ -784,8 +798,9 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     if (id == 0) { int fight_seq_ticks(void); int nt = fight_seq_ticks();
                    if (r1_on() && r1_poll(mark_seen("fight") ? nt : 0)) nt = 0;                  /* R1 re-run: the sequence waits, the recorded values are given (R1 run-ahead: the speculative poll) */
                    fight_shot_poll(nt); if (mark_seen("fight")) l1_ticks += nt;
-                   for (int n = nt; n > 0; n--) seq_tick(); }     /* S11: 1 per poll; SSBU_DETERMINISTIC in a fight: per fight frame (fighter_sdk\fighter_host.c) */
+                   if (!test_port1_empty()) for (int n = nt; n > 0; n--) seq_tick(); }     /* S11: 1 per poll; SSBU_DETERMINISTIC in a fight: per fight frame (fighter_sdk\fighter_host.c) */
     int rbg_pad_synced(int id), r1_ra_phase(void);
+    if (id && (int)id == test_port1_empty() && r1_ra_phase() != 2) seq_tick();      /* (TEST) port 1 may never be read */
     int merge = id == 0 && !room_after_on() && ((r1_on() && rbg_pad_synced(0)) || online_after_on() || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
     if (id == 0 && merge != g_any_merging) { g_any_merging = merge;
         if (merge) { printf("hid: online rollback match: this game's player plays with every local controller and the keyboard; sticks of player %d's (used last) (SSBU_RB_PAD_ANY)\n", g_any_src + 1); fflush(stdout); } }
