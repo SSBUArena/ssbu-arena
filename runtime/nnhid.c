@@ -871,7 +871,6 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     }
     if (id == 0 && r1_on()) r1_pad(&buttons, &lx, &ly, &rx, &ry);
     if (id == 1 && r1_on()) { void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry); r1_pad_id(1, &buttons, &lx, &ly, &rx, &ry); }      /* R3: port 2 in an online rollback match */
-    if (id > 1 && (buttons >> BTN_PLUS & 1)) { int rbg_no_start(void); if (rbg_no_start()) buttons &= ~(1ull << BTN_PLUS); }      /* (0.2.96) no pause in an Online match, from no port */
     if (id < 2) { int rbn_padfix(int player, long long f, uint64_t *b, int *lx, int *ly, int *rx, int *ry); long long fight_frame0(void); rbn_padfix((int)id, fight_frame0(), &buttons, &lx, &ly, &rx, &ry); }      /* (test) SSBU_PADFIX */
     if (gct && kind == 2 && (id == 0 || id == 1) && r1_on() && rbg_pad_synced((int)id)) {      /* the triggers from the synced L / R */
         trig_l = (buttons >> BTN_L & 1) ? 0x7fff : 0;

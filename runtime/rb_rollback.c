@@ -1569,15 +1569,6 @@ static void rbg_step(Ctx *c) {
     tib->StackBase = ob; tib->StackLimit = ol;
 #endif
 }
-/* (0.2.96, two players of 0.2.95: "Battles involving two or more systems cannot be paused ... Connect Controller" right after GO in Ranked) that
- * screen is the game's pause: while a fight runs it opens on one thing only, a new press of + on any of the ten ports (0x71015524e0). The match's
- * pads are nothing until GO, so a + already held on the loading screens is a new press in the first frames. An Online match has no pause: + is
- * taken off this game's own pad BEFORE it is sent, so both games play the same pad; ports 3-8 (never sent) lose it in nnhid.c. Rooms and
- * local fights keep it. SSBU_RB_START=1: as before. */
-int rbg_no_start(void) {
-    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_START"); on = !(e && e[0] == '1'); }
-    return on && g_rbg > 0 && g_rbg_in_match == 1 && rbn_online_rb();
-}
 /* nnhid.c (through r1_pad / r1_pad_id): the pad of port id (0 / 1) in the pass now running */
 static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
     if (g_rbg_in_match == 2 && (id == 0 || id == 1)) {  /* (hs12) a match that was not agreed: this PC's player 1 pauses, then holds L + R + A (the game's own way out of a match), again every 4 s */
@@ -1615,7 +1606,7 @@ static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
     long long f = g_rgs_next;
     if (f < 1) return;
     if (id == 0 && g_ra_phase != 2 && f > g_rbg_lastlocal) {          /* a real pass: this game's own pad (port 1's devices / input sequence) */
-        RbPad now; now.buttons = *b & (rbg_no_start() ? 0xfbffull : 0xffffull); now.lx = (int16_t)*lx; now.ly = (int16_t)*ly; now.rx = (int16_t)*rx; now.ry = (int16_t)*ry;
+        RbPad now; now.buttons = *b & 0xffffull; now.lx = (int16_t)*lx; now.ly = (int16_t)*ly; now.rx = (int16_t)*rx; now.ry = (int16_t)*ry;
         rbn_local_pad(f, now); g_rbg_lastlocal = f;
     }
     RbPad p = rbn_pad(id, f);
