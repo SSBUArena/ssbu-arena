@@ -1118,6 +1118,7 @@ int nnhid_selftest(Ctx *c) {
  * GetSixAxisSensorState above: the record at rest), so the flag keeps its initial value: true. */
 static int g_seven_ready;                                   /* InitializeSevenSixAxisSensor was called */
 static int g_gc_test_mounted;                               /* self-test only: pretend npad 7 holds a GameCube controller */
+static int g_gc_test_none;                                  /* self-test only: the PC's own GameCube controllers are not there (0.2.96: with four on an adapter the test failed and the install stopped) */
 static void hid_InitializeSevenSixAxisSensor(Ctx *c);
 static void hid_IsSixAxisSensorAtRest(Ctx *c) {
     uint32_t handle = rd32(A0), id = (handle >> 8) & 0xff, dev = (handle >> 16) & 0xff;
@@ -1270,7 +1271,7 @@ static int gc_handle_check(Ctx *c, uint32_t handle, const char *what) {      /* 
     uint32_t style = handle & 0xff, id = (handle >> 8) & 0xff, dev = (handle >> 16) & 0xff;
     if (!((style >= 3 && style <= 8) || style == 13 || style == 32 || style == 33) || !(id < 8 || id == 0x10 || id == 0x20) || dev > 2)
         guest_trap(what, c->x[30] - 4);
-    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (sdl_on() && nnpad_is_gc((int)id)));      /* a mounted device: a GameCube controller (or the self-test's) */
+    return style == 8 && id < 8 && ((id == 7 && g_gc_test_mounted) || (!g_gc_test_none && sdl_on() && nnpad_is_gc((int)id)));      /* a mounted device: a GameCube controller (or the self-test's) */
 }
 static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationDeviceHandle &, const VibrationGcErmCommand &) */
     uint32_t handle = rd32(A0), id = (handle >> 8) & 0xff;
@@ -1279,7 +1280,7 @@ static void hid_SendVibrationGcErmCommand(Ctx *c) {         /* (const VibrationD
     hid_setup();
     int mounted = gc_handle_check(c, handle, "nn::hid::SendVibrationGcErmCommand with an invalid handle (the hid module refuses it and the SDK aborts, sdk 0x2537d4)");
     int port = id < 8 ? vib_port(id) : (int)id;            /* (room fixes) an online rollback match: this game's player's npad on port 1's controller (vib_port) */
-    if (port != (int)id && (handle & 0xff) == 8 && port >= 0 && sdl_on() && nnpad_is_gc(port)) mounted = 1;
+    if (!g_gc_test_none && port != (int)id && (handle & 0xff) == 8 && port >= 0 && sdl_on() && nnpad_is_gc(port)) mounted = 1;
     if (!mounted || command > 2) return;
     g_gc_erm[id] = command;
     if (id < 8) vib_map_track(vib_map_active());
@@ -1308,6 +1309,7 @@ int nnhid_selftest_close4(Ctx *c) {
     uint32_t pro = 3 | 6 << 8, gc = 8 | 7 << 8, gc_other = 8 | 2 << 8, six = 3 | 6 << 8 | 1 << 16;
     uint64_t cmd = 1, got = 0x1111111111111111ull, lr = c->x[30];
     int bad = 0, ok, was_ready = g_seven_ready;
+    g_gc_test_none = 1;
     c->x[0] = (uint64_t)(uintptr_t)&six; hid_IsSixAxisSensorAtRest(c);
     ok = c->x[0] == 1;
     g_seven_ready = 0;
@@ -1340,7 +1342,7 @@ int nnhid_selftest_close4(Ctx *c) {
     ok = ok && got == 0;
     printf("  hid: GC ERM on a (test-only) mounted GameCube device: Start kept, command 7 ignored, StopHard kept, unmounted -> Stop: %s\n", ok ? "ok" : "FAILED");
     bad += !ok;
-    g_seven_ready = was_ready;
+    g_seven_ready = was_ready; g_gc_test_none = 0;
     c->x[30] = lr;
     return bad;
 }

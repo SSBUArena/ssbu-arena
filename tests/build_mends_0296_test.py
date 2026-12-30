@@ -99,6 +99,16 @@ def main():
         check("... and in what the launcher's error keeps of it", 'no such thing' in m.group(2)[:400])
         setup.build_env, setup.step_modules = build_env, step_modules
 
+        def result(*lines):
+            try:
+                setup._sdk_result(cx, '\n'.join(lines) + '\nSDK self-test: %d failure(s)\n' % len(lines))
+                return True
+            except setup.Fail:
+                return False
+        gc = 'hid: GC ERM Start to a Pro Controller handle and to a GameCube handle without controller: nothing, actual command Stop (8 bytes): FAILED'
+        check("controllers plugged into this PC do not stop the install", result(gc))
+        check('another failure does, also beside that one', not result('ro: SHA-256 of "abc": FAILED') and not result(gc, 'ro: SHA-256 of "abc": FAILED'))
+
         occ = os.path.join(HERE, '..', 'tools', 'occ')
         sys.path.insert(0, occ)
         os.environ.setdefault('RECOMP_BIN', d)

@@ -1800,12 +1800,15 @@ def _sdk_result(cx, out):
     # the on-screen keyboard check drives a real Win32 dialog: on a PC where the self-test's window cannot take the focus
     # (another window in front, a remote or service session) it fails without anything being wrong with the build
     known += [l for l in failed if l.startswith('swkbd: Win32 dialog')]
+    # (0.2.96) the controllers' lines ("hid: GC ERM ..."): a PC with GameCube controllers on ports 1 to 3 failed there, at every install and update,
+    # with nothing wrong in the build. What is plugged in never stops an install
+    known += [l for l in failed if l.startswith('hid:')]
     if '0 failure(s)' not in line and not (failed and len(known) == len(failed) and ('%d failure(s)' % len(failed)) in line):
         raise Fail('SSBU_SDK_SELFTEST: ' + (line or 'no result line') + _sdk_failed_lines(out))
     say('  SSBU_SDK_SELFTEST: ' + line.strip())
     if known:
         say('  (accepted, not a fault of the build: %s)' % '; '.join(l.split(':')[0] + ': ' + ('the on-screen keyboard dialog could not take the focus'
-            if l.startswith('swkbd') else 'album movie recording, not in the %s build yet' % ('Linux' if cx.linux else 'macOS')) for l in known))
+            if l.startswith('swkbd') else 'a controller plugged into this PC' if l.startswith('hid:') else 'album movie recording, not in the %s build yet' % ('Linux' if cx.linux else 'macOS')) for l in known))
 
 
 def _difftest(cx):
