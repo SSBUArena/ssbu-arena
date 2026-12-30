@@ -495,7 +495,11 @@ static void hid_setup(void) {
            g_keyboard_player + 1, g_label_layout ? "label" : "position");
 }
 
-static int devices_live(void) { return g_x_synth || g_pad_test || keyboard_ours(); }   /* same rule for pads and keyboard; a synthetic pad is always live */
+/* (TEST ONLY) SSBU_PAD_TEST_FAKE_SEQ=1 with SSBU_PAD_TEST_FAKE: the input sequence is the made-up pad's own buttons and stick (nnpad_sdl.c dev_state), and
+ * nothing else of the run counts as scripted: port 1 is connected only if that pad is, as a player's. (Any other sequence IS player 1's pad: port 1 then
+ * always says "connected", and a match that starts with its controller away could not be seen.) */
+int nnhid_pad_seq(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_PAD_TEST_FAKE_SEQ"), *k = getenv("SSBU_PAD_TEST_FAKE"); v = e && e[0] == '1' && k && k[0]; } return v; }
+static int devices_live(void) { if (nnhid_pad_seq()) return 1; return g_x_synth || g_pad_test || keyboard_ours(); }   /* same rule for pads and keyboard; a synthetic pad is always live */
 
 /* A disconnected XInput slot is expensive to ask, so it is probed once a second; a connected one at most once per ms. */
 static int x_present(int slot) {
@@ -522,7 +526,14 @@ static int x_present(int slot) {
     return g_x[slot].present;
 }
 
-static int scripted_run(void) { static int m = -1; if (m < 0) m = (getenv("SSBU_SEQ") || getenv("SSBU_PLAY") || getenv("SSBU_PRESS") || getenv("SSBU_SCRIPT")) != 0; return m; }
+static int scripted_run(void) { static int m = -1; if (m < 0) m = !nnhid_pad_seq() && (getenv("SSBU_SEQ") || getenv("SSBU_PLAY") || getenv("SSBU_PRESS") || getenv("SSBU_SCRIPT")) != 0; return m; }
+void nnhid_seq_state(uint64_t *b, int *lx, int *ly) {        /* (TEST) what the sequence holds now, for the made-up pad */
+    static const struct { int vk, bit; } m[] = {{'Z', BTN_A}, {'X', BTN_B}, {'C', BTN_X}, {'V', BTN_Y}, {'Q', BTN_L}, {'E', BTN_R}, {'A', BTN_ZL}, {'S', BTN_ZR},
+        {VK_RETURN, BTN_PLUS}, {VK_BACK, BTN_MINUS}, {'J', BTN_LEFT}, {'I', BTN_UP}, {'L', BTN_RIGHT}, {'K', BTN_DOWN}};
+    for (size_t i = 0; i < sizeof m / sizeof m[0]; i++) if (seq_key(m[i].vk)) *b |= 1ull << m[i].bit;
+    int x = seq_key(VK_RIGHT) - seq_key(VK_LEFT), y = seq_key(VK_UP) - seq_key(VK_DOWN);
+    if (x || y) { *lx = x * 32767; *ly = y * 32767; }
+}
 static int id_supported(uint32_t id) {
     if (g_supported_id_count < 0) return 1;
     for (int i = 0; i < g_supported_id_count; i++) if (g_supported_ids[i] == id) return 1;
@@ -553,7 +564,7 @@ static int port1_is_player(void) {
     int rbn_rb_agreed(void); return on && rbn_rb_agreed() && pad_any_on();
 }
 /* Is a controller connected as this npad id? Player 1 always exists in scripted runs (the script is its pad). */
-static int player_connected(uint32_t id) {
+static int player_connected_now(uint32_t id) {
     hid_setup();
     if (id > 7 || !id_supported(id)) return 0;
     {   /* a GameCube controller needs the game to support its own style or the Pro one it is shown as */
@@ -571,6 +582,13 @@ static int player_connected(uint32_t id) {
     if ((int)id == g_keyboard_player) return 1;
     if (sdl_on()) return nnpad_present((int)id);
     return x_present(g_source[id]);
+}
+
+static int player_connected(uint32_t id) {
+    int r = player_connected_now(id);
+    if (nnhid_pad_seq() && id < 2) { static int was[2] = {-1, -1}; long long rbn_now(void);      /* (TEST) */
+        if (was[id] != r) { was[id] = r; printf("hid: TEST: port %u is %s now (online frame %lld, merging %d)\n", id + 1, r ? "connected" : "NOT connected", rbn_now(), g_any_merging); fflush(stdout); } }
+    return r;
 }
 
 int menu_input_blocked(void);                                 /* U1 (menu.cpp) */
@@ -825,7 +843,7 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     int rbg_pad_synced(int id), r1_ra_phase(void);
     if (id && (int)id == test_port1_empty() && r1_ra_phase() != 2) seq_tick();      /* (TEST) port 1 may never be read */
     int merge = id == 0 && !room_after_on() && ((r1_on() && rbg_pad_synced(0)) || online_after_on() || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
-    if (id == 0 && merge != g_any_merging) { g_any_merging = merge;
+    if (id == 0 && merge != g_any_merging) { g_any_merging = merge; if (nnhid_pad_seq()) { long long rbn_now(void); printf("hid: TEST: merging %d (online frame %lld)\n", merge, rbn_now()); fflush(stdout); }
         if (merge) { printf("hid: online rollback match: this game's player plays with every local controller and the keyboard; sticks of player %d's (used last) (SSBU_RB_PAD_ANY)\n", g_any_src + 1); fflush(stdout); } }
     if (!player_connected(id)) return;
     PadRead pr;
@@ -1341,6 +1359,7 @@ static void hid_SwapNpadAssignment(Ctx *c) {                /* (const NpadIdType
 static void hid_DisconnectNpad(Ctx *c) {                    /* drops the wireless link; the pad returns when a button is pressed */
     uint32_t id = rd32(A0);
     if (id > 7) return;
+    if (nnhid_pad_seq()) { long long rbn_now(void); printf("hid: TEST: the game drops the link of port %u (DisconnectNpad from %llx, online frame %lld)\n", id + 1, (unsigned long long)c->x[30] - 4, rbn_now()); fflush(stdout); }
     int slot = g_source[id];
     if (sdl_on()) { nnpad_disconnect((int)id); return; }
     if (slot >= 0 && slot < 4 && g_x[slot].present) {

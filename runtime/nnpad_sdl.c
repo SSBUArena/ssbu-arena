@@ -547,19 +547,21 @@ static void check_config(int force) {             /* lock held */
     if (memcmp(before, g_cfg.pguid, sizeof before) || memcmp(bn, g_cfg.pnone, sizeof bn)) reassign_all();
 }
 
-/* (TEST ONLY) SSBU_PAD_TEST_FAKE=gca|pc|pro: a made-up pad that nobody moves, as our adapter's port 1, as an adapter in PC mode or as a Pro
+static SDL_JoystickID g_fake_id;                             /* (TEST ONLY, fake_pad) */
+/* (TEST ONLY) SSBU_PAD_TEST_FAKE=gca|gca4|pc|pro: a made-up pad that nobody moves, as our adapter's port 1 (gca4: port 4), as an adapter in PC mode or as a Pro
  * Controller: what an online match does with the kind of its player's pad can be seen on a PC without that pad. */
 static void fake_pad(void) {
     const char *e = getenv("SSBU_PAD_TEST_FAKE");
     if (!e || !e[0]) return;
-    int gca = !strcmp(e, "gca"), pc = !strcmp(e, "pc");
+    int gca = !strncmp(e, "gca", 3), pc = !strcmp(e, "pc");
     SDL_VirtualJoystickDesc d; SDL_INIT_INTERFACE(&d);
     d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     d.vendor_id = pc ? 0x0079 : 0x057E; d.product_id = pc ? 0x1844 : gca ? 0x0337 : 0x2009;
-    d.name = pc ? "Made-up GameCube adapter in PC mode" : gca ? "GameCube Controller (port 1)" : "Made-up Pro Controller";
+    d.name = pc ? "Made-up GameCube adapter in PC mode" : gca ? (e[3] == '4' ? "GameCube Controller (port 4)" : "GameCube Controller (port 1)") : "Made-up Pro Controller";
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
     SDL_Joystick *j = id ? SDL_OpenJoystick(id) : NULL;
     if (j) { SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768); SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768); }
+    g_fake_id = id;
     say("nn::pad: TEST: made-up pad \"%s\"%s\n", d.name, j ? "" : ": not made");
 }
 int nnpad_init(void) {
@@ -721,6 +723,7 @@ static int gc_trigger(const Dev *d, int b) {      /* the analog L (6) / R (7) of
     for (int k = 0; k < n; k++) { if (menu_owns(d, s[k])) continue; float x = src_val(d, s[k]); if (x > m) m = x; }
     return (int)((m > 1 ? 1 : m) * 32767.0f + 0.5f);
 }
+int nnhid_pad_seq(void); void nnhid_seq_state(uint64_t *b, int *lx, int *ly);
 static void dev_state(const Dev *d, NnPadState *o) {      /* lock held */
     float dz = EFF(d, dz), outer = EFF(d, outer), trig = EFF(d, trig);
     float v[4];
@@ -770,6 +773,7 @@ static void dev_state(const Dev *d, NnPadState *o) {      /* lock held */
         }
         *px = (int)(x * k * 32767.0f + (x * k >= 0 ? 0.5f : -0.5f)); *py = (int)(y * k * 32767.0f + (y * k >= 0 ? 0.5f : -0.5f));
     }
+    if (g_fake_id && d->id == g_fake_id && nnhid_pad_seq()) nnhid_seq_state(&o->buttons, &o->lx, &o->ly);
     sensors(d, o);
     if (!d->gca && gc_like(d)) { o->gc = 1; o->trig_l = gc_trigger(d, 6); o->trig_r = gc_trigger(d, 7); }
     if (d->gca) {
@@ -818,6 +822,10 @@ int nnpad_present(int player) {
     lock();
     Dev *d = dev_of(player);
     if (d && d->dropped) { NnPadState s; dev_state(d, &s); if (s.buttons) d->dropped = 0; }
+    if (d && g_fake_id && d->id == g_fake_id && nnhid_pad_seq()) {      /* (TEST) the player presses a button 3 s after the link was dropped */
+        static ULONGLONG t0; ULONGLONG now = GetTickCount64();
+        if (!d->dropped) t0 = 0; else if (!t0) t0 = now; else if (now - t0 > 3000) { d->dropped = 0; say("nn::pad: TEST: the made-up pad's button pressed, its link is back\n"); }
+    }
     r = d && !d->dropped;
     unlock();
     return r;
