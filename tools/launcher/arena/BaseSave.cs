@@ -137,6 +137,26 @@ namespace Arena
             return locked;
         }
 
+        // (0.2.95) Options > Online: the game opens this page by itself the first time a save goes online (Rooms or Ranked), and goes
+        // on only once it was saved, so the first online game of a new save stopped at a page nobody had asked for. What the page's
+        // Save writes when nothing was changed on it, found 2026-12-30 by comparing two saves before and after it: the options'
+        // block (after the profile icon: colour, taunt messages, the other settings) and two marks. Written only over the exact
+        // values of a save the game has just made: options chosen by the player are never touched. SSBU_ARENA_ONLINE_OPTIONS=0: off.
+        public const int OnlineOptions = 0x424082;
+        public static readonly int[] OnlineOptionsMarks = { 0x482964, 0x55EBE4 };
+        static readonly byte[] OnlineOptionsNew = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0 },
+                               OnlineOptionsSaved = { 9, 0, 5, 0x24, 0x2E, 0x16, 0x3F, 0x4F, 0x30, 0x42, 1, 0, 0, 1, 0, 0 };
+
+        /// <summary>the page's own values and marks in a save where it was never saved; whether they were written</summary>
+        public static bool OnlineOptionsIn(byte[] d)
+        {
+            if (Environment.GetEnvironmentVariable("SSBU_ARENA_ONLINE_OPTIONS") == "0") return false;
+            if (OnlineOptionsMarks.Any(o => d[o] != 0) || !d.Skip(OnlineOptions).Take(16).SequenceEqual(OnlineOptionsNew)) return false;
+            OnlineOptionsSaved.CopyTo(d, OnlineOptions);
+            foreach (int o in OnlineOptionsMarks) d[o] = 1;
+            return true;
+        }
+
         static void Write(string file, byte[] d)
         {
             string tmp = file + ".tmp";
@@ -155,12 +175,14 @@ namespace Arena
                 if (!File.Exists(file)) return "";      // (make-save) no save yet: Core.MakeSave has the game make it first
                 byte[] d = File.ReadAllBytes(file);
                 var locked = UnlockIn(d);
-                if (locked == null || locked.Count == 0) return "";
+                bool online = locked != null && OnlineOptionsIn(d);
+                if (locked == null || locked.Count == 0 && !online) return "";
                 string backups = Path.Combine(saves, "save-backups");
                 Directory.CreateDirectory(backups);
                 File.Copy(file, Path.Combine(backups, "system_data.bin.before-unlock-" + DateTime.Now.ToString("yyyyMMdd-HHmmss")), true);
                 Write(file, d);
-                return locked.Count + " base-game fighters unlocked in the save (a copy of it is in save-backups)";
+                return (locked.Count > 0 ? locked.Count + " base-game fighters unlocked" : "") + (locked.Count > 0 && online ? ", " : "") +
+                       (online ? "the online options' first page answered" : "") + " in the save (a copy of it is in save-backups)";
             }
             catch (Exception e) { return "base save: " + e.Message; }
         }

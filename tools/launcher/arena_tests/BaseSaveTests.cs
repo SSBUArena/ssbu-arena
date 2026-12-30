@@ -97,6 +97,26 @@ namespace Arena.Tests
             string s3 = SaveDir("other", other);
             Check(BaseSave.Ensure(s3) == "" && File.ReadAllBytes(BaseSave.SaveFile(s3)).SequenceEqual(other), "make-save: an unknown save is never changed");
 
+            // (0.2.95) Options > Online answered once in a new save; a player's own choices never touched
+            byte[] on = MadeUpFresh(19), was;
+            foreach (int o in BaseSave.OnlineOptionsMarks) on[o] = 0;
+            Array.Clear(on, BaseSave.OnlineOptions, 16); on[BaseSave.OnlineOptions + 10] = on[BaseSave.OnlineOptions + 11] = on[BaseSave.OnlineOptions + 14] = 1;
+            was = (byte[])on.Clone();
+            Check(BaseSave.OnlineOptionsIn(on) && on[BaseSave.OnlineOptions] == 9 && BaseSave.OnlineOptionsMarks.All(o => on[o] == 1), "online options: answered in a new save");
+            Check(Enumerable.Range(0, on.Length).All(i => on[i] == was[i] || i >= BaseSave.OnlineOptions && i < BaseSave.OnlineOptions + 16 || BaseSave.OnlineOptionsMarks.Contains(i)), "online options: nothing else changes");
+            Check(!BaseSave.OnlineOptionsIn(on), "online options: twice = nothing");
+            foreach (int o in new[] { BaseSave.OnlineOptions, BaseSave.OnlineOptions + 5, BaseSave.OnlineOptionsMarks[0], BaseSave.OnlineOptionsMarks[1] })
+            {
+                var mine = (byte[])was.Clone(); mine[o] = 3; var keep = (byte[])mine.Clone();
+                Check(!BaseSave.OnlineOptionsIn(mine) && mine.SequenceEqual(keep), "online options: a save with something there at 0x" + o.ToString("x") + " is not touched");
+            }
+            Environment.SetEnvironmentVariable("SSBU_ARENA_ONLINE_OPTIONS", "0");
+            Check(!BaseSave.OnlineOptionsIn((byte[])was.Clone()), "online options: SSBU_ARENA_ONLINE_OPTIONS=0: not answered");
+            Environment.SetEnvironmentVariable("SSBU_ARENA_ONLINE_OPTIONS", null);
+            string so = SaveDir("online", was);
+            string answered = BaseSave.Ensure(so);
+            Check(answered.Contains("66 base-game fighters unlocked, the online options") && BaseSave.Ensure(so) == "", "online options: Ensure answers them with the fighters: " + answered);
+
             // FirstStart + Complete on the made save (file level)
             string fs = BaseSave.FirstStart(s1);
             d1 = File.ReadAllBytes(BaseSave.SaveFile(s1));

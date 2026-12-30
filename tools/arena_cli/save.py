@@ -8,6 +8,8 @@ import struct
 SIZE, FORMAT = 0x5B4AF8, 0x1B
 FLAGS, BASE_FIGHTERS = 0x53FF40, 74                  # 8 bytes per fighter by save_no: [0] 1 = selectable, [1..3] challenger state
 ICON = 0x424080                                      # the player's profile icon, u16 (Core.WriteProfileIcon)
+ONLINE, ONLINE_MARKS = 0x424082, (0x482964, 0x55EBE4)  # Options > Online, the page the game asks for once before going online (BaseSave.cs)
+ONLINE_NEW, ONLINE_SAVED = bytes.fromhex('00000000000000000000010100000100'), bytes.fromhex('090005242e163f4f3042010000010000')
 STARTERS = (0, 1, 2, 3, 5, 6, 7, 8)
 MILESTONES, REACHED = 0x54FED8, 0x5506A8             # dated records of 8 bytes, and a "reached" bit each
 FIRST_START = [0] + list(range(2, 66))
@@ -73,6 +75,17 @@ def unlock(d):
     return len(locked)
 
 
+def online_options(d):
+    """Options > Online as its Save leaves it, in a save where it was never saved (else the first Rooms or Ranked stops there);
+    1 when written. SSBU_ARENA_ONLINE_OPTIONS=0: never"""
+    if os.environ.get('SSBU_ARENA_ONLINE_OPTIONS') == '0' or any(d[o] for o in ONLINE_MARKS) or d[ONLINE:ONLINE + 16] != ONLINE_NEW:
+        return 0
+    d[ONLINE:ONLINE + 16] = ONLINE_SAVED
+    for o in ONLINE_MARKS:
+        d[o] = 1
+    return 1
+
+
 def complete(d):
     """challenges, songs, Mii outfits, movies, help pages given and already shown; how many bits and milestones were missing"""
     ch = bytearray((CHALLENGE_COUNT * 3 + 7) // 8)
@@ -111,6 +124,7 @@ def prepare(saves, new=False, everything=True):
     if not usable(d):
         return ''
     first, fighters, rest = milestones(d, FIRST_START, 4) if new else 0, unlock(d), complete(d) if everything else 0
+    rest += online_options(d)
     if not first + fighters + rest:
         return ''
     backups = os.path.join(saves, 'save-backups')
