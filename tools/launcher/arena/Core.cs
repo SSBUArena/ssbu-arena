@@ -1380,6 +1380,28 @@ namespace Arena
             return "make save: the game made a new save in " + Math.Round(sw.Elapsed.TotalSeconds) + " s" + (first != "" ? "; " + first : "");
         }
 
+        /// <summary>(0.2.95) what the first PLAY did before the game (20 s: its save made and completed, the profile icons), done while the
+        /// game is being installed, after its shaders (--action prepare-shaders). What does not work out here is done by PLAY as before.
+        /// SSBU_ARENA_FIRST_START=0: all left to PLAY.</summary>
+        public static void PrepareFirstStart(Action<string> progress)
+        {
+            if (Environment.GetEnvironmentVariable("SSBU_ARENA_FIRST_START") == "0") return;
+            try
+            {
+                if (NeedsMakeSave() && !GameRunning())
+                {
+                    progress("Preparing your save file");
+                    string made = MakeSave(Saves);
+                    if (made != "") Updater.Log(made);
+                }
+                if (BaseSave.Exists(Saves)) PrepareSave();
+                if (!ArenaMenuOk || ArenaMenuOtherLanguage(out _)) { progress("Preparing the menu"); EnsureArenaMenu(); }
+                if (!File.Exists(Path.Combine(AvatarsDir, "icons.txt"))) { progress("Preparing the profile icons"); MakeAvatars(); }
+                MakeLoadingArt();
+            }
+            catch (Exception e) { Updater.Log("first start prepared: " + e.GetBaseException().Message + " (PLAY does the rest)"); }
+        }
+
         /// <summary>(make-save) PLAY needs MakeSave first (no save yet, the game installed)</summary>
         public static bool NeedsMakeSave() => !BaseSave.Exists(Saves) && File.Exists(Exe) && File.Exists(MainElf);
 

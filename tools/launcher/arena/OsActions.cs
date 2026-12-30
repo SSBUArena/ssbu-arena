@@ -275,12 +275,15 @@ namespace Arena
         static int PrepareShaders()
         {
             Core.Load();
-            if (Core.ShadersState() == "ready") return Done("prepared");
+            if (Core.ShadersState() == "ready") { FirstStart(); return Done("prepared"); }
             if (!Core.CanPrepare()) return Done("not_supported", "msg", "This build of the game cannot prepare its shaders outside the game yet: it prepares them itself at its first start.");
             try { OsPlay.Prepare(o, false); }
             catch (InvalidOperationException e) { throw new Stop(OsCode.LaunchFailed, e.Message, "hint", e.Message.Contains("ssbu_glslang.dll") ? "graphics" : null); }
+            FirstStart();
             return Done(Core.ShadersState() == "not_supported" ? "not_supported" : "prepared");
         }
+
+        static void FirstStart() => Core.PrepareFirstStart(t => Progress("finish", t));
 
         static int DeleteShaders()
         {
