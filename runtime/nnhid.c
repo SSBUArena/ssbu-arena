@@ -542,6 +542,16 @@ static int test_pad_gone(uint32_t id) {
     long long f = rbn_now(); return f >= a && f < b;
 }
 static volatile LONG64 g_online_after_t0;                    /* an Online match ended at this tick and its result screen is still on (nnhid_online_after) */
+static int pad_any_on(void);
+/* (0.2.96, a ranked player of 0.2.95: three matches "did not start") the game reads only the ports that are connected, and this game's pad is
+ * taken, sent and played while it reads port 1. g_any_merging says "connected", but it is set by that very read: with no controller in
+ * player 1's place (the only one is player 2's, say) port 1 was never read, nothing was ever sent, the fighter stood still and
+ * the other game gave this one up after 15 s. So port 1 is connected from the match's agreement to its end, whoever holds it.
+ * SSBU_RB_PORT1=0: as before. */
+static int port1_is_player(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_PORT1"); on = !(e && e[0] == '0'); }
+    int rbn_rb_agreed(void); return on && rbn_rb_agreed() && pad_any_on();
+}
 /* Is a controller connected as this npad id? Player 1 always exists in scripted runs (the script is its pad). */
 static int player_connected(uint32_t id) {
     hid_setup();
@@ -555,7 +565,7 @@ static int player_connected(uint32_t id) {
     if (scripted_run() && (int)id == test_port1_empty() && !test_pad_gone(id)) return 1;      /* (0: player 1, as always) */
     { static int pf = -1; if (pf < 0) pf = getenv("SSBU_PADFIX") != NULL; if (id == 1 && pf) return 1; }      /* (test) rb_net.c rbn_padfix */
     { int r1_net_on(void); if (id == 1 && r1_net_on()) return 1; }      /* R3 online rollback (SSBU_RB_NET): port 2 is the other game's player */
-    if (id == 0 && g_any_merging) return 1;                  /* (0.2.86) an online rollback match: port 1 is this game's player, whatever controller it plays with (SSBU_RB_PAD_ANY) */
+    if (id == 0 && (g_any_merging || port1_is_player())) return 1;      /* (0.2.86) an online rollback match: port 1 is this game's player, whatever controller it plays with (SSBU_RB_PAD_ANY) */
     if (id == 0 && test_port1_empty()) return 0;
     if (id < 2 && room_after_on()) return 1;                 /* (room fixes) the result screen uses both ports 1 and 2, fed from g_room_after_src */
     if ((int)id == g_keyboard_player) return 1;
@@ -756,12 +766,25 @@ static void pad_any_note(int p, const PadRead *r) {         /* an edge of use of
     if (g_any_said < 40 || in_match) { if (g_any_said < 200) { g_any_said++;
         printf("hid: the controller used last is player %d's%s%s\n", p + 1, p == g_keyboard_player ? " (or the keyboard)" : "", in_match ? " (online rollback match on: this game's player plays with it)" : ""); fflush(stdout); } }
 }
+/* The controller this game's player plays with is gone (unplugged, empty battery) for a second of an online match: said once each time it
+ * goes, on the screen and in the log. Only whether it is there counts, not what it does: a player who stands still is never told anything. */
+static void pad_any_gone(int there) {
+    static ULONGLONG t0; static int said; ULONGLONG now = GetTickCount64();
+    if (there) { if (said) { printf("hid: online match: player %d's controller is there again\n", g_any_src + 1); fflush(stdout); } t0 = 0; said = 0; return; }
+    if (!t0) t0 = now;
+    if (said || now - t0 < 1000) return;
+    said = 1;
+    void menu_popup_ms(const char *title, const char *text, int ms);
+    printf("hid: online match: the controller this game's player plays with (player %d's place) is not there: nothing pressed until it is back or another one is used\n", g_any_src + 1); fflush(stdout);
+    menu_popup_ms("Controller not connected", "Connect it again, or press a button on another controller.", 6000);
+}
 static void pad_any_merge(int kind, PadRead *r) {           /* r = port 1's own sources, read already */
     PadRead s[8]; uint64_t all = r->buttons;
     s[0] = *r; pad_any_note(0, &s[0]);
     for (int p = 1; p < 8; p++) { read_slot((uint32_t)p, kind, 1, &s[p]); pad_any_note(p, &s[p]); all |= s[p].buttons; }
     *r = s[g_any_src];
     r->buttons = all;
+    { int r1_on(void), rbg_pad_synced(int id); if (r1_on() && rbg_pad_synced(0)) pad_any_gone(r->present); }
 }
 static int gctrig_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_GCTRIG"); v = !(e && e[0] == '0'); } return v; }
 /* (Arena, rb_net.c rbn_hint_look) what this game's player holds right now in an online rollback match, as the next poll of port 1 would

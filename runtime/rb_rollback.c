@@ -1040,6 +1040,7 @@ static void rbg_prep_abort(long long i, const char *why) {
     LOG("r1: RB NET: PREP CHECK FAILED at frame %lld (%s): this match is NOT played (no rollback, no pads sent: the lobby voids it); player 1 is left one stock and walks off the stage\n", i, why);
 }
 /* at the safe point (H2) of every pass while the fight runs (r1_ring.c rgs_step) */
+static void rbg_pad_missed(long long i);
 static void rbg_step_body(Ctx *c) {
     long long i = g_rgs_next;
     rbg_genlog(i);
@@ -1196,6 +1197,7 @@ static void rbg_step_body(Ctx *c) {
         rbn_prep_done(0, 0x100, w);
         if (rbn_prep_gate()) { rbg_prep_abort(i, w); return; }
     }
+    if (g_ra_phase != 2) rbg_pad_missed(i);
     rbn_pass_hash(i);
     rbg_squad_settle(i);                                /* (Battle Arena) */
     rbg_squad_lock(i);
@@ -1614,6 +1616,26 @@ static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
         *b = 0; *lx = t & 1 ? 32767 : -32767; *ly = *rx = *ry = 0;
     }
 }
+/* (0.2.96) a real pass ended and the game never read port 1 in it: this frame has no pad of this game's player (nnhid.c port1_is_player
+ * is why it should not happen). A short gap (at most 30 frames, after a first pad) is sent as nothing pressed at once: the other game does not wait
+ * for it. A longer one, or a match where port 1 was never read, is NOT filled: this game plays without the pads, so the two
+ * would no longer be the same match, and a match that never started must stay one (the lobby voids it, nobody loses). It is said
+ * in the log and, once a match, on the screen. A player who stands still is read like any other. */
+static long long g_rbg_padmiss, g_rbg_padmiss_sent; static int g_rbg_padmiss_run, g_rbg_padmiss_said;
+static void rbg_pad_missed(long long i) {
+    if (i < 1 || g_rbg_in_match != 1) return;
+    if (i <= g_rbg_lastlocal) { g_rbg_padmiss_run = 0; return; }
+    g_rbg_padmiss++; g_rbg_padmiss_run++;
+    if (g_rbg_padmiss <= 5) LOG("r1: RB NET: port 1 was not read in frame %lld: no pad of this game's player%s\n", i, g_rbg_lastlocal > 0 ? "" : " yet");
+    if (g_rbg_lastlocal > 0 && g_rbg_padmiss_run <= 30) { RbPad none; memset(&none, 0, sizeof none); rbn_local_pad(i, none); g_rbg_lastlocal = i; g_rbg_padmiss_sent++; }
+    if (g_rbg_padmiss_run >= 30 && !g_rbg_padmiss_said) {
+        void menu_popup_ms(const char *title, const char *text, int ms);
+        g_rbg_padmiss_said = 1;
+        LOG("r1: RB NET: port 1 NOT READ for %d frames (frame %lld, %s): this game's player cannot play this match\n", g_rbg_padmiss_run, i, g_rbg_lastlocal > 0 ? "it was read before" : "never read in it");
+        printf("[rbnet] port 1 not read for %d frames at frame %lld: no input of this game's player\n", g_rbg_padmiss_run, i); fflush(stdout);
+        menu_popup_ms("Your controller is not read", "Set it as Player 1 in the launcher, then start the game again.", 12000);
+    }
+}
 static void rbg_report(void);
 static void rbg_telemetry(void);                       /* (10/12, rb-delay-telemetry) below */
 /* (hs12) r1_ring.c rgs_step, every safe point while no fight is on: the end of a match (once): its report, the ring
@@ -1659,7 +1681,7 @@ static void rbg_fight_off(void) {
     { int was = g_rbg_in_match; g_rbg_in_match = 0; g_rbg_ff_first = -1;
       if (was == 1 || was == 2) g_rbg_held_mid = 0;
       if (was == 1) dfr_flush(); }      /* (0.2.77, SSBU_RB_DCDEFER, r1_state.c) the pages the game gave back in the match: decommitted now */
-    g_rbg_hist_n = 0; g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_capskip_real = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = 0;
+    g_rbg_hist_n = 0; g_rbg_rb = 0; memset(g_rbg_k, 0, sizeof g_rbg_k); g_rbg_rerun = g_rbg_miss = g_rbg_stalls = g_rbg_capfail = g_rbg_capskip = g_rbg_capskip_real = g_rbg_lastlocal = g_rbg_real = g_rbg_gone = 0; g_rbg_padmiss = g_rbg_padmiss_sent = 0; g_rbg_padmiss_run = g_rbg_padmiss_said = 0;
     g_rbg_stall_ms = g_rbg_load_ms = g_rbg_tick0 = g_rbg_next = g_rbg_last_go = 0;
     g_rbg_last_k = 0; g_rbg_max_k = 0; g_rbg_short_waits = 0; g_rg_short = 0; g_rg_need = -1; g_rbg_nw = g_rbg_ng = g_rbg_tick_k = 0; g_rbg_nol = 0; g_rbg_ol_have = 0; g_rbg_ol_part = 0; g_rbg_ol_pk = 0; g_rbg_rb_unheld = 0; g_rbg_recap_first = 0;
     g_rbg_t_pre = g_rbg_t_load = g_rbg_t_rerun = g_rbg_t_recap = g_rbg_t_pass0 = 0; g_rbg_n_rerun = g_rbg_n_recap = 0;
@@ -1818,6 +1840,7 @@ static void rbg_telemetry(void) {
     rbn_tel_write(&r);
 }
 static void rbg_report(void) {
+    if (g_rbg_padmiss) LOG("r1: RB NET: port 1 was not read in %lld frames of this match (%lld sent as nothing pressed)\n", g_rbg_padmiss, g_rbg_padmiss_sent);
     if (g_rbg <= 0 || (!g_rg_ready && !g_rbg_noring) || !g_rbg_real) return;
     rbg_pace_verdict();
     { long long log_flush_count(void); LOG("r1: RB NET report: game log written to the disk while online fights ran (SSBU_LOG_FLUSH) %lld times so far\n", log_flush_count()); }
