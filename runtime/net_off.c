@@ -49,6 +49,7 @@ int net_ping_on(void) { return 0; }
 void net_ping_set(int on) { (void)on; }
 int net_maxping(void) { return 0; }
 void net_maxping_set(int v) { (void)v; }
+int net_seek_again(int done) { (void)done; return 0; }
 int net_maxping_text(char *out, size_t n) { (void)out; (void)n; return 0; }
 void net_ranked_result(const uint8_t *body, int n, uint64_t gid) { (void)body; (void)n; (void)gid; }      /* (0.2.53) no online play: no ranked result */
 void net_room_result(const uint8_t *body, int n, uint64_t gid) { (void)body; (void)n; (void)gid; }      /* (0.2.58) no online play: no room result */

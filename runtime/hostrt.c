@@ -67,6 +67,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x167ebf0, 0x167ebf0}, /* network error queue (debug_mode.c errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
     {0x1685520, 0x1685520}, /* step counter call (competitive.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1685cb0, 0x1685cb0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
+    {0x1686850, 0x1686850},     /* the online session's step (debug_mode.c seek_again_hook); 13.0.5 dump 2026-12-30: read there, the delta of its neighbours; ga_code_check at run time */
     {0x1698160, 0x1698160}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x16acd80, 0x16acbe0}, /* result phase 0 (online_elo.c, SSBU_ONLINE_ELO_TRACE=2); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16acff0, 0x16ace50}, /* result phase 1 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -325,6 +326,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x167ebf0, 0x167ebf0}, /* network error queue (debug_mode.c errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
     {0x1685520, 0x1685520}, /* step counter call (competitive.c); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1685cb0, 0x1685cb0},     /* Battle Arena squad (debug_mode.c) */
+    {0x1686850, 0x1686850},     /* the online session's step (debug_mode.c seek_again_hook); NOT checked on a 13.0.2 dump (none at hand): the delta of its neighbours; ga_code_check at run time */
     {0x1698160, 0x1698160},     /* Battle Arena squad (debug_mode.c) */
     {0x16acd80, 0x16acd80}, /* result phase 0 (online_elo.c, SSBU_ONLINE_ELO_TRACE=2); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16acff0, 0x16acff0}, /* result phase 1 (online_elo.c, trace); 13.0.2 dump: fingerprint, own function same size (issue #10) */

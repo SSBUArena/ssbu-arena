@@ -2008,6 +2008,25 @@ static void padscr_hook(Ctx *c, void *user) {
         printf("; online match %s, frame %lld\n", rbn_rb_agreed() ? "agreed" : "no", rbn_now()); fflush(stdout); }
     g_orig_padscr(c);
 }
+/* (0.2.96, 30/12) The online session's step, once a frame. A player alone in its waiting room searches again by the game's own clock: + 0x26a50 = after how
+ * many seconds (its setting 1199, 120), + 0x26a48 = since when, and only while nobody else is there (+ 0xa000: a bit for each player) and nothing is
+ * under way (+ 0x30, + 0x60, + 0x70). That happens once: the second room's clock is never set. Two players could so wait for ever, each in its own room.
+ * When the lobby asks for it (net_relay.c mp_again), the clock is set as if its time were over: the step itself then does the rest, as ever. */
+static ImportFn g_orig_seekstep;
+static void seek_again_hook(Ctx *c, void *user) {
+    (void)user; int net_seek_again(int done); uint64_t m = c->x[0]; static int test = -1, room_f; static uint64_t since;
+    if (test < 0) { const char *e = getenv("SSBU_TEST_SEEKAGAIN"); test = e ? atoi(e) : 0; }      /* (tests: by itself after so many seconds alone) */
+    if (net_seek_again(0) || test > 0) {
+        uint32_t who = rd32(m + 0xa000), n = 0; for (uint32_t b = who; b; b &= b - 1) n++;
+        int free_ = !rd64(m + 0x30) && !rd64(m + 0x60) && !rd32(m + 0x70), alone = n == 1 && free_; uint64_t t = GetTickCount64();
+        if (!alone) since = 0; else if (!since) since = t;
+        if (alone && (net_seek_again(0) || t - since >= (uint64_t)test * 1000)) {
+            net_seek_again(1); since = 0;
+            printf("[online] alone in the waiting room (state %u, the game's own clock %u s): searches again, %d\n", rd32(m + 0x269c0), rd32(m + 0x26a50), ++room_f); fflush(stdout);
+            wr32(m + 0x26a50, 1); wr64(m + 0x26a48, 1); }
+    }
+    g_orig_seekstep(c);
+}
 static ImportFn g_orig_net_end;
 static void net_end_hook(Ctx *c, void *user) {
     (void)user; uint64_t o = c->x[0]; long long rbn_now(void);
@@ -2262,6 +2281,9 @@ static void bacss_init(void) {
     {   int ga_code_check(uint64_t r); uint64_t q = GA(0x71013c5f80ULL);      /* (0.2.96) see padscr_hook */
         if (ga_code_check(q) == 1) printf("[pads] hook on the game's pause screen 0x71013c5f80: id %d\n", hook_install(q, padscr_hook, NULL, &g_orig_padscr));
         else printf("[pads] the game's pause screen not hooked: not the known code on game %s\n", game_build_name()); }
+    {   int ga_code_check(uint64_t r); uint64_t q = GA(0x7101686850ULL);      /* (0.2.96) see seek_again_hook */
+        if (ga_code_check(q) == 1) printf("[online] hook on the game's online session step 0x7101686850: id %d\n", hook_install(q, seek_again_hook, NULL, &g_orig_seekstep));
+        else printf("[online] the game's online session step not hooked: not the known code on game %s; alone in a waiting room it searches again only by itself\n", game_build_name()); }
     if (getenv("SSBU_DEBUG_SCENES")) printf("[squadcss] hook on the scene change: id %d\n", hook_install(GA(0x7103726120ULL), scene_change_hook, NULL, &g_orig_scene_change));
     if (g_bacss == 2) printf("[squadcss] EXPERIMENT: Battle Arena rooms' character select in the Squad Strike layout: hook %d\n", hook_install(GA(0x7102334f50ULL), vs_css_hook, NULL, &g_orig_vs_css));
     if (g_bacss == 1) printf("[squadcss] Battle Arena rooms play the game's own Squad Strike: hooks %d %d\n", hook_install(GA(0x710232f690ULL), local_launch_hook, NULL, &g_orig_local_launch), hook_install(GA(0x710233cfd0ULL), tc_css_hook, NULL, &g_orig_tc_css));

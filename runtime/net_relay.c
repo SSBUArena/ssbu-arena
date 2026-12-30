@@ -2021,7 +2021,9 @@ static int own_room_shown(void) {                          /* in a room: half of
 /* ---------------------------------------------------------------- (30/12) "Max ping": the most ping (one leg, as shown) this player accepts in the
  * Ranked / Quickplay search; 0 = off, else 25 .. 200 by 25. Launcher (SSBU_NET_MAXPING) and in-game menu (graphics.ini max_ping): one setting.
  * The lobby server does the work, for 300 s of a search at most: every PING ends with  'M' 'L' 1  limit u16  search u8  elapsed u16  (search: 0 = not
- * searching, else a number per search; elapsed: its seconds) and the PONG with  'M' 'L' 1  limit in force u16  seconds left u16. Older servers send none. */
+ * searching, else a number per search; elapsed: its seconds) and the PONG with  'M' 'L' 1  limit in force u16  seconds left u16. Older servers send none.
+ * Before the PONG's, when the lobby wants this game to search again (alone in its waiting room while somebody it may meet is alone in another):
+ * 'M' 'S' 1  wish u8, a new number for each wish: net_seek_again, debug_mode.c seek_again_hook. */
 static volatile LONG g_maxping = -1, g_mp_force, g_mp_left; static volatile LONG64 g_mp_heard;
 int net_maxping_ok(int v) { return v < 13 ? 0 : v > 200 ? 200 : (v + 12) / 25 * 25; }
 int net_maxping(void) { if (g_maxping < 0) { const char *e = getenv("SSBU_NET_MAXPING"); InterlockedExchange(&g_maxping, net_maxping_ok(e ? atoi(e) : 0)); } return g_maxping; }
@@ -2038,6 +2040,12 @@ static void mp_pong_tail(const uint8_t *p) {               /* the PONG's last 7 
     if ((f > 0) != (g_mp_force > 0)) say(f > 0 ? "search: max ping %ld, opens to everyone in %ld s" : "search: max ping no longer holds (opponent found, search left, or its time is over)", (long)f, (long)l);
     InterlockedExchange(&g_mp_left, l); InterlockedExchange64(&g_mp_heard, (LONG64)ms_now()); InterlockedExchange(&g_mp_force, f);
 }
+static volatile LONG64 g_seek_wish;                         /* until when (ms_now) the last wish holds; 0: none */
+static void mp_again(const uint8_t *p) {
+    static int last; if (p[0] != 'M' || p[1] != 'S' || p[2] != 1 || !p[3] || p[3] == last) return;
+    last = p[3]; InterlockedExchange64(&g_seek_wish, (LONG64)ms_now() + 8000); say("search: the lobby asks to search again (another player waits alone too)");
+}
+int net_seek_again(int done) { int on = g_seek_wish && ms_now() < (uint64_t)g_seek_wish; if (done || !on) InterlockedExchange64(&g_seek_wish, 0); return on; }
 int net_maxping_text(char *out, size_t n) {                /* what a searching player reads; 0 = nothing (menu.cpp) */
     uint64_t t = ms_now(); if (!mp_searching(t) || !g_joined) return 0;
     long l = g_mp_left - (long)((t - (uint64_t)g_mp_heard) / 1000); if (l < 0) l = 0;
@@ -2183,6 +2191,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                 if (n >= 20) { InterlockedExchange(&g_searching, g16(buf + 16)); InterlockedExchange(&g_code_players, g16(buf + 18)); }   /* O2 (a newer lobby) */
                 if (n >= 23 && buf[20] == 'P' && buf[21] == 'R') peer_rtts(buf + 23, buf[22], n - 23);      /* the SSBU Arena lobby: the others' round trips */
                 if (n >= 23 + 7) mp_pong_tail(buf + n - 7);
+                if (n >= 23 + 11) mp_again(buf + n - 11);
             }
             break;
         case T_MATCH_STATE:
