@@ -92,35 +92,36 @@ static void fail(Mx *e, const char *op, const char *fmt, ...) {
 /* A stage with jumps is written as a loop around a switch over its blocks: right for any jump, but every value that lives
  * across a block goes round the loop, which is the slowest shape for the drivers' compilers. When every jump goes forward
  * (all 373 stages with jumps of a sample of 430) the blocks are written one after the other instead, each left with a
- * break, and entered only `if (pc == n)` where an earlier jump passes over it. Linux and Windows: on, SSBU_MX_FLAT=0 off;
- * macOS: only with SSBU_MX_FLAT=1. */
+ * break, and entered only `if (pc == n)` where an earlier jump passes over it. Linux: on; Windows: on the cards g_mx_form says;
+ * macOS: off. SSBU_MX_FLAT=0 off, =1 on. */
+int g_mx_form;                                     /* Windows, set by vk_f16_decide (nvn_vk_m4.c) before the first text: bit 1 mx_flat, bit 2 mx_select */
 int mx_flat(void) {
+#ifdef _WIN32
+    const char *w = getenv("SSBU_MX_FLAT");
+    return w && (*w == '0' || *w == '1') ? *w == '1' : g_mx_form & 1;
+#else
     static volatile int v = -1;
     if (v < 0) {
         const char *t = getenv("SSBU_MX_FLAT");
-#if defined __linux__ || defined _WIN32
+#ifdef __linux__
         v = !(t && *t == '0');
 #else
         v = t && *t == '1';
 #endif
     }
     return v;
+#endif
 }
 /* The helpers of the Vulkan text without a branch. glslang writes a ?: whose arms compute something as a branch: the exact half conversion had
  * four, a pixel program in half arithmetic calls it 200 times, and AMD's compiler took up to 2 s for one such program (RX 6800 XT).
- * mix(a, b, bool) is a plain select: every arm is computed, the same one is taken, the same bits come out. Windows: on, SSBU_MX_SELECT=0
- * off; elsewhere only with SSBU_MX_SELECT=1. */
+ * mix(a, b, bool) is a plain select: every arm is computed, the same one is taken, the same bits come out. Windows: on the cards g_mx_form
+ * says; elsewhere off. SSBU_MX_SELECT=0 off, =1 on. */
 int mx_select(void) {
-    static volatile int v = -1;
-    if (v < 0) {
-        const char *t = getenv("SSBU_MX_SELECT");
+    const char *t = getenv("SSBU_MX_SELECT");
 #ifdef _WIN32
-        v = !(t && *t == '0');
-#else
-        v = t && *t == '1';
+    if (!t || (*t != '0' && *t != '1')) return g_mx_form >> 1 & 1;
 #endif
-    }
-    return v;
+    return t && *t == '1';
 }
 static void flat_block(Mx *e, unsigned pc) {
     if (e->nfb == e->capfb) { e->capfb = e->capfb * 2 + 32; e->fb = realloc(e->fb, e->capfb * sizeof *e->fb); }

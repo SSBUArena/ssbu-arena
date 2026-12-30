@@ -97,7 +97,8 @@ typedef struct {
 
 /* Returns 1 on success. out->glsl must be freed by the caller. */
 int mx_translate(const MxIn *in, MxOut *out);
-/* 1 = a stage whose jumps all go forward is written without the loop (SSBU_MX_FLAT; Linux and Windows). */
+/* 1 = a stage whose jumps all go forward is written without the loop (SSBU_MX_FLAT; Linux, Windows by card: g_mx_form). */
+extern int g_mx_form;
 int mx_flat(void);
 /* 1 = the helpers of the Vulkan text are written with selects, not branches: the same results (SSBU_MX_SELECT; Windows). */
 int mx_select(void);
