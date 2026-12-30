@@ -99,6 +99,7 @@ def main():
         check("... and in what the launcher's error keeps of it", 'no such thing' in m.group(2)[:400])
         setup.build_env, setup.step_modules = build_env, step_modules
 
+        cx.posix = cx.linux = False
         def result(*lines):
             try:
                 setup._sdk_result(cx, '\n'.join(lines) + '\nSDK self-test: %d failure(s)\n' % len(lines))
