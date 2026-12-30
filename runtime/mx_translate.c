@@ -92,13 +92,29 @@ static void fail(Mx *e, const char *op, const char *fmt, ...) {
 /* A stage with jumps is written as a loop around a switch over its blocks: right for any jump, but every value that lives
  * across a block goes round the loop, which is the slowest shape for the drivers' compilers. When every jump goes forward
  * (all 373 stages with jumps of a sample of 430) the blocks are written one after the other instead, each left with a
- * break, and entered only `if (pc == n)` where an earlier jump passes over it. Linux: on, SSBU_MX_FLAT=0 off; elsewhere
- * only with SSBU_MX_FLAT=1. */
-static int mx_flat(void) {
+ * break, and entered only `if (pc == n)` where an earlier jump passes over it. Linux and Windows: on, SSBU_MX_FLAT=0 off;
+ * macOS: only with SSBU_MX_FLAT=1. */
+int mx_flat(void) {
     static volatile int v = -1;
     if (v < 0) {
         const char *t = getenv("SSBU_MX_FLAT");
-#ifdef __linux__
+#if defined __linux__ || defined _WIN32
+        v = !(t && *t == '0');
+#else
+        v = t && *t == '1';
+#endif
+    }
+    return v;
+}
+/* The helpers of the Vulkan text without a branch. glslang writes a ?: whose arms compute something as a branch: the exact half conversion had
+ * four, a pixel program in half arithmetic calls it 200 times, and AMD's compiler took up to 2 s for one such program (RX 6800 XT).
+ * mix(a, b, bool) is a plain select: every arm is computed, the same one is taken, the same bits come out. Windows: on, SSBU_MX_SELECT=0
+ * off; elsewhere only with SSBU_MX_SELECT=1. */
+int mx_select(void) {
+    static volatile int v = -1;
+    if (v < 0) {
+        const char *t = getenv("SSBU_MX_SELECT");
+#ifdef _WIN32
         v = !(t && *t == '0');
 #else
         v = t && *t == '1';
@@ -1600,6 +1616,30 @@ static const char *const k_prelude_b =      /* (amd-fixes) the rest, after HM: m
     "  if (kind == 3u) return uint(int(clamp(f, -32768.0, 32767.0)));\n"
     "  return uint(clamp(f, 0.0, 65535.0)); }\n";
 
+/* mx_select: the same helpers with selects; what they give is the same for every input */
+static const char *const k_sel_h1 =
+    "uint mx_h1(float f) { uint x = U(f), a = x & 0x7fffffffu;\n"
+    "  uint r = mix((a + 0xc8000fffu + ((a >> 13) & 1u)) >> 13, U(F(a) + 0.5) - 0x3f000000u, a < 0x38800000u);\n"
+    "  return mix(((x >> 16) & 0x8000u) | mix(r, 0x7c00u, a >= 0x47800000u), 0x7fffu, a > 0x7f800000u); }\n"
+    "uint mx_ph2(vec2 v) { return mx_h1(v.x) | (mx_h1(v.y) << 16); }\n";
+static const char *const k_sel_prelude =
+    "#define F(x) uintBitsToFloat(x)\n#define U(x) floatBitsToUint(x)\n"
+    "bool cz = false, cs = false, ccf = false, cov = false;\n"
+    "vec2 H(uint r, uint s) { vec2 v = unpackHalf2x16(r); return mix(mix(mix(v.yy, v.xx, bvec2(s == 2u)), vec2(F(r)), bvec2(s == 1u)), v, bvec2(s == 0u)); }\n";
+static const char *const k_sel_nanexact =
+    "bool mx_isnan(float x) { return (U(x) & 0x7fffffffu) > 0x7f800000u; }\n"
+    "float mx_sat(float x) { return mix(clamp(x, 0.0, 1.0), 0.0, mx_isnan(x)); }\n"
+    "vec2 mx_sat2(vec2 x) { return vec2(mx_sat(x.x), mx_sat(x.y)); }\n"
+    "float mx_fmin(float a, float b) { return mix(mix(min(a, b), a, mx_isnan(b)), b, mx_isnan(a)); }\n"
+    "float mx_fmax(float a, float b) { return mix(mix(max(a, b), a, mx_isnan(b)), b, mx_isnan(a)); }\n";
+static const char *const k_sel_f2i =
+    "uint mx_f2i(float f, uint kind) {   /* kind: 0 u32, 1 s32, 2 u16, 3 s16; NaN -> 0 */\n"
+    "  bool n = isnan(f);\n"
+    "  if (kind == 1u) return mix(mix(mix(uint(int(f)), 0x80000000u, f <= -2147483648.0), 0x7fffffffu, f >= 2147483648.0), 0u, n);\n"
+    "  if (kind == 0u) return mix(mix(mix(uint(f), 0u, f <= 0.0), 0xffffffffu, f >= 4294967296.0), 0u, n);\n"
+    "  if (kind == 3u) return mix(uint(int(clamp(f, -32768.0, 32767.0))), 0u, n);\n"
+    "  return mix(uint(clamp(f, 0.0, 65535.0)), 0u, n); }\n";
+
 int mx_translate(const MxIn *in, MxOut *out) {
     Mx *e = calloc(1, sizeof *e);
     char *res = NULL;
@@ -1672,11 +1712,18 @@ int mx_translate(const MxIn *in, MxOut *out) {
         emit(&h, "#version 460 compatibility\n#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : enable\n#extension GL_ARB_gpu_shader_int64 : enable\n"
                  "#extension GL_ARB_shader_ballot : enable\n#extension GL_ARB_shader_group_vote : enable\n#extension GL_EXT_texture_shadow_lod : enable\n");
         if (e->uses_layer_out || e->uses_vp_out) emit(&h, "#extension GL_ARB_shader_viewport_layer_array : require\n");
-        emit(&h, "%s", k_prelude);
-        if (vk && in->f16exact) emit(&h, "%s", k_f16exact);
-        if (vk && in->nanexact) emit(&h, "%s", k_nanexact);
-        emit(&h, "uint HM(uint d, vec2 v, uint m) { uint p = %s(v); return m == 0u ? p : m == 1u ? U(v.x) : m == 2u ? ((d & 0xffff0000u) | (p & 0xffffu)) : ((d & 0xffffu) | (p & 0xffff0000u)); }\n", vk && in->f16exact ? "mx_ph2" : "packHalf2x16");
-        if (vk && in->nanexact) {                  /* (amd-dark-frame) mx_f2i's NaN test by the bits too */
+        int sel = vk && mx_select();
+        emit(&h, "%s", sel ? k_sel_prelude : k_prelude);
+        if (vk && in->f16exact) {
+            if (sel) emit(&h, "%.*s%s", (int)(strstr(k_f16exact, "uint mx_h1(") - k_f16exact), k_f16exact, k_sel_h1); else emit(&h, "%s", k_f16exact);
+        }
+        if (vk && in->nanexact) emit(&h, "%s", sel ? k_sel_nanexact : k_nanexact);
+        if (sel) emit(&h, "uint HM(uint d, vec2 v, uint m) { uint p = %s(v); return mix(mix(mix((d & 0xffffu) | (p & 0xffff0000u), (d & 0xffff0000u) | (p & 0xffffu), m == 2u), U(v.x), m == 1u), p, m == 0u); }\n", in->f16exact ? "mx_ph2" : "packHalf2x16");
+        else emit(&h, "uint HM(uint d, vec2 v, uint m) { uint p = %s(v); return m == 0u ? p : m == 1u ? U(v.x) : m == 2u ? ((d & 0xffff0000u) | (p & 0xffffu)) : ((d & 0xffffu) | (p & 0xffff0000u)); }\n", vk && in->f16exact ? "mx_ph2" : "packHalf2x16");
+        if (sel) {
+            const char *q = strstr(k_sel_f2i, "isnan(f)");
+            emit(&h, "%.*s%.*s%s%s", (int)(strstr(k_prelude_b, "uint mx_f2i(") - k_prelude_b), k_prelude_b, (int)(q - k_sel_f2i), k_sel_f2i, in->nanexact ? "mx_" : "", q);
+        } else if (vk && in->nanexact) {           /* (amd-dark-frame) mx_f2i's NaN test by the bits too */
             const char *q = strstr(k_prelude_b, "isnan(f)");
             if (q) emit(&h, "%.*smx_%s", (int)(q - k_prelude_b), k_prelude_b, q); else emit(&h, "%s", k_prelude_b);
         } else

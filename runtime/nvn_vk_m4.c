@@ -66,6 +66,10 @@ static void vk_f16_decide(unsigned vendor) {
                g_vk_nanx ? "ON" : "off", nm, n && n[0] ? "" : " default");
     }
     g_mx_vk_version = g_vk_f16x ? (g_vk_nanx ? MX_VK_VERSION_EXACT_NAN : MX_VK_VERSION_EXACT) : (g_vk_nanx ? MX_VK_VERSION_PACK_NAN : MX_VK_VERSION_PACK);
+#ifdef _WIN32
+    if (mx_flat()) g_mx_vk_version += 0x200;       /* the text without the loop: never beside records of the other form (two programs that draw one mesh must round alike) */
+    if (mx_select()) g_mx_vk_version += 0x800;     /* (0x400: macOS) */
+#endif
 #ifdef __APPLE__
     g_mx_vk_version += 0x400;                      /* the macOS text: buffer reads and writes at a computed place are checked against the buffer's length */
 #endif
