@@ -45,9 +45,11 @@ namespace Arena
             if (old == null) return;
             Updater.Log("old game: " + GameUpdate.Short(old) + (online ? " (PLAY online)" : ""));
             Status("The game's update " + GameUpdate.Wanted + " is needed to play online", "warn");
-            Task.Run(() => SharedData.Candidate()).ContinueWith(t =>
+            // (the scripts here are still the older release's: their check does not decide, the setup brings the new ones first)
+            bool older = !Updater.DevCopy && release != null && Updater.GameOutdated(release);
+            Task.Run(() => older ? (SharedData.HasWanted() ? GameUpdate.Wanted : null) : SharedData.Candidate()?.Item2).ContinueWith(t =>
             {
-                bool os = !t.IsFaulted && t.Result != null && !GameUpdate.Refused(t.Result.Item2);
+                bool os = !t.IsFaulted && t.Result != null && !GameUpdate.Refused(t.Result);
                 Action<bool> go = shared =>
                 {
                     if (Core.GameRunning()) { Show("Setup", "Close the game first.", null, ("OK", null, true)); return; }
@@ -142,6 +144,10 @@ namespace Arena
                     Dispatcher.Invoke(() => { SetupBusyTitle.Text = "UPDATING SSBU ARENA"; SetupBusyDetail.Text = "SSBU Arena's files to " + rel.Version + " before the setup..."; });
                     int uc = Installer.UpdateSources(py, say);
                     Updater.Log("setup: the sources brought to " + rel.Version + " first (scripts\\update.py ended with " + uc + ")");
+                    SharedData.AskAgain();
+                    // the older scripts would build in the old game's place: not without the new ones
+                    if (uc != 0 && Core.OldGame != null)
+                        throw new InvalidOperationException("SSBU Arena's new files could not be downloaded (scripts\\update.py ended with " + uc + "): check the internet connection, then press Retry. The game you have now is untouched.");
                 }
                 Dispatcher.Invoke(() => { SetupBusyTitle.Text = "LOOKING FOR YOUR GAME FILES"; SetBar(SetupBusyDone, SetupBusyLeft, 0.8); SetupBusyDetail.Text = "Emulator folders, Downloads, Desktop and the other usual places: only names and headers are read."; });
                 return Tuple.Create(py, Installer.Scan(py));

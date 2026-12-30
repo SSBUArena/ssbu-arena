@@ -215,6 +215,24 @@ namespace Arena
             catch { return false; }
         }
 
+        /// <summary>the scripts of this install were just replaced: the answer of the older ones is asked again</summary>
+        public static void AskAgain() { lock (typeof(SharedData)) { checkedKey = null; checkedWhy = null; } }
+
+        /// <summary>an install about to get this release's scripts: is there an OpenSmash with the game update the new game is made
+        /// from? The older scripts' check does not count (0.2.92's refuses game data read in place from the encrypted file); the
+        /// new ones check it before anything is linked.</summary>
+        public static bool HasWanted()
+        {
+            try
+            {
+                string dir = FindOpenSmash();
+                if (dir == null || Version(dir) != GameUpdate.Wanted) return false;
+                string mod = Path.Combine(dir, @"dump\modules");
+                return File.Exists(Path.Combine(mod, "romfs_vanilla.cfg")) || File.Exists(Path.Combine(mod, "romfs.cfg"));
+            }
+            catch { return false; }
+        }
+
         static string Check(string dir)
         {
             string py = Installer.Python;
