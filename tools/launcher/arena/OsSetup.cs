@@ -446,7 +446,7 @@ namespace Arena
             var sw = Stopwatch.StartNew();
             string failedStep = null, errMsg = null, errHint = null, errAction = null;
             object[] errFields = new object[0];      // (fix/0281) OpenSmash's damaged game data: its details
-            bool anyBuilt = false;
+            bool anyBuilt = false, noSources = false;
             DateTime lastEmit = DateTime.MinValue;
             var js = new JavaScriptSerializer { MaxJsonLength = 16 << 20 };
             Action<string> emit = detail =>
@@ -487,6 +487,9 @@ namespace Arena
                         string state = ev.TryGetValue("state", out var sv) ? sv as string : "";
                         double secs = ev.TryGetValue("secs", out var sc) && sc != null ? Convert.ToDouble(sc) : 0;
                         prog.Step(id, state, secs, now);
+                        // the release's files did not arrive: the scripts here (the older release's) say "skip" and would go on and build the
+                        // whole game again with themselves. Stopped before their next step: nothing of the game has been touched yet
+                        if (update && id == "update" && state == "skip") { noSources = true; try { p.Kill(); } catch { } break; }
                         if (state == "fail") { failedStep = id; errMsg = ev.TryGetValue("msg", out var fm) ? fm as string : null; }
                         if (state == "done" && OsProtocol.PhaseOf(id) == "build" && id != "deps" && id != "stage") anyBuilt = true;
                         if (state == "start" || state == "fail") emit(state == "fail" ? errMsg : null);      // (a step's end: the next one's start says it)
@@ -509,6 +512,7 @@ namespace Arena
                 p.WaitForExit();
                 rc = p.ExitCode;
             }
+            if (noSources) return Fail(o, a, OsCode.DownloadFailed, "SSBU Arena's new files could not be downloaded: check the internet connection and try again. The game here stays as it is");
             if (rc != 0)
             {
                 var code = OsProtocol.InstallError(failedStep, errMsg, errAction);
