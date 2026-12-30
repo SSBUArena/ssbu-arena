@@ -60,6 +60,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x14e58f0, 0x14e58f0},     /* battle builder (competitive.c), starts */
     {0x1518820, 0x1518820}, /* result handler's reward (debug_mode.c, Online); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1519430, 0x1519430},     /* hook self-test function (hook_host.c) */
+    {0x1565570, 0x1565570},   /* ... its step that waits for the error window and ends the stage; 13.0.5: read there */
     {0x1566f30, 0x1566f30},   /* the waiting stage's "Get Ready" state (debug_mode.c getready_hook) */
     {0x157c100, 0x157c100},     /* squad init (debug_mode.c); found on the 13.0.5 dump */
     {0x1589830, 0x1589830},     /* squad step (debug_mode.c); found on the 13.0.5 dump */
@@ -74,6 +75,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x16ad190, 0x16acff0}, /* result phase 2 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16adb80, 0x16ad9e0}, /* result phase 3 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16adf70, 0x16addd0}, /* result phase 4 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x16b4ab0, 0x16b4ab0},   /* (tests) the online session closes its network; 13.0.5: read there */
     {0x16cbe3c, 0x16cbc9c}, /* fight netcode, the peer-loss error queued, return address (errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
     {0x16ccae0, 0x16cc940},     /* input delay of a local-wireless match (ldn_online.inc), starts; 400 bytes in both */
     {0x16cd000, 0x16cce60}, /* fight netcode's clock reads, start of the range (debug_mode.c, SSBU_ONLINE_RB_CLOCK); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -319,6 +321,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x14e58f0, 0x14e58f0},     /* battle builder (competitive.c) */
     {0x1518820, 0x1518820}, /* result handler's reward (debug_mode.c, Online); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x1519430, 0x1519430},     /* hook self-test function (hook_host.c) */
+    {0x1565570, 0x1565570},   /* ... its step that waits for the error window and ends the stage; 13.0.5: read there */
     {0x1566f30, 0x1566f30},   /* the waiting stage's "Get Ready" state (debug_mode.c getready_hook) */
     {0x157c100, 0x157c100},     /* squad init (debug_mode.c) */
     {0x1589830, 0x1589830},     /* squad step (debug_mode.c) */
@@ -333,6 +336,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x16ad190, 0x16ad190}, /* result phase 2 (online_elo.c, trace); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16adb80, 0x16adb80}, /* result phase 3 (online_elo.c, trace); 13.0.2 dump: fingerprint, own function same size (issue #10) */
     {0x16adf70, 0x16adf70}, /* result phase 4 (online_elo.c, trace); 13.0.2 dump: fingerprint, own function same size (issue #10) */
+    {0x16b4ab0, 0x16b4ab0},   /* (tests) the online session closes its network; 13.0.5: read there */
     {0x16cbe3c, 0x16cbe3c}, /* fight netcode, the peer-loss error queued, return address (errq_hook); NOT checked on a 13.0.2 dump (none at hand 2026-12-29): the delta of its neighbours; ga_code_check at run time */
     {0x16ccae0, 0x16ccae0},     /* input delay of a local-wireless match (ldn_online.inc) */
     {0x16cd000, 0x16cd000}, /* fight netcode's clock reads, start of the range (debug_mode.c, SSBU_ONLINE_RB_CLOCK); 13.0.2 dump: fingerprint, own function same size (issue #10) */

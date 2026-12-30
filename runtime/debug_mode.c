@@ -2045,7 +2045,13 @@ static void net_end_hook(Ctx *c, void *user) {
  * more. SSBU_GETREADY_FIX (default 1): the byte still 0 with no job there for a second and that level: the byte is set here with no
  * station in the result word (+0x26a34), as the job itself does when it finds the session gone (0x71016a2378), and the game goes on
  * from there by itself. =0: as before. SSBU_TEST_GETREADY (TEST only, default off): cut:<ms> = this game's traffic with the other
- * station is dropped for so long from the state's first frame, quit = this game closes there, log = only the lines. */
+ * station is dropped for so long from the state's first frame, quit = this game closes there, close:<ms> = the game's own function closes the network
+ * (M's, 0x71016b4ab0) so long after the first frame, log = only the lines.
+ * (0.2.96, 30/12: issue #49, a player of 0.2.95 at 20:27) Two more ways in, with the error's level at 0 or 1: M's network is closed (M + 0x74 is 0) while M has
+ * nothing to do (+ 0x30, + 0x60, + 0x70 all 0, the test the stage itself makes at 0x710156385c) for a second; or an error is there (the level, or the one the
+ * error window shows: + 0x78 -> + 0x28) and the other game has said nothing for 10 s. Then nothing can come any more, and going on as if nobody came would
+ * wait in a stage without a network: the stage leaves, as when the player goes back from it (its result + 0x17c = 1, 0x7101566068; the step 0x7101565570,
+ * which waits for an error window to be closed and then ends the stage). A good wait has the network open from its first frame to its last. */
 static ImportFn g_orig_getready;
 static void getready_hook(Ctx *c, void *user) {
     (void)user;
@@ -2059,10 +2065,27 @@ static void getready_hook(Ctx *c, void *user) {
             if (test && !strncmp(test, "cut:", 4)) { void net_game_cut(uint32_t ip, int ms); printf("[online] TEST: Get Ready: the traffic cut for %d ms (SSBU_TEST_GETREADY)\n", atoi(test + 4)); net_game_cut(0xFFFFFFFFu, atoi(test + 4)); }
             if (test && !strcmp(test, "quit")) { printf("[online] TEST: Get Ready: this game closes itself (SSBU_TEST_GETREADY)\n"); { void log_drain(void); log_drain(); } TerminateProcess(GetCurrentProcess(), 0); } }
         last = now;
+        uint64_t ew = rd64(h + 0x78); int net = (int)rd32(m + 0x74), busy = job || rd64(m + 0x30) || rd32(m + 0x70), err = lvl >= 1 || (ew && rd64(ew + 0x28));
+        long long net_game_heard_at(void), heard = net_game_heard_at(), quiet = (long long)now - (heard > (long long)t0 ? heard : (long long)t0);
+        static ULONGLONG shut; static int left, said_net = -1, said_busy, said_err; if (now == t0) { shut = 0; left = 0; said_net = -1; }
+        if (test && !strncmp(test, "close:", 6) && !left && !done && now - t0 >= (ULONGLONG)atoi(test + 6) && net) { static int once; if (!once++) {
+            printf("[online] TEST: Get Ready: the network closed by the game's own function after %.2f s (SSBU_TEST_GETREADY)\n", (now - t0) / 1000.0); fflush(stdout);
+            Ctx k = *c; k.x[0] = m; call_guest(&k, GA(0x71016b4ab0ULL)); } }
+        if (test && (net != said_net || busy != said_busy || err != said_err)) { said_net = net; said_busy = busy; said_err = err;
+            printf("[online] Get Ready #%d, %.2f s: network %d, busy %d, error %d, the other game quiet for %.1f s\n", n, (now - t0) / 1000.0, net, busy, err, quiet / 1000.0); fflush(stdout); }
+        if (done || busy || net) shut = 0; else if (!shut) shut = now;
+        if (fix && !done && !left && ((shut && now - shut >= 1000) || (err && lvl < 2 && quiet >= 10000))) {
+            void menu_popup(const char *title, const char *text); left = 1;
+            printf("[online] Get Ready: it cannot end any more after %.1f s (network %d, busy %d, error level %d, error %d, the other game quiet for %.1f s): the stage leaves, back to the menu (SSBU_GETREADY_FIX)\n",
+                   (now - t0) / 1000.0, net, busy, lvl, err, quiet / 1000.0); fflush(stdout);
+            menu_popup("The match could not start", "The connection with the other player was lost before the match. Search again.");
+            uint64_t s = c->x[0]; wr32(s + 0x17c, 1); wr64(s + 0x1d0, GA(0x7101565570ULL)); wr64(s + 0x1d8, 0);
+            return;
+        }
         if (test && (done != said_done || job != said_job || lvl != said_lvl)) {
             printf("[online] Get Ready #%d, %.2f s: done %d, job %d, error level %d, result %x, state of the session %d\n", n, (now - t0) / 1000.0, done, job, lvl, rd32(m + 0x26a34), (int)rd32(m + 0x269c0)); fflush(stdout);
             said_done = done; said_job = job; said_lvl = lvl; }
-        if (!done && !job && lvl >= 2) {
+        if (!done && !job && lvl >= 2 && net) {
             if (!stuck) stuck = now;
             else if (fix && !fixed && now - stuck >= 1000) { fixed = 1;
                 printf("[online] Get Ready: the game's wait for the other players ended without an answer (error level %d): told the game that nobody came, it goes on by itself (SSBU_GETREADY_FIX)\n", lvl); fflush(stdout);
