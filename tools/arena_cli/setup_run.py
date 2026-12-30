@@ -390,11 +390,16 @@ class DeferredChecks(threading.Thread):
 
     def checks(self):
         t_all = time.time()
-        scratch = os.path.join(self.it.build, 'selftest_userdata_pad')
         logs = os.path.join(self.it.build, 'logs')
         os.makedirs(logs, exist_ok=True)
-        shutil.rmtree(scratch, ignore_errors=True)
-        os.makedirs(scratch, exist_ok=True)
+        shutil.rmtree(os.path.join(self.it.build, 'selftest_userdata_pad'), ignore_errors=True)       # an earlier version's
+        scratch = tempfile.mkdtemp(prefix='selftest_userdata_', dir=self.it.build)       # (0.2.96) a new name each time (scripts/setup.py selftest_folder)
+        try:
+            self._checks(t_all, scratch, logs)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def _checks(self, t_all, scratch, logs):
         host.open_files()
         for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
             if self.stop_ev.is_set():

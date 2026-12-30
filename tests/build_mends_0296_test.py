@@ -110,6 +110,28 @@ def main():
         check("controllers plugged into this PC do not stop the install", result(gc))
         check('another failure does, also beside that one', not result('ro: SHA-256 of "abc": FAILED') and not result(gc, 'ro: SHA-256 of "abc": FAILED'))
 
+        # the last check's folders: one of an earlier run that cannot be deleted (OneDrive keeps it) does not stop it
+        cx.bin, cx.build, cx.a, seen = d, d, None, []
+        cx.run = lambda step, argv, **k: seen.append(k['env']['SSBU_USERDATA']) or 'SDK self-test: 0 failure(s)\npad 1/1\n=== self-test: 0 failed'
+        names = ('exe_name', 'game_env', '_difftest')
+        was = [getattr(setup, x) for x in names]
+        setup.exe_name, setup.game_env, setup._difftest = (lambda cx: 'x.exe'), (lambda cx, **k: k), (lambda cx: None)
+        held = os.path.join(cx.build, 'selftest_userdata_pad')
+        os.makedirs(held, exist_ok=True)
+        with open(os.path.join(held, 'save'), 'w') as f:                       # (open: Windows does not delete it)
+            f.write('x')
+            f.flush()
+            try:
+                setup.step_check(cx)
+                setup.step_check(cx)
+                e = ''
+            except Exception as x:                                             # noqa: BLE001
+                e = '%s: %s' % (type(x).__name__, x)
+        check("a self-test's folder that cannot be deleted does not stop the last check", not e and len(set(seen)) == 4, (e, seen))
+        check('... and the new ones are gone after it', seen and not any(os.path.exists(p) for p in seen))
+        for x, y in zip(names, was):
+            setattr(setup, x, y)
+
         occ = os.path.join(HERE, '..', 'tools', 'occ')
         sys.path.insert(0, occ)
         os.environ.setdefault('RECOMP_BIN', d)

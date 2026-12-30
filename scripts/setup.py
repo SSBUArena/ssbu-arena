@@ -1704,19 +1704,48 @@ def step_rollback(cx):
     say('  one build (the game with the rollback marks); old normal build removed: %.0f MB freed' % (gone / 1048576.0))
 
 
+def selftest_folder(build):
+    """(0.2.96) an empty folder with a new name for one self-test's saves: in the system's temporary folder, else (not writable, or letters the game's own
+    path check does not take) in the build folder. A fixed name stopped every install of a player whose folder is in OneDrive: the folder of the
+    run before could not be deleted, and could not be made again (WinError 183)."""
+    import tempfile
+    t = tempfile.gettempdir()
+    for d in ([t] if t.isascii() else []) + [build]:
+        try:
+            return tempfile.mkdtemp(prefix='selftest_userdata_', dir=d)
+        except OSError:
+            pass
+    raise Fail('no folder can be made in %s nor in %s (disk full, or a program that protects folders)' % (t, build))
+
+
+def selftest_folders_gone(build, folders):
+    """the self-tests' folders deleted, those of an earlier version too; one that cannot be is left: it never stops the install"""
+    for d in list(folders) + [os.path.join(build, n) for n in ('selftest_userdata', 'selftest_userdata_pad')]:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def step_check(cx):
+    folders = []
+    try:
+        _step_check(cx, folders)
+    finally:
+        selftest_folders_gone(cx.build, folders)
+
+
+def _step_check(cx, folders):
     exe = os.path.join(cx.work, exe_name(cx))
     main_elf = os.path.join(cx.bin, 'main.elf')
-    scratch = os.path.join(cx.build, 'selftest_userdata')
+    scratch = selftest_folder(cx.build)
+    folders.append(scratch)
     # (os-light-fast fase 3) SSBU_CHECK_PARALLEL (default 1; 0 = one after the other, as before): the PAD and C++ runtime
-    # self-tests run beside the SDK one (~13 s less), each game in its own save folder (selftest_userdata_pad), own log.
+    # self-tests run beside the SDK one (~13 s less), each game in its own save folder, own log.
     # On POSIX, tools/arena_cli may set SSBU_CHECK_DEFER_OTHERS=1 to run pad/cxxrt beside shader preparation instead.
     defer = sys.platform != 'win32' and os.environ.get('SSBU_CHECK_DEFER_OTHERS', '0').strip() == '1'
     par = (not defer) and os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
-    scratch2 = os.path.join(cx.build, 'selftest_userdata_pad') if (par or defer) else scratch
-    for d in {scratch, scratch2}:
-        shutil.rmtree(d, ignore_errors=True)
-        os.makedirs(d)
+    scratch2 = scratch
+    if par or defer:
+        scratch2 = selftest_folder(cx.build)
+        folders.append(scratch2)
     others = []                                  # (name, var, pick, output or the TimedOut / Fail raised)
 
     def run_others():
