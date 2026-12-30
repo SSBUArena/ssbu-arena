@@ -617,14 +617,26 @@ static float src_val(const Dev *d, Src s) {
     return 0;
 }
 static Src mk(int kind, int idx, int raw) { Src s; s.kind = (unsigned char)kind; s.raw = (unsigned char)raw; s.idx = (short)idx; return s; }
+/* (0.2.96, a player on Linux: A / B and X / Y swapped on a Switch 2 Pro Controller with a cable, right in OpenSmash Ultimate) SDL's own driver for it gives the
+ * places (south = B). Where that driver is not used (an SDL before 3.4, no access to its USB interface) the pad comes from the kernel, whose
+ * "south" is the button with the letter A: OpenSmash takes it by the letters there, and so do we. The kernel's devices have no 'h' in the GUID.
+ * Only this controller, only on Linux; every other one as before. */
+#ifdef __linux__
+static int g_ns2_letters = 1;
+#else
+static int g_ns2_letters;                                               /* (the self-test turns it on) */
+#endif
+static int ns2_letters(const Dev *d) {
+    return g_ns2_letters && d->gp && SDL_GetGamepadVendor(d->gp) == 0x057E && SDL_GetGamepadProduct(d->gp) == 0x2069 && strncmp(d->guid + 28, "68", 2);
+}
 static int def_map(const Dev *d, int labels, int b, Src *o) {          /* the built-in default sources of a Pro button */
     int n = 0;
     if (d->gp) {
         static const int face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
         static const int pos[4] = {1, 0, 3, 2};                         /* south -> B, east -> A, west -> Y, north -> X */
         for (int i = 0; i < 4; i++) {
-            int target = d->gca ? i : pos[i];                           /* the adapter's pads: south A, east B, west X, north Y (nnpad_gca.c), whatever SDL labels say */
-            if (labels && !d->gca) {
+            int by_letter = !d->gca && ns2_letters(d), target = d->gca || by_letter ? i : pos[i];                           /* the adapter's pads: south A, east B, west X, north Y (nnpad_gca.c), whatever SDL labels say */
+            if (labels && !d->gca && !by_letter) {
                 SDL_GamepadButtonLabel l = SDL_GetGamepadButtonLabel(d->gp, (SDL_GamepadButton)face[i]);
                 target = l == SDL_GAMEPAD_BUTTON_LABEL_A ? 0 : l == SDL_GAMEPAD_BUTTON_LABEL_B ? 1 : l == SDL_GAMEPAD_BUTTON_LABEL_X ? 2 : l == SDL_GAMEPAD_BUTTON_LABEL_Y ? 3 : pos[i];
             }
@@ -1311,6 +1323,22 @@ int nnpad_selftest(const NnHidHooks *h) {
     static char ini0[32768], ini1[32768], ini2[32768 + 128];      /* controllers.ini as the launcher writes it: nothing chosen; ZR = left trigger and L = right shoulder chosen on its Controls page; [type gamecube] lines beside those */
     selftest_ini("default.ini", ini0, sizeof ini0, "righttrigger", "leftshoulder"); selftest_ini("changed.ini", ini1, sizeof ini1, "lefttrigger", "rightshoulder");
     snprintf(ini2, sizeof ini2, "%s\r\n[type gamecube]\r\nmap.ZR = lefttrigger\r\nmap.L = leftshoulder\r\n", ini1);
+    for (int linux_way = 0; linux_way < 2; linux_way++) {      /* (0.2.96) ns2_letters */
+        static const int face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH}, place[4] = {1, 0, 3, 2};
+        int was = g_ns2_letters, ok = 1, p = -1; SDL_VirtualJoystickDesc d; uint64_t gb = 0; int32_t gs[4]; uint32_t a;
+        SDL_INIT_INTERFACE(&d); d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.vendor_id = 0x057E; d.product_id = 0x2069; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        d.name = "Selftest Switch 2 Pro Controller"; d.userdata = (void *)(intptr_t)14;
+        SDL_JoystickID gid = SDL_AttachVirtualJoystick(&d); settle(); SDL_Joystick *gj = SDL_OpenJoystick(gid); vj_clear(gj, SDL_GAMEPAD_BUTTON_COUNT, 6); settle();
+        for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].id == gid) p = g_dev[i].slot;
+        g_ns2_letters = linux_way;
+        for (int f = 0; f < 4 && p >= 0; f++) {
+            SDL_SetJoystickVirtualButton(gj, face[f], true); settle(); gb = 0; h->state((uint32_t)p, &gb, gs, &a); SDL_SetJoystickVirtualButton(gj, face[f], false);
+            if (gb != 1ull << (linux_way ? f : place[f])) { ok = 0; printf("    face %d gives %llx\n", f, (unsigned long long)gb); }
+        }
+        g_ns2_letters = was;
+        check(ok && p >= 0, linux_way ? "Switch 2 Pro Controller from Linux's kernel: A B X Y by their letters, as OpenSmash Ultimate" : "Switch 2 Pro Controller by SDL's driver: A B X Y by their places, as a Pro Controller");
+        SDL_CloseJoystick(gj); SDL_DetachVirtualJoystick(gid); settle();
+    }
     for (int w = 0; w < 4; w++) {
         static const struct { Uint16 v, p; const char *name; int gc; } k[4] = {{0x0079, 0x1844, "Selftest PC mode port", 1}, {0x1209, 0x0901, "Selftest Wired GameCube Controller", 1}, {0x057E, 0x2009, "Selftest Pro Controller", 0}, {0x057E, 0x2009, "Selftest GameCube Style Pad for Switch", 1}};
         static const struct { int sdl; uint64_t gc, pro; } b[] = {
