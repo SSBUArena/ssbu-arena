@@ -488,8 +488,9 @@ namespace Arena
                         double secs = ev.TryGetValue("secs", out var sc) && sc != null ? Convert.ToDouble(sc) : 0;
                         prog.Step(id, state, secs, now);
                         // the release's files did not arrive: the scripts here (the older release's) say "skip" and would go on and build the
-                        // whole game again with themselves. Stopped before their next step: nothing of the game has been touched yet
-                        if (update && id == "update" && state == "skip") { noSources = true; try { p.Kill(); } catch { } break; }
+                        // whole game again with themselves. Stopped before their next step: nothing of the game has been touched yet.
+                        // (the release's files are here already, only their build had stopped: it goes on, also without GitHub)
+                        if (update && id == "update" && state == "skip" && Updater.InstalledCommit() != r.Commit) { noSources = true; try { p.Kill(); } catch { } break; }
                         if (state == "fail") { failedStep = id; errMsg = ev.TryGetValue("msg", out var fm) ? fm as string : null; }
                         if (state == "done" && OsProtocol.PhaseOf(id) == "build" && id != "deps" && id != "stage") anyBuilt = true;
                         if (state == "start" || state == "fail") emit(state == "fail" ? errMsg : null);      // (a step's end: the next one's start says it)
