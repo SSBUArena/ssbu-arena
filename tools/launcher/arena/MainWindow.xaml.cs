@@ -356,6 +356,7 @@ namespace Arena
             OnlineBox.IsChecked = Core.Online;
             OnlineBox.IsEnabled = Core.HasOnline;
             PingBox.IsChecked = Core.Ping;
+            MaxPingBox.SelectedIndex = Core.MaxPing / 25;      // (30/12)
             RelayBox.IsChecked = Core.RoomsRelay;
             CrashBox.IsChecked = Core.CrashReports;
             RecMmBox.IsChecked = Core.RecMatchmaking; RecLdnBox.IsChecked = Core.RecLdn; RecArenaBox.IsChecked = Core.RecArena;
@@ -393,6 +394,7 @@ namespace Arena
             Core.Nickname = NameBox.Text.Trim();
             Core.Online = OnlineBox.IsChecked == true && Core.HasOnline;
             Core.Ping = PingBox.IsChecked == true;
+            Core.MaxPing = Math.Max(0, MaxPingBox.SelectedIndex) * 25;
             if (Core.RoomsRelay != (RelayBox.IsChecked == true)) { Core.RoomsRelay = !Core.RoomsRelay; Core.DirectTold = true; }      // (the row says what the others see)
             Core.CrashReports = CrashBox.IsChecked == true;
             Core.RecMatchmaking = RecMmBox.IsChecked == true; Core.RecLdn = RecLdnBox.IsChecked == true; Core.RecArena = RecArenaBox.IsChecked == true;

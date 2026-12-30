@@ -84,6 +84,7 @@ namespace Arena
         public static bool Rumble = true;                                 // (0.2.31) [general] rumble
         public static double RumbleStrength = 1.0;                        // (0.2.31) [general] rumble_strength (0..2)
         public static bool[] Invert = new bool[4];                        // (0.2.31) [general] invert.LX / LY / RX / RY (on top of a device's own setting)
+        public static int MaxPing;                                        // (30/12) graphics.ini max_ping: the most ping accepted in the Ranked search, 0 = off, else 25 .. 200 by 25 (runtime/net_relay.c)
         public static int ShaderWait;                                     // (0.2.61) graphics.ini shader_wait: 0 auto (also a missing key), 1 hold, 2 skip (runtime/gfx_options.c)
         public static int ShaderLoad;                                     // (0.2.19) launcher.ini shader_load: 0 automatic, 1 all at the start, 2 per match (graphics.ini shader_load)
         // (shared game data, SharedData.cs) launcher.ini shared_data: "" = not asked yet, "on" = read OpenSmash Ultimate's game files
@@ -333,6 +334,7 @@ namespace Arena
             string sw = (Get(G, "shader_wait") ?? "auto").Trim().ToLowerInvariant();
             ShaderWait = sw == "hold" ? 1 : sw == "skip" ? 2 : 0;
             if (ShaderWait == 1 && WaitOldComment() >= 0 && WaitMigrate()) ShaderWait = 0;
+            MaxPing = int.TryParse(Get(G, "max_ping"), out int mpv) ? Math.Max(0, Math.Min(200, (mpv + 12) / 25 * 25)) : 0;
             if (Get(G, "ping_overlay") != null) Ping = Get(G, "ping_overlay") != "off";      // (0.2.8) the in-game menu's choice wins: one switch in both places
             DirectTold = Get(G, "rooms_direct") != null;
             RoomsRelay = !DirectTold || OffWord(Get(G, "rooms_direct"));      // the in-game menu writes the same key
@@ -394,7 +396,7 @@ namespace Arena
                 { "aspect", Aspect == 1 ? "stretch" : "keep" },
                 { "window", new[] { "windowed", "borderless", "fullscreen" }[Math.Max(0, Math.Min(2, WindowMode))] },
                 { "latency", "normal" },        // input latency: always normal (the option is gone)
-                { "shader_load", ShaderLoadValue() }, { "shader_wait", new[] { "auto", "hold", "skip" }[Math.Max(0, Math.Min(2, ShaderWait))] }, { "volume", Volume.ToString() }, { "stats_overlay", Fps ? "on" : "off" }, { "ping_overlay", Ping ? "on" : "off" },
+                { "shader_load", ShaderLoadValue() }, { "shader_wait", new[] { "auto", "hold", "skip" }[Math.Max(0, Math.Min(2, ShaderWait))] }, { "volume", Volume.ToString() }, { "stats_overlay", Fps ? "on" : "off" }, { "ping_overlay", Ping ? "on" : "off" }, { "max_ping", MaxPing > 0 ? MaxPing.ToString() : "off" },
                 { "online_region", Regions.Id(Regions.Setting) } };
             if (DirectTold) gfx["rooms_direct"] = RoomsRelay ? "off" : "on";      // no key before the answer
             var m = Regex.Match(WindowSize.Trim(), @"^(\d{3,5})\s*[xX*]\s*(\d{3,5})$");
@@ -1551,6 +1553,7 @@ namespace Arena
                 env["SSBU_ONLINE_NAME"] = n;
                 env["SSBU_NICKNAME"] = n;
                 env["SSBU_ONLINE_CODE"] = "public";                  // (0.2.8) no friend codes: one public pool
+                env["SSBU_NET_MAXPING"] = MaxPing.ToString();
                 env["SSBU_NET_PING"] = Ping ? "1" : "0";             // each player's ping to the server (nvn_vk_draw.c)
                 if (File.Exists(Mastery.File)) env["SSBU_MASTERY_FILE"] = Mastery.File;      // (22/11) the player's mastery points (Mastery.cs, runtime/online_mastery.c)
                 if (RbPair)      // (0.2.8) always rollback; only with the marked pair: the normal build's rollback drifts apart (the game's own netcode then)

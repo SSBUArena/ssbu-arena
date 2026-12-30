@@ -1099,9 +1099,22 @@
                   <CheckBox x:Name="PingBox" Style="{StaticResource Switch}" Checked="Field_Changed" Unchecked="Field_Changed">
                     <StackPanel>
                       <TextBlock Text="Show ping on screen" FontSize="16"/>
-                      <TextBlock Style="{StaticResource Small}" Margin="0,3,0,0" Text="Next to each player in every online match: green up to 60 ms, yellow up to 120, red above. Also in the game's menu."/>
+                      <TextBlock Style="{StaticResource Small}" Margin="0,3,0,0" Text="Your own ping, next to your player in every online match: green up to 60 ms, yellow up to 120, red above. Also in the game's menu."/>
                     </StackPanel>
                   </CheckBox>
+                  <TextBlock Text="Max ping" FontSize="16" Margin="0,16,0,0"/>
+                  <TextBlock Style="{StaticResource Small}" Margin="0,3,0,6" TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left" Text="Ranked only, not rooms: for the first 5 minutes of a search you only meet players whose connection with you fits this ping (the same number the game shows). Then the search opens to everyone. Also in the game's menu."/>
+                  <ComboBox x:Name="MaxPingBox" Width="180" HorizontalAlignment="Left" SelectionChanged="Field_Changed">
+                    <ComboBoxItem Content="Off"/>
+                    <ComboBoxItem Content="25 ms"/>
+                    <ComboBoxItem Content="50 ms"/>
+                    <ComboBoxItem Content="75 ms"/>
+                    <ComboBoxItem Content="100 ms"/>
+                    <ComboBoxItem Content="125 ms"/>
+                    <ComboBoxItem Content="150 ms"/>
+                    <ComboBoxItem Content="175 ms"/>
+                    <ComboBoxItem Content="200 ms"/>
+                  </ComboBox>
                   <CheckBox x:Name="CrashBox" Style="{StaticResource Switch}" Margin="0,16,0,0" Checked="Field_Changed" Unchecked="Field_Changed">
                     <StackPanel>
                       <TextBlock Text="Send crash reports" FontSize="16"/>

@@ -1943,7 +1943,9 @@ static void send_join(void) {
  * is chosen from) under BOTH players, in every online rollback match (ranked too): the relay ping (~20 ms) said little and the
  * other player's slot showed "--" (-1) since the lobby's "PR" list rarely had him. Each game measures the same path, so both
  * screens show (about) the same number; 1 / 2 = the 0.2.68 own side below.
- * SSBU_RB_PING_OWN_SIDE (default 2 from 0.2.68 to 0.2.84): the ping shown in an online rollback match (the overlay next to the delay frames and the
+ * (30/12, the owner) the round trip between the two games is never shown again: only this game's own leg, 1 below, wherever a ping is seen (match, room,
+ * F2, menus): the round trip to the server, or half of the one measured when the players reach each other directly. The input delay is chosen as before.
+ * SSBU_RB_PING_OWN_SIDE (default 1; 2 from 0.2.68 to 0.2.84, 0 from 0.2.85 to 0.2.95): the ping shown in an online rollback match (the overlay next to the delay frames and the
  * F2 numbers) is THIS game's round trip to the relay server, not the round trip between the two games. Every message of a
  * match goes through the lobby (relay only), so the round trip between the games is (about) the sum of both players' own
  * sides: 16 ms + 35 ms showed 51 to both players; now each one sees his own 16 or 35.
@@ -1960,7 +1962,7 @@ static void send_join(void) {
  * rb_net.c keep using the round trip between the two games (rb_net.c rbn_rtt_ms): only the number shown changes. */
 static int own_side_mode(void) {
     static int m = -1;
-    if (m < 0) { const char *e = getenv("SSBU_RB_PING_OWN_SIDE"); m = e && *e ? atoi(e) : 0; if (m < 0 || m > 2) m = 0;      /* (0.2.85) 0 by default */ }
+    if (m < 0) { const char *e = getenv("SSBU_RB_PING_OWN_SIDE"); m = e && *e ? atoi(e) : 1; if (m < 0 || m > 2) m = 1; }
     return m;
 }
 static double qpc_us(void) {
@@ -2000,11 +2002,46 @@ static void own_side_pong(uint64_t echo) {                 /* client thread: a P
         return;
     }
 }
-static int own_side_shown(int rt) {                        /* the number shown for this game in a rollback match */
+static int half_trip(int rt) { return rt < 0 ? -1 : (rt + 1) / 2; }
+static int own_side_shown(int rt) {                        /* the number shown for this game; rt: the round trip to the other one, when it goes straight or nothing else is known */
     int own = own_side_ms();
     if (own < 0) own = (int)g_ping;
-    if (own < 0) own = rt > 0 ? rt : -1;
-    return own;
+    return own >= 0 ? own : half_trip(rt > 0 ? rt : -1);
+}
+static int own_match_shown(void) { int rbn_rtt_ms(void), rt = rbn_rtt_ms(); return net_rb_straight() && rt >= 0 ? half_trip(rt) : own_side_shown(rt); }
+static int own_room_shown(void) {                          /* in a room: half of the way to its first player reached directly, else to the server */
+    int rt = -1;
+    if (nnldn_players() > 1 && TryAcquireSRWLockShared(&g_peers_lock)) {
+        uint64_t t = ms_now(); for (int i = 0; i < g_npeers; i++) if (fresh(&g_peers[i], t)) { rt = g_peers[i].rtt; break; }
+        ReleaseSRWLockShared(&g_peers_lock);
+    }
+    return rt >= 0 ? half_trip(rt) : own_side_shown(-1);
+}
+
+/* ---------------------------------------------------------------- (30/12) "Max ping": the most ping (one leg, as shown) this player accepts in the
+ * Ranked / Quickplay search; 0 = off, else 25 .. 200 by 25. Launcher (SSBU_NET_MAXPING) and in-game menu (graphics.ini max_ping): one setting.
+ * The lobby server does the work, for 300 s of a search at most: every PING ends with  'M' 'L' 1  limit u16  search u8  elapsed u16  (search: 0 = not
+ * searching, else a number per search; elapsed: its seconds) and the PONG with  'M' 'L' 1  limit in force u16  seconds left u16. Older servers send none. */
+static volatile LONG g_maxping = -1, g_mp_force, g_mp_left; static volatile LONG64 g_mp_heard;
+int net_maxping_ok(int v) { return v < 13 ? 0 : v > 200 ? 200 : (v + 12) / 25 * 25; }
+int net_maxping(void) { if (g_maxping < 0) { const char *e = getenv("SSBU_NET_MAXPING"); InterlockedExchange(&g_maxping, net_maxping_ok(e ? atoi(e) : 0)); } return g_maxping; }
+void net_maxping_set(int v) { InterlockedExchange(&g_maxping, net_maxping_ok(v)); }
+static int mp_searching(uint64_t t) { return g_mp_force > 0 && t - (uint64_t)g_mp_heard < 3000; }
+static void mp_ping_tail(uint8_t *p, uint64_t t) {         /* (client thread) */
+    static int n; static uint64_t since; int on = mp_searching(t);
+    if (on && !since) { since = t; n = n % 255 + 1; } else if (!on) since = 0;
+    p[0] = 'M'; p[1] = 'L'; p[2] = 1; s16(p + 3, (uint16_t)net_maxping()); p[5] = (uint8_t)(on ? n : 0); s16(p + 6, (uint16_t)(on && (t - since) / 1000 < 65535 ? (t - since) / 1000 : 0));
+}
+static void mp_pong_tail(const uint8_t *p) {               /* the PONG's last 7 bytes */
+    if (p[0] != 'M' || p[1] != 'L' || p[2] != 1) return;
+    LONG f = g16(p + 3), l = g16(p + 5);
+    if ((f > 0) != (g_mp_force > 0)) say(f > 0 ? "search: max ping %ld, opens to everyone in %ld s" : "search: max ping no longer holds (opponent found, search left, or its time is over)", (long)f, (long)l);
+    InterlockedExchange(&g_mp_left, l); InterlockedExchange64(&g_mp_heard, (LONG64)ms_now()); InterlockedExchange(&g_mp_force, f);
+}
+int net_maxping_text(char *out, size_t n) {                /* what a searching player reads; 0 = nothing (menu.cpp) */
+    uint64_t t = ms_now(); if (!mp_searching(t) || !g_joined) return 0;
+    long l = g_mp_left - (long)((t - (uint64_t)g_mp_heard) / 1000); if (l < 0) l = 0;
+    snprintf(out, n, "Max ping %ld: opens to everyone in %ld:%02ld", (long)g_mp_force, l / 60, l % 60); return 1;
 }
 
 /* the launcher's renewed pass: read into g_ticket_new, taken over by client_thread (g_ticket_new_n 1: there is one to take) */
@@ -2073,7 +2110,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             }
         }
         if (g_joined && t - last_ping >= 1000) {
-            uint8_t p[4 + 8 + 8 + 1 + 2];                   /* (+2: our round trip to the lobby, for the others' ping overlay; an older lobby ignores it) */
+            uint8_t p[4 + 8 + 8 + 1 + 2 + 8];                 /* (+2: our round trip to the lobby, for the others' ping overlay; an older lobby ignores it) */
             int nd = 0;
             hdr(p, T_PING);
             s64(p + 4, g_cookie);
@@ -2084,6 +2121,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             p[20] = (uint8_t)nd;
             { LONG me = g_ping; if (own_side_mode() && own_side_ms() >= 0) me = own_side_ms();      /* (0.2.68) the fine clock's, for the others' overlay */
               s16(p + 21, me < 0 ? 0xFFFF : me > 65534 ? 65534 : (uint16_t)me); }
+            mp_ping_tail(p + 23, t);
             own_side_sent(t);
             tx(p, sizeof p, &g_lobby);
             last_ping = t; g_unanswered++;
@@ -2144,6 +2182,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                 InterlockedExchange(&g_rooms, g16(buf + 14));
                 if (n >= 20) { InterlockedExchange(&g_searching, g16(buf + 16)); InterlockedExchange(&g_code_players, g16(buf + 18)); }   /* O2 (a newer lobby) */
                 if (n >= 23 && buf[20] == 'P' && buf[21] == 'R') peer_rtts(buf + 23, buf[22], n - 23);      /* the SSBU Arena lobby: the others' round trips */
+                if (n >= 23 + 7) mp_pong_tail(buf + n - 7);
             }
             break;
         case T_MATCH_STATE:
@@ -2235,7 +2274,7 @@ void net_start(void) {
 /* ---------------------------------------------------------------- the ping overlay (nvn_vk_draw.c ldn_ping_draw)
  * Every game puts its round trip to the lobby in its PING; the SSBU Arena lobby answers each PONG with the
  * round trips of the players of the same Local Wireless room or rollback match (vip u32, ms u16). net_ping_overlay()
- * hands the renderer one value per player slot: each player's ping to the server, -1 not known yet, -2 no player there.
+ * hands the renderer one value per player slot: each player's ping to the server, -1 not known yet, -2 no player there (30/12: or another player: only the own one is shown).
  * Shown in a room (its players in node order) and in an online rollback match (players 1 and 2). SSBU_NET_PING=0: off. */
 #define PRTT_MAX 16
 static struct { uint32_t vip; int ms; uint64_t at; } g_prtt[PRTT_MAX];
@@ -2288,7 +2327,7 @@ int net_ping_overlay(int *ms, int max) {
         /* (0.2.14) the round trip between the two games (rb_net.c's own pings, the number the input delay is chosen from) under
          * both players: each one's ping to the lobby said little in a match (the relay's path is what the inputs take) */
         int rbn_rtt_ms(void), rt = rbn_rtt_ms(), mode = own_side_mode();
-        if (mode) { ms[me] = own_side_shown(rt); ms[1 - me] = mode == 2 ? peer_rtt(other) : -2; return 2; }      /* (0.2.68) each player his own side */
+        if (mode) { ms[me] = own_match_shown(); ms[1 - me] = mode == 2 ? peer_rtt(other) : -2; return 2; }      /* (0.2.68) each player his own side */
         if (rt > 0 || (rt == 0 && net_ping_steady())) { ms[0] = ms[1] = rt; return 2; }      /* (0: under 1 ms, two PCs of one home; -1: none yet) */
         ms[me] = (int)g_ping; ms[1 - me] = peer_rtt(other);
         return 2;
@@ -2297,7 +2336,7 @@ int net_ping_overlay(int *ms, int max) {
     for (int i = 0; i < nodes && i < max; i++) {
         ms[i] = -2;
         if (!ips[i]) continue;
-        ms[i] = ips[i] == g_ip ? (int)g_ping : peer_rtt(ips[i]);
+        ms[i] = ips[i] == g_ip ? own_side_mode() ? own_room_shown() : (int)g_ping : own_side_mode() == 1 ? -2 : peer_rtt(ips[i]);
         n = i + 1;
     }
     return n;
@@ -2318,11 +2357,12 @@ void net_stats_get(NetStats *o) {
     o->state = NET_CONNECTED;
     {   /* R3: an online rollback match (rb_net.c / rb_rollback.c) fills delay and rollback; its own round trip */
         int rbn_started(void), rbn_rtt_ms(void); void rbn_stats(int *delay, int *last, int *maxk);
-        if (rbn_started()) { rbn_stats(&o->delay, &o->rollback_last, &o->rollback_max); o->players = 2; o->ping_ms = own_side_mode() ? own_side_shown(rbn_rtt_ms()) : rbn_rtt_ms(); return; }      /* (0.2.68) own side */
+        if (rbn_started()) { rbn_stats(&o->delay, &o->rollback_last, &o->rollback_max); o->players = 2; o->ping_ms = own_side_mode() ? own_match_shown() : rbn_rtt_ms(); return; }      /* (0.2.68) own side */
     }
     int in_room = nnldn_players();
     o->players = in_room ? in_room : 1;
     o->ping_ms = (int)g_ping;
+    if (own_side_mode()) { o->ping_ms = own_room_shown(); return; }
     if (in_room > 1 && TryAcquireSRWLockShared(&g_peers_lock)) {
         uint64_t t = ms_now();
         for (int i = 0; i < g_npeers; i++) if (fresh(&g_peers[i], t)) { o->ping_ms = g_peers[i].rtt; break; }

@@ -1881,7 +1881,7 @@ static void draw_arena(int cw, int ch) {
  * Up / down choose, left / right change the value, A does it, B (or + / Home) goes back to the game. The rest of the
  * settings is in the launcher (window size, controllers and their buttons, online, saves, shaders). Exit (this menu's
  * row, or the Exit tile of the Arena main menu) asks on a screen of its own: Yes / No, left / right, A; B = No. */
-enum { Q_RESUME, Q_VOLUME, Q_WINDOW, Q_FPS, Q_PING, Q_EXIT, Q_N };
+enum { Q_RESUME, Q_VOLUME, Q_WINDOW, Q_FPS, Q_PING, Q_MAXPING, Q_EXIT, Q_N };
 static int g_q_sel, g_q_confirm;                   /* the chosen row; the exit question: 0 none, 1 from the Exit row, 2 from the main menu's tile */
 static int g_q_yes;                                /* the exit question's chosen answer: 1 Yes, 0 No */
 #ifdef __linux__
@@ -1891,6 +1891,7 @@ static uint64_t g_q_down, g_q_held;                /* this frame's new pad butto
 static float g_q_y = -1;                           /* the highlight's position, eased toward the chosen row */
 static const char *const k_q_win[] = {"Window", "Borderless", "Fullscreen"};
 extern "C" int net_ping_on(void); extern "C" void net_ping_set(int on);      /* net_relay.c (net_off.c) */
+extern "C" int net_maxping(void); extern "C" void net_maxping_set(int v);     /* (30/12) */
 static int q_rep(int bit) {                        /* a d-pad direction: once at the press, then every 90 ms after 350 ms held */
     static ULONGLONG t0[32], last[32];
     ULONGLONG now = GetTickCount64();
@@ -1933,6 +1934,9 @@ static void q_change(int row, int dir) {           /* dir -1 / +1: left / right;
         S.window = m; display_set_window_mode(m); ini("window", k_window[m]);
     } else if (row == Q_FPS) apply_stats(!S.stats);
     else if (row == Q_PING) { int on = !net_ping_on(); net_ping_set(on); ini("ping_overlay", k_onoff[on]); }
+    else if (row == Q_MAXPING) {                   /* Off, 25 .. 200, round and round */
+        net_maxping_set((net_maxping() + (dir < 0 ? 200 : 25)) % 225); char t[8]; snprintf(t, sizeof t, "%d", net_maxping()); ini("max_ping", net_maxping() ? t : "off");
+    }
     else if (row == Q_RESUME && dir == 0) menu_request_toggle();
     else if (row == Q_EXIT && dir == 0) { g_q_confirm = 1; g_q_yes = 0; }
 }
@@ -2129,13 +2133,14 @@ static void draw_quick(void) {
         bool sel = i == g_q_sel && fabsf(g_q_y - ry) < rh * 0.5f;
         ImU32 tc = ImGui::GetColorU32(sel ? hexc(0x06121D) : hexc(AR_TEXT)), vc = ImGui::GetColorU32(sel ? hexc(0x06121D) : hexc(AR_MUTED));
         const char *label = i == Q_RESUME ? "Back to the game" : i == Q_VOLUME ? "Volume" : i == Q_WINDOW ? "Screen" : i == Q_FPS ? "FPS counter"
-                          : i == Q_PING ? "Ping in online matches" : "Exit the game";
+                          : i == Q_PING ? "Ping in online matches" : i == Q_MAXPING ? "Max ping (search)" : "Exit the game";
         q_text(dl, g_font_title, fs * 1.25f, ImVec2(x0 + skew + fs * 0.9f, ry + (rh - fs * 1.25f) * 0.5f), tc, label);
         char val[32] = "";
         if (i == Q_VOLUME) snprintf(val, sizeof val, "%d %%", q_volume());
         else if (i == Q_WINDOW) snprintf(val, sizeof val, "%s", k_q_win[display_window_mode() % 3]);
         else if (i == Q_FPS) snprintf(val, sizeof val, "%s", S.stats ? "On" : "Off");
         else if (i == Q_PING) snprintf(val, sizeof val, "%s", net_ping_on() ? "On" : "Off");
+        else if (i == Q_MAXPING) { if (net_maxping()) snprintf(val, sizeof val, "%d ms", net_maxping()); else snprintf(val, sizeof val, "Off"); }
         if (val[0]) {      /* the value at the right end, between two small arrows */
             ImVec2 vs = ImGui::CalcTextSize(val);
             float vx = x0 + colw - fs * 1.4f - vs.x, vy = ry + (rh - fs) * 0.5f;
@@ -2704,7 +2709,8 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
 #ifndef _WIN32
     if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off */
 #endif
-    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !in_options && !mastery_wants_draw() && !g_shot_req) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
+    char mpt[96] = "";
+    if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && !net_maxping_text(mpt, sizeof mpt) && !in_options && !mastery_wants_draw() && !g_shot_req) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
     if (!g_im_ready) im_init(height);
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)width, (float)height);
@@ -2784,6 +2790,16 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         ImGui::TextUnformatted(text);
         ImGui::End();
         if (!InterlockedExchange(&g_notice_drawn, 1)) { printf("menu: online notice drawn (presented frame %lld): %s\n", g_frame, text); fflush(stdout); }
+    }
+    if (net_maxping_text(mpt, sizeof mpt) && !g_open) {      /* (30/12, net_relay.c) the search with a "Max ping": what holds and for how long, at the foot of the picture */
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.985f), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+        ImGui::SetNextWindowBgAlpha(0.75f);
+        ImGui::Begin("##maxping", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::TextUnformatted(mpt);
+        ImGui::End();
+        static int said = 0; if (said++ == 0) { printf("menu: the search says: %s\n", mpt); fflush(stdout); }
+        { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_SHOT_POPUPS"); on = e && e[0] == '1'; } if (on && said == 300) test_shot("maxping"); }
     }
     if (popup_on()) {                                    /* O1: "Cannot join this room" and why, at the top, taking no input */
         char title[96], text[512];

@@ -86,6 +86,7 @@ namespace Arena
                 case "input_delay": return "auto";      // (0.2.89) Auto is the only input delay
                 case "region": return Regions.Id(Regions.Setting);
                 case "ping": return Bool(Core.Ping);
+                case "max_ping": return Core.MaxPing > 0 ? Core.MaxPing.ToString(CultureInfo.InvariantCulture) : "off";
                 case "rooms_relay": return Bool(Core.RoomsRelay);
                 case "crash_reports": return Bool(Core.CrashReports);
                 case "record_ranked": return Bool(Core.RecMatchmaking);
@@ -125,6 +126,7 @@ namespace Arena
                 case "input_delay": return;      // (0.2.89) Auto only: nothing to keep ("auto" is the only choice)
                 case "region": Regions.Setting = Regions.ById(v); return;      // ("auto": -1)
                 case "ping": Core.Ping = on; return;
+                case "max_ping": Core.MaxPing = v == "off" ? 0 : int.Parse(v, CultureInfo.InvariantCulture); return;
                 case "rooms_relay": Core.RoomsRelay = on; Core.DirectTold = true; return;      // graphics.ini rooms_direct; the game reads it at its start
                 case "crash_reports": Core.CrashReports = on; return;
                 case "record_ranked": Core.RecMatchmaking = on; return;
