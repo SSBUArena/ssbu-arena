@@ -191,8 +191,10 @@ static char g_ticket[320];
  * blocked_state's cv >= 2, rk_native_min_level 6, rm_min_level 9; the OpenSmash lobby's min_client the same). It is there so
  * min_client_level = 10 can tell 0.2.91 and older to update (an older exe is another game code and never meets 0.2.92 anyway).
  * 11 (0.2.95): Windows, macOS and Linux play together, on game 13.0.5 only; handshake protocol 7. min_client_level = 11 tells 0.2.94
- * and older to update. */
-#define NET_CLIENT_LEVEL 11
+ * and older to update.
+ * 12 (0.2.96): nothing new for the lobby (every check is "level >= N"); min_client_level = 12 lets the newest version only play online: a match
+ * in progress ends first, the others are told to update. A lobby at 11 takes both. */
+#define NET_CLIENT_LEVEL 12
 /* (0.2.37) SSBU_ONLINE_TICKET_FILE: a file the launcher writes again with a fresh ticket while the game runs (its pass is short);
  * read again when it changes (every 5 s at most) and sent at once with the same nonce: the lobby takes it as a renewal */
 static char g_ticket_file[MAX_PATH];
