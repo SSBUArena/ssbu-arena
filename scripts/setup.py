@@ -49,6 +49,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'scripts'))
+import build_lock  # noqa: E402  (one build of a build folder at a time)
 import build_location  # noqa: E402  (the install location chosen in the installer window)
 import game_move  # noqa: E402  (which game versions are taken: only 13.0.5)
 STEPS =['deps', 'stage', 'convert', 'modules', 'tables', 'lift', 'sdk', 'compile', 'nro', 'link', 'rollback', 'check']
@@ -113,11 +114,45 @@ def occ_jobs(cx):
 
 def occ_lift(cx):
     """our compiler's part of the build: main and the script modules, with the C clang still gets (what is up to date stays)"""
-    out = cx.run('lift', [sys.executable, os.path.join('occ', 'occ_build.py'), 'lift', str(cx.lift_jobs)], env=build_env(cx))
+    cmd = [sys.executable, os.path.join('occ', 'occ_build.py'), 'lift', str(cx.lift_jobs)]
+    t0 = time.time()
+    try:
+        out = cx.run('lift', cmd, env=build_env(cx))
+    except TimedOut:
+        raise
+    except Fail as e:                                       # (30/12, one PC: it stopped within a second, the same way at every try)
+        if time.time() - t0 > 30 or not lift_mend(cx, str(e)):
+            raise
+        out = cx.run('lift', cmd, env=build_env(cx))
     cx.occ_done = True
     for l in out.splitlines():
         if l.startswith('our compiler:') or 'compiled by clang as without the switch' in l:
             say('  ' + l)
+
+
+def lift_mend(cx, why):
+    """What stops the lift at its start and stays as it is, made again: True = try once more. The list of the script modules (the step `modules` made it; it may be
+    empty or cut after a PC that was switched off) and our compiler's own DLL (made once, then only loaded: damaged, or taken by an antivirus half way)."""
+    done = []
+    try:
+        with open(os.path.join(cx.work, 'ro_study', 'nro_map.json'), encoding='utf-8') as f:
+            ok = all('name' in e and 'sha256' in e and 'text_size' in e for e in json.load(f))
+    except (OSError, ValueError, TypeError):
+        ok = False
+    if not ok:
+        say('  the list of the script modules is missing or damaged: made again')
+        step_modules(cx)
+        done.append('modules')
+    d = os.path.join(cx.work, OCC_OBJ)
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        if n.startswith('occ_opt_') and ('occ_opt' in why or 'CDLL' in why or 'ctypes' in why):
+            try:
+                os.remove(os.path.join(d, n))
+                say('  our compiler (%s) could not be loaded: made again' % n)
+                done.append(n)
+            except OSError as e:
+                say('  our compiler (%s) could not be loaded nor removed: %s' % (n, e))
+    return bool(done)
 
 
 def occ_ready(cx):
@@ -336,7 +371,8 @@ class Ctx:
             # unstable-PC stop) go along even when later output (98 module lines of the one queue) pushes them out of the last
             # 1500 characters: seen on a test install 2026-12-09, the retry did not start
             keep = [l for l in tail[:-1500].splitlines() if any(k in l for k in KEEP_MARKS)]
-            raise Fail('%s failed (exit %s) after %s; see %s\n%s%s' % (' '.join(argv[:3]), p.returncode, fmt(time.time() - t0), path,
+            why = next((l.strip() for l in reversed(tail.splitlines()) if l.strip()), 'it said nothing')      # (30/12) the reason on the first line: the launcher's error keeps that one
+            raise Fail('%s failed (exit %s) after %s: %s; see %s\n%s%s' % (' '.join(argv[:3]), p.returncode, fmt(time.time() - t0), why[:200], path,
                                                                      ''.join(l + '\n' for l in keep[-8:]), tail[-1500:]))
         return tail
 
@@ -2039,6 +2075,13 @@ def main():
         for s in ('stage', 'lift', 'compile', 'nro', 'link', 'check'):
             done.pop(s, None)
         cx.state['occ'] = occ_on(cx)
+    if a.dry_run:
+        return run_steps(cx, a, todo, done, force)
+    with build_lock.hold(cx.build, say):                     # (30/12) another build of this folder ends first
+        return run_steps(cx, a, todo, done, force)
+
+
+def run_steps(cx, a, todo, done, force):
     t_all = time.time()
     for i, s in enumerate(STEPS):
         # (os-light) the lifted C was removed after the last build (cleanup level A): a later step that reads it runs, so the

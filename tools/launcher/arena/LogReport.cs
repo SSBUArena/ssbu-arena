@@ -87,6 +87,18 @@ namespace Arena
             foreach (var dir in Dirs())
                 foreach (var n in names) Add(Path.Combine(dir, n.rel), n.rel, n.max);
             if (extra != null) foreach (var x in extra.Where(x => !string.IsNullOrEmpty(x))) Add(x, Path.GetFileName(x), 256 << 10);
+            // (0.2.96) the build steps' own logs (logs\lift.log, link.log, nro.log, os_setup.log, ...), the ends of the six written last, of the last day:
+            // an update stopped eight times at "lift" on one PC, and the reason was in lift.log, which no report carried
+            if (Environment.GetEnvironmentVariable("SSBU_ARENA_LOGS_SETUP") != "0")
+                foreach (var dir in Dirs())
+                    try
+                    {
+                        var logs = new DirectoryInfo(Path.Combine(dir, "logs"));
+                        if (!logs.Exists) continue;
+                        foreach (var f in logs.GetFiles("*.log").Where(f => f.Length > 0 && DateTime.UtcNow - f.LastWriteTimeUtc < TimeSpan.FromDays(1) && !list.Any(x => string.Equals(x.Path, f.FullName, StringComparison.OrdinalIgnoreCase)))
+                                 .OrderByDescending(f => f.LastWriteTimeUtc).Take(6).ToList()) Add(f.FullName, @"logs\" + f.Name, 16 << 10);
+                    }
+                    catch { }
             // the game's newest crash file (its last entries)
             try
             {

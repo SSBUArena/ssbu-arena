@@ -71,6 +71,7 @@ REPO = os.path.dirname(HERE)
 DEPS = os.path.join(REPO, 'deps')
 sys.path.insert(0, HERE)        # the python.org embeddable package does not put the script's folder on sys.path
 import build_location  # noqa: E402
+import build_lock  # noqa: E402  (one install or update of a build folder at a time)
 import https  # noqa: E402  (downloads: through curl when Python refuses the certificate)
 import game_move  # noqa: E402  (only 13.0.5: an install made from 13.0.2 / 13.0.4 is moved to it)
 # The install location: the build folder (dump, work, logs, saves, the .nsz decompression cache). --build-dir, else the one
@@ -2160,6 +2161,13 @@ def main(argv=None):
                 P.emit(ev='error', msg='the install location %s cannot be used: %s' % (BUILD, e),
                        hint='Choose another folder (one you can write to, on a drive with enough free space) and start again.')
                 return 1
+    if a.dry_run:
+        return install(a, argv, P)
+    with build_lock.hold(BUILD, say):                        # (30/12) before its state is read, and before new sources take the place of those in use
+        return install(a, argv, P)
+
+
+def install(a, argv, P):
     st = State(a.dry_run)
     cx = Ctx(a, st)
     try:

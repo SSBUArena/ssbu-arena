@@ -1,0 +1,104 @@
+"""What stopped updates of 0.2.95, without game files or a build: only small programs and files in a temporary folder.
+
+    python tests/build_mends_0296_test.py
+
+Checks: a second build of a folder waits until the first has ended, also when the first is killed, and what a build starts does not wait; a failed step's
+reason is on the first line of its error, which install.py gives to the launcher; the lift tries once more after a damaged list of the script modules or a
+compiler DLL that cannot be loaded, and only then."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(HERE, '..', 'scripts')
+sys.path.insert(0, SCRIPTS)
+import build_lock  # noqa: E402
+import setup  # noqa: E402
+
+fails = 0
+
+
+def check(what, ok, why=''):
+    global fails
+    print(('ok    ' if ok else 'FAIL  ') + what + (' (%s)' % (why,) if why != '' and not ok else ''))
+    fails += 0 if ok else 1
+
+
+HOLD = 'import sys,time; sys.path.insert(0,%r); import build_lock\nwith build_lock.hold(sys.argv[1], print):\n print("in", flush=True); time.sleep(float(sys.argv[2]))' % SCRIPTS
+
+
+def holder(folder, secs):
+    p = subprocess.Popen([sys.executable, '-B', '-c', HOLD, folder, str(secs)], stdout=subprocess.PIPE, text=True)
+    p.stdout.readline()
+    return p
+
+
+def main():
+    with tempfile.TemporaryDirectory() as d:
+        a = holder(d, 2)
+        t, said = time.time(), []
+        with build_lock.hold(d, said.append):
+            took = time.time() - t
+            check('a second build waits until the first has ended, and says so once', 1 < took < 6 and len(said) == 1 and 'still running' in said[0], (took, said))
+            r = subprocess.run([sys.executable, '-B', '-c', HOLD, d, '0'], capture_output=True, text=True, timeout=20)
+            check('what a build starts does not wait for it', r.stdout.strip() == 'in', r.stdout + r.stderr)
+            with tempfile.TemporaryDirectory() as other:
+                t = time.time()
+                with build_lock.hold(other, said.append):
+                    check('a build of another folder does not wait', time.time() - t < 1)
+        a.wait()
+        a = holder(d, 60)
+        a.kill()
+        a.wait()
+        t = time.time()
+        with build_lock.hold(d, said.append):
+            check('a build that was killed leaves nothing to wait for', time.time() - t < 3, time.time() - t)
+        os.environ['SSBU_BUILD_LOCK'] = '0'
+        a = holder(d, 2)
+        os.environ.pop('SSBU_BUILD_LOCK')
+        a.wait()
+
+        cx = types.SimpleNamespace(work=os.path.join(d, 'work'), logs=os.path.join(d, 'logs'), lift_jobs=2, env=lambda **k: dict(os.environ))
+        os.makedirs(os.path.join(cx.work, 'occ')), os.makedirs(os.path.join(cx.work, 'ro_study'))
+        cx.run = lambda *a, **k: setup.Ctx.run(cx, *a, **k)
+        build_env, step_modules, made = setup.build_env, setup.step_modules, []
+        setup.build_env = lambda cx: dict(os.environ)
+        good, table = [{'name': 'x', 'sha256': '0', 'text_size': 1}], os.path.join(cx.work, 'ro_study', 'nro_map.json')
+        setup.step_modules = lambda cx: (made.append(1), json.dump(good, open(table, 'w')))
+        with open(os.path.join(cx.work, 'occ', 'occ_build.py'), 'w') as f:      # stands for the lift: reads the list, loads the compiler
+            f.write('import json,os,sys\nopen("tries","a").write("x")\njson.load(open("ro_study/nro_map.json"))\n'
+                    'if os.path.exists("obj_occ/occ_opt_1.dll"): raise OSError("[WinError 193] occ_opt_1.dll is not a valid application")\n'
+                    'if os.path.exists("broken"): raise RuntimeError("no such thing")\nprint("our compiler: 1 modules")\n')
+        tries = lambda: (len(open(os.path.join(cx.work, 'tries')).read()), os.remove(os.path.join(cx.work, 'tries')))[0]
+
+        open(table, 'w').write('[{"name": "x", "sh')
+        setup.occ_lift(cx)
+        check('a cut list of the script modules is made again, and the lift goes on', tries() == 2 and made == [1], made)
+        os.makedirs(os.path.join(cx.work, 'obj_occ'))
+        dll = os.path.join(cx.work, 'obj_occ', 'occ_opt_1.dll')
+        open(dll, 'w').close()
+        setup.occ_lift(cx)
+        check('a compiler DLL that cannot be loaded is made again', tries() == 2 and not os.path.exists(dll) and made == [1])
+        setup.occ_lift(cx)
+        check('nothing wrong: once', tries() == 1)
+        open(os.path.join(cx.work, 'broken'), 'w').close()
+        try:
+            setup.occ_lift(cx)
+            e = ''
+        except setup.Fail as x:
+            e = str(x)
+        check('another reason: stops at the first try, the reason on the first line', tries() == 1 and 'RuntimeError: no such thing; see ' in e.splitlines()[0], e)
+        import install
+        m = install.re.match(r'\s*FAILED at step (\w+): (.*)', 'FAILED at step lift: ' + e.splitlines()[0])
+        check("... and in what the launcher's error keeps of it", 'no such thing' in m.group(2)[:400])
+        setup.build_env, setup.step_modules = build_env, step_modules
+    print('ALL OK' if not fails else '%d FAILED' % fails)
+    return bool(fails)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
