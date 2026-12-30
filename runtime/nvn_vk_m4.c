@@ -67,10 +67,9 @@ static void vk_f16_decide(unsigned vendor) {
     }
     g_mx_vk_version = g_vk_f16x ? (g_vk_nanx ? MX_VK_VERSION_EXACT_NAN : MX_VK_VERSION_EXACT) : (g_vk_nanx ? MX_VK_VERSION_PACK_NAN : MX_VK_VERSION_PACK);
 #ifdef _WIN32
-    /* Only where it was tried or is the text of before in another shape: AMD both (RX 6800 XT); NVIDIA (0: --prepare-shaders, whose records are
-     * NVIDIA's) the loop-free form, as Linux's NVIDIA has it, and the selects where the exact half conversion is on, as it is by default;
-     * Intel and any other card neither: their text and their caches stay as they were. */
-    g_mx_form = vendor == 0x1002 || vk_amd_forced() ? 3 : vendor == 0x10de || !vendor ? (g_vk_f16x ? 3 : 1) : 0;
+    /* AMD both, as tried on an RX 6800 XT; NVIDIA (0: --prepare-shaders, whose records are NVIDIA's) the loop-free form alone, as Linux's NVIDIA
+     * has it: the selects have not run on such a card yet; Intel and any other card neither: their text and their caches stay as they were. */
+    g_mx_form = vendor == 0x1002 || vk_amd_forced() ? 3 : vendor == 0x10de || !vendor ? 1 : 0;
     printf("nvn_vk: shaders without the loop: %s; helpers without branches: %s (card %04x; SSBU_MX_FLAT, SSBU_MX_SELECT)\n", mx_flat() ? "on" : "off", mx_select() ? "on" : "off", vendor);
     if (mx_flat()) g_mx_vk_version += 0x200;       /* the text without the loop: never beside records of the other form (two programs that draw one mesh must round alike) */
     if (mx_select()) g_mx_vk_version += 0x800;     /* (0x400: macOS) */
