@@ -1212,6 +1212,7 @@ HANDLE rbn_rx_event(void) { if (!g_rq_ev) { HANDLE e = CreateEventW(NULL, FALSE,
 static volatile LONG64 g_rx_pkts, g_rx_bad, g_rx_drop, g_tx_pkts, g_tx_fail, g_rx_last_ms, g_rx_oldmatch;
 static volatile LONG64 g_tx_bytes;                      /* of all rollback messages sent (report) */
 static volatile LONG g_rx_ran;                          /* (rbn_peer_over) its pings have said a frame of this match: a 0 before that is a slow start, not an end */
+static volatile LONG64 g_rx_in_ms, g_start_ms;          /* (rbn_peer_pads_silent_ms) its first ping that says a frame of this match; this game's own start of it */
 static volatile LONG64 g_rx_over_ms;                    /* (rbn_peer_over) a ping of the other game that says "no match on" (frame 0), after its last pads of this match; 0 = none */
 static volatile LONG64 g_rx_pads_ms;                    /* (SSBU_ONLINE_PEER_GONE_S) the last PADS message of this match from the other game */
 static volatile LONG g_rtt_us = -1, g_rtt_min_us = -1;
@@ -1243,16 +1244,16 @@ static uint8_t my_mode(void) { return (uint8_t)((g_lockstep ? 0x80 : 0) | (g_my_
  * answering pings. over: they say frame 0, as those of a game whose fight is over; still: the frame it is at, and the pads come again */
 static int test_padstop(void) {                         /* 0 no, 1 over, 2 still */
     static int on = -1, mode; static long long from; static double secs; static volatile LONG64 t0;
-    if (on < 0) { const char *e = getenv("SSBU_RB_NET_TEST_PADSTOP"); char w[16] = ""; if (e && sscanf(e, "%lld,%15[a-z],%lf", &from, w, &secs) >= 2) mode = !strcmp(w, "over") ? 1 : !strcmp(w, "still") ? 2 : 0; on = mode != 0; }
+    if (on < 0) { const char *e = getenv("SSBU_RB_NET_TEST_PADSTOP"); char w[16] = ""; if (e && sscanf(e, "%lld,%15[a-z],%lf", &from, w, &secs) >= 2) mode = !strcmp(w, "over") ? 1 : !strcmp(w, "still") ? 2 : !strcmp(w, "load") ? 3 : 0; on = mode != 0; }
     if (!on || (!t0 && (!g_started || g_cur < from))) return 0;
-    if (!t0) { InterlockedExchange64(&t0, (LONG64)GetTickCount64()); printf("[rbnet] TEST: no pads from frame %lld on (%s)\n", (long long)g_cur, mode == 1 ? "over" : "still"); fflush(stdout); }
-    return mode == 2 && GetTickCount64() - (ULONGLONG)t0 > secs * 1000 ? 0 : mode;
+    if (!t0) { InterlockedExchange64(&t0, (LONG64)GetTickCount64()); printf("[rbnet] TEST: no pads from frame %lld on (%s)\n", (long long)g_cur, mode == 1 ? "over" : mode == 2 ? "still" : "load"); fflush(stdout); }      /* (load: as a game that is still loading: no pads and its pings say frame 0, for so many seconds) */
+    return mode >= 2 && GetTickCount64() - (ULONGLONG)t0 > secs * 1000 ? 0 : mode;
 }
 static void send_msg(const RbMsg *m) {
     uint8_t b[RB_PADS_HEAD + RB_MAX_PADS_PER_MSG * RB_PAD_WIRE + 2];
     int stop = test_padstop(); RbMsg tm;
     if (stop && m->type == RB_MSG_PADS) return;
-    if (stop == 1 && (m->type == RB_MSG_PING || m->type == RB_MSG_PONG)) { tm = *m; tm.frame = 0; m = &tm; }
+    if ((stop == 1 || stop == 3) && (m->type == RB_MSG_PING || m->type == RB_MSG_PONG)) { tm = *m; tm.frame = 0; m = &tm; }
     size_t n = rb_msg_build(b, sizeof b - 2, m);
     if (!n || g_loop || test_norb() == 1) return;       /* (0.2.89, TEST: SSBU_RB_NET_TEST_NORB=1) */
     if (m->type == RB_MSG_HINT) b[n++] = pads_tag();
@@ -1304,6 +1305,7 @@ void rbn_rx(const uint8_t *p, int n) {
     InterlockedIncrement64(&g_rx_pkts); InterlockedExchange64(&g_rx_last_ms, (LONG64)GetTickCount64());
     if (p[0] == RB_MSG_PING) {                          /* answered at once on this thread (the round trip excludes the frame wait) */
         RbMsg m, r; if (!rb_msg_parse(p, (size_t)n, &m)) { InterlockedIncrement64(&g_rx_bad); return; }
+        if (g_started && m.frame > 0 && !g_rx_in_ms) InterlockedExchange64(&g_rx_in_ms, (LONG64)GetTickCount64());
         if (g_started && g_peer_started) { if (m.frame > 0) { InterlockedExchange64(&g_rx_over_ms, 0); InterlockedExchange(&g_rx_ran, 1); } else if (g_rx_ran && !g_rx_over_ms) InterlockedExchange64(&g_rx_over_ms, (LONG64)GetTickCount64()); }
         memset(&r, 0, sizeof r); r.type = RB_MSG_PONG; r.frame = (int32_t)g_cur; r.time_us = now_us(); r.echo_us = m.time_us;
         send_msg(&r); return;
@@ -1653,6 +1655,7 @@ static void hint_match(void);
 void rbn_start(long long f0) {
     {   /* (test) SSBU_RB_NET_TEST_MATCHN=<n>: this game counts as having played n matches, as after the other one was restarted */
         static int once; const char *e = once ? NULL : getenv("SSBU_RB_NET_TEST_MATCHN"); once = 1; if (e) g_match_n = atoi(e); }
+    InterlockedExchange64(&g_rx_in_ms, 0); InterlockedExchange64(&g_start_ms, (LONG64)GetTickCount64());
     g_f0 = f0; g_match_n++; g_started = 1; g_hs_pending = 0; g_path_added = 0; InterlockedExchange(&g_path_more, 0);
     hint_match();
     if (g_hlog) { fprintf(g_hlog, "m %d id %08x\n", g_match_n, g_match_id); fflush(g_hlog); }      /* (rbn_cmp.py: frames are per match) */
@@ -1887,9 +1890,20 @@ long long rbn_confirmed(void) { return rb_input_remote_latest(g_remote); }
 /* (25/11, SSBU_ONLINE_PEER_GONE_S, rb_rollback.c) ms since the other game's last PADS message of this match; -1 = not counted (no match
  * on, the loop test, or no pads from it yet: a match it never started is not "gone") */
 long long rbn_peer_pads_silent_ms(void) {
-    if (g_loop || !g_started || !g_peer_started) return -1;
-    LONG64 last = g_rx_pads_ms;
-    return last ? (long long)(GetTickCount64() - (ULONGLONG)last) : -1;
+    if (g_loop || !g_started) return -1;
+    LONG64 last = g_rx_pads_ms, in = g_rx_in_ms;
+    if (last) return g_peer_started ? (long long)(GetTickCount64() - (ULONGLONG)last) : -1;
+    /* (0.2.96) not one pads message of this match yet. When the two games met at the entrance only one empty message says "in the match"
+     * at GO!: lost, or come before this game had started, there was no time to count from, and with a game that never sends its pads both
+     * stood still for ever. Now the count starts when its pings say it plays the match (a frame of it). While they say 0 it is still
+     * loading: NEVER_LOAD_MS more from this game's own start, so 60 s with the 15 s rule (30/12, 6,947 real matches of a day: from the pairing to
+     * the pads of both 9 s in the middle, 51 s the longest: a slow PC came 42 s late at most). No loss for anybody: the lobby voids
+     * a match that has not had the pads of both. SSBU_RB_NEVER_PADS=0: as before. */
+    enum { NEVER_LOAD_MS = 45000 };
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_NEVER_PADS"); on = !(e && e[0] == '0'); }
+    if (!on || !g_start_ms) return -1;
+    long long from = in ? in : g_start_ms + NEVER_LOAD_MS, now = (long long)GetTickCount64();
+    return now > from ? now - from : 0;
 }
 /* (29/12, a room's match) the two games came apart, the other one's fight ended and this one waited for its pads for ever: its pings go on in
  * the menus too, so rbn_peer_gone never said so. Its pings carry its frame: 0 once its match is over (rbn_match_reset; a 0 before its first frame, a slow start, does not count), the frame it stands at
