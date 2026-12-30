@@ -1943,14 +1943,14 @@ static void send_join(void) {
  * is chosen from) under BOTH players, in every online rollback match (ranked too): the relay ping (~20 ms) said little and the
  * other player's slot showed "--" (-1) since the lobby's "PR" list rarely had him. Each game measures the same path, so both
  * screens show (about) the same number; 1 / 2 = the 0.2.68 own side below.
- * (30/12, the owner) the round trip between the two games is never shown again: only this game's own leg, 1 below, wherever a ping is seen (match, room,
- * F2, menus): the round trip to the server, or half of the one measured when the players reach each other directly. The input delay is chosen as before.
- * SSBU_RB_PING_OWN_SIDE (default 1; 2 from 0.2.68 to 0.2.84, 0 from 0.2.85 to 0.2.95): the ping shown in an online rollback match (the overlay next to the delay frames and the
+ * (30/12, the owner) never again the round trip between the two games, nor the sum: each player's own ping at that player's place (match, room), this
+ * game's own in F2 and the menus: the round trip to the server, or half of the one measured when the players reach each other directly (the same number at
+ * both places then). The input delay is chosen as before.
+ * SSBU_RB_PING_OWN_SIDE (default on, as from 0.2.68 to 0.2.84; 0 as from 0.2.85 to 0.2.95): the ping shown in an online rollback match (the overlay next to the delay frames and the
  * F2 numbers) is THIS game's round trip to the relay server, not the round trip between the two games. Every message of a
  * match goes through the lobby (relay only), so the round trip between the games is (about) the sum of both players' own
  * sides: 16 ms + 35 ms showed 51 to both players; now each one sees his own 16 or 35.
- *   1  this game's own side, next to its own player only (the other player's slot is not drawn)
- *   2  (default since 0.2.68's release) also the other player's own side next to him: the round trip his game reports in its
+ *   on this game's own side next to its own player, the other player's own side next to that one: the round trip that game reports in its
  *      PING (+21), sent back in the lobby's PONG list "PR" (rb_lobby.c: the players of the room and the rollback / quick-match
  *      opponent; tools/net/ssbu_lobby.py sends no list); "--" when unknown (never the round trip between the games)
  *   0  as 0.2.14..0.2.67: the round trip between the two games under both players
@@ -1962,7 +1962,7 @@ static void send_join(void) {
  * rb_net.c keep using the round trip between the two games (rb_net.c rbn_rtt_ms): only the number shown changes. */
 static int own_side_mode(void) {
     static int m = -1;
-    if (m < 0) { const char *e = getenv("SSBU_RB_PING_OWN_SIDE"); m = e && *e ? atoi(e) : 1; if (m < 0 || m > 2) m = 1; }
+    if (m < 0) { const char *e = getenv("SSBU_RB_PING_OWN_SIDE"); m = !(e && e[0] == '0'); }
     return m;
 }
 static double qpc_us(void) {
@@ -2009,6 +2009,16 @@ static int own_side_shown(int rt) {                        /* the number shown f
     return own >= 0 ? own : half_trip(rt > 0 ? rt : -1);
 }
 static int own_match_shown(void) { int rbn_rtt_ms(void), rt = rbn_rtt_ms(); return net_rb_straight() && rt >= 0 ? half_trip(rt) : own_side_shown(rt); }
+static int peer_rtt(uint32_t vip);
+static int peer_match_shown(uint32_t vip) { int rbn_rtt_ms(void), rt = rbn_rtt_ms(); return net_rb_straight() && rt >= 0 ? half_trip(rt) : peer_rtt(vip); }      /* the other player's own, at its place; -1: not known */
+static int peer_room_shown(uint32_t vip) {
+    int rt = -1;
+    if (TryAcquireSRWLockShared(&g_peers_lock)) {
+        uint64_t t = ms_now(); for (int i = 0; i < g_npeers; i++) if (g_peers[i].ip == vip && fresh(&g_peers[i], t)) { rt = g_peers[i].rtt; break; }
+        ReleaseSRWLockShared(&g_peers_lock);
+    }
+    return rt >= 0 ? half_trip(rt) : peer_rtt(vip);
+}
 static int own_room_shown(void) {                          /* in a room: half of the way to its first player reached directly, else to the server */
     int rt = -1;
     if (nnldn_players() > 1 && TryAcquireSRWLockShared(&g_peers_lock)) {
@@ -2018,7 +2028,7 @@ static int own_room_shown(void) {                          /* in a room: half of
     return rt >= 0 ? half_trip(rt) : own_side_shown(-1);
 }
 
-/* ---------------------------------------------------------------- (30/12) "Max ping": the most ping (one leg, as shown) this player accepts in the
+/* ---------------------------------------------------------------- (30/12) "Max ping": the most the OPPONENT's own ping (the number shown next to it) may be in the
  * Ranked / Quickplay search; 0 = off, else 25 .. 200 by 25. Launcher (SSBU_NET_MAXPING) and in-game menu (graphics.ini max_ping): one setting.
  * The lobby server does the work, for 300 s of a search at most: every PING ends with  'M' 'L' 1  limit u16  search u8  elapsed u16  (search: 0 = not
  * searching, else a number per search; elapsed: its seconds) and the PONG with  'M' 'L' 1  limit in force u16  seconds left u16. Older servers send none.
@@ -2285,7 +2295,7 @@ void net_start(void) {
 /* ---------------------------------------------------------------- the ping overlay (nvn_vk_draw.c ldn_ping_draw)
  * Every game puts its round trip to the lobby in its PING; the SSBU Arena lobby answers each PONG with the
  * round trips of the players of the same Local Wireless room or rollback match (vip u32, ms u16). net_ping_overlay()
- * hands the renderer one value per player slot: each player's ping to the server, -1 not known yet, -2 no player there (30/12: or another player: only the own one is shown).
+ * hands the renderer one value per player slot: each player's ping to the server, -1 not known yet, -2 no player there.
  * Shown in a room (its players in node order) and in an online rollback match (players 1 and 2). SSBU_NET_PING=0: off. */
 #define PRTT_MAX 16
 static struct { uint32_t vip; int ms; uint64_t at; } g_prtt[PRTT_MAX];
@@ -2338,7 +2348,7 @@ int net_ping_overlay(int *ms, int max) {
         /* (0.2.14) the round trip between the two games (rb_net.c's own pings, the number the input delay is chosen from) under
          * both players: each one's ping to the lobby said little in a match (the relay's path is what the inputs take) */
         int rbn_rtt_ms(void), rt = rbn_rtt_ms(), mode = own_side_mode();
-        if (mode) { ms[me] = own_match_shown(); ms[1 - me] = mode == 2 ? peer_rtt(other) : -2; return 2; }      /* (0.2.68) each player his own side */
+        if (mode) { ms[me] = own_match_shown(); ms[1 - me] = peer_match_shown(other); return 2; }      /* (0.2.68, 30/12) each player's own side */
         if (rt > 0 || (rt == 0 && net_ping_steady())) { ms[0] = ms[1] = rt; return 2; }      /* (0: under 1 ms, two PCs of one home; -1: none yet) */
         ms[me] = (int)g_ping; ms[1 - me] = peer_rtt(other);
         return 2;
@@ -2347,7 +2357,7 @@ int net_ping_overlay(int *ms, int max) {
     for (int i = 0; i < nodes && i < max; i++) {
         ms[i] = -2;
         if (!ips[i]) continue;
-        ms[i] = ips[i] == g_ip ? own_side_mode() ? own_room_shown() : (int)g_ping : own_side_mode() == 1 ? -2 : peer_rtt(ips[i]);
+        ms[i] = ips[i] == g_ip ? own_side_mode() ? own_room_shown() : (int)g_ping : own_side_mode() ? peer_room_shown(ips[i]) : peer_rtt(ips[i]);
         n = i + 1;
     }
     return n;

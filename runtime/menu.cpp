@@ -2134,7 +2134,7 @@ static void draw_quick(void) {
         bool sel = i == g_q_sel && fabsf(g_q_y - ry) < rh * 0.5f;
         ImU32 tc = ImGui::GetColorU32(sel ? hexc(0x06121D) : hexc(AR_TEXT)), vc = ImGui::GetColorU32(sel ? hexc(0x06121D) : hexc(AR_MUTED));
         const char *label = i == Q_RESUME ? "Back to the game" : i == Q_VOLUME ? "Volume" : i == Q_WINDOW ? "Screen" : i == Q_FPS ? "FPS counter"
-                          : i == Q_PING ? "Ping in online matches" : i == Q_MAXPING ? "Max ping (search)" : "Exit the game";
+                          : i == Q_PING ? "Ping in online matches" : i == Q_MAXPING ? "Max ping" : "Exit the game";
         q_text(dl, g_font_title, fs * 1.25f, ImVec2(x0 + skew + fs * 0.9f, ry + (rh - fs * 1.25f) * 0.5f), tc, label);
         char val[32] = "";
         if (i == Q_VOLUME) snprintf(val, sizeof val, "%d %%", q_volume());
@@ -2161,7 +2161,7 @@ static void draw_quick(void) {
         r = arena_hint(dl, r, by, "B", "Back to the game");
         r = arena_hint(dl, r, by, "A", "Choose");
         arena_hint(dl, r, by, "< >", "Change");
-        dl->AddText(ImVec2(x0, by), ImGui::GetColorU32(hexc(AR_MUTED)), "More settings in the SSBU Arena launcher");
+        dl->AddText(ImVec2(x0, by), ImGui::GetColorU32(hexc(AR_MUTED)), g_q_sel == Q_MAXPING ? "Only opponents whose own ping is up to this. After 5 minutes it opens to everyone." : "More settings in the SSBU Arena launcher");
     }
     ImGui::End();
 }
