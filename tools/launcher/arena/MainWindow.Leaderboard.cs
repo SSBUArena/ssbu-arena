@@ -82,7 +82,7 @@ namespace Arena
     {
         // (properties: the list's template binds to them)
         public int Rank { get; set; }
-        public int Tag { get; set; }
+        public string Tag { get; set; } = PlayerCode.None;
         public int Elo { get; set; }
         public int Wins { get; set; }
         public int Losses { get; set; }
@@ -95,7 +95,7 @@ namespace Arena
         public bool IsMe { get; set; }
         public ImageSource Icon { get; set; }
         public string RankText => Rank.ToString(CultureInfo.InvariantCulture);
-        public string TagText => "#" + Tag.ToString("0000", CultureInfo.InvariantCulture);
+        public string TagText => "#" + Tag;
         public string Initials => string.Concat(Name.Split(new[] { '_', '.', '-' }, StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => char.ToUpperInvariant(w[0])))
                                   is string s && s.Length >= 2 ? s : (Name.Length >= 2 ? Name.Substring(0, 2) : Name).ToUpperInvariant();
         public string Record => Wins.ToString(CultureInfo.InvariantCulture) + "–" + Losses.ToString(CultureInfo.InvariantCulture);
@@ -166,7 +166,7 @@ namespace Arena
             string name = S("username");
             if (string.IsNullOrEmpty(name)) return null;
             string main = S("main_fighter") ?? S("fighter");      // (0.2.58: ranked_board per fighter: the row's own fighter first)
-            var row = new LeaderRow { Rank = I("rank"), Name = name, Tag = I("tag"), Avatar = S("avatar"), Elo = I("elo"), Wins = I("wins"), Losses = I("losses"),
+            var row = new LeaderRow { Rank = I("rank"), Name = name, Tag = PlayerCode.Of(d), Avatar = S("avatar"), Elo = I("elo"), Wins = I("wins"), Losses = I("losses"),
                                       Games = I("games"), Total = I("total"), Fighter = string.IsNullOrWhiteSpace(main) ? "-" : main };
             row.Fighters = FightersOf(d.TryGetValue("fighters", out object fl) ? fl : null, main);
             row.PerFighter = d.ContainsKey("fighter_key") || d.ContainsKey("fighter_rank");

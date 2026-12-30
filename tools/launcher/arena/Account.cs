@@ -18,8 +18,9 @@ namespace Arena
     public sealed class Profile
     {
         public string Id, Email, Username, Avatar;
-        public int Tag, Elo;
-        public string Display => Username + "#" + Tag.ToString("0000");
+        public string Tag = PlayerCode.None;      // the code after the name, as text (PlayerCode.cs)
+        public int Elo;
+        public string Display => Username + "#" + Tag;
     }
 
     public static class Account
@@ -182,7 +183,7 @@ namespace Arena
                 if (string.IsNullOrWhiteSpace(name)) throw new Exception("This account has no username.");
                 Me.Username = name;
                 Me.Avatar = rows[0].TryGetValue("avatar", out var av) ? av as string : null;
-                Me.Tag = Convert.ToInt32(rows[0]["tag"]);
+                Me.Tag = PlayerCode.Of(rows[0]);
                 Me.Elo = Convert.ToInt32(rows[0]["elo"]);
             }
             catch { Me = null; throw; }

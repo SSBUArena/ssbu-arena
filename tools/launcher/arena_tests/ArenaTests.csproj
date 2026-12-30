@@ -29,6 +29,7 @@
     <Compile Include="..\arena\RbTelemetryRows.cs" Link="RbTelemetryRows.cs" />      <!-- (rb-delay-telemetry) -->
     <Compile Include="..\arena\Handoff.cs" Link="Handoff.cs" />      <!-- (fix/ticket-fields-0282) with TestStubs.cs -->
     <Compile Include="..\arena\BaseSave.cs" Link="BaseSave.cs" />      <!-- (make-save) BaseSaveTests.cs -->
+    <Compile Include="..\arena\PlayerCode.cs" Link="PlayerCode.cs" />      <!-- (0.2.95) PlayerCodeTests.cs -->
     <Compile Include="..\arena\GameLanguage.cs" Link="GameLanguage.cs" />      <!-- (0.2.95) GameLanguageTests.cs -->
     <Compile Include="..\arena\KillOnExit.cs" Link="KillOnExit.cs" />      <!-- (make-save) BaseSaveTests.cs -->
     <Compile Include="..\arena\CodecInstall.cs" Link="CodecInstall.cs" />      <!-- (fix/launcher-no-store) CodecTests.cs -->

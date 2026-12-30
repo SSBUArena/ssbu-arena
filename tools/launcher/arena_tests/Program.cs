@@ -60,6 +60,7 @@ namespace Arena.Tests
                 OsV2Tests();     // (os-protocol-v2) OsV2Tests.cs
                 UninstallTests();      // (fix/uninstall-0281) UninstallTests.cs
                 TicketTests();         // (fix/ticket-fields-0282) TicketTests.cs
+                PlayerCodeTests();   // (0.2.95) PlayerCodeTests.cs
                 GameLanguageTests();   // (0.2.95) GameLanguageTests.cs
                 BaseSaveTests();       // (make-save) BaseSaveTests.cs
                 CodecTests();          // (fix/launcher-no-store) CodecTests.cs

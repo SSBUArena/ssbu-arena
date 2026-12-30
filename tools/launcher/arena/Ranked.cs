@@ -90,7 +90,7 @@ namespace Arena
     public sealed class MyRanked
     {
         public string Username;
-        public int Tag, PlacementGames = 5;
+        public string Tag = PlayerCode.None; public int PlacementGames = 5;
         public List<MyFighter> Fighters = new List<MyFighter>();
         public string Main;
         public bool HasBoard;
@@ -176,7 +176,7 @@ namespace Arena
         {
             var r = new MyRanked
             {
-                Username = Str(d, "username"), Tag = Int(d, "tag") ?? 0, PlacementGames = Int(d, "placement_games") ?? PlacementGames, Main = Str(d, "main")
+                Username = Str(d, "username"), Tag = PlayerCode.Of(d), PlacementGames = Int(d, "placement_games") ?? PlacementGames, Main = Str(d, "main")
             };
             foreach (var f in List(d, "fighters"))
             {

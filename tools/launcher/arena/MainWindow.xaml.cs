@@ -247,7 +247,7 @@ namespace Arena
             if (Account.SignedIn)
             {
                 PlayerName.Text = Account.Me.Username.ToUpperInvariant();
-                PlayerTag.Text = Spaced("ARENA#" + Account.Me.Tag.ToString("0000"));
+                PlayerTag.Text = Spaced("ARENA#" + Account.Me.Tag);
                 ShowAvatar();
                 return;
             }

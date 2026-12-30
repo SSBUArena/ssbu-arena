@@ -151,7 +151,7 @@ namespace Arena
     public sealed class AccRanked
     {
         public string Username, SeasonName;
-        public int Tag, PlacementGames = 5;
+        public string Tag = PlayerCode.None; public int PlacementGames = 5;
         public double Rating = 1100, Peak = 1100;
         public int Games, Wins, Losses;
         public bool Placed, Gm;
@@ -305,7 +305,7 @@ namespace Arena
         {
             var r = new AccRanked
             {
-                Username = Ranked.Str(d, "username"), Tag = Ranked.Int(d, "tag") ?? 0, PlacementGames = Ranked.Int(d, "placement_games") ?? PlacementGames,
+                Username = Ranked.Str(d, "username"), Tag = PlayerCode.Of(d), PlacementGames = Ranked.Int(d, "placement_games") ?? PlacementGames,
                 Rating = Dbl(d, "rating") ?? 1100, Games = Ranked.Int(d, "games") ?? 0, Wins = Ranked.Int(d, "wins") ?? 0, Losses = Ranked.Int(d, "losses") ?? 0,
                 Tier = Ranked.Str(d, "tier"), TierFamily = Ranked.Str(d, "tier_family"), TierDivision = Ranked.Int(d, "tier_division"), TierColor = Ranked.Str(d, "tier_color"),
                 Region = Ranked.Str(d, "region"), RegionRank = Ranked.Int(d, "region_rank"), BoardRank = Ranked.Int(d, "board_rank"), Gm = Ranked.Bool(d, "gm")
