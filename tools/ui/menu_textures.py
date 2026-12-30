@@ -57,6 +57,13 @@ def icon(name, size=512):
         d.rounded_rectangle(box((40, 78, 88, 104)), radius=4*s, fill=0)
         for r in (14, 28, 42):
             d.arc(box((64-r, 60-r, 64+r, 60+r)), 220, 320, fill=255, width=round(8*s))
+    elif name == 'lock':                                      # closed: a padlock
+        d.arc(box((40, 14, 88, 78)), 180, 360, fill=255, width=round(10*s))
+        d.rectangle(box((40, 44, 50, 62)), fill=255)
+        d.rectangle(box((78, 44, 88, 62)), fill=255)
+        d.rounded_rectangle(box((28, 58, 100, 114)), radius=8*s, fill=255)
+        d.ellipse(box((57, 74, 71, 88)), fill=0)
+        d.rectangle(box((61, 84, 67, 100)), fill=0)
     elif name == 'arena':                                     # the Arena mark: an A with a cut bar
         d.polygon([box(p) for p in ((64, 14), (112, 112), (88, 112), (64, 60), (40, 112), (16, 112))], fill=255)
         d.polygon([box(p) for p in ((44, 86), (84, 86), (90, 98), (38, 98))], fill=255)

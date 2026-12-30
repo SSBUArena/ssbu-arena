@@ -43,7 +43,7 @@ FOOTER = 'ui/layout/menu/main_menu_footer/main_menu_footer/layout.arc'
 MESSAGES = 'ui/message/msg_menu.msbt'
 SCRIPTS = 'ui/script/menu/main/'
 MARKER = 'arena_menu.json'      # (0.2.50) written last: the launcher (Core.ArenaMenuOk) checks the files it names
-MARKER_VERSION = 7              # (0.2.53) 2: the elo texts below too; (22/11) 3: the Peak / Mastery Points labels; 4: the rank emblems; 5: the label slot; 6: the tile "Online Matchmaking" named "Online Ranked" again; 7: Spirits again instead of Battle Arena (the launcher makes the menu again for an older marker)
+MARKER_VERSION = 8              # (0.2.53) 2: the elo texts below too; (22/11) 3: the Peak / Mastery Points labels; 4: the rank emblems; 5: the label slot; 6: the tile "Online Matchmaking" named "Online Ranked" again; 7: Spirits again instead of Battle Arena (the launcher makes the menu again for an older marker)
 # (0.2.53, ranked elo per fighter, PHASE 2: on by default since 0.2.54) with SSBU_ONLINE_ELO_UI (=0 off) the game's own Global Smash Power panel shows the
 # elo (runtime online_elo.c) and its name becomes "Arena Elo". Written from the player's own message files into characters/arena_elo_text
 # (beside arena_menu), a folder the loose-file layer leaves out with SSBU_ONLINE_ELO_UI=0 (the game's own texts). Labels read off the game's msg_common / msg_melee (results item, the
@@ -96,8 +96,10 @@ ESHOP_GROUP = (158, -615)                            # the eShop group's offset 
 LDN_X = 515                                          # LDN's button (its icon and name), right of the centre circle
 RANKED_LEFT = -106                                   # Online Ranked's visible left edge (Spirits' right edge is -136)
 SETTINGS_BG = 105
+SPIRITS_BG, SPIRITS_DIM = 36, 150                     # the closed tile: its art and its icon and name (alpha, of 255)
 LDN_LINE = -45                                       # Online / LDN: the gap between the lines 60% smaller (measured)
 RING = (6, 36, 280)                                  # the centre circle's ring: Spirits' cut (centre, radius; measured)
+FONT_CLOSED = [46, 109]                               # the closed tile's two lines
 FONT = [62, 146.9]                                   # every tile's name: Online Ranked's height, narrower
 _lx, _ly, _lw, _lh = (LDN_LEFT + RIGHT_EDGE) / 2, (TOP + MID_BOTTOM) / 2, RIGHT_EDGE - LDN_LEFT, TOP - MID_BOTTOM
 _sx, _sy, _sw, _sh = SET_PANE
@@ -119,7 +121,12 @@ EDIT_MAIN['main_menu_btn3_00.bflyt'].update({k: {'font_size': [v * 1.29 for v in
 # the half-circle beside each tile (lit white when selected, under the centre circle's ring in the game): none
 EDIT_MAIN['main_menu_btn3_00.bflyt']['circle_position'] = {'scale': [0, 0]}
 EDIT_MAIN['main_menu.bflyt'].update({
-    'set_parts_btn_spirits': {'parts': _font},
+    # (0.2.95) Spirits is closed and must look so at once: its art nearly dark, a padlock (ICONS), its icon and name dimmed, and
+    # "Not in Arena" under the name (LABELS), laid out as Online / Rooms
+    'set_parts_bg_spirits': {'alpha': SPIRITS_BG},
+    'set_parts_btn_spirits': {'alpha': SPIRITS_DIM, 'parts': {
+        'icon_positoin': {'pos': [11, 44], 'scale': [0.62, 0.62]}, 'txt_position': {'pos': [10, -72]},
+        'txt_on': {'font_size': FONT_CLOSED, 'line_space': LDN_LINE}, 'txt_off': {'font_size': FONT_CLOSED, 'line_space': LDN_LINE}}},
     'mask_other': {'pos': LDN_PANE[:2], 'size': LDN_PANE[2:]},
     'null_btn_other': {'pos': [LDN_X, _ly]},
     # the frame and hit box on the tile, offset from the button (which stays right of the centre circle)
@@ -216,42 +223,49 @@ EDIT_MAIN['main_menu_lct_center_00.bflyt'] = {
 }
 HIDE_SIDEBAR = {'pallet_menu.bflyt': {'RootPane': {'pos': [4000, 0]}}}
 # the buttons' icons (BC4 masks, normal and glow): authored in menu_textures.icon, or another icon of the same archive
-# (the online menu's options gear, read from the owner's dump); Spirits keeps the game's
-ICONS = {'online': 'ranked', 'other': 'wireless',
+# (the online menu's options gear, read from the owner's dump)
+ICONS = {'spirits': 'lock', 'online': 'ranked', 'other': 'wireless',
          'colle': 'online_top_btn3_02_icon_off^s', 'eshop': 'power'}
 # names and help lines, by the message file's region (2 US English, 5 UK English, 10 Italian)
 LABELS = {
-    'it': {'mnu_top_help_spirits': 'Gli Spiriti non fanno parte di SSBU Arena.',
+    'it': {'mnu_top_spirits': 'Spiriti' + chr(10) + 'Non in Arena',
+           'mnu_top_help_spirits': 'Gli Spiriti non fanno parte di SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Classificate 1v1 online: trova un avversario, elo per personaggio, con il rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Stanze online con gli altri giocatori, con il rollback.',
            'mnu_top_collection': 'Impostazioni', 'mnu_top_help_collection': 'Impostazioni del gioco. Dentro, premi + per le impostazioni di SSBU Arena.',
            'mnu_top_tip_eshop': 'Esci', 'mnu_top_notices': 'Esci', 'mnu_top_help_eshop': 'Chiudi SSBU Arena.'},
-    'en': {'mnu_top_help_spirits': 'Spirits are not part of SSBU Arena.',
+    'en': {'mnu_top_spirits': 'Spirits' + chr(10) + 'Not in Arena',
+           'mnu_top_help_spirits': 'Spirits are not part of SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Ranked 1v1 online: find an opponent, an elo per fighter, with rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Online rooms with other players, with rollback.',
            'mnu_top_collection': 'Settings', 'mnu_top_help_collection': "The game's settings. Inside, press + for the SSBU Arena settings.",
            'mnu_top_tip_eshop': 'Exit', 'mnu_top_notices': 'Exit', 'mnu_top_help_eshop': 'Close SSBU Arena.'},
-    'fr': {'mnu_top_help_spirits': 'Les esprits ne font pas partie de SSBU Arena.',
+    'fr': {'mnu_top_spirits': 'Esprits' + chr(10) + 'Pas dans Arena',
+           'mnu_top_help_spirits': 'Les esprits ne font pas partie de SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Classé 1v1 en ligne : trouvez un adversaire, un elo par combattant, avec le rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Salles en ligne avec les autres joueurs, avec le rollback.',
            'mnu_top_collection': 'Paramètres', 'mnu_top_help_collection': "Paramètres du jeu. À l'intérieur, appuyez sur + pour les paramètres de SSBU Arena.",
            'mnu_top_tip_eshop': 'Quitter', 'mnu_top_notices': 'Quitter', 'mnu_top_help_eshop': 'Fermer SSBU Arena.'},
-    'es': {'mnu_top_help_spirits': 'Los espíritus no forman parte de SSBU Arena.',
+    'es': {'mnu_top_spirits': 'Espíritus' + chr(10) + 'No en Arena',
+           'mnu_top_help_spirits': 'Los espíritus no forman parte de SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Clasificatoria 1v1 en línea: encuentra un rival, un elo por luchador, con rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Salas en línea con otros jugadores, con rollback.',
            'mnu_top_collection': 'Ajustes', 'mnu_top_help_collection': 'Ajustes del juego. Dentro, pulsa + para los ajustes de SSBU Arena.',
            'mnu_top_tip_eshop': 'Salir', 'mnu_top_notices': 'Salir', 'mnu_top_help_eshop': 'Cerrar SSBU Arena.'},
-    'de': {'mnu_top_help_spirits': 'Die Geister sind kein Teil von SSBU Arena.',
+    'de': {'mnu_top_spirits': 'Geister' + chr(10) + 'Nicht in Arena',
+           'mnu_top_help_spirits': 'Die Geister sind kein Teil von SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Ranglistenkämpfe 1v1 online: finde einen Gegner, ein Elo pro Kämpfer, mit Rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Online-Räume mit anderen Spielern, mit Rollback.',
            'mnu_top_collection': 'Optionen', 'mnu_top_help_collection': 'Die Spieloptionen. Drücke darin +, um die Einstellungen von SSBU Arena zu öffnen.',
            'mnu_top_tip_eshop': 'Beenden', 'mnu_top_notices': 'Beenden', 'mnu_top_help_eshop': 'SSBU Arena schließen.'},
-    'nl': {'mnu_top_help_spirits': 'Spirits maken geen deel uit van SSBU Arena.',
+    'nl': {'mnu_top_spirits': 'Spirits' + chr(10) + 'Niet in Arena',
+           'mnu_top_help_spirits': 'Spirits maken geen deel uit van SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Ranked 1v1 online: vind een tegenstander, een elo per vechter, met rollback.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Online kamers met andere spelers, met rollback.',
            'mnu_top_collection': 'Opties', 'mnu_top_help_collection': 'De opties van het spel. Druk daarin op + voor de instellingen van SSBU Arena.',
            'mnu_top_tip_eshop': 'Afsluiten', 'mnu_top_notices': 'Afsluiten', 'mnu_top_help_eshop': 'SSBU Arena afsluiten.'},
-    'ru': {'mnu_top_help_spirits': 'Духи не входят в SSBU Arena.',
+    'ru': {'mnu_top_spirits': 'Духи' + chr(10) + 'Нет в Arena',
+           'mnu_top_help_spirits': 'Духи не входят в SSBU Arena.',
            'mnu_top_online': 'Online Ranked', 'mnu_top_help_online': 'Рейтинговые бои 1v1 онлайн: найдите соперника, эло для каждого бойца, с роллбэком.',
            'mnu_top_other': 'Online' + chr(10) + 'Rooms', 'mnu_top_help_other': 'Онлайн-комнаты с другими игроками, с роллбэком.',
            'mnu_top_collection': 'Настройки', 'mnu_top_help_collection': 'Настройки игры. Внутри нажмите +, чтобы открыть настройки SSBU Arena.',
