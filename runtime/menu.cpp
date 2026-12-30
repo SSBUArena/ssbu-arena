@@ -131,6 +131,7 @@ extern "C" void menu_popup_ms(const char *title, const char *text, int ms) {    
     InterlockedExchange64(&g_popup_until, (LONG64)GetTickCount64() + (ms > 0 ? ms : 7000));
     ReleaseSRWLockExclusive(&g_popup_lock);
 }
+extern "C" int net_maxping_text(char *out, size_t n);      /* (30/12, net_relay.c, net_off.c) the search with a "Max ping" */
 static int popup_on(void) { return (ULONGLONG)g_popup_until > GetTickCount64(); }
 /* net_stats.h: the default answer until the online code defines net_stats_get itself */
 extern "C" void net_stats_get_default(NetStats *o) { memset(o, 0, sizeof *o); o->state = NET_OFFLINE; o->ping_ms = -1; }
