@@ -1789,7 +1789,7 @@ int nnpad_selftest(const NnHidHooks *h) {
     settle();
     check(h->style(0) == 0 && h->style(7) == 0, "all pads detached: no player present");
     h->test_mode(0);
-    DeleteFileA(path); { char *s = strrchr(path, '\\'); if (s) { *s = 0; RemoveDirectoryA(path); } }
+    DeleteFileA(path); { char *s = strrchr(path, '\\'); if (s) { strcpy(s + 1, "graphics.ini"); DeleteFileA(path); *s = 0; RemoveDirectoryA(path); } }      /* (graphics.ini: written beside it) */
     printf("pad self-test: %d passed, %d failed\n", g_t_pass, g_t_fail);
     printf("PAD SELFTEST %s (%d/%d)\n", g_t_fail ? "FAILED" : "PASSED", g_t_pass, g_t_pass + g_t_fail);
     return g_t_fail;
