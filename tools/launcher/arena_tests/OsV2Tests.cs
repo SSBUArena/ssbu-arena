@@ -82,6 +82,7 @@ namespace Arena.Tests
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), true, out _) == "true" && OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), "off", out _) == "false", "normalize: bool");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("ping"), "maybe", out why) == null && why == "not_a_bool", "normalize: not a bool");
             Check(OsSettingsSchema.Normalize(OsSettingsSchema.Find("saves_folder"), "C:\\x", out why) == null && why == "read_only", "normalize: a path is read only");
+            Check(OsSettingsSchema.Find("max_ping") is SettingDef mp && mp.Group == "online" && mp.Choices.Length == 9 && OsSettingsSchema.Normalize(mp, "50", out _) == "50" && OsSettingsSchema.Normalize(mp, "Off", out _) == "off" && OsSettingsSchema.Normalize(mp, "60", out why) == null, "schema: (30/12) max_ping: Off, 25 .. 200");
             Check(OsSettingsSchema.Normalize(null, 1, out why) == null && why == "unknown", "normalize: an unknown id");
 
             // (fix/0281) what a run of install.py on an existing light install keeps (OsKeep: the window's repair, the game update, --action)
