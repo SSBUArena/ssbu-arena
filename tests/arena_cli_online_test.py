@@ -356,6 +356,20 @@ class Play(unittest.TestCase):
         self.assertEqual((ret, lines[-1]['result']), (0, 'played'))
         self.assertFalse([k for k in self.env if 'TICKET' in k])
 
+    def test_dlc(self):
+        """DLC given to OpenSmash Ultimate: in Arena's list when the game starts"""
+        cfg, dlc = os.path.join(self.d, 'os', 'dump', 'modules', 'aoc.cfg'), os.path.join(self.d, 'data', 'config', 'dlc.txt')
+        os.makedirs(os.path.dirname(cfg))
+        with open(cfg, 'w') as f:
+            f.write('16 01006A800016F010 v1\n')
+        self.it.mark = {'shared_from': os.path.join(self.d, 'os')}
+        there, plays = [], self.game
+        self.game = lambda *a, **k: (there.append(os.path.isfile(dlc)), plays(*a, **k))[1]
+        self.assertEqual(self.run_play('--offline')[0], 0)
+        with open(dlc) as f:
+            self.assertRegex(f.read(), r'\n0x010   # from OpenSmash Ultimate \(01006A800016F010\)\n$')
+        self.assertEqual((there, '1 add-on contents (DLC) added' in self.log), ([True], True))
+
 
 class Rest(unittest.TestCase):
     def test_icon(self):

@@ -30,6 +30,7 @@ import inst                                                                     
 import online                                                                      # noqa: E402
 import settings                                                                    # noqa: E402
 import setup_run                                                                   # noqa: E402
+import shared_dlc                                                                   # noqa: E402
 from proto import COMMANDS, MIN_PROTOCOL, PROTOCOL, Out, Stop                      # noqa: E402
 
 ACTION_NAMES = ('repair-files', 'repair-code', 'prepare-shaders', 'delete-shaders', 'make-stages', 'install-codecs')
@@ -229,6 +230,7 @@ def play(a, out):
                 out.info('%s. The game makes them while it is played' % e)
         out.progress('launch', 'Starting SSBU Arena')
         it.settings.before_play()
+        shared_dlc.before_play(it.settings.path('dlc.txt'), it.mark.get('shared_from'), out.note)       # DLC given to OpenSmash Ultimate
         if not it.make_save(out.note):
             out.info('the save file could not be made before the start: the game makes it now')
         setup_run.menu_language(it, setup_run.Tools(it, a.tools), out.note)

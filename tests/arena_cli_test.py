@@ -188,6 +188,11 @@ class Folders(unittest.TestCase):
         st = self.cli('--os-status')[1]
         self.assertTrue(st['ready'] and st['update_pending'] and st['shaders'], st)
         self.assertEqual(self.played(), 'a')
+        os.makedirs(self.tmp + '/OpenSmash/dump/modules')       # DLC: a line the player wrote in the version's folder, one from OpenSmash Ultimate
+        with open(self.tmp + '/OpenSmash/dump/modules/aoc.cfg', 'w') as f:
+            f.write('1 01006A800016F001 v1\n2 01006A800016F002 v1\n')
+        with open(self.root + '/current/build/config/dlc.txt', 'w') as f:
+            f.write('01006A800016F001\n')
         self.assertEqual((self.cli('--play', '--offline')[1]['result']), 'played')
         inst.TREE = self.tree('c')                              # the interrupted one is of other sources: its space comes back at the start
         self.assertEqual(self.install()[0], 31)
@@ -197,6 +202,9 @@ class Folders(unittest.TestCase):
         self.assertEqual((code, last['result'], self.played()), (0, 'updated', 'c'), last)
         self.assertEqual(len(os.listdir(self.root + '/versions')), 1)
         self.assertFalse(os.path.lexists(self.root + '/pending'))
+        for p in ('/current/build/config/dlc.txt', '/data/config/dlc.txt'):     # one file, for every version (the game reads the first)
+            with open(self.root + p) as f:
+                self.assertEqual(f.read(), '01006A800016F001\n0x002   # from OpenSmash Ultimate (01006A800016F002)\n')
         self.assertEqual(self.cli('--play')[1]['code'], 50)
 
     def test_repair_settings_uninstall(self):
