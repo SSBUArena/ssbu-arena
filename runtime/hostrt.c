@@ -53,6 +53,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x134c690, 0x134c690},     /* fight scene clean-up (debug_mode.c, room rollback), starts: 12,080 bytes in 13.0.5, 0x2f30 to the next 13.0.4 function */
     {0x1357e20, 0x1357e20},     /* skipped in re-run passes until 0.2.58 (rb_rollback.c g_rbg_skipf_def, rb-ms 2026-11-11; kept for SSBU_RB_SKIPF); found on the dump by its masked code (128 / 128 / 32 words) */
     {0x1358ef0, 0x1358ef0},     /* skipped in re-run passes (rb_rollback.c g_rbg_skipf_def, rb-ms 2026-11-11); found on the dump by its masked code (128 / 128 / 32 words) */
+    {0x13c5f80, 0x13c5f80},     /* the pause screen opens (debug_mode.c padscr_hook); 13.0.5 dump 2026-12-30, the delta of its neighbours; ga_code_check at run time */
     {0x147f330, 0x147f330},     /* path formatter (newmodule_host.c) */
     {0x14d8620, 0x14d8620}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x14d8964, 0x14d8964}, /* fight set-up: station check call site (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -310,6 +311,7 @@ static const uint64_t g_code_13_0_2[][2] = {         /* 13.0.4 -> 13.0.2 offsets
     {0x134c690, 0x134c690},     /* fight scene clean-up (debug_mode.c, room rollback) */
     {0x1357e20, 0x1357e20},     /* skipped in re-run passes until 0.2.58 (rb_rollback.c g_rbg_skipf_def, rb-ms 2026-11-11; kept for SSBU_RB_SKIPF); found on the dump by its masked code (128 / 128 / 32 words) */
     {0x1358ef0, 0x1358ef0},     /* skipped in re-run passes (rb_rollback.c g_rbg_skipf_def, rb-ms 2026-11-11); found on the dump by its masked code (128 / 128 / 32 words) */
+    {0x13c5f80, 0x13c5f80},     /* the pause screen opens (debug_mode.c padscr_hook); NOT checked on a 13.0.2 dump (none at hand): the delta of its neighbours; ga_code_check at run time */
     {0x147f330, 0x147f330},     /* path formatter (newmodule_host.c) */
     {0x14d8620, 0x14d8620},     /* Battle Arena squad (debug_mode.c) */
     {0x14d8964, 0x14d8964}, /* fight set-up: station check call site (debug_mode.c, Online A3); 13.0.2 dump: fingerprint, own function same size (issue #10) */

@@ -591,6 +591,8 @@ static int player_connected(uint32_t id) {
     return r;
 }
 
+unsigned nnhid_ports(void) { unsigned m = 0; for (uint32_t i = 0; i < 8; i++) if (player_connected(i)) m |= 1u << i; return m; }      /* (debug_mode.c padscr_hook) the ports the game sees connected */
+
 int menu_input_blocked(void);                                 /* U1 (menu.cpp) */
 /* U1 TEST ONLY (menu.cpp, SSBU_MENU_TEST): a key of the PC keyboard taken as held for the keyboard's player through its
  * configured binding, whatever the focus or the input sequence (the real keyboard is off in scripted runs); what the game

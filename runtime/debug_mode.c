@@ -1995,6 +1995,19 @@ static void plates_hook(Ctx *c, void *user) {
     static int n; if (n++ < 20) { printf("[online] waiting room plates: layout %d asked (from %llx, container + 0x44 %d) -> %d (SSBU_ONLINE_ROOM_SLOTS)\n", was, (unsigned long long)c->x[30], (int)rd32(c->x[0] + 0x44), (int)c->x[1]); fflush(stdout); }
     g_orig_plates(c);
 }
+/* (0.2.96, two reports of 0.2.95: "Select your fighter with the controller you are using" over an online match) The game opens its pause screen, online the
+ * one that asks for a controller: one line each time, with what let it open, no names. x1 = the player's controller slot, x2 = the player (-1: a port
+ * nobody plays with asked), x3 = the port that pressed. By the game's code no press opens it in an Online match (modes 14, 16): the mode tells. */
+static ImportFn g_orig_padscr;
+static void padscr_hook(Ctx *c, void *user) {
+    (void)user; long long rbn_now(void); unsigned nnhid_ports(void); int rbn_rb_agreed(void);
+    static int n; if (n < 12) { n++; uint64_t m = MELEE_INFO; unsigned p = nnhid_ports();
+        printf("[pads] the game opens its pause / controller screen (from %llx): player %d with slot %d, pressed on port %d; melee mode %u, + 6 %u, pause allowed %u; ports connected",
+               (unsigned long long)c->x[30], (int)(int32_t)(uint32_t)c->x[2] + 1, (int)(int32_t)(uint32_t)c->x[1] + 1, (int)(int32_t)(uint32_t)c->x[3] + 1, rd8(m), rd8(m + 6), rd8(m + 0x15));
+        for (int i = 0; i < 8; i++) if (p >> i & 1) printf(" %d", i + 1);
+        printf("; online match %s, frame %lld\n", rbn_rb_agreed() ? "agreed" : "no", rbn_now()); fflush(stdout); }
+    g_orig_padscr(c);
+}
 static ImportFn g_orig_net_end;
 static void net_end_hook(Ctx *c, void *user) {
     (void)user; uint64_t o = c->x[0]; long long rbn_now(void);
@@ -2246,6 +2259,9 @@ static void bacss_init(void) {
     {   int ga_code_check(uint64_t r); uint64_t q = GA(0x710167ebf0ULL);      /* (10/12, SSBU_QUIT_NOERR) see errq_hook */
         if (ga_code_check(q) == 1) printf("[online] hook on the game's network error queue 0x710167ebf0: id %d (SSBU_QUIT_NOERR)\n", hook_install(q, errq_hook, NULL, &g_orig_errq));
         else printf("[online] the game's network error queue not hooked: not the known code at %llx on game %s; its connection error after a match stays (SSBU_QUIT_NOERR)\n", (unsigned long long)q, game_build_name()); }
+    {   int ga_code_check(uint64_t r); uint64_t q = GA(0x71013c5f80ULL);      /* (0.2.96) see padscr_hook */
+        if (ga_code_check(q) == 1) printf("[pads] hook on the game's pause screen 0x71013c5f80: id %d\n", hook_install(q, padscr_hook, NULL, &g_orig_padscr));
+        else printf("[pads] the game's pause screen not hooked: not the known code on game %s\n", game_build_name()); }
     if (getenv("SSBU_DEBUG_SCENES")) printf("[squadcss] hook on the scene change: id %d\n", hook_install(GA(0x7103726120ULL), scene_change_hook, NULL, &g_orig_scene_change));
     if (g_bacss == 2) printf("[squadcss] EXPERIMENT: Battle Arena rooms' character select in the Squad Strike layout: hook %d\n", hook_install(GA(0x7102334f50ULL), vs_css_hook, NULL, &g_orig_vs_css));
     if (g_bacss == 1) printf("[squadcss] Battle Arena rooms play the game's own Squad Strike: hooks %d %d\n", hook_install(GA(0x710232f690ULL), local_launch_hook, NULL, &g_orig_local_launch), hook_install(GA(0x710233cfd0ULL), tc_css_hook, NULL, &g_orig_tc_css));
