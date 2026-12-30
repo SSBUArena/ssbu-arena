@@ -300,6 +300,24 @@ static int vk_memtype_ok(uint32_t i) {
     if (on < 0) { const char *e = getenv("SSBU_VK_MEMTYPE_SAFE"); on = !(e && e[0] == '0'); }
     return !on || !(D.mp.memoryTypes[i].propertyFlags & (0x40u | 0x80u));      /* VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | DEVICE_UNCACHED_BIT_AMD */
 }
+/* The first memory type that has these properties (32: none). (0.2.96, an RTX 4060 with Linux's free driver, NVK) Memory only asked to be visible to the
+ * CPU must not land in a card's small window: without Resizable BAR the CPU sees 256 MB of the card, the desktop's pictures in them too, and NVK
+ * lists that type BEFORE the system's memory. The 256 MB stream ring went there, did not fit, and its first byte closed the game (HOST SIGNAL 7,
+ * "fault INSIDE ... /dev/dri/renderD128"), at every start. NVIDIA's and AMD's own drivers list the system's memory first: nothing changes there.
+ * SSBU_VK_MEMTYPE_BAR=1: the first one whatever it is, as before. */
+static uint32_t vk_memtype_pick(uint32_t bits, VkFlags want) {
+    static int bar = -1;
+    if (bar < 0) { const char *e = getenv("SSBU_VK_MEMTYPE_BAR"); bar = e && e[0] == '1'; }
+    uint32_t first = 32;
+    for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++) {
+        VkFlags f = D.mp.memoryTypes[i].propertyFlags;
+        if (!(bits >> i & 1) || (f & want) != want || !vk_memtype_ok(i)) continue;
+        if (bar || !(want & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) || (want & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+            D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) return i;
+        if (first == 32) first = i;                    /* a small window: only when there is nothing else */
+    }
+    return first;
+}
 typedef struct { int block; uint64_t off, size; void *map; VkDeviceMemory mem; } VMem;
 typedef struct { VkDeviceMemory mem; uint64_t size; void *map; uint32_t type; int cls, nfree, used; struct { uint64_t off, size; } fr[512]; } VBlock;
 static VBlock *g_blk[2048];
@@ -341,8 +359,7 @@ static void vmem_spare(void) {
 }
 static VMem vmem_alloc(VkMemoryRequirements rq, VkFlags want, int cls) {
     VMem m = {-1, 0, 0, NULL, NULL};
-    uint32_t type = 32;
-    for (uint32_t i = 0; i < D.mp.memoryTypeCount && type == 32; i++) if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & want) == want && vk_memtype_ok(i)) type = i;
+    uint32_t type = vk_memtype_pick(rq.memoryTypeBits, want);
     if (type == 32) vkd_fail("no memory type for flags 0x%x (bits 0x%x)", (unsigned)want, (unsigned)rq.memoryTypeBits);
     uint64_t al = rq.alignment < 256 ? 256 : rq.alignment;
     int full = 0;

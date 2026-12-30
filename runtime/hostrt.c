@@ -1970,6 +1970,8 @@ static void crash_signal(int sig, siginfo_t *si, void *uc) {
             if (b > bad && !shown) {
                 printf("  mapping before the fault: %s", prev[0] ? prev : "(none)\n");
                 printf("  %s %s", a <= bad ? "fault INSIDE:" : "next mapping: ", line);
+                if (sig == SIGBUS && a <= bad) printf("  %s\n", strstr(line, "/dev/dri/") || strstr(line, "/dev/nvidia") ? "this is the graphics card's memory: the graphics driver had no room for it when it was used" :
+                                                      strchr(line, '/') ? "this is a file in memory: it was cut short, or its disk is full" : "the system could not give this memory");
                 shown = 1;
             }
             snprintf(prev, sizeof prev, "%s", line);
