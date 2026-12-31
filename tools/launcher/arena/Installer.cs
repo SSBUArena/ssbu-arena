@@ -200,11 +200,25 @@ namespace Arena
             }
         }
 
+        /// <summary>(0.2.96) why PrepareTools could not put the private Python's missing packages back, or null</summary>
+        public static string ToolsFault;
+
         /// <summary>step 1: the private Python (bootstrap.ps1 -NoLaunch: download, SHA-256 check, pip packages); nothing
         /// to do when it is already there. Blocks; returns the Python or throws.</summary>
         public static string PrepareTools(Action<string> line)
         {
-            if (Python != null && File.Exists(Path.Combine(Root, @"deps\python\python.exe"))) return Python;
+            ToolsFault = null;
+            string own = Path.Combine(Root, @"deps\python\python.exe");
+            if (File.Exists(own))
+            {
+                if (!PythonSetup.On || !File.Exists(Path.Combine(Root, "requirements.txt")) || PythonSetup.Works(Root, own)) return own;
+                // (0.2.96) packages missing (an earlier setup was cut): put back here, without bootstrap.ps1, whose fallback asks questions.
+                // Not possible now: as before (install.py tries again by itself), and ToolsFault says why to who needs them sooner
+                Updater.Log("setup: the private Python does not import its packages: installing them again");
+                line?.Invoke("The private Python lacks some of its packages: installing them again");
+                try { return Native(line, null); }
+                catch (Exception e) { ToolsFault = e.Message; return own; }
+            }
             string script = Path.Combine(Root, @"scripts\bootstrap.ps1");
             // (fix/install-launcher-errors) 0.2.73 / 0.2.74: "exit code -196608" on 8 PCs = PowerShell's "the -File argument does not
             // exist": the setup was opened (Settings > Run the setup again, Retry) where SSBU Arena's files were never downloaded
@@ -244,6 +258,10 @@ namespace Arena
                 }
                 throw new InvalidOperationException(msg);
             }
+            // (0.2.96) bootstrap.ps1 could not download the packages and settled for a Python already on this PC: that one has none of them
+            if (PythonSetup.On && File.Exists(Path.Combine(Root, "requirements.txt")) && !PythonSetup.Works(Root, py))
+                try { return Native(line, null); }
+                catch (Exception e) { ToolsFault = e.Message; }
             return py;
         }
 

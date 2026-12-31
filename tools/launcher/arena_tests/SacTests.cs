@@ -56,6 +56,7 @@ namespace Arena.Tests
             Check(PythonSetup.EnableSite("python313.zip\r\n.\r\n\r\n# Uncomment to run site.main() automatically\r\n#import site\r\n")
                   == "python313.zip\r\n.\r\n\r\n# Uncomment to run site.main() automatically\r\nimport site\r\n", "._pth: import site switched on, the rest kept");
             Check(PythonSetup.EnableSite("a\n  # import site\n") == "a\r\nimport site\r\n", "._pth: an indented '# import site' too");
+            Check(!PythonSetup.Works(dir ?? ".", @"C:\no such folder\python.exe"), "a Python that does not start does not work (no exception)");
             string root = Environment.GetEnvironmentVariable("SSBU_ARENA_PYSETUP_ROOT");
             if (!string.IsNullOrEmpty(root))
             {

@@ -71,13 +71,22 @@ namespace Arena
             }
         }
 
+        /// <summary>(0.2.96) python.exe starts and imports every package the setup needs. A first setup cut after Python was unpacked (no
+        /// connection, the PC switched off, an antivirus) left a Python without them, taken as good at every later try: "No module named
+        /// 'Crypto'" at the check of OpenSmash's files with "Save disk space" on (Code 11, 0.2.95).</summary>
+        public static bool Works(string root, string py)
+        {
+            try { return Run(py, "-c \"" + ImportCheck + "\"", root, null) == 0; }
+            catch { return false; }
+        }
+
         /// <summary>the private Python in root\deps\python with requirements.txt's packages; build\python_path.txt written. Blocks;
         /// returns python.exe or throws with the reason.</summary>
         public static string Prepare(string root, Action<string> line)
         {
             string dl = Path.Combine(root, @"build\downloads"), deps = Path.Combine(root, @"deps\python"), py = Path.Combine(deps, "python.exe");
             Directory.CreateDirectory(dl);
-            if (File.Exists(py) && Run(py, "-c \"" + ImportCheck + "\"", root, null) == 0) { WritePath(root, py); return py; }
+            if (File.Exists(py) && Works(root, py)) { WritePath(root, py); return py; }
             if (!File.Exists(py))
             {
                 string zip = Path.Combine(dl, "python-" + PyVersion + "-embed-amd64.zip");
@@ -105,8 +114,12 @@ namespace Arena
             File.WriteAllText(Path.Combine(site, "ssbu_scriptdir.pth"), ScriptDirPth + "\r\n", Encoding.ASCII);
             int c = Run(py, "-m pip --version", root, line);
             if (c != 0) throw new InvalidOperationException("pip could not be installed (code " + c + ")");
-            c = Run(py, "-m pip install --only-binary=:all: --no-warn-script-location --disable-pip-version-check -r \"" + Path.Combine(root, "requirements.txt") + "\"", root, line);
+            string install = "-m pip install --only-binary=:all: --no-warn-script-location --disable-pip-version-check -r \"" + Path.Combine(root, "requirements.txt") + "\"";
+            c = Run(py, install, root, line);
             if (c != 0) throw new InvalidOperationException("pip install -r requirements.txt failed (code " + c + ")");
+            // (0.2.96) a package whose files are gone and whose record is still there is "already satisfied" for pip: put back whole, once
+            if (!Works(root, py) && (c = Run(py, install + " --force-reinstall", root, line)) != 0)
+                throw new InvalidOperationException("pip install --force-reinstall -r requirements.txt failed (code " + c + ")");
             if (Run(py, "-c \"" + ImportCheck + "\"", root, line) != 0) throw new InvalidOperationException("the private Python does not import its packages");
             WritePath(root, py);
             return py;

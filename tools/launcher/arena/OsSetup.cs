@@ -410,6 +410,7 @@ namespace Arena
             {
                 Phase(o, "check", 8, "Checking OpenSmash Ultimate's game data");
                 string whyNot = CheckShared(py, root, os);
+                if (whyNot != null && Installer.ToolsFault != null) return Fail(o, a, OsCode.ToolsFailed, Installer.ToolsFault);      // (0.2.96) the check's Python, not OpenSmash's files
                 if (whyNot != null) return Fail(o, a, OsCode.GameFilesInvalid, "OpenSmash Ultimate's game data cannot be shared: " + whyNot);
             }
 
