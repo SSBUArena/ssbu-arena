@@ -429,8 +429,18 @@ static void obj_release(PlatObj *o) {
     pthread_cond_destroy(&o->cv);
     free(o);
 }
-#define FD_TAG 0x7f0000000000ULL                 /* _get_osfhandle: FD_TAG + fd */
-#define PID_TAG 0x7e0000000000ULL                /* OpenProcess: PID_TAG + pid */
+/* A handle that is a number, not an object, is told by its upper 32 bits: they must be bits no address has. On Linux 0x7f00... IS an
+ * address: when the system put a thread's heap at 0x7f0000000000-0x7f00ffffffff (it picks the place at every start: rare, by the
+ * width of its choice about one start in 100-300) the events allocated there passed for file numbers. WaitForSingleObject then returned at once (gl_run went on while its
+ * job, on its stack, was still queued: the render thread jumped into data) and vkp_open found its pack file "empty" without a word.
+ * macOS never gives those addresses: its marks stay. */
+#ifdef __linux__
+#define FD_TAG 0x0f00000000000000ULL             /* _get_osfhandle: FD_TAG + fd */
+#define PID_TAG 0x0e00000000000000ULL            /* OpenProcess: PID_TAG + pid */
+#else
+#define FD_TAG 0x7f0000000000ULL
+#define PID_TAG 0x7e0000000000ULL
+#endif
 static int is_tagged(HANDLE h, uint64_t tag) { return ((uint64_t)(uintptr_t)h & ~0xffffffffULL) == tag; }
 static int is_obj(HANDLE h) { return h && h != INVALID_HANDLE_VALUE && h != PSEUDO_THREAD && h != PSEUDO_PROCESS && !is_tagged(h, FD_TAG) && !is_tagged(h, PID_TAG); }
 
