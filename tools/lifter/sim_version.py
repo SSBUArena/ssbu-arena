@@ -9,4 +9,4 @@ Written by   python tools/lifter/game_code.py freeze [--raise] windows=<code> li
 with the codes of the "game code:" lines of the very games that played the proof. --raise: the simulation is another one than the
 number before stood for (its games and the new ones must not meet). Without it: the same fights came out equal to the old version's."""
 VERSION = 1
-PROVEN = {'exe': '5e8686d8', 'dll': '27cbcf16', 'settings': {'windows': 'f230', 'linux': 'f230', 'macos': '23c4'}}       # {'exe': 8 hex, 'dll': 8 hex, 'settings': {'windows': 4 hex, 'linux': 4 hex, 'macos': 4 hex}}; {}: none yet
+PROVEN = {'exe': 'cda7b915', 'dll': '27cbcf16', 'settings': {'windows': 'f230', 'linux': 'f230', 'macos': '23c4'}}       # {'exe': 8 hex, 'dll': 8 hex, 'settings': {'windows': 4 hex, 'linux': 4 hex, 'macos': 4 hex}}; {}: none yet
