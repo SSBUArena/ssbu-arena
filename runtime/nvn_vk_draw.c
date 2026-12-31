@@ -4613,7 +4613,7 @@ static int ping_draw_at(uint32_t index, int forced, int steady, int match, int *
     if (place == PING_FIGHT && n == 2) {               /* measured at 1280x720: stock icons P1 x 318-350, P2 x 812-860, row y 692-704: left of them, as under the portrait */
         static const float fx[2] = {0.243f, 0.628f};
         int dl = forced ? 3 : net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) "<n>f" after the ping, in the light text */
-        {   static int said = -1; if (dl != said) { said = dl; printf("ping overlay: in the fight: pings %d / %d, input delay %s%s\n", ms[0], ms[1], df[0] ? df : "not shown", df[0] ? " shown next to each" : ""); fflush(stdout); } }
+        {   static int said = -1; int now = (dl + 1) * 4 + (ms[0] >= 0) + 2 * (ms[1] >= 0); if (now != said) { said = now; printf("ping overlay: in the fight: pings %d / %d, input delay %s%s\n", ms[0], ms[1], df[0] ? df : "not shown", df[0] ? " shown next to each" : ""); fflush(stdout); } }
         for (int i = 0; i < 2; i++) {
             if (ms[i] == -2) continue;
             char t[16]; snprintf(t, sizeof t, "%d", ms[i] < 0 ? 0 : ms[i] > 999 ? 999 : ms[i]);
