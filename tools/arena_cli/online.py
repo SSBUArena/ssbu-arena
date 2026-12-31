@@ -323,6 +323,7 @@ def game_env(it, pipe, passes, where, auto):
     passes.write(t)
     env = dict(SSBU_ONLINE=where, SSBU_ONLINE_REGION_AUTO='1' if auto else '0', SSBU_ONLINE_TICKET=t.text, SSBU_ONLINE_TICKET_FILE=passes.path,
                SSBU_ONLINE_NAME=t.name, SSBU_NICKNAME=t.name, SSBU_ONLINE_CODE='public',
+               SSBU_NET_MAXPING=it.settings.get('max_ping').replace('off', '0'),
                SSBU_NET_PING='1' if it.settings.get('ping') == 'true' else '0', SSBU_RB_NET='net',
                SSBU_RB='1')                                    # (hostrt.c: on Linux and macOS rollback is off unless asked for)
     if os.path.isfile(mastery_file(it)):

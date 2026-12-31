@@ -36,6 +36,7 @@ WHERE = {
     'complete_save': (LAUNCHER, None, 'complete_save', 'true', ON_OFF),
     'region': (GFX, None, 'online_region', 'auto', None),
     'ping': (GFX, None, 'ping_overlay', 'true', ON_OFF),
+    'max_ping': (GFX, None, 'max_ping', 'off', None),
     'rooms_relay': (GFX, None, 'rooms_direct', 'true', OFF_ON),        # "Always use the relay": runtime/net_relay.c; no key: not asked yet
     'window': (GFX, None, 'window', 'windowed', None),
     'aspect': (GFX, None, 'aspect', 'keep', None),
