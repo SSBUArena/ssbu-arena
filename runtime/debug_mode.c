@@ -500,6 +500,10 @@ static void gen_from_seed(uint64_t g, uint64_t z) {
  * likely Elite Smash): mode 16 was played as a local fight, without rollback, Arena rules or a lobby result */
 #define ONLINE_MATCH_MM(mm) ((mm) == 14 || (mm) == 16)
 #define MI_PLAYER(i) (MELEE_INFO + 0x588 + 0x260ull * (uint64_t)(i))
+/* (the ping over the picture, nvn_vk_draw.c, render thread) each player's number on this screen, 0 = left: + 0xc of its record, written by the game
+ * once at the match's set-up (13.0.5: main+0x1789390, an arena's main+0x17897f4) and the same all through the fight, so a rollback puts back what
+ * is there. Seen in a Ranked match: 0 1 on player 1's screen, 1 0 on player 2's. Main's own data, always mapped; only read. */
+void debug_match_order(uint32_t order[2]) { for (int i = 0; i < 2; i++) order[i] = rd32(MELEE_INFO + 0x580 + 0x260ull * (uint64_t)i + 0xc); }
 #define FN_ENTRY_SETUP GA(0x7100653240ULL)               /* (FighterEntry *, init parameter *, flags *): copies 0x70 bytes to entry + 0x70 */
 static ImportFn g_orig_entry_setup;
 static void research_entry_setup(Ctx *c, void *user) {

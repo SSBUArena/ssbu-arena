@@ -35,6 +35,12 @@ int main(void) {
     ok("the next one right after it: nothing until its own fight", step(0, 1, 2, 16) == PING_HIDE && step(1, 1, 2, 16) == PING_HIDE);
     run(0, "0", 2, 600, 16, PING_LIST); run(0, "1", 2, 40, 16, PING_LIST);
     ok("a room's fight on the game's own netcode: at the icons, 2 s without compute held", !run(0, "110", 2, 600, 16, PING_FIGHT) && !run(0, "0", 2, 125, 16, PING_FIGHT));
+    int s[2] = {0, 1}; uint32_t one[2] = {0, 1}, two[2] = {1, 0}, odd[5][2] = {{0xffffffffu, 0xffffffffu}, {0, 0}, {1, 1}, {2, 3}, {2, 0xffffffffu}};
+    ping_sides(odd[0], s); ok("no order yet: player 1 left", s[0] == 0 && s[1] == 1);
+    ping_sides(two, s); ok("player 2's own screen in a Ranked match: player 2 left", s[0] == 1 && s[1] == 0);
+    for (int i = 0; i < 5; i++) ping_sides(odd[i], s);
+    ok("the records gone at the end: nothing moves", s[0] == 1 && s[1] == 0);
+    ping_sides(one, s); ok("player 1's screen: player 1 left", s[0] == 0 && s[1] == 1);
     ok("four players: the list", !run(0, "110", 4, 600, 16, PING_LIST));
     return bad != 0;
 }

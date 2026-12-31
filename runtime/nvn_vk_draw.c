@@ -4601,25 +4601,27 @@ static void ldn_ping_draw(uint32_t index) {
     if (!forced) ping_count(match, place, x, y, g_in_fight != 0);
 }
 static int ping_draw_at(uint32_t index, int forced, int steady, int match, int *px, int *py) {      /* -> the place drawn at, the first icon's position */
-    static PingPlace pp;
+    static PingPlace pp; static int side[2] = {0, 1};      /* side: where player 1's and player 2's number stand in a fight */
     int ms[8], n = forced ? 2 : steady ? ping_numbers(ms, match) : ldn_ping_overlay(ms, 8);
     if (forced) { ms[0] = g_ot_ms[0]; ms[1] = g_ot_ms[1]; }
     if (n <= 0 && !steady) n = net_ping_overlay(ms, 8);
     int place = steady ? ping_place(&pp, match, g_in_fight, n, GetTickCount64()) : g_in_fight && n == 2 ? PING_FIGHT : PING_LIST;
+    if (place != PING_FIGHT) { side[0] = 0; side[1] = 1; }
     if (n <= 0 || place == PING_HIDE) return PING_HIDE;
     if (ovl_blit_old()) ovl_make();
     int X0 = g_pic[0], Y0 = g_pic[1], W = g_pic[2] > 0 ? g_pic[2] : (int)V.extent.width, H = g_pic[3] > 0 ? g_pic[3] : (int)V.extent.height;
     int dot = H / 540 > 1 ? H / 540 : 1;              /* 2 px at 1080 (the owner: half the first size) */
     if (place == PING_FIGHT && n == 2) {               /* measured at 1280x720: stock icons P1 x 318-350, P2 x 812-860, row y 692-704: left of them, as under the portrait */
         static const float fx[2] = {0.243f, 0.628f};
+        void debug_match_order(uint32_t order[2]); uint32_t order[2]; debug_match_order(order); ping_sides(order, side);      /* debug_mode.c: left and right as the game has the two on this screen */
         int dl = forced ? 3 : net_ping_delay(); char df[8] = ""; if (dl > 0) snprintf(df, sizeof df, "%df", dl > 99 ? 99 : dl);      /* (0.2.52) "<n>f" after the ping, in the light text */
-        {   static int said = -1; int now = (dl + 1) * 4 + (ms[0] >= 0) + 2 * (ms[1] >= 0); if (now != said) { said = now; printf("ping overlay: in the fight: pings %d / %d, input delay %s%s\n", ms[0], ms[1], df[0] ? df : "not shown", df[0] ? " shown next to each" : ""); fflush(stdout); } }
+        {   static int said = -1; int now = ((dl + 1) * 4 + (ms[0] >= 0) + 2 * (ms[1] >= 0)) * 2 + side[0]; if (now != said) { said = now; printf("ping overlay: in the fight: pings %d / %d, input delay %s%s; player %d on the left\n", ms[0], ms[1], df[0] ? df : "not shown", df[0] ? " shown next to each" : "", side[0] ? 2 : 1); fflush(stdout); } }
         for (int i = 0; i < 2; i++) {
             if (ms[i] == -2) continue;
             char t[16]; snprintf(t, sizeof t, "%d", ms[i] < 0 ? 0 : ms[i] > 999 ? 999 : ms[i]);
             if (ms[i] < 0) snprintf(t, sizeof t, "--");
             int dc = (int)strlen(df), nw = ldn_ping_width(dot, steady ? "000" : t); if (steady && dc < 2) dc = 2;      /* (steady: room for 3 digits and "<n>f", always) */
-            int dw = dc ? 3 * dot + dc * 6 * dot : 0, x = X0 + (int)(fx[i] * W) - nw - dw, y = Y0 + (int)(0.978f * H) - 7 * dot;
+            int dw = dc ? 3 * dot + dc * 6 * dot : 0, x = X0 + (int)(fx[side[i]] * W) - nw - dw, y = Y0 + (int)(0.978f * H) - 7 * dot;
             if (!*px) { *px = x; *py = y; }
             ldn_ping_item(index, x, y, dot, ms[i]);      /* the bottom on the stock icons' bottom (y 704 of 720) */
             if (df[0]) ldn_ping_text(index, x + nw + 3 * dot, y, dot, df, 0);

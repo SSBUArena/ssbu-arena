@@ -22,3 +22,9 @@ static int ping_place(PingPlace *p, int match, int compute, int players, uint64_
     if (now - p->at >= PING_GONE_MS) { p->fight = 0; if (now - p->ended >= PING_GONE_MS) p->after = 0; }
     return p->after ? PING_HIDE : p->fight && players == 2 ? PING_FIGHT : PING_LIST;
 }
+/* Whose number stands left in a fight: order = the game's own number of player 1 and of player 2 on this screen (0 left, 1 right). A Ranked match
+ * numbers its own player first, so player 2's screen has player 2 left. side[] = where each one's is drawn; two numbers that are not a 0 and a 1
+ * (not set up yet, or gone again) leave it as it is: the caller starts from {0, 1}. */
+static inline void ping_sides(const uint32_t order[2], int side[2]) {
+    if (order[0] <= 1 && order[1] == 1 - order[0]) { side[0] = (int)order[0]; side[1] = (int)order[1]; }
+}
