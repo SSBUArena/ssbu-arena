@@ -1024,6 +1024,8 @@ namespace Arena
             catch (Exception e) { Updater.Log("arena menu: the files' list was not updated: " + e.Message); }
         }
 
+        public const int FighterModules = 98;
+
         public static List<Check> CheckFiles(out List<string> missingCodecs)
         {
             var r = new List<Check>();
@@ -1031,7 +1033,7 @@ namespace Arena
             foreach (var x in new[] { new[] { Exe, "Game executable" }, new[] { Path.Combine(Work, "ssbu_game_r1.dll"), "Game code" }, new[] { MainElf, "main.elf" } })
                 r.Add(File.Exists(x[0]) ? new Check(true, x[1]) : new Check(false, x[1] + " missing: " + x[0]));
             int mods = Directory.Exists(Path.Combine(Work, "nro_bin_eh_o2r1")) ? Directory.GetFiles(Path.Combine(Work, "nro_bin_eh_o2r1"), "*.dll").Length : 0;
-            r.Add(new Check(mods >= 98, "Fighter modules: " + mods + " of 98"));
+            r.Add(new Check(mods >= FighterModules, "Fighter modules: " + mods + " of " + FighterModules));
             bool arc = RomFS != null && (File.Exists(Path.Combine(RomFS, "data.arc")) || File.Exists(Path.Combine(RomFS, "data.arcp")) || File.Exists(Path.Combine(RomFS, "data.arcl")));
             r.Add(new Check(arc, arc ? "Game data (" + (LightArc ? "light archive" : SharedArc ? "shared with OpenSmash Ultimate" : "data.arc") + ")" : "data.arc not found (RomFS of the dump)"));
             // (0.2.50) without Arena's menu the game starts as the original game (original menu, full stats overlay): never silently

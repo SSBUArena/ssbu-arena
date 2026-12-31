@@ -30,6 +30,8 @@ namespace Arena
         static readonly string[] Trees = { "work/nro_bin_eh_o2r1", "work/arena_fonts", "binaries", "sysdata",
                                            "characters/arena_menu", "characters/competitive" };
 
+        const string ModulesDir = "work/nro_bin_eh_o2r1";
+
         static string Full(string rel)
         {
             if (rel.StartsWith("romfs:")) return Core.RomFS == null ? null : Path.Combine(Core.RomFS, rel.Substring(6));
@@ -58,6 +60,12 @@ namespace Arena
                 else if (new FileInfo(f).Length != long.Parse(p[1]) || (!quick && p[0] != "-" && Sha256(f) != p[0]))
                     bad.Add(new FileProblem { Path = p[2], Why = "damaged" });
             }
+            // (0.2.96) a list made from an install that never had them all says nothing about it: the repair answered "all the files are fine"
+            // while PLAY said "Fighter modules: 89 of 98". scripts/setup.py (modules_short) makes them again
+            string mods = Full(ModulesDir);
+            int have = Directory.Exists(mods) ? Directory.GetFiles(mods, "*.dll").Length : 0;
+            if (have < Core.FighterModules && !bad.Any(b => b.Path.StartsWith(ModulesDir)))
+                bad.Add(new FileProblem { Path = ModulesDir, Why = "only " + have + " of " + Core.FighterModules + " fighter modules" });
             progress?.Invoke(lines.Count, lines.Count);
             return bad;
         }

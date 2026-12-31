@@ -116,7 +116,7 @@ def main():
         names = ('exe_name', 'game_env', '_difftest')
         was = [getattr(setup, x) for x in names]
         setup.exe_name, setup.game_env, setup._difftest = (lambda cx: 'x.exe'), (lambda cx, **k: k), (lambda cx: None)
-        held = os.path.join(cx.build, 'selftest_userdata_pad')
+        held = os.path.join(cx.build, 'selftest_userdata')                      # (the folder of the players' reports)
         os.makedirs(held, exist_ok=True)
         with open(os.path.join(held, 'save'), 'w') as f:                       # (open: Windows does not delete it)
             f.write('x')
@@ -129,8 +129,37 @@ def main():
                 e = '%s: %s' % (type(x).__name__, x)
         check("a self-test's folder that cannot be deleted does not stop the last check", not e and len(set(seen)) == 4, (e, seen))
         check('... and the new ones are gone after it', seen and not any(os.path.exists(p) for p in seen))
+        folder, setup.selftest_folder = setup.selftest_folder, lambda build: None
+        try:
+            setup.step_check(cx)
+            e = ''
+        except Exception as x:                                                 # noqa: BLE001
+            e = '%s: %s' % (type(x).__name__, x)
+        setup.selftest_folder = folder
+        check('no folder can be made for the self-tests: they are left out, the install goes on', not e and len(seen) == 6, (e, seen))
         for x, y in zip(names, was):
             setattr(setup, x, y)
+
+        # the fighters' script modules: an extraction that was cut is not taken as whole, and a finished build made from it is made again
+        N, work = setup.SCRIPT_MODULES, os.path.join(d, 'modules_work')
+        nro, dll = os.path.join(work, 'ro_study', 'nro'), os.path.join(work, 'nro_bin_eh_o2r1')
+        os.makedirs(nro)
+        os.makedirs(dll)
+        mx = types.SimpleNamespace(work=work, posix=False)
+        put = lambda *p, text='x': open(os.path.join(*p), 'w').write(text)     # noqa: E731
+        for i in range(N):
+            put(nro, 'm%02d.nro' % i)
+            put(dll, 'm%02d.dll' % i)
+        check('modules without index.json (the extraction was cut): not whole', not setup.nro_extracted(mx))
+        put(nro, 'index.json', text=json.dumps([{'file': 'm%02d.nro' % i, 'size': 1} for i in range(N)]))
+        put(work, 'ro_study', 'nro_map.json', text=json.dumps([{}] * N))
+        check('all of them: whole, nothing to run again', setup.nro_extracted(mx) and setup.modules_short(mx)[0] == [])
+        put(nro, 'm05.nro', text='')
+        check('one cut short: not whole', not setup.nro_extracted(mx))
+        os.remove(os.path.join(dll, 'm05.dll'))
+        check('a library gone: only the modules are compiled again', setup.modules_short(mx)[0] == ['nro', 'check'])
+        put(work, 'ro_study', 'nro_map.json', text=json.dumps([{}] * (N - 9)))
+        check('never all extracted: from the extraction on', setup.modules_short(mx)[0][:1] == ['modules'] and 'compile' in setup.modules_short(mx)[0])
 
         occ = os.path.join(HERE, '..', 'tools', 'occ')
         sys.path.insert(0, occ)

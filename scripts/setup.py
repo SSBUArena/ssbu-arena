@@ -1240,9 +1240,11 @@ def step_convert(cx):
 def step_modules(cx):
     ro = os.path.join(cx.work, 'ro_study')
     env = cx.env(SSBU_ARC=os.path.join(cx.state['dump']['romfs'], 'data.arc'))
-    if not os.path.isdir(os.path.join(ro, 'nro')) or not any(f.endswith('.nro') for f in os.listdir(os.path.join(ro, 'nro'))):
+    if not nro_extracted(cx):
         cx.run('modules', [sys.executable, 'arc_extract.py', 'nro', 'nro'], cwd=ro, env=env)
     n = len([f for f in os.listdir(os.path.join(ro, 'nro')) if f.endswith('.nro')])
+    if n < SCRIPT_MODULES:
+        raise Fail('only %d of the %d fighter script modules are in the game files: they are damaged or incomplete' % (n, SCRIPT_MODULES))
     cx.run('modules', [sys.executable, 'lift_all.py', 'map'], cwd=ro, env=env)
     cx.run('modules', [sys.executable, 'build_nro.py'], cwd=cx.work)          # writes nro_registry.c from ro_study\nro_map.json
     say('  %d script modules extracted from data.arc, nro_map.json and nro_registry.c written' % n)
@@ -1715,7 +1717,7 @@ def selftest_folder(build):
             return tempfile.mkdtemp(prefix='selftest_userdata_', dir=d)
         except OSError:
             pass
-    raise Fail('no folder can be made in %s nor in %s (disk full, or a program that protects folders)' % (t, build))
+    return None
 
 
 def selftest_folders_gone(build, folders):
@@ -1736,6 +1738,9 @@ def _step_check(cx, folders):
     exe = os.path.join(cx.work, exe_name(cx))
     main_elf = os.path.join(cx.bin, 'main.elf')
     scratch = selftest_folder(cx.build)
+    if scratch is None:                          # (the game is built: its tests are no reason to stop the install)
+        say('  WARNING: no folder can be made for the self-tests: they did not run')
+        return
     folders.append(scratch)
     # (os-light-fast fase 3) SSBU_CHECK_PARALLEL (default 1; 0 = one after the other, as before): the PAD and C++ runtime
     # self-tests run beside the SDK one (~13 s less), each game in its own save folder, own log.
@@ -1744,7 +1749,7 @@ def _step_check(cx, folders):
     par = (not defer) and os.environ.get('SSBU_CHECK_PARALLEL', '1').strip() not in ('', '0')
     scratch2 = scratch
     if par or defer:
-        scratch2 = selftest_folder(cx.build)
+        scratch2 = selftest_folder(cx.build) or scratch
         folders.append(scratch2)
     others = []                                  # (name, var, pick, output or the TimedOut / Fail raised)
 
@@ -1889,9 +1894,35 @@ def cleanup_policy(cx):
         return None
 
 
+SCRIPT_MODULES = 98                      # the fighters' script modules of the game (the launcher asks for as many before PLAY)
+
+
 def nro_extracted(cx):
+    """all the script modules are there, whole. index.json is written last: (0.2.96) an extraction that was cut left some of them, taken as all
+    of them for good: "Fighter modules: 89 of 98" after an install and after every repair."""
     d = os.path.join(cx.work, 'ro_study', 'nro')
-    return os.path.isdir(d) and any(f.endswith('.nro') for f in os.listdir(d))
+    try:
+        with open(os.path.join(d, 'index.json'), encoding='utf-8') as f:
+            index = json.load(f)
+        return len(index) >= SCRIPT_MODULES and all(os.path.getsize(os.path.join(d, e['file'])) == e['size'] for e in index)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def modules_short(cx):
+    """(0.2.96) a finished Windows build without all the script modules' libraries -> the steps to run again, and why. The list of the modules is
+    short: they were never all extracted, and every address after the first missing one is another. Else only the libraries are gone."""
+    d = os.path.join(cx.work, nro_dir(cx))
+    n = len([f for f in os.listdir(d) if f.lower().endswith('.dll')]) if os.path.isdir(d) else 0
+    if cx.posix or n >= SCRIPT_MODULES:
+        return [], ''
+    try:
+        with open(os.path.join(cx.work, 'ro_study', 'nro_map.json'), encoding='utf-8') as f:
+            whole = len(json.load(f)) >= SCRIPT_MODULES
+    except (OSError, ValueError, TypeError):
+        whole = False
+    why = 'only %d of the %d fighter script modules are there although the build was finished: made again' % (n, SCRIPT_MODULES)
+    return (['nro', 'check'] if whole else STEPS[STEPS.index('modules'):]), why
 
 
 def _wof():
@@ -2097,6 +2128,14 @@ def main():
             say('%s was not made as this build makes it (the write marks of the rollback): it is made again' % game_lib(cx))
             os.remove(os.path.join(cx.work, game_lib(cx)))
             for s in ('compile', 'link', 'check'):
+                done.pop(s, None)
+    if 'link' in done and not a.dry_run and not a.only:
+        again, why = modules_short(cx)
+        if again:
+            say(why)
+            if 'modules' in again:
+                shutil.rmtree(os.path.join(cx.work, nro_dir(cx)), ignore_errors=True)
+            for s in again:
                 done.pop(s, None)
     if getattr(a, 'rollback', False):
         say('--rollback: not needed any more: online rollback runs on the normal build (no second game DLL, no second set of '
