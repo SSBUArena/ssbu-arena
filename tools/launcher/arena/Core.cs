@@ -29,7 +29,7 @@ namespace Arena
         public Pad(string guid, string name) { Guid = guid; Name = name; }
     }
 
-    public static class Core
+    public static partial class Core
     {
         /// <summary>the SSBU Arena lobby the game is started with (it hands one player's address to another only for a room, and only when neither has RoomsRelay on): the one of the
         /// region chosen in Settings > Online, or Auto's measured pick (Regions.cs)</summary>
@@ -302,10 +302,9 @@ namespace Arena
             var P = ReadIni(PadIni);
             { var gen = ReadIniSection(PadIni, "general"); if (gen.TryGetValue("deadzone", out var dz) && double.TryParse(dz, NumberStyles.Float, CultureInfo.InvariantCulture, out var dzv)) DeadZone = Math.Max(0, Math.Min(0.4, dzv));
               double D(string k, double def, double lo, double hi) => gen.TryGetValue(k, out var v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? Math.Max(lo, Math.Min(hi, d)) : def;
-              bool B(string k, bool def) { if (!gen.TryGetValue(k, out var v)) return def; v = v.Trim().ToLowerInvariant(); return v == "on" || v == "1" || v == "true" || v == "yes"; }
               OuterZone = D("outer_zone", 0.98, 0.5, 1.0); TriggerThreshold = D("trigger_threshold", 0.33, 0.05, 0.95);
-              Rumble = B("rumble", true); RumbleStrength = D("rumble_strength", 1.0, 0, 2.0);
-              for (int i = 0; i < 4; i++) Invert[i] = B("invert." + StickAxes[i], false); }
+              Rumble = IniOn(gen, "rumble", true); RumbleStrength = D("rumble_strength", 1.0, 0, 2.0);
+              Invert = InvertOf(gen); }
             Player1 = (Get(P, "player1") ?? "auto").ToLowerInvariant();
             Player2 = (Get(P, "player2") ?? "auto").ToLowerInvariant();
             string kb = Get(P, "player");
@@ -412,7 +411,6 @@ namespace Arena
         }
 
         public static void SaveDeadZone() { SetIniValues(PadIni, "general", new Dictionary<string, string> { { "deadzone", DeadZone.ToString("0.00", CultureInfo.InvariantCulture) } }); }
-        public static readonly string[] StickAxes = { "LX", "LY", "RX", "RY" };
         /// <summary>(0.2.31) the other [general] keys of controllers.ini the Controllers page shows (the game reloads the file within a second)</summary>
         public static void SavePadGeneral()
         {
@@ -420,7 +418,7 @@ namespace Arena
             var d = new Dictionary<string, string> {
                 { "outer_zone", OuterZone.ToString("0.00", inv) }, { "trigger_threshold", TriggerThreshold.ToString("0.00", inv) },
                 { "rumble", Rumble ? "on" : "off" }, { "rumble_strength", RumbleStrength.ToString("0.00", inv) } };
-            for (int i = 0; i < 4; i++) d["invert." + StickAxes[i]] = Invert[i] ? "on" : "off";
+            foreach (var kv in InvertLines(Invert)) d[kv.Key] = kv.Value;
             SetIniValues(PadIni, "general", d);
         }
 
@@ -689,72 +687,6 @@ namespace Arena
         }
 
         /// <summary>the keys of one [section] of an ini file (lower case), the others ignored</summary>
-        internal static Dictionary<string, string> ReadIniSection(string path, string section)
-        {
-            var h = new Dictionary<string, string>();
-            if (!File.Exists(path)) return h;
-            bool on = false;
-            foreach (var l in SharedFile.ReadAllLines(path))      // (0.2.93) shared, a few tries: 7820747b
-            {
-                var s = Regex.Match(l, @"^\s*\[(.+?)\]\s*$");
-                if (s.Success) { on = string.Equals(s.Groups[1].Value.Trim(), section, StringComparison.OrdinalIgnoreCase); continue; }
-                if (!on || Regex.IsMatch(l, @"^\s*[#;]")) continue;
-                var m = Regex.Match(l, @"^\s*([A-Za-z0-9_.]+)\s*=\s*(.*?)\s*$");
-                if (m.Success) h[m.Groups[1].Value.ToLowerInvariant()] = m.Groups[2].Value;
-            }
-            return h;
-        }
-
-        static string Get(Dictionary<string, string> h, string k) { return h.TryGetValue(k, out var v) && v != "" ? v : null; }
-
-        public static Dictionary<string, string> ReadIni(string path)
-        {
-            var h = new Dictionary<string, string>();
-            if (!File.Exists(path)) return h;
-            foreach (var l in SharedFile.ReadAllLines(path))
-            {
-                if (Regex.IsMatch(l, @"^\s*[#;]")) continue;
-                var m = Regex.Match(l, @"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$");
-                if (m.Success) h[m.Groups[1].Value.ToLowerInvariant()] = m.Groups[2].Value;
-            }
-            return h;
-        }
-
-        // ini files of the game: change some keys, keep everything else (comments, other sections) as it is
-        static void SetIniValues(string path, string section, Dictionary<string, string> vals)
-        {
-            var lines = File.Exists(path) ? SharedFile.ReadAllLines(path) : new string[0];
-            var outl = new List<string>();
-            var left = vals.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
-            bool inTarget = section == null, seen = section == null;
-            foreach (var l in lines)
-            {
-                var h = Regex.Match(l, @"^\s*\[(.+?)\]\s*$");
-                if (section != null && h.Success)
-                {
-                    if (inTarget) { foreach (var kv in left) outl.Add(kv.Key + " = " + kv.Value); left.Clear(); }
-                    inTarget = string.Equals(h.Groups[1].Value.Trim(), section, StringComparison.OrdinalIgnoreCase);
-                    if (inTarget) seen = true;
-                }
-                else if (inTarget && !Regex.IsMatch(l, @"^\s*[#;]"))
-                {
-                    var k = Regex.Match(l, @"^\s*([A-Za-z0-9_.]+)\s*=");
-                    if (k.Success && left.ContainsKey(k.Groups[1].Value.ToLowerInvariant()))
-                    {
-                        string key = k.Groups[1].Value.ToLowerInvariant();
-                        outl.Add(k.Groups[1].Value + " = " + left[key]); left.Remove(key); continue;
-                    }
-                }
-                outl.Add(l);
-            }
-            if (left.Count > 0)
-            {
-                if (!seen) { outl.Add(""); outl.Add("[" + section + "]"); }
-                foreach (var kv in left) outl.Add(kv.Key + " = " + kv.Value);
-            }
-            SharedFile.WriteAllLines(path, outl, SharedFile.Ini);
-        }
-
         // the account id from the name: the same name always gives the same id (two players must use two names)
         public static string UidFromName(string name)
         {
