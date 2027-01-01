@@ -30,7 +30,7 @@ TO_DELETE = 'game_move.json'
 EXE, DLL = 'ssbu_native.exe', 'ssbu_game_r1.dll'
 SCRIPTS, MODULES = 'nro_bin_eh_o2r1', 98            # the fighters' script modules (work\\<SCRIPTS>\\*.dll), as many as the launcher asks for before PLAY
 OURS = re.compile(r'(?:next|old_game(?:_\d+)?|dump\.old_13\.0\.[24](?:_\d+)?|binaries[\\/]13\.0\.[24])')      # what drop_old() may delete, never another name
-SKIP = ('logs', 'probe', 'selftest_userdata', 'selftest_userdata_pad', READY, MARK)      # of <next>: not carried over
+SKIP = ('logs', 'probe', 'selftest_userdata', 'selftest_userdata_pad', READY, MARK, 'building.lock')      # of <next>: not carried over (building.lock: build_lock.py; the installer that moves the game holds <build>'s own)
 KEEP = ('sysdata', 'config')                                                      # the install's own one wins
 
 
