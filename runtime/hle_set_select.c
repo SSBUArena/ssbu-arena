@@ -1028,7 +1028,7 @@ static void song_step(Cpu *c) {   /* a frame of the sequence while the scene is 
 }
 /* (the player): the menus' song */
 HLE_WRAP(71033136a0) {
-    if (up && c->x[0] == song_player() && song_keeps_menus_out((int)song, present_frames() - up_frame)) { os_log("[set] stage select: the menus' song is asked for: not now\n"); return; }
+    if (up && c->x[0] == song_player() && song_keeps_menus_out(present_frames() - up_frame)) { os_log("[set] stage select: the menus' song is asked for: not now\n"); return; }
     f_71033136a0_orig(c);
 }
 /* (the player, frames): what plays ends */

@@ -23,8 +23,8 @@ int main(void) {
         static const char SAID[] = "-<>";
         printf("%c", SAID[song_frame(&is, seen, closing)]);
     }
-    printf(" %d%d%d%d%d%d %llx", song_keeps_menus_out(SONG_OFF, 0), song_keeps_menus_out(SONG_ON, 0), song_keeps_menus_out(SONG_OVER, SONG_GONE),
-           song_keeps_playing(SONG_ON, 3), song_keeps_playing(SONG_OVER, 0), song_keeps_menus_out(SONG_ON, SONG_GONE + 1) || song_keeps_playing(SONG_ON, SONG_GONE + 1),
+    printf(" %d%d%d%d%d%d %llx", song_keeps_menus_out(0), song_keeps_menus_out(SONG_GONE), song_keeps_menus_out(SONG_GONE + 1),
+           song_keeps_playing(SONG_ON, 3), song_keeps_playing(SONG_OVER, 0), song_keeps_playing(SONG_OFF, 0) || song_keeps_playing(SONG_ON, SONG_GONE + 1),
            (unsigned long long)SONG_ID);
     return 0;
 }
@@ -51,7 +51,7 @@ class Song(unittest.TestCase):
         self.assertEqual(self.said('lllxx')[0], '-----')
 
     def test_what_else_asks_for_music(self):
-        self.assertEqual(self.said('l')[1], '011100')   # (not held off once the page's match is gone)
+        self.assertEqual(self.said('l')[1], '110100')   # (the menus' song: kept out before the page is seen too, not once its match is gone)
 
     def test_the_song(self):
         name = b'ui_bgm_crs2_07_vs_table'

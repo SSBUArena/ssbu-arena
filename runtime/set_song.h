@@ -16,7 +16,8 @@ static inline int song_frame(int *is, int seen, int closing) {
     if (*is == SONG_OFF && seen && !closing) { *is = SONG_ON; return SONG_START; }
     return SONG_NOTHING;
 }
-/* The scene asks for the menus' song as it starts, and another may stop what plays as it goes: not while the page has its own.
- * away: the pictures shown since the page's last frame */
-static inline int song_keeps_menus_out(int is, unsigned long long away) { return is != SONG_OFF && away <= SONG_GONE; }
+/* The scene asks for the menus' song as it starts, before the page is seen: it would be heard for a second over the black picture,
+ * then cut off by the page's own. So it is kept out from the moment the scene is asked for until it is gone. Another may stop what
+ * plays as it goes: not while the page has its own. away: the pictures shown since the page's last frame */
+static inline int song_keeps_menus_out(unsigned long long away) { return away <= SONG_GONE; }
 static inline int song_keeps_playing(int is, unsigned long long away) { return is == SONG_ON && away <= SONG_GONE; }
