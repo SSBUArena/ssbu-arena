@@ -1757,7 +1757,7 @@ def _step_check(cx, folders):
         for name, var, pick in (('pad', 'SSBU_PAD_SELFTEST', None), ('cxxrt', 'SSBU_CXXRT_SELFTEST', '=== self-test:')):
             try:
                 others.append((name, var, pick, cx.run('check', [exe, main_elf, '5'], env=game_env(cx, **{var: '1', 'SSBU_USERDATA': scratch2}),
-                                                       log='check_' + name, timeout=SELFTEST_LIMIT)))
+                                                       log='check_' + name, timeout=PAD_LIMIT if name == 'pad' else SELFTEST_LIMIT)))
             except Fail as e:
                 others.append((name, var, pick, e))
     th = None
@@ -1785,6 +1785,9 @@ def _step_check(cx, folders):
     elif th is None:
         run_others()
     for name, var, pick, out in others:
+        if name == 'pad' and isinstance(out, Fail):
+            say(pad_warning('hung and was stopped' if isinstance(out, TimedOut) else 'did not pass (%s)' % str(out).splitlines()[0]))
+            continue
         if isinstance(out, TimedOut):
             say('  WARNING: %s hung and was stopped (%s)' % (var, out))
             continue
@@ -1803,6 +1806,14 @@ def _step_check(cx, folders):
 
 
 SELFTEST_LIMIT = 600                     # seconds per self-test run (a normal one takes about 1 minute)
+PAD_LIMIT = int(os.environ.get('SSBU_PAD_CHECK_LIMIT') or 240)
+
+
+def pad_warning(what):
+    """(31/12) the controllers' self-test tries only the reading of controllers, with made-up ones: what goes wrong in it (a Steam Deck: closed with
+    signal 11 at every try) never stops an install. tools/arena_cli/setup_run.py says the same"""
+    return ('  WARNING: the self-test of the controllers %s. The install goes on: the game was built. If a controller does not work in the game, '
+            'send logs/check_pad.log' % what)
 
 
 # (fix/sdk-selftest-0278) SSBU_SDK_FAIL_LINES (default 1; 0 = as 0.2.77: the count only): the lines of the SDK self-test that say

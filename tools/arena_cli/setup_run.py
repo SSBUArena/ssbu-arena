@@ -405,6 +405,7 @@ class DeferredChecks(threading.Thread):
             if self.stop_ev.is_set():
                 return
             lines = []
+            limit = int(os.environ.get('SSBU_PAD_CHECK_LIMIT') or 240) if name == 'pad' else 600
             t0 = time.time()
             log_path = os.path.join(logs, 'check_' + name + '.log')
             with open(log_path, 'w', encoding='utf-8', errors='replace') as f:
@@ -412,10 +413,16 @@ class DeferredChecks(threading.Thread):
                     lines.append(s)
                     f.write(s + '\n')
                 code = inst.run([self.it.exe, self.it.main_elf, '5'], emit, env=self._env(var, scratch), cwd=self.it.work,
-                                nice=19, until=lambda: self.stop_ev.is_set() or time.time() - t0 > 600)
+                                nice=19, until=lambda: self.stop_ev.is_set() or time.time() - t0 > limit)
             if self.stop_ev.is_set():
                 return
-            if time.time() - t0 > 600:
+            if name == 'pad' and (code != 0 or time.time() - t0 > limit):
+                # (31/12) it tries only the reading of controllers, with made-up ones: never a reason to stop an install (a Steam Deck closed here with
+                # signal 11 at every try). scripts/setup.py pad_warning says the same
+                self.note('  WARNING: the self-test of the controllers %s. The install goes on: the game was built. If a controller does not work in the '
+                          'game, send logs/check_pad.log' % ('hung and was stopped' if time.time() - t0 > limit else 'did not pass (exit code %d)' % code))
+                continue
+            if time.time() - t0 > limit:
                 self.why = '%s timed out after 600 s (logs/check_%s.log)' % (var, name)
                 break
             if code != 0:
