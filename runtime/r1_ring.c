@@ -96,6 +96,7 @@ typedef struct {
     long long posted;                                   /* (Arena) the submissions main had posted at this capture (nvn_gl.c) */
     long acq_next;                                      /* (rb-8ms 13/11, C1) win_acquire's host counter at this capture (nvn_gl.c) */
     uint32_t nex_tag;                                   /* (SSBU_ONLINE_NEX_REPLAY) this capture's number for nnldn.c's NEX stream log */
+    unsigned long long snd_mix;                         /* nnaudio.c: the buffers the game's mixer had made at this capture */
 } RgSlot;
 /* (hs13) g_rg_nomem: 1 = the ring's base could not be made for lack of memory (nothing kept: tried again at the next match),
  * 2 = the ring broke on the way (its own allocations or a rebase failed: off for the rest of the process). rb_rollback.c then
@@ -670,6 +671,7 @@ static void rg_meta_capture_tt(RgSlot *s, Ctx *c) {       /* threads still held:
     s->ctx = *c;
     { long long nvn_r1_posted(void); s->posted = nvn_r1_posted(); }
     { long nvn_win_acq_next(void); s->acq_next = nvn_win_acq_next(); }
+    { unsigned long long audio_rb_save(void); s->snd_mix = audio_rb_save(); }
     { uint32_t nnldn_ring_capture(uint32_t oldest_tag); s->nex_tag = nnldn_ring_capture(g_rg_count > 0 && rg_slot(0) != s ? rg_slot(0)->nex_tag : 0); }      /* (SSBU_ONLINE_NEX_REPLAY) */
     s->nth = g_nth; s->ninfo = g_ninfo;
     memcpy(s->th, g_th, (size_t)g_nth * sizeof *g_th);
@@ -3195,6 +3197,7 @@ static int r1_ring_load_i(long long frame, Ctx *c) {
      * camera jumped at every rollback). Now the counter goes back with the state: each frame gets the index it got the first time. */
     { static int ws = -1; if (ws < 0) { const char *e = getenv("SSBU_RB_WINSLOT"); ws = !(e && e[0] == '0'); }
       if (ws) { void nvn_win_acq_set(long v); nvn_win_acq_set(g->acq_next); } }
+    { void audio_rb_load(unsigned long long mix); audio_rb_load(g->snd_mix); }
     { void nnldn_ring_load(uint32_t tag); nnldn_ring_load(g->nex_tag); }      /* (SSBU_ONLINE_NEX_REPLAY) the NEX stream's bytes read after that capture: back in its queue (nnldn.c) */
     fontll_rb_load((int)(g - g_rg));                      /* (crash phase) the font engines' settings of that frame */
     double t3 = now_ms();

@@ -3057,8 +3057,10 @@ int os_net_gate_open(Ctx *c);                         /* os_threads.c net_thread
 static int gate_open_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_GATE_OPEN"); v = !(e && e[0] == '0'); } return v && rgs_wanted(); }
 /* restore: each thread at the SAME wait as at the save (the audio threads were never let go) */
 TT_DEFV(ra_hold_restore, (void), (), 3)
+void audio_rb_hold(int on);                           /* nnaudio.c: no more sound buffers mixed again meanwhile (the sound thread comes to its wait) */
 static void ra_hold_restore_tt(void) {
     g_th_mismatch = 0; g_th_running = 0;
+    audio_rb_hold(1);
     for (int i = 0; i < g_nth; i++) {
         Th *t = &g_th[i];
         t->same = 0;
@@ -3110,6 +3112,7 @@ static void ra_hold_restore_tt(void) {
         if (w > 4 && rgs_wanted()) { static int said_w; if (said_w++ < 60) LOG("r1: hold for a load: %.1f ms for thread %s: at %s @%llx in the capture, at %s @%llx when asked, at %s @%llx now: %s\n", w, t->name ? t->name : "?",
             t->imp ? t->imp : "guest code", (unsigned long long)t->from, im0 ? im0 : "guest code", (unsigned long long)fr0, t->c->in_import ? t->c->in_import : "guest code", (unsigned long long)t->c->import_from, t->same ? "back" : "NOT back"); }
     }
+    audio_rb_hold(0);
 }
 static int cmp_d(const void *a, const void *b);
 /* the job system at the kick is NOT quiet as at the frame end (the preparation jobs kicked at 0x71037494f8 may still run on
@@ -3137,17 +3140,18 @@ static int g_fonthold = -1; static long long g_fonthold_n;
 TT_DEF(int, ra_hold_quiet, (double limit), (limit), 2)
 static int ra_hold_quiet_tt(double limit) {
     double t0 = now_ms(); int tries = 0;
+    audio_rb_hold(1);
     for (;;) {
         if (ra_hold_save()) {
             double tf = g_hp_on > 0 ? now_ms() : 0; int fq = ra_fibers_quiet();
             if (g_fonthold < 0) { const char *e = getenv("SSBU_RB_FONTHOLD"); g_fonthold = !(e && e[0] == '0'); }
             if (fq && g_fonthold && g_font_job_in > 0) { fq = 0; g_fonthold_n++; } if (fq && g_fontwait == 2 && g_font_job_in > 0) { if (now_ms() - t0 > limit * 0.5) { g_font_job_in = 0; g_fontwait_reset++; } else { fq = 0; g_fontwait_n++; } }      /* (a job that never came back through the hook: a throw, or a load that brought back its fiber from before its start: counted no more) */ if (g_hp_on > 0) { g_hp_fib_ms += now_ms() - tf; g_hp_fib_n++; }
-            if (fq) { if (tries) { g_ra_fiber_waits++; g_ra_fiber_wait_ms += now_ms() - t0; } return 1; }
+            if (fq) { if (tries) { g_ra_fiber_waits++; g_ra_fiber_wait_ms += now_ms() - t0; } audio_rb_hold(0); return 1; }
             for (int i = 0; i < g_nth; i++) if (g_th[i].held) { if (!(g_snd_keep && snd_kept_at(g_th[i].h) >= 0)) ResumeThread(g_th[i].h); g_th[i].held = 0; }
             g_ra_busy = "a job fiber (task worker)"; g_ra_skip_why[3]++;
         }
         tries++;
-        if (now_ms() - t0 > limit) return 0;
+        if (now_ms() - t0 > limit) { audio_rb_hold(0); return 0; }
         SwitchToThread();
     }
 }
