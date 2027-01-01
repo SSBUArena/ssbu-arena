@@ -107,6 +107,23 @@ static unsigned g_sec_appended, g_sec_released, g_sec_peak, g_sec_polls, g_sec_e
 static unsigned long long g_underruns, g_underrun_ticks, g_underrun_longest;
 static LONGLONG g_empty_since;
 static unsigned g_queue_max;
+/* Rollback: a ring load (r1_ring.c) puts the game's mixer back to the capture, and it mixes that stretch again. Its buffers were put
+ * behind the ones of the first time, so every rollback repeated the sound since the capture (17 ms for each frame). Now a capture keeps
+ * how many buffers the mixer had made (g_mix), and a load sets it back: a buffer mixed again takes the place of the first one when that
+ * is still queued, is left out when it was played already, and goes straight back to the game. The way OpenSmash does it (its
+ * runtime/ipc_audio.c, audio_rb_load). The mixer does that stretch in one go, longer than a capture or a load waits for its thread
+ * (r1_state.c): while one asks (g_rb_hold) it gets no buffer, so it goes to its wait after the one it is at. When long rollbacks follow
+ * each other so fast that it does not catch up, the last queued buffer is followed by what it has: sound repeated, not a hole.
+ * SSBU_RB_AUDIO_SPLICE=0: as before. */
+static unsigned long long g_mix, g_mix_again, g_mix_late, g_mix_behind;
+static volatile LONG g_rb_hold;
+static volatile int g_held_back;                         /* a buffer was kept from the game for g_rb_hold: audio_thread wakes it after */
+unsigned long long audio_rb_save(void) { return g_mix; }      /* (both with the sound threads held) */
+void audio_rb_load(unsigned long long mix) {
+    static int on = -1; if (on < 0) { const char *e = getenv("SSBU_RB_AUDIO_SPLICE"); on = !(e && e[0] == '0'); }
+    if (on) g_mix = mix;
+}
+void audio_rb_hold(int on) { InterlockedExchange(&g_rb_hold, on); if (!on && g_held_back) SetEvent(g_wake); }
 /* A second, stricter measure: at an append, the DEVICE's own play position (waveOutGetPosition, samples) had already
  * reached the end of everything handed to it: the output really ran out of samples (waveOut marks a buffer "done" when
  * its own pipeline has taken it, which can be earlier than the moment it is heard). */
@@ -214,6 +231,7 @@ static DWORD WINAPI audio_thread(LPVOID arg) {
         WaitForSingleObject(g_wake, 2);
         EnterCriticalSection(&g_lock);
         int n = g_open ? collect_finished(0) : 0;
+        if (g_held_back && !g_rb_hold) { g_held_back = 0; n++; }
         uint64_t ev = g_event;
         LONGLONG now = now_ticks();
         int report = 0;
@@ -364,6 +382,17 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
     uint64_t buf = A1, data = rd64(buf + BUF_DATA), size = rd64(buf + BUF_SIZE);
     int ok = 0;
     EnterCriticalSection(&g_lock);
+    if (g_open && data && size && g_mix < g_total_appended && g_tail - g_head > 1) {      /* mixed again after a rollback */
+        unsigned long long back = g_total_appended - g_mix++;
+        Slot *s = &g_slots[(g_tail - (unsigned)back) % SLOTS];
+        unsigned peak;
+        if (back <= g_tail - g_head && size == (uint64_t)s->frames * 2 * (unsigned)g_channels && !(s->prepared && (s->hdr.dwFlags & WHDR_DONE))) { convert(s, (const int16_t *)(uintptr_t)data, (size_t)size, &peak); g_mix_again++; }
+        else g_mix_late++;
+        g_released[g_rel_tail++ % SLOTS] = buf;
+        LeaveCriticalSection(&g_lock);
+        RET(1);
+        return;
+    }
     if (g_open && g_tail - g_head < SLOTS && data && size) {
         Slot *s = &g_slots[g_tail % SLOTS];
         unsigned peak = 0;
@@ -419,7 +448,8 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
             g_empty_since = 0;
         }
         if (g_tail - g_head > g_queue_max) g_queue_max = g_tail - g_head;
-        g_total_appended++;
+        if (g_mix < g_total_appended) g_mix_behind++;
+        g_mix = ++g_total_appended;
         g_sec_appended++;
         if (peak > g_sec_peak) g_sec_peak = peak;
         ok = 1;
@@ -439,6 +469,7 @@ void audio_report(FILE *out) {
             g_rate, g_channels, g_total_appended, g_total_released, g_total_dropped, g_queue_max,
             g_underruns, (double)g_underrun_ticks * 1000.0 / f, (double)g_underrun_longest * 1000.0 / f, g_nonsilent_seconds);
     fprintf(out, "nn::audio: appends that found the device's own play position at the end of everything submitted (the output had no samples left): %llu of %llu\n", g_starved, g_total_appended);
+    if (g_mix_again || g_mix_late || g_mix_behind) fprintf(out, "nn::audio: buffers mixed again after rollbacks: %llu put in the place of the first ones, %llu already played and left out, %llu queued behind (the mixer did not catch up: sound repeated)\n", g_mix_again, g_mix_late, g_mix_behind);
     if (g_reverb_orig) fprintf(out, "nn::audio: SSBU_AUDIO_QUIET: reverb calls run %lld, skipped (nothing audible) %lld\n", (long long)g_reverb_run, (long long)g_reverb_skip);
 }
 
@@ -463,7 +494,8 @@ static void audio_GetReleasedAudioOutBuffer(Ctx *c) { /* (AudioOut *) -> AudioOu
     uint64_t r = 0;
     EnterCriticalSection(&g_lock);
     if (g_open) collect_finished(0);
-    if (g_rel_head != g_rel_tail) r = g_released[g_rel_head++ % SLOTS];
+    if (g_rb_hold && g_mix < g_total_appended) g_held_back = 1;
+    else if (g_rel_head != g_rel_tail) r = g_released[g_rel_head++ % SLOTS];
     g_sec_polls++;
     if (!r) g_sec_empty++;
     LeaveCriticalSection(&g_lock);
