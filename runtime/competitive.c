@@ -148,6 +148,13 @@ static void comp_open_local(Ctx *c, void *user) {
 static void comp_pallet_ready(Ctx *c, void *user) {
     (void)user;
     uint8_t *p = (uint8_t *)(uintptr_t)c->x[0];
+    /* ZR opens the side bar in its own code, not in the menu's Lua (menu_actions.py): off the screen it would only take the
+     * input away until it is closed. While it is closed the press is taken out before the controller looks at it. */
+    if (!p[499]) {
+        uint64_t root = *(uint64_t *)(uintptr_t)*(uint64_t *)(uintptr_t)*(uint64_t *)(p+296);
+        uint64_t input = *(uint64_t *)(uintptr_t)(root+1536);
+        if (input) *(uint8_t *)(uintptr_t)(input+432) &= ~2;
+    }
     g_pallet_ready_orig(c);
     if (p != g_local_pending) return;
     int index = *(int *)(p+228);
