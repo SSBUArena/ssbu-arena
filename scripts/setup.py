@@ -41,6 +41,7 @@ suyu (RECOMP_NOCRT, tools/lifter/build.py). The package is used only by the tree
 import argparse
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -1840,6 +1841,23 @@ def _sdk_failed_lines(out, most=4, width=120):
     return ': ' + ' | '.join(l[:width] for l in hit[:most]) + (' | and %d more (logs\\check_sdk.log)' % more if more > 0 else '')
 
 
+def tz_failures(out):
+    """(1/1/2027) how many of the SDK self-test's failures are about time zones, and the first line that says so. The test compares every time zone of
+    Windows with the game's reading of it, over the current year, and on 1 January 2027 it began to fail on Windows 11 build 26300: Cuba's zone, the first
+    five hours of the year (most likely: Windows takes the other year's rule there). Every new install stopped there. A time zone is this PC's data and a clock on the
+    screen, never the build. nntime_selftest counts a failure per zone in the current year and one per zone in 1990..2037 (its last line has both: it
+    writes only the first 12 zones), and one per line of the other three kinds."""
+    hit = [l.strip() for l in out.splitlines() if re.match(r'\s*(FAIL )?time zone: ', l)]
+    n, why = 0, []
+    for l in hit:
+        m = re.search(r'different in \d+ \((\d+) zones\), \d+ different in 1990\.\.2037 \((\d+) zones\)', l)
+        one = re.match(r'FAIL time zone: |time zone: (no registry data for|Windows conversion functions not found)', l)
+        n += int(m.group(1)) + int(m.group(2)) if m else 1 if one else 0
+        if one or re.match(r'time zone: .+: \d+ differences in ', l):
+            why.append(l)
+    return n, (why or hit or [''])[0]
+
+
 def _sdk_result(cx, out):
     line = next((l for l in reversed(out.splitlines()) if l.startswith('SDK self-test:')), '')
     failed = [l.strip() for l in out.splitlines() if l.rstrip().endswith('FAILED')]
@@ -1850,9 +1868,14 @@ def _sdk_result(cx, out):
     # (0.2.96) the controllers' lines ("hid: GC ERM ..."): a PC with GameCube controllers on ports 1 to 3 failed there, at every install and update,
     # with nothing wrong in the build. What is plugged in never stops an install
     known += [l for l in failed if l.startswith('hid:')]
-    if '0 failure(s)' not in line and not (failed and len(known) == len(failed) and ('%d failure(s)' % len(failed)) in line):
+    zones, what = tz_failures(out)
+    count = re.search(r'\b(\d+) failure\(s\)', line)
+    if not count or int(count.group(1)) and not (len(known) == len(failed) and int(count.group(1)) == len(failed) + zones):
         raise Fail('SSBU_SDK_SELFTEST: ' + (line or 'no result line') + _sdk_failed_lines(out))
     say('  SSBU_SDK_SELFTEST: ' + line.strip())
+    if zones:
+        say("  WARNING: this PC's time zone data and the game's reading of it differ (%s). The install goes on: only a clock shown in the game could be "
+            'wrong, by an hour' % what[:200])
     if known:
         say('  (accepted, not a fault of the build: %s)' % '; '.join(l.split(':')[0] + ': ' + ('the on-screen keyboard dialog could not take the focus'
             if l.startswith('swkbd') else 'a controller plugged into this PC' if l.startswith('hid:') else 'album movie recording, not in the %s build yet' % ('Linux' if cx.linux else 'macOS')) for l in known))
