@@ -32,6 +32,8 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "ranked_rule.h"
+#include "hle_set_select.h"                            /* (Ranked sets) ranked_sets_on, set_match; gpu_set.h: */
+void set_search_on(int on), set_menu_up(void);
 
 static uint64_t rr_copy(int i) { return i == 0 ? GA(0x710530454cull) : i == 1 ? GA(0x7105309924ull) : GA(0x710530f49cull); }      /* (competitive.c k_rules) */
 #define RR_MB  GA(0x71052c41b0ull)          /* the match block (debug_mode.c MELEE_INFO) */
@@ -43,6 +45,7 @@ int ranked_rule_force_on(void) { static int v = -1; if (v < 0) { const char *e =
 static volatile LONG g_rr_active;           /* 1 = a ranked match flow: the image is kept on the copies */
 static volatile LONG g_rr_classic;          /* 1 = the classic matchmaking path (competitive.c g_quick) */
 static uint8_t g_rr_img[RR_LEN];            /* the image written (RR_IMAGE, or with a test's kind / time) */
+static uint8_t g_rr_base[RR_LEN];           /* (Ranked sets) the same without a set's stocks and time */
 static uint8_t g_rr_saved[3][RR_LEN]; static volatile LONG g_rr_have;      /* the player's own blocks */
 static volatile LONG g_rr_writes;           /* copies written again by the keeper (for the log) */
 static SRWLOCK g_rr_lock = SRWLOCK_INIT;
@@ -52,7 +55,26 @@ int ranked_rule_active(void) { return g_rr_active != 0; }
 /* (TEST ONLY) SSBU_RANKED_RULE_TEST=1: every fight is taken as a ranked one (the image kept from the start, never ended; the hash taken at
  * every rollback match's start), so a plain test pair (direct host / join, no lobby) checks the forcing and the hash on both games */
 static int rr_test(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RANKED_RULE_TEST"); v = e && e[0] == '1'; } return v; }
+/* (Ranked sets, under g_rr_lock) while a set's game is on, its stocks and time are the ranked rule (a drawn game is played again with
+ * other ones). Without the switch nothing changes */
+static void rr_follow_set(void) {
+    SetMatch s;
+    if (!ranked_sets_on()) return;
+    uint8_t img[RR_LEN]; memcpy(img, g_rr_base, RR_LEN);
+    if (set_match(&s)) rr_set_block(img, s.stocks, s.seconds);
+    if (!memcmp(img, g_rr_img, RR_LEN)) return;
+    memcpy(g_rr_img, img, RR_LEN);
+    printf("[ranked rule] the set's game: %u stocks, %u s\n", img[RR_STOCK], (unsigned)(img[RR_TIME] | img[RR_TIME + 1] << 8)); fflush(stdout);
+}
+/* the hash a ranked match must have: the official rule's, or while a set's game is on that game's */
+static uint32_t rr_wanted_hash(void) {
+    SetMatch s; RrPlayed p;
+    if (!ranked_sets_on() || !set_match(&s)) return rr_official_hash();
+    memset(&p, 0, sizeof p); rr_set(&p, s.stocks, s.seconds);
+    return rr_hash(&p);
+}
 static void rr_write_all(void) {
+    rr_follow_set();
     for (int i = 0; i < 3; i++) {
         volatile uint8_t *r = (volatile uint8_t *)(uintptr_t)(rr_copy(i) + RR_OFF);
         for (int k = 0; k < RR_LEN; k++) if (r[k] != g_rr_img[k]) { r[k] = g_rr_img[k]; }
@@ -65,7 +87,7 @@ void ranked_rule_begin(const char *why, int classic, int kind, int time_s) {
     AcquireSRWLockExclusive(&g_rr_lock);
     int first = !g_rr_active;
     if (first) {
-        rr_image(g_rr_img, kind, time_s);
+        rr_image(g_rr_img, kind, time_s); memcpy(g_rr_base, g_rr_img, RR_LEN);
         if (!g_rr_have) { for (int i = 0; i < 3; i++) memcpy(g_rr_saved[i], (const void *)(uintptr_t)(rr_copy(i) + RR_OFF), RR_LEN); InterlockedExchange(&g_rr_have, 1); }
         InterlockedExchange(&g_rr_classic, classic);
         InterlockedExchange(&g_rr_writes, 0);
@@ -85,6 +107,7 @@ void ranked_rule_begin(const char *why, int classic, int kind, int time_s) {
 void ranked_rule_keep(void) {
     if (!g_rr_active) return;
     AcquireSRWLockExclusive(&g_rr_lock);
+    if (g_rr_active) rr_follow_set();
     if (g_rr_active)
         for (int i = 0; i < 3; i++)
             if (memcmp((const void *)(uintptr_t)(rr_copy(i) + RR_OFF), g_rr_img, RR_LEN)) {
@@ -109,7 +132,7 @@ void ranked_rule_end(const char *why) {
 void ranked_rule_tick(void) {
     if (rr_test()) { if (!g_rr_active) ranked_rule_begin("TEST (SSBU_RANKED_RULE_TEST): every fight", 0, -1, -1); else ranked_rule_keep(); return; }
     if (!g_rr_active) return;
-    if ((*(volatile uint32_t *)(uintptr_t)RR_SEQ >> 24) == 0x01) { ranked_rule_end("back at the main menu"); return; }
+    if ((*(volatile uint32_t *)(uintptr_t)RR_SEQ >> 24) == 0x01) { ranked_rule_end("back at the main menu"); if (ranked_sets_on()) { set_search_on(0); set_menu_up(); } return; }
     ranked_rule_keep();
 }
 
@@ -127,7 +150,7 @@ static void rr_read(RrPlayed *p) {
     p->stage_haz = *(volatile uint8_t *)(uintptr_t)(RR_MB + 0x430);
 }
 /* (0.2.84) rb_net.c prep check: the hash of the rule this game holds now; 1 = the official one */
-int ranked_rule_now(uint32_t *hash) { RrPlayed p; rr_read(&p); *hash = rr_hash(&p); return *hash == rr_official_hash(); }
+int ranked_rule_now(uint32_t *hash) { RrPlayed p; rr_read(&p); *hash = rr_hash(&p); return *hash == rr_wanted_hash(); }
 
 /* ---- the hash of the rule played (rb_rollback.c: the rollback match's base state, main thread, read only) */
 static volatile LONG g_rr_hash_have; static volatile LONG g_rr_hash; static volatile LONG g_rr_hash_flags;
@@ -136,7 +159,7 @@ void ranked_rule_match_start(void) {
     InterlockedExchange(&g_rr_hash_have, 0);
     if (!comp_quickplay() && !rbn_online_rb() && !rr_test()) return;          /* (rooms and local fights: not ranked) */
     RrPlayed p; rr_read(&p);
-    uint32_t h = rr_hash(&p), off = rr_official_hash();
+    uint32_t h = rr_hash(&p), off = rr_wanted_hash();
     int forced = g_rr_active != 0, classic = comp_quickplay() != 0;
     InterlockedExchange(&g_rr_hash, (LONG)h); InterlockedExchange(&g_rr_hash_flags, (forced ? 1 : 0) | (classic ? 2 : 0)); InterlockedExchange(&g_rr_hash_have, 1);
     char t[220]; rr_describe(p.copy[1], t, sizeof t);

@@ -17,7 +17,7 @@ static int have_targets_live(void);
 #define VKD(X) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) \
     X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler) X(vkDestroySampler) \
     X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) \
-    X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
+    X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkFreeDescriptorSets) \
     X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetDepthBias) \
     X(vkCmdSetBlendConstants) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetLineWidth) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) \
     X(vkCmdSetPrimitiveTopology) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
@@ -71,7 +71,9 @@ static PFN_vkGetDeviceFaultInfoEXT vkGetDeviceFaultInfoEXT;
 static PFN_vkCmdSetCheckpointNV vkCmdSetCheckpointNV;
 static PFN_vkGetQueueCheckpointDataNV vkGetQueueCheckpointDataNV;
 static void vkd_fail(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); printf("nvn_vk: FATAL: "); vprintf(fmt, ap); printf("\n"); va_end(ap); fflush(stdout); ExitProcess(6);
+    va_list ap; va_start(ap, fmt); printf("nvn_vk: FATAL: "); vprintf(fmt, ap); printf("\n"); va_end(ap); fflush(stdout);
+    { void net_closing(void); net_closing(); }              /* (Ranked sets) */
+    ExitProcess(6);
 }
 #define DBG_ASSERT(c, ...) do { if (D.debug && !(c)) vkd_fail(__VA_ARGS__); } while (0)
 /* (0.2.66, fix/glslang-static-crt) ssbu_glslang.dll and its two functions, or NULL with why in msg: the Windows error and,
@@ -963,7 +965,7 @@ static VTex *rs_temp(VTex *like, int w, int h) {
  * than the screen) would lose the samples between and alias. So the picture is first halved, each step a linear blit of
  * exactly 2:1 (the mean of 2x2 texels), until it is at most twice the window; then the usual blit. The images stay from frame
  * to frame; one of another size goes to the garbage list (the frames in flight may still read it). */
-static VTex *g_rs_chain[6];
+static VTex *g_rs_chain[7];                        /* ([6]: held_picture, below) */
 static VTex *rs_chain_image(int i, VTex *like, int w, int h) {
     VTex *vt = g_rs_chain[i];
     if (vt && vt->w == w && vt->h == h && vt->fmt == like->fmt) return vt;
@@ -4350,7 +4352,8 @@ static PresentJob g_osk_job;                       /* the last real present: sho
 static int g_osk_job_ok;
 long long nvn_vk_presents(void) { return (long long)g_vk_frames; }
 static void vk_present2(void *arg, int progress);
-void nvn_vk_osk_redraw_job(void *arg) { (void)arg; if (V.alive && g_osk_job_ok) vk_present2(&g_osk_job, 1); }
+static volatile LONG g_redraws; long nvn_vk_redraws(void) { return g_redraws; }      /* those jobs that have run */
+void nvn_vk_osk_redraw_job(void *arg) { (void)arg; InterlockedIncrement(&g_redraws); if (V.alive && g_osk_job_ok) vk_present2(&g_osk_job, 1); }
 static void osk_draw(uint32_t index) {
     if (!osk_active()) return;
     VkFormat fmt = V.format.format;
@@ -4424,7 +4427,10 @@ static void ovl_make(void) {                       /* the 8x8 two-layer image th
         g_ovl.made = 1;
     }
 }
+static void set_vk_draw(uint32_t index);           /* Ranked's pages (nvn_vk_ovl.c, included below) */
+int ovl_page_up(void);                             /* (ovl_arena.c) one is over all of the picture */
 static void overlay_draw(uint32_t index) {
+    set_vk_draw(index);                            /* under the keyboard and the menu; returns at once unless ranked sets are on */
     osk_draw(index);
 #ifdef _WIN32
     int load_ovl = g_ovl.screen == 2 && g_ovl.thick > 0;      /* boot_black only: before the first present the window paints its own loading picture (display.c), and the bar and the text are below */
@@ -4669,6 +4675,7 @@ static void present_flush(void) {                       /* the OLDEST kept prese
 }
 void nvn_vk_present_flush_job(void *arg) { (void)arg; if (!V.alive) return; present_flush(); while (g_pqn && display_present_due()) present_flush(); }
 #include "nvn_vk_menu.c"                          /* U1: the settings menu over the picture (menu.cpp builds it) */
+#include "nvn_vk_ovl.c"                           /* Ranked's pages over the picture (gpu_set.c and gpu_set_pictures.c draw them) */
 #include "nvn_vk_lumdiag.c"                       /* (amd-black) the black-picture diagnosis (ld_lum, ld_frame_end, ld_* hooks) */
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
 /* nvn_vk_m4.c m4_barrier, render thread, g_sh_lock NOT held: the held loading screen once more, with the bar at `frac` */
@@ -4848,6 +4855,34 @@ static int boot_black(LONG64 frame) {
     return 0;
 }
 static void vk_present(void *arg) { vk_present2(arg, 0); }
+/* (Ranked sets, gpu_set.h) between two games of a set the last picture of the fight stays: copied at the first present since, shown at each
+ * one after it in place of what the game draws meanwhile, let go when the next page is up. rs_chain_image's kind of image (its last place):
+ * the size and format of the window's texture. Without ranked_sets_on() nothing is ever held. */
+#include "gpu_set.h"
+static VTex *held_picture(VTex *vt) {
+    VTex *h = g_rs_chain[6];
+    if (!set_between_held()) {
+        if (!h) return vt;
+        if (g_ngarbage == g_garbage_cap) { g_garbage_cap = g_garbage_cap ? g_garbage_cap * 2 : 256; g_garbage = realloc(g_garbage, sizeof *g_garbage * (size_t)g_garbage_cap); }
+        g_garbage[g_ngarbage].vt = h; g_garbage[g_ngarbage++].serial = R.serial + 1;      /* (a frame in flight may still read it) */
+        g_rs_chain[6] = NULL;
+        return vt;
+    }
+    if (h) return h;
+    if (!vt || vt->samples != 1 || vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return vt;
+    pass_end(); cmd_begin();
+    h = rs_chain_image(6, vt, vt->w, vt->h);
+    h->rs = vt->rs; h->sx = vt->sx; h->sy = vt->sy;      /* (the window's crop is in the game's pixels) */
+    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    vt_layout(h, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy r; memset(&r, 0, sizeof r);
+    r.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; r.srcSubresource.layerCount = 1; r.dstSubresource = r.srcSubresource;
+    r.extent.width = (uint32_t)vt->w; r.extent.height = (uint32_t)vt->h; r.extent.depth = 1;
+    vkCmdCopyImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, h->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    vt_layout(h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    printf("[set] between: the picture held is a copy, %d x %d\n", h->w, h->h);
+    return h;
+}
 static void vk_present2(void *arg, int progress) {
     PresentJob *j = arg;
     static int shot = -2, every, shot_from;
@@ -4986,6 +5021,7 @@ swap: ;
      * taken below has no pending operation (validation run s11v2: VUID-vkAcquireNextImageKHR-semaphore-01779, three times,
      * all at such presents: with one submission a present the pair came round before its command buffer had been waited for) */
     if (progress) cmd_wait_all();
+    if (j->win) vt = held_picture(vt);                /* (Ranked sets) */
     /* The swapchain has the window texture's colour class: a blit between them then keeps the stored values (the OpenGL
      * path blits with FRAMEBUFFER_SRGB off). */
     VkFormat want = (progress && !j->win) || (vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB)) ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;      /* (no window: nvn_vk_boot_paint, before the game has one: the class its textures have) */
@@ -5062,7 +5098,7 @@ swap: ;
         overlay_draw(index);
         if (black) { g_ovl.screen = 0; g_ovl.thick = 0; }
         LONG64 ot = !progress && ovl_time_on() ? ovl_time_begin() : 0;
-        if (!progress) ldn_ping_draw(index);
+        if (!progress && !ovl_page_up()) ldn_ping_draw(index);
         ovl_flush(index);
         if (ot) ovl_time_end(ot);
         image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

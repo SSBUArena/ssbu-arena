@@ -1164,7 +1164,8 @@ static void fd_hook(Ctx *c, void *user) {
 void input_mark(const char *what);                      /* nnhid.c */
 int rbn_handshake_wanted(void); uint64_t rbn_match_seed(void);   /* rb_net.c (R3: 0 / 0 without SSBU_RB_NET) */
 static ImportFn g_fh_orig;
-static struct { uint64_t boma; int entry; long long frame; } g_fh_f[8];
+static const char FD_ENTRY[] = "_ZN3app7fighter20get_fighter_entry_idEj";      /* (one address: fd_fn keeps names by it) */
+static struct { uint64_t boma; int entry; long long frame; int player; } g_fh_f[8];      /* player: (Ranked sets) as entry, asked of the game itself; -1: not asked */
 static int g_fh_n, g_fh_det, g_fh_detoff;
 static ULONGLONG g_fh_seen[8];                          /* (0.2.11) when each slot's frame line last ran */
 volatile uint64_t g_fh_first_seed;                      /* (M121) the agreed match seed of the newest first battle frame (r1_state.c: the entrance hold) */
@@ -1217,6 +1218,10 @@ static void fh_hook(Ctx *c, void *user) {
             double id = 0;
             g_fh_f[k].boma = boma; g_fh_f[k].frame = 0; g_fh_f[k].entry = -1;
             if (fd_value("FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID", &id)) g_fh_f[k].entry = (int)fd_call(c, FD_N("24WorkModule__get_int_impl") "i", boma, (uint64_t)(int64_t)id, 0, 0, 0, 0, 0, NULL);
+            /* (Ranked sets) entry stays -1 without lua_const.h beside the program (every release): the same getter as replay_state.c's, from the object id */
+            {   int ranked_sets_on(void); g_fh_f[k].player = g_fh_f[k].entry;
+                if (ranked_sets_on() && g_fh_f[k].entry < 0 && fd_fn(FD_ENTRY)) { g_fh_f[k].player = (int)fd_call(c, FD_ENTRY, rd32(boma + 8), 0, 0, 0, 0, 0, 0, NULL);
+                    printf("[fight] fighter slot %d is player %d's\n", k, g_fh_f[k].player + 1); fflush(stdout); } }
             g_fh_n++;
             if (k > 0 || g_fh_n > 1) { printf("[fight] S20t: fighter slot %d: boma %llx entry %d, category word %x, frame line call %lld\n", k, (unsigned long long)boma, g_fh_f[k].entry, rd32(boma + 8), g_fh_f[0].frame); fflush(stdout); }
             if (k == 0) {
@@ -1290,7 +1295,7 @@ static void fh_hook(Ctx *c, void *user) {
             rec.f = f; rec.k = g_fh_f[k].entry; rec.st = st; rec.mot = mot; rec.mf = mf; rec.x = x; rec.y = y; rec.dmg = dmg; rec.rh = rh;
             g_fh_run = fh_fnv(g_fh_run, &rec, sizeof rec);
             { void rbn_hash_add(const void *p, size_t n); struct { int k, st; uint64_t mot; float mf, x, y, dmg; uint64_t rh; } r3 = {rec.k, rec.st, rec.mot, rec.mf, rec.x, rec.y, rec.dmg, rec.rh};
-              rbn_hash_add(&r3, sizeof r3); }      /* R3 (rb_net.c, SSBU_RB_NET only): the frame's checksum, without the per-process frame count */
+              rbn_hash_add(&r3, sizeof r3); void rbn_line_player(int player); if (rec.k < 0) rbn_line_player(g_fh_f[k].player); }      /* R3 (rb_net.c, SSBU_RB_NET only): the frame's checksum, without the per-process frame count */
             uint32_t bx, by, bm, bd; memcpy(&bx, &x, 4); memcpy(&by, &y, 4); memcpy(&bm, &mf, 4); memcpy(&bd, &dmg, 4);
             /* N12: SSBU_FIGHT_HASH_WORK=<int work id, hex or constant name>: that int variable of each fighter at the end of
              * the line ("w <value>"); not part of H (the hash stays comparable with runs without it) */

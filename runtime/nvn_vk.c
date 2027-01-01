@@ -239,6 +239,7 @@ void nvn_vk_missing(const char *what) {
     if (!g_vk_missing_warn) {
         printf("nvn_vk: NOT IMPLEMENTED in the Vulkan back end: %s. The game stops here (plan\\phases\\V1_vulkan.md; SSBU_RENDERER=gl is the working renderer).\n", what);
         fflush(stdout);
+        { void net_closing(void); net_closing(); }          /* (Ranked sets) */
         ExitProcess(7);
     }
     for (int i = 0; i < nseen; i++) if (seen[i] == what) return;

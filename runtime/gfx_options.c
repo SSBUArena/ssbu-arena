@@ -23,6 +23,10 @@ int gfx_runahead(void) { gfx_options(); return g_gfx_runahead; }
 static int g_gfx_menu = 1, g_gfx_volume = -1;      /* U1: menu = on (default) | off; volume = auto | 0..100 */
 static char g_gfx_language[16];                      /* U1: language = auto ("") | a code */
 int gfx_menu(void) { gfx_options(); return g_gfx_menu; }
+static int g_gfx_ranked_sets;                       /* ranked_sets = off (default) | on (ranked_sets.c) */
+int gfx_ranked_sets(void) { gfx_options(); return g_gfx_ranked_sets; }
+static int g_gfx_ranked_guide;                      /* ranked_guide = seen: Ranked's tutorial was shown (hle_set_guide.c writes it) */
+int gfx_ranked_guide_seen(void) { gfx_options(); return g_gfx_ranked_guide; }
 static int g_gfx_stats;                              /* U1: stats_overlay = off | on */
 int gfx_stats_overlay(void) { gfx_options(); return g_gfx_stats; }
 int gfx_volume(void) { gfx_options(); return g_gfx_volume; }
@@ -273,6 +277,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "shader_load")) o->shader_load = !_stricmp(val, "loading");
         else if (!_stricmp(key, "stats_overlay")) g_gfx_stats = !_stricmp(val, "on") || !strcmp(val, "1");      /* U1 (menu.cpp, F2) */
         else if (!_stricmp(key, "menu")) g_gfx_menu = !_stricmp(val, "on") || !strcmp(val, "1");      /* U1 (menu.cpp) */
+        else if (!_stricmp(key, "ranked_sets")) g_gfx_ranked_sets = !_stricmp(val, "on") || !strcmp(val, "1");
+        else if (!_stricmp(key, "ranked_guide")) g_gfx_ranked_guide = !_stricmp(val, "seen");
         else if (!_stricmp(key, "volume")) { g_gfx_volume = -1; if (_stricmp(val, "auto")) { int v = atoi(val); g_gfx_volume = v < 0 ? 0 : v > 100 ? 100 : v; } }
         else if (!_stricmp(key, "language")) { g_gfx_language[0] = 0; if (_stricmp(val, "auto")) snprintf(g_gfx_language, sizeof g_gfx_language, "%s", val); }
         else unknown++;

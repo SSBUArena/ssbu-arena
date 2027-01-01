@@ -6,6 +6,8 @@
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "set_flow.h"
+#include "hle_set_select.h"                           /* (Ranked sets) ranked_sets_on, set_match */
 
 uint64_t hook_address(const char *name);              /* fighter_sdk\hook_host.c (included by nnro.c) */
 
@@ -489,6 +491,9 @@ void debug_watch(const uint64_t *addrs, int n) {        /* from a helper thread,
     HANDLE t = CreateThread(NULL, 0, dw_thread, NULL, 0, NULL); if (t) { WaitForSingleObject(t, 5000); CloseHandle(t); }
 }
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);
+void set_search_on(int on), set_versus_end(const char *why);      /* (Ranked sets, gpu_set.h) */
+void net_set_not_applied(int on);                     /* (Ranked sets, net_set.h) 1: this fight is not on the lobby's stage and rules, or was not agreed: not counted */
+int set_screen_due(void);                             /* (gpu_set.h) 1: a match set up now is a set's */
 
 /* ---- the match set-up (from the game's own binary; see tests\DEBUG_MODE.md) */
 #define MELEE_INFO   GA(0x71052c41b0ULL)                 /* the game's global match block (rule at +0, players at +0x588, 0x260 each) */
@@ -506,6 +511,37 @@ static void gen_from_seed(uint64_t g, uint64_t z) {
 void debug_match_order(uint32_t order[2]) { for (int i = 0; i < 2; i++) order[i] = rd32(MELEE_INFO + 0x580 + 0x260ull * (uint64_t)i + 0xc); }
 #define FN_ENTRY_SETUP GA(0x7100653240ULL)               /* (FighterEntry *, init parameter *, flags *): copies 0x70 bytes to entry + 0x70 */
 static ImportFn g_orig_entry_setup;
+
+/* ---- (Ranked sets) the stage of a set's match. An Online match's set-up (0x71023108b0) builds the players' records and then, with
+ * no frame between, copies the stage from the online session's agreed table and not from the select screens' choice: (session,
+ * index, the match block's + 0x420), entries at + 0x24700, 0x108 bytes each, the stage's parameters at an entry's + 0x20, 0xb0
+ * bytes, its stage number first, the music at their + 0x28. Where that number is -1 the function makes the parameters from the
+ * choice (comp_online_stage wrote the set's there) and the hazards switch itself. So the number is -1 for that one call and put
+ * back after it. The prep check compares match block + 0x420..0x4d0 of both games, the music with it: that comes from the choice's
+ * own entry (its + 0x10), and each game's stage page draws a song by itself (the first run, s3b: d9022b13.. and d9022f14.., "prep
+ * mismatch: stage"). So hs_apply takes the entry that the handshake agreed on, set_agreed_stage below, before this runs.
+ * The game builds those parameters on its stack (13.0.5: 0x7101739c50) and copies all 0xb0 bytes, the unwritten ones between its
+ * fields too: + 4 .. 7, + 0x11 .. 0x17 and + 0x24 .. 0x27 are halves of old pointers. They are alike on two games only while both
+ * have the game's memory at the same address: with one of them at its second place (r1_table.h r1_place; SSBU_R1_PLACE=1 is the
+ * test for it) every match of the set was "prep mismatch: stage" and the set void. So they are cleared here, on both games. Nothing
+ * reads them, and the check itself stays as strict as it was.
+ * Installed by os_port.c with the other hooks of the sets, never without them. */
+ImportFn f_71016b9e70_orig;
+void hle_wrap_71016b9e70(Ctx *c) {
+    const uint64_t out = c->x[2], entry = c->x[0] + 0x24720 + 0x108ull * (uint32_t)c->x[1];
+    const uint32_t i = (uint32_t)c->x[1];
+    SetMatch set;
+    if (i >= 3 || i != rd32(GA(0x7105309968ULL)) || !ONLINE_MATCH_MM(rd8(MELEE_INFO)) || !set_match(&set)) { f_71016b9e70_orig(c); return; }
+    const uint32_t was = rd32(entry);
+    wr32(entry, 0xffffffffu);
+    f_71016b9e70_orig(c);
+    wr32(entry, was);
+    for (uint32_t k = 4; k < 0x28; k++) if (k < 8 || (k > 0x10 && k < 0x18) || k > 0x23) wr8(out + k, 0);
+    uint32_t h = 0x811c9dc5u;
+    for (uint32_t k = 0; k < 0xb0; k++) h = (h ^ rd8(out + k)) * 0x01000193u;
+    printf("[set] the match's stage: entry %u: agreed %x -> %x (%s), hazards %u, music %016llx, parameters %08x\n", i, was, rd32(out), set_match_stage(),
+           rd8(out + 0x10), (unsigned long long)rd64(out + 0x28), h); fflush(stdout);
+}
 static void research_entry_setup(Ctx *c, void *user) {
     (void)user;
     printf("debug research: entry set-up: entry %llx, parameter %llx, called from %llx\n", (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[30]);
@@ -670,6 +706,7 @@ static ImportFn g_orig_scene_clean;
 static volatile int g_room_clean;
 static void scene_clean_hook(Ctx *c, void *user) {
     (void)user;
+    set_flow_results_over();                            /* (Ranked sets) */
     if (!g_room_clean) { g_orig_scene_clean(c); return; }
     g_room_clean = 0;
     uint8_t mode = rd8(MELEE_INFO);
@@ -680,6 +717,8 @@ static void scene_clean_hook(Ctx *c, void *user) {
 }
 static void bacss_after_match(void);
 void dm_room_restore(void) {
+    {   int rbn_match_cancelled(void);                  /* (Ranked sets) the prep check stopped this match before its first frame: played again */
+        if (rbn_match_cancelled() == 1 && set_match(NULL)) { printf("[set] the set's match was stopped before its first frame: it is not counted\n"); fflush(stdout); net_set_not_applied(2); } }
     dm_online_restore();                                /* (online-mm A3) */
     if (g_room_mode_was < 0) return;
     bacss_after_match();
@@ -851,6 +890,20 @@ static void ranked_stage_hazards_off(const char *where) {
            force ? "" : ": NOT forced, SSBU_RANKED_HAZARDS=0 (test)");
     fflush(stdout);
 }
+/* (Ranked sets) the choice's entry of a set's match: the stage is the lobby's on both games, the rest of the 0x20 bytes (its form, the
+ * music) is what the handshake agreed on, one of the two games' own entries by the agreed seed. Another stage in it than the one here:
+ * nothing is written, and the prep check refuses the match as it should. 1: this game's entry is the agreed one now. */
+static int set_agreed_stage(uint64_t sel, const uint8_t agreed[0x20]) {
+    uint64_t id, music, was = rd64(sel + 0x10); int other = 0;
+    memcpy(&id, agreed, 8); memcpy(&music, agreed + 0x10, 8);
+    if (rd64(sel) != id) {
+        printf("[set] the match's stage: this game has %016llx, the agreed one is %016llx: left as it is\n", (unsigned long long)rd64(sel), (unsigned long long)id); fflush(stdout);
+        return 0;
+    }
+    for (int k = 0; k < 0x20; k++) { other += rd8(sel + (uint64_t)k) != agreed[k]; wr8(sel + (uint64_t)k, agreed[k]); }
+    printf("[set] the match's stage: the agreed entry taken, %d bytes of it others; music %016llx, here it was %016llx\n", other, (unsigned long long)music, (unsigned long long)was); fflush(stdout);
+    return 1;
+}
 static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
     if (idx == 0) {
         RbhMatch me; memset(&me, 0, sizeof me);
@@ -898,6 +951,7 @@ static void hs_apply(uint64_t st, int idx, uint32_t type_was) {
             for (int k = 0; k < 0x20; k++) wr8(sel + (uint64_t)k, g_hs_m.stage[k]);
             wr8(GA(0x7105309985ULL), g_hs_m.hazards); wr32(MELEE_INFO + 0x54, g_hs_m.items);
             }
+            {   SetMatch set; if (g_hs_onlrb && set_match(&set)) set_agreed_stage(sel, g_hs_m.stage); }
             /* (hs12) the stage set-up's inputs as the host had them (rb_hs.h: run tw5, a stage variation chosen from each game's own history) */
             {   int d = 0; uint8_t h[0x60], stg[0xb0];
                 safe_read(GA(0x71050c5ad0ULL), h, sizeof h); safe_read(MELEE_INFO + 0x420, stg, sizeof stg);
@@ -1184,6 +1238,7 @@ static void match_player_hook(Ctx *c, void *user) {
         if (g_dm_hazards >= 0) wr8(GA(0x7105309985ULL), (uint8_t)g_dm_hazards);
         if (g_dm.items >= 0) wr32(MELEE_INFO + 0x54, g_dm.items ? 2u : 0u);
     }
+    if (idx == 0) set_flow_setup();         /* (Ranked sets) whatever is set up now; a set's match says so itself, below */
     if (idx == 0) { void nnhid_lwr_styles(int on, int gc0, int gc1); nnhid_lwr_styles(0, 0, 0); }      /* (R3 lwr) a new set-up: the ports in their own kinds again */
     if (idx == 0) { void rbn_set_setup_waiting(int waiting); int nnldn_role(void);
         /* (0.2.92, crash reports 5cb7c6c2 / 1d855438, Battle Arena room) right after a Squad Strike match both games' squad sequence set up
@@ -1193,6 +1248,7 @@ static void match_player_hook(Ctx *c, void *user) {
          * (there with a Mii Gunner). Melee mode 28 is never a match of the two players: inside a room it is the game's own (2 below: no
          * handshake, nothing changed, as the room's waiting-stage fight). SSBU_RB_ROOM_MODE28=0: handshaked as before (0.2.91). */
         static int m28 = -1; if (m28 < 0) { const char *e = getenv("SSBU_RB_ROOM_MODE28"); m28 = !(e && e[0] == '0'); }
+        if (c->x[30] == GA(0x71017911dcULL) && ranked_sets_on() && os_sets_hooked() > 0) { net_set_not_applied(0); set_search_on(1); }      /* (Ranked sets) the waiting stage: the match before is over */
         rbn_set_setup_waiting(c->x[30] == GA(0x71017911dcULL) ? 1 : m28 && rd8(MELEE_INFO) == 28 && nnldn_role() ? 2 : 0); }      /* (R3 lwr) a Local Wireless room's waiting-stage fight: built from its own set-up (runs lwres2 / lwres3: return address 0x71017911dc; the room's match and the select screens: 0x710178f498) */
     {   uint64_t ra = c->x[30];
         g_tc_native = g_bacss == 1 && ra >= GA(0x7102311f00ULL) && ra <= GA(0x7102312620ULL) && idx >= 0 && idx < 2;
@@ -1233,15 +1289,21 @@ static void match_player_hook(Ctx *c, void *user) {
         static int rules = -1; if (rules < 0) { const char *e = getenv("SSBU_ONLINE_RULES"); rules = !(e && e[0] == '0'); }
         int online_nex_on(void), nnldn_role(void);
         if (rules && idx >= 0 && idx < 2 && online_nex_on() && ONLINE_MATCH_MM(rd8(MELEE_INFO)) && c->x[30] != GA(0x71017911dcULL) && !nnldn_role()) {
+            SetMatch set = {0}; const int in_set = set_match(&set);      /* (Ranked sets) the decided stage (comp_online_stage) and this game's own stocks and time */
+            const int secs = in_set ? set.seconds : 420, stocks = in_set ? set.stocks : 3;
             if (idx == 0) {
+                if (in_set) { net_set_not_applied(0); set_match_applied(); set_flow_begin(); }
+                else if (ranked_sets_on() && os_sets_hooked() > 0 && set_screen_due()) {
+                    printf("[set] this Ranked match has no decided stage: it is not counted\n"); net_set_not_applied(1); }
                 int comp_online_stage(void); void comp_online_rule_copy(void); comp_online_stage(); comp_online_rule_copy();
-                printf("[online] rules: the Online match: rule kind %u -> 1, time %u s -> 420, stocks %u -> 3, items %u -> 0, hazards %u -> 0 (SSBU_ONLINE_RULES); match block + 0x15 %u, + 0x20 %u, + 0x39 %u (squad bytes, as the game set them)\n",
-                       rd8(st + 5), rd16(st + 8), rd8(st + 0xa), rd32(MELEE_INFO + 0x54), rd8(GA(0x7105309985ULL)), rd8(MELEE_INFO + 0x15), rd8(MELEE_INFO + 0x20), rd8(MELEE_INFO + 0x39));
+                printf("[online] rules: the Online match: rule kind %u -> 1, time %u s -> %d, stocks %u -> %d, items %u -> 0, hazards %u -> 0 (SSBU_ONLINE_RULES); match block + 0x15 %u, + 0x20 %u, + 0x39 %u (squad bytes, as the game set them)\n",
+                       rd8(st + 5), rd16(st + 8), secs, rd8(st + 0xa), stocks, rd32(MELEE_INFO + 0x54), rd8(GA(0x7105309985ULL)), rd8(MELEE_INFO + 0x15), rd8(MELEE_INFO + 0x20), rd8(MELEE_INFO + 0x39));
                 if (rd8(MELEE_INFO + 5) == rd8(st + 5)) wr8(MELEE_INFO + 5, 1);
-                wr32(MELEE_INFO + 0x48, 420u * 60u); wr32(MELEE_INFO + 0x4c, 3); wr32(MELEE_INFO + 0x54, 0); wr8(GA(0x7105309985ULL), 0);
+                wr32(MELEE_INFO + 0x48, (uint32_t)secs * 60u); wr32(MELEE_INFO + 0x4c, (uint32_t)stocks); wr32(MELEE_INFO + 0x54, 0); wr8(GA(0x7105309985ULL), 0);
                 fflush(stdout);
             }
-            wr8(st + 5, 1); wr16(st + 8, 420); wr8(st + 0xa, 3);
+            wr8(st + 5, 1); wr16(st + 8, (uint16_t)secs); wr8(st + 0xa, (uint8_t)stocks);
+            if (in_set) set_match_fighter(rd8(st + 0x451) ? 1 : 0, rd64(st + 0x88), rd8(st + 0x90));      /* (before hs_apply: + 0x451 is the game's own network flag yet) */
         } }
     {   int online_rb_on(void);                          /* (online-mm A3, SSBU_ONLINE_RB=1) */
         if (g_hs_wanted && online_rb_on() && idx >= 0 && idx < 2) {
@@ -1258,6 +1320,10 @@ static void match_player_hook(Ctx *c, void *user) {
         if (g_hs_ok && g_hs_lwr) { wr8(st + 0x450, 1); wr8(st + 0x451, 0); wr32(st + 0x210, (uint32_t)idx); wr32(st + 0x214, 0xffffffffu);
             wr8(st + 0x454, 1); for (int k = 0; k < 11; k++) wr16(st + 0x54 + 2ull * k, g_tc_lay[idx][k]); }
     } else if (g_hs_wanted) hs_apply(st, idx, type_was);       /* R3: the match both online games agreed (rb_net.c handshake) */
+    /* (Ranked sets) no agreement with the other game: the fight is a local one that is left at once, or (ranked, rb_net.c norb_cancel: nothing of it agreed, g_hs_ok 0) one the
+     * game's own netcode ends; either way the lobby starts the game again */
+    if (idx == 0 && g_hs_wanted && (!g_hs_ok || g_hs_local) && ONLINE_MATCH_MM(rd8(MELEE_INFO)) && c->x[30] != GA(0x71017911dcULL) && set_match(NULL)) {
+        printf("[set] the set's match was not agreed with the other game: it is not counted\n"); fflush(stdout); net_set_not_applied(2); set_versus_end("the match was not agreed"); set_flow_none("its match was not agreed"); }
     uint64_t mytag_st = 0; uint32_t mytag_was = 0;          /* (0.2.78) the panel state's own value, given back after the record */
     if (idx == 0 && mytag() > 0 && !g_tc_native) {         /* (0.2.78) my name tag in a local fight (see mytag) */
         int nnldn_role(void), rbn_local_fight(void); uint8_t mm = rd8(MELEE_INFO);

@@ -31,6 +31,9 @@
 #include <sys/stat.h>
 #endif
 #include "rb.h"
+#include "set_result.h"                                 /* (Ranked sets) sr_damage */
+#include "hle_set_select.h"                             /* (Ranked sets) ranked_sets_on, set_match */
+#include "set_idle.h"
 void fp_odd_text(char *out, size_t cap);                /* hostrt.c: the floating point mode, in words */
 #include "rb_input.c"
 #include "rb_wire.c"
@@ -232,6 +235,7 @@ static int onl_wait_ms(void) { static int v = -1; if (v < 0) { const char *e = g
  * hears it, it never hears the other: the field case "rollback session never heard"); 2 = it sends no handshake message (the other
  * game's handshake gets no answer). Default 0: nothing. */
 static int test_norb(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_RB_NET_TEST_NORB"); v = e && *e ? atoi(e) : 0; } return v; }
+static int set_not_begun(void);
 static void norb_cancel(long round, const char *why, uint64_t t0, int stage);      /* (0.2.89) below rbn_peer_heard_ms */
 static SRWLOCK g_hs_lock = SRWLOCK_INIT;
 static volatile LONG g_hs_round;                        /* this game's match set-ups so far (log lines) */
@@ -993,8 +997,9 @@ static void prep_make(void) {                           /* main thread, rbn_star
         p->h[5] = prep_fnv(h0, &c[0][0], (int)sizeof c); }
     {   int dm_squad_made(void); uint8_t s[3] = {(uint8_t)g_sq_agreed, (uint8_t)dm_squad_made(), g_hs_mine_ok ? b[0x39] : 0}; p->h[6] = prep_fnv(h0, s, 3); }
     {   int dm_prep_layout_ok(void); p->h[7] = (uint32_t)dm_prep_layout_ok(); }
-    {   const char *e = getenv("SSBU_RB_NET_TEST_PREPFLIP");      /* (TEST ONLY) =<group 0..6>: this game's hash of that group changed (a forced mismatch) */
-        if (e && e[0] >= '0' && e[0] <= '6') { int k = e[0] - '0'; p->h[k] ^= 0x5a5a5a5au;
+    {   const char *e = getenv("SSBU_RB_NET_TEST_PREPFLIP");      /* (TEST ONLY) =<group 0..6>: this game's hash of that group changed (a forced mismatch); <group>o: only in the first match */
+        static uint32_t first; if (!first) first = g_match_id;
+        if (e && e[0] >= '0' && e[0] <= '6' && (e[1] != 'o' || g_match_id == first)) { int k = e[0] - '0'; p->h[k] ^= 0x5a5a5a5au;
             printf("[rbnet] prep check: TEST: this game's %s hash changed (SSBU_RB_NET_TEST_PREPFLIP)\n", k_pg_name[k]); } }
     InterlockedExchange(&g_prep_mine_ok, 1);
     printf("[rbnet] prep check: this game's hashes at the base state: rules %08x stage %08x match+0x500 %08x p1 %08x p2 %08x controls %08x squad %08x, other player's name and controls %s\n",
@@ -1051,6 +1056,7 @@ void rbn_prep_done(int ok, uint32_t diff, const char *why) {
             InterlockedExchange(&g_hs_cancelled, 1);
             printf("[rbnet] prep check: %s: the match is NOT played: this game leaves it before its first frame (no strike: the lobby voids a match that did not start)\n", why);
             for (int k = 0; k < 5; k++) { rbn_prep_send(); Sleep(2); }
+            set_not_begun();
         }
     }
     fflush(stdout);
@@ -1336,6 +1342,7 @@ static int rbn_peer_heard_ms(void) {                    /* (R3 lwr) any rollback
     LONG64 last = g_rx_last_ms;
     return last ? (int)(GetTickCount64() - (ULONGLONG)last) : -1;
 }
+int rbn_peer_heard_ago_ms(void) { return rbn_peer_heard_ms(); }      /* (Ranked sets, os_port.c) the same, -1 = never */
 /* (0.2.89) a RANKED match of the game's Online mode whose rollback did not start (stage 0: the other game's rollback session not heard
  * after the wait; 1: the handshake failed). Up to 0.2.88 the game's own online netcode played it (no ping, hazards on, no result, no
  * rating). Now it is cancelled:
@@ -1351,6 +1358,13 @@ static int rbn_peer_heard_ms(void) {                    /* (R3 lwr) any rollback
 static int onl_norb_cut_s(void) { static int v = -1; if (v < 0) { const char *e = getenv("SSBU_ONLINE_NORB_CUT_S"); v = e && *e ? atoi(e) : 60; if (v < 0) v = 0; if (v > 600) v = 600; } return v; }
 static volatile LONG g_norb_n;
 int rbn_norb_count(void) { return (int)g_norb_n; }
+/* (Ranked sets) a set's game that did not begin: said to the player, who gets it again (debug_mode.c tells the lobby). 0: no set's game */
+static int set_not_begun(void) {
+    if (!ranked_sets_on() || !set_match(NULL)) return 0;
+    void menu_popup_ms(const char *title, const char *text, int ms);
+    menu_popup_ms("This game is not counted", "The two games did not connect in time. The set goes on: this game is played again.", 20000);
+    return 1;
+}
 static void norb_cancel(long round, const char *why, uint64_t t0, int stage) {
     uint32_t online_peer_vip(void), net_rb_match_peer(void); long long net_lobby_heard_ms(void), net_game_heard_at(void), net_rb_rx_other(void);
     void net_game_cut(uint32_t ip, int ms); int nnldn_text_it(void); void menu_popup_ms(const char *title, const char *text, int ms);
@@ -1387,6 +1401,7 @@ static void norb_cancel(long round, const char *why, uint64_t t0, int stage) {
     } else printf("[rbnet] NORB: SSBU_ONLINE_NORB_CUT_S=0 (test): the game's own traffic is NOT dropped\n");
     fflush(stdout);
     menu_notice(NULL);
+    if (set_not_begun()) return;
     int it = nnldn_text_it();
     menu_popup_ms(it ? "Match annullato" : "Match cancelled",
                   it ? "La connessione rollback non \xc3\xa8 partita. Il tuo rating non cambia." : "The rollback connection could not start. Your rating is unchanged.", 20000);
@@ -1775,7 +1790,8 @@ static int detail_on(void) { if (g_detail < 0) { const char *e = getenv("SSBU_RB
 static RbPad g_acc_pad[2]; static int g_acc_n[2], g_acc_var[2];          /* reads in the pass now running */
 #define HR2 512
 static RbPad g_upad[HR2][2]; static int g_un[HR2][2], g_uvar[HR2][2];   /* reads of the last simulation of each frame */
-static uint8_t g_ulines[HR2][4][40]; static int g_unl[HR2];
+#define UL 8      /* fighters of a frame: two players, some with three (the Pokemon Trainer) */
+static uint8_t g_ulines[HR2][UL][40]; static int g_unl[HR2];
 static long long g_padcheck_bad, g_padcheck_first = -1;
 /* (test) SSBU_PADFIX=<seed>: the loop test's two bots without any rollback machinery (Linux has none yet): nnhid.c gives ports 1 and 2 the
  * bots' pads of the fight's frame f (the fighters' frame lines, fighter_host.c). 0 = not asked for, or no fight */
@@ -1884,6 +1900,27 @@ void rbn_drain(long long cur) {
         if (m.check_frame > 0) on_check(m.check_frame, m.check);
     }
 }
+/* (Ranked sets, the game's thread, once a frame of a set's fight, after rbn_finalize) how long each player has done nothing though its
+ * fighter could act, over the frames that are final: their pads, and the fighters' lines of their last simulation (rbn_hash_add), which
+ * are in the checksums the two games compare. Nothing is read from the game here, and nothing written to it */
+void rbn_set_idle(long long cur) {
+    void net_set_idle(int mine, int theirs);
+    static SetIdle idle; static long long done; static int match = -1, said[2];
+    if (!g_started || g_loop) return;
+    if (match != g_match_n) { match = g_match_n; done = g_f0; said[0] = said[1] = 0; si_begin(&idle); }
+    long long upto = g_hfinal_upto; if (upto > cur) upto = cur;
+    if (done < upto - RB_RING / 2) done = upto - RB_RING / 2;
+    while (done < upto) {
+        uint32_t k[2]; int act = 0; done++;
+        const int x = (int)(done % HR2), w = (int)((done - 1) % HR2);
+        for (int p = 0; p < 2; p++) { RbPad a = rb_input_get(p, (int)done, NULL); k[p] = si_key(a.buttons, a.lx, a.ly, a.rx, a.ry);
+            act |= si_can_act((const uint8_t (*)[40])g_ulines[x], g_unl[x], (const uint8_t (*)[40])g_ulines[w], g_unl[w], p) << p; }
+        si_frame(&idle, k[0], k[1], act);
+        for (int p = 0; p < 2; p++) if (idle.count[p] && act >> p & 1 && idle.count[p] % (15 * SI_SECOND) == 0 && idle.count[p] != said[p]) {
+            said[p] = idle.count[p]; printf("[rbnet] frame %lld: player %d has given no input for %d s in which its fighter could act\n", done, p + 1, si_seconds(&idle, p)); fflush(stdout); }
+    }
+    net_set_idle(si_seconds(&idle, g_local), si_seconds(&idle, 1 - g_local));
+}
 int rbn_take_mismatch(void) { int m = rb_input_take_mismatch(); if (m) g_stat_mis++; return m; }
 void rbn_put_mismatch(int m) { rb_input_put_mismatch(m); if (m) g_stat_mis--; }      /* (R3 pub1) r1_ring_load refused: the wrong guess stays pending */
 long long rbn_confirmed(void) { return rb_input_remote_latest(g_remote); }
@@ -1971,8 +2008,16 @@ static void qn_tick(void) {                             /* ping_thread every 100
     int nnldn_text_it(void); int it = nnldn_text_it();
     printf("[rbnet] quit notice: nothing from the other game for %.1f s, %.1f s after the match's end (last heard %+.1f s from the end; lobby answered %lld ms ago): \"Opponent disconnected\" shown\n",
            (now - (ULONGLONG)last) / 1000.0, (now - (ULONGLONG)end) / 1000.0, ((long long)last - (long long)end) / 1000.0, net_lobby_heard_ms()); fflush(stdout);
+    int set_left_said(void); if (set_left_said()) return;      /* (Ranked sets, gpu_set.c) a set's own plate says who left, and how: not both */
     void menu_popup_ms(const char *title, const char *text, int ms);
     menu_popup_ms(it ? "L'avversario si \xc3\xa8 disconnesso" : "Opponent disconnected", "", 15000);
+}
+/* (Ranked sets, rb_rollback.c) the other player left a set's fight before its end: the set's own words say so, so the game's connection
+ * error after it is dropped as after the notice above; not when this game's own link is in doubt. 0: a new fight begins */
+void rbn_quit_set_left(int left) {
+    long long net_lobby_heard_ms(void); long long ago = net_lobby_heard_ms();
+    if (left && (ago < 0 || ago > 2500)) return;
+    InterlockedExchange64(&g_qn_gone_end, left ? (LONG64)GetTickCount64() : 0);
 }
 /* debug_mode.c errq_hook: the game queues a network error (0x710167ebf0, code); from_fight_end: its caller is the fight netcode's
  * end or station handler. 0 = queue it, 1 = drop it (SSBU_QUIT_NOERR: the notice shown), 2 = HOLD it (*armed_out: the match it is
@@ -1996,12 +2041,20 @@ int rbn_quit_held(long long held_at, long long armed) {
 }
 
 /* ---------------------------------------------------------------- checksums: fighter_host.c gives each fighter's frame line */
-static uint8_t g_lacc[4][40]; static int g_lacc_n;
+static uint8_t g_lacc[UL][40]; static int g_lacc_n;
 void rbn_hash_add(const void *p, size_t n) {
     if (g_on <= 0) return;
-    if (g_lacc_n < 4 && n <= 40) { memset(g_lacc[g_lacc_n], 0, 40); memcpy(g_lacc[g_lacc_n], p, n); g_lacc_n++; }
+    if (g_lacc_n < UL && n <= 40) { memset(g_lacc[g_lacc_n], 0, 40); memcpy(g_lacc[g_lacc_n], p, n); g_lacc_n++; }
     const uint8_t *b = p; while (n--) { g_hacc ^= *b++; g_hacc *= 0x100000001b3ull; }
     g_hlines++;
+}
+/* (Ranked sets) whose fighter the line just added is, where the line itself does not say (-1: the program has no table of the game's
+ * constants beside it, as in every released one). Kept with the line for this game's own reading; the checksum stays as it was */
+void rbn_line_player(int player) {
+    int32_t k;
+    if (g_on <= 0 || g_lacc_n < 1 || player < 0) return;
+    memcpy(&k, g_lacc[g_lacc_n - 1], 4);
+    if (k < 0) { k = player; memcpy(g_lacc[g_lacc_n - 1], &k, 4); }
 }
 /* the safe point after pass f: the lines since the last call belong to frame f (a re-run pass overwrites the value) */
 /* (hs15, pp4: a frame simulated with a wrong pad can leave the fighters' frame lines unchanged, e.g. a button during an
@@ -2189,6 +2242,14 @@ void rbn_result_info(uint32_t *fin_f, uint32_t *fin_ck, uint32_t *agree_f, uint3
     AcquireSRWLockShared(&g_hs_lock);
     if (g_hs_have_prop) { chara[0] = g_hs_prop.m.chara[0]; chara[1] = g_hs_prop.m.chara[1]; memcpy(stage, g_hs_prop.m.stage, 8); }
     ReleaseSRWLockShared(&g_hs_lock);
+}
+/* (Ranked sets, online_elo.c) both players' damage in whole percent at the end of this match: the newest final frame that has both
+ * fighters' lines (in the last two seconds: they may stop before the match does). The lines are in the checksums the games compare */
+int rbn_clock_damage(int d[2]) {
+    long long cf = g_hfinal_upto;
+    for (long long f = cf; f > 0 && f > cf - 120; f--)
+        if (sr_damage((const uint8_t (*)[40])g_ulines[f % HR2], g_unl[f % HR2], d)) return 1;
+    return 0;
 }
 /* "0 rollbacks" alone reads like a perfect line: a match without the ring says so in its summary (the telemetry line has "noring") */
 static const char *rb_off_word(void) {

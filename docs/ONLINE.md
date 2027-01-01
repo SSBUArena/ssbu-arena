@@ -124,6 +124,9 @@ environment variables or keys in `config\graphics.ini`; environment variables ar
 | `SSBU_ONLINE_LOG=0..3` | Log level (default 1) |
 | `SSBU_RANKED_RULE_FORCE=0` | Ranked matches force only part of the rule, as 0.2.77. Default 1: the whole official ranked rule (`runtime/ranked_rule.h`) on every ranked match, whatever the saves hold |
 | `SSBU_RANKED_RULE_HASH=0` | Ranked matches send no hash of the rule played with their result. Default 1 (the server compares it with the official one) |
+| `SSBU_RANKED_SETS=1` / `ranked_sets = on` | Ranked is played as a best of three with stage strikes, on a lobby that has sets (another one plays single matches as before). The variable is read first. Default off: one match, as before, and nothing of it is sent |
+| `ranked_guide = seen` | (written by the game, with Ranked's sets on) Ranked's tutorial was shown: it opens by itself once, over the Quickplay fighter select, and with ZL there at any time. Take the line out and it comes once more. `SSBU_SET_GUIDE=2`: with ZL alone, for scripted runs |
+| (no setting) | With Ranked's sets on and a lobby that has it: Ranked's leaderboard over the same fighter select, with -. One list for each server region, that of `online_region`'s server first (Y: the others), one row a player: the best-rated fighter. The launcher's own Leaderboard page is another one and stays as it is |
 
 The runtime still knows the other ways to connect it inherited from OpenSmash-Ultimate (`online_mode = lan`, `host`,
 `join` with a room code). They connect the two games **directly**, which shows each player's internet address to the

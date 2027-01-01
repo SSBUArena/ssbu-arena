@@ -38,7 +38,18 @@ PLAT_FLAGS += ['-mcx16'] if TARGET_LINUX else []
 CFLAGS = ['-c', '-O1', '-w', '-fno-strict-aliasing', '-I', HERE, '-I', GEN] + PLAT_FLAGS
 HOST_SOURCES = ['hostrt.c', 'boot.c', 'nnsdk.c', 'libcxx.c', 'os_threads.c', 'nvn_stub.c', 'nvn_gl.c', 'nvn_vk.c', 'mx_translate.c', 'tex_decode.c', 'nnfs.c', 'clib.c', 'nntime.c', 'nnhid.c', 'nnpad_sdl.c', 'nnpad_gca.c', 'display.c', 'nnpl.c', 'nnfontll.c', 'nnmovie.c', 'nnmisc.c', 'nnaudio.c', 'nnro.c', 'nnmovie_mf.c', 'nniostream.c', 'nncxxrt.c', 'nncxxlib.c', 'nnlibc2.c',
                 'sdklift_rt.c', 'nnsdk2.c', 'nnmii.c', 'nnapplet.c', 'nnalbum.c', 'nnnet.c', 'nnfsdir.c', 'nnunwind.c', 'nvn_sdk.c', 'nvn_c4.c', 'nvn_c5.c', 'hitch.c', 'gfx_options.c', 'debug_mode.c', 'r1_state.c',
-                'loose_host.c', 'osk.c', 'nnldn.c', 'net_relay.c', 'coverage.c', 'competitive.c', 'rb_net.c', 'game_code.c', 'nnonline.c', 'online_elo.c', 'online_mastery.c', 'room_mastery.c', 'ranked_rule.c', 'online_penalty.c', 'zstd_native.c', 'nvn_vk_landing.c']    # the new fighters' file layer (loose_files.c): off unless SSBU_CHARACTERS / SSBU_LOOSE_FILES is set
+                'loose_host.c', 'osk.c', 'nnldn.c', 'net_relay.c', 'coverage.c', 'competitive.c', 'rb_net.c', 'game_code.c', 'nnonline.c', 'online_elo.c', 'online_mastery.c', 'room_mastery.c', 'ranked_rule.c', 'online_penalty.c', 'zstd_native.c', 'nvn_vk_landing.c',
+                # Ranked as best-of-3 sets (runtime/ranked_sets.h), off unless SSBU_RANKED_SETS=1 / ranked_sets = on
+                'ranked_sets.c', 'net_set.c', 'net_set_steps.c', 'os_port.c', 'hle_set_select.c', 'hle_set_layout.c', 'gpu_set.c', 'gpu_set_pictures.c', 'ovl_arena.c', 'arc_host.c', 'hle_set_menu_sound.c',
+                'hle_set_vote.c', 'hle_set_room.c', 'hle_set_panels.c', 'hle_fight_names.c',
+                # between a set's games: straight to the stage page
+                'set_flow.c', 'hle_set_between.c', 'hle_set_skip.c',
+                # the tutorial
+                'hle_set_guide.c',
+                # the bottom of Ranked's fighter select, and its fighter kept after a set
+                'hle_set_bottom.c', 'hle_set_keep.c',
+                # the leaderboard
+                'net_board.c', 'hle_ranked_board.c']    # the new fighters' file layer (loose_files.c): off unless SSBU_CHARACTERS / SSBU_LOOSE_FILES is set
 # nnldn.c / net_relay.c: online play over the game's Local Wireless (plan/phases/N3_local_wireless_online.md), off unless SSBU_ONLINE
 # (taken only when present: a tree without the online files, e.g. a public one before they are published, still links)
 HOST_SOURCES[:] = [n for n in HOST_SOURCES if n not in ('nnldn.c', 'net_relay.c', 'rb_net.c', 'game_code.c') or os.path.exists(os.path.join(HERE, n))]   # rb_net.c: online rollback (R3), off unless SSBU_RB_NET

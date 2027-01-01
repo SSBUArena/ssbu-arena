@@ -48,6 +48,8 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "online_elo_panel.h"
+#include "set_flow.h"
+#include "hle_set_select.h"                           /* (Ranked sets) ranked_sets_on, set_match */
 
 uint64_t hook_address(const char *name);              /* fighter_sdk\hook_host.c */
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);
@@ -66,6 +68,25 @@ static int oe_rule_hash_on(void) { static int v = -1; if (v < 0) { const char *e
 
 #define OE_TAG 0x4E58000000000000ull                   /* "NX": the lobby's game id of a game's own Online match (rb_ranked.c RK_NATIVE_TAG) */
 #define OE_TIME_FRAMES (420 * 60)                     /* the fixed rules' time limit (SSBU_ONLINE_RULES: 7 minutes) */
+
+/* (Ranked sets) the matches of this session that were a set's games: g_oe_sm the one being fought (id 0: it is no set's game), noted
+ * while it runs for the lobby may have gone on by the time it is reported; the last few with this game's side, for a verdict that
+ * comes after the next fight. Without the switch nothing is ever noted */
+static struct { uint32_t mid; SetMatch m; } g_oe_sm;
+static struct { uint32_t mid; int side; } g_oe_sides[8]; static volatile LONG g_oe_sides_n;
+int rbn_clock_damage(int d[2]);                        /* rb_net.c */
+static void oe_set_note(uint32_t mid) {
+    SetMatch m;
+    if (!ranked_sets_on() || !mid || g_oe_sm.mid == mid) return;
+    memset(&g_oe_sm, 0, sizeof g_oe_sm); g_oe_sm.mid = mid;
+    if (set_match(&m)) g_oe_sm.m = m;
+}
+static int oe_in_set(uint32_t mid) { return mid && g_oe_sm.mid == mid && g_oe_sm.m.id; }
+static int oe_set_side(uint32_t mid) {                 /* this game's side in that game of a set, -1: it was none */
+    LONG n = g_oe_sides_n;
+    for (LONG i = n - 1; i >= 0 && i >= n - 8; i--) if (g_oe_sides[i & 7].mid == mid) return g_oe_sides[i & 7].side;
+    return -1;
+}
 
 static int env_on(const char *name, int dflt) { const char *e = getenv(name); return e && *e ? e[0] != '0' : dflt; }
 int online_elo_result_on(void) { static int v = -1; if (v < 0) v = env_on("SSBU_ONLINE_RESULT", 1); return v; }
@@ -101,6 +122,7 @@ static struct { uint32_t mid; int side, s0, s1; long long frames; OeInfo inf; } 
 static HANDLE g_oe_tie_timer;
 void online_elo_sample(long long real_frames) {        /* rb_rollback.c, once per tick of a rollback match (main thread) */
     if (!online_elo_result_on() || !rbn_online_rb() || (real_frames % 10)) return;
+    oe_set_note(rbn_match_id());
     if (g_oe_tie_pend && g_oe_tie.mid == rbn_match_id() && InterlockedCompareExchange(&g_oe_tie_pend, 0, 1) == 1) {      /* (SSBU_ONLINE_TIE_RESULT) another fight of the tied match: its end decides */
         printf("[elo] match %08x: another fight of the match after the tie (the sudden death): its end decides\n", g_oe_tie.mid); fflush(stdout); }
     for (int i = 0; i < 2; i++) { uint64_t r = oe_info(i); uint32_t v; if (r && oe_read(r + 0xd8, &v, 4) && v < 100) { g_oe_stocks[i] = (int)v; g_oe_seen = 1; } }
@@ -122,9 +144,18 @@ static OeInfo oe_info_now(void) {                     /* (while the session stil
     OeInfo f; memset(&f, 0, sizeof f);
     rbn_result_info(&f.fin_f, &f.fin_ck, &f.ag_f, &f.ag_ck, &f.desyncs, f.chara, &f.stage);
     for (int i = 0; i < 2; i++) if (g_oe_chara[i]) f.chara[i] = g_oe_chara[i];      /* (what this game's match block holds: both players) */
-    if (oe_canon_on()) for (int i = 0; i < 2; i++) {      /* (07/12) the fighter chosen, not the form */
+    if (oe_canon_on() || oe_in_set(rbn_match_id())) for (int i = 0; i < 2; i++) {      /* (07/12) the fighter chosen, not the form */
         uint64_t c = online_mastery_canon_chara(f.chara[i]);
         if (c != f.chara[i]) { printf("[elo] RESULT: player %d's fighter %016llx -> %016llx (the fighter chosen, SSBU_ONLINE_RESULT_FIGHTER)\n", i + 1, (unsigned long long)f.chara[i], (unsigned long long)c); f.chara[i] = c; } }
+    if (oe_in_set(rbn_match_id())) {                   /* (Ranked sets) the fighters of a set stay: one that was not read is the set's; one that differs is said as it is, the lobby has that fight played again */
+        static unsigned set; static uint64_t first[2]; int me = rbn_local_player() & 1;      /* first: [0] this player's */
+        if (set != g_oe_sm.m.id) { set = g_oe_sm.m.id; first[0] = first[1] = 0; }
+        for (int i = 0; i < 2; i++) {
+            uint64_t *w = &first[i != me];
+            if ((f.chara[i] >> 56) != 0xc1) { if (*w) f.chara[i] = *w; }
+            else if (!*w) *w = f.chara[i];
+            else if (*w != f.chara[i]) printf("[elo] RESULT: player %d's fighter %016llx is not the set's %016llx\n", i + 1, (unsigned long long)f.chara[i], (unsigned long long)*w);
+        } }
     if (oe_rule_hash_on()) f.rh_have = ranked_rule_last(&f.rh, &f.rh_flags);      /* (0.2.78) */
     return f;
 }
@@ -140,7 +171,12 @@ static void oe_send(uint32_t mid, int side, int winner, int end, int s0, int s1,
     for (int k = 7; k >= 0; k--) *q++ = (uint8_t)(gid >> (8 * k));
     *q++ = (uint8_t)side; *q++ = (uint8_t)winner; *q++ = (uint8_t)end;
     *q++ = (uint8_t)(s0 < 0 ? 0 : s0); *q++ = (uint8_t)(s1 < 0 ? 0 : s1);
-    *q++ = 0; *q++ = 0; *q++ = 0; *q++ = 0;           /* (damage: not read; the referee does not use it) */
+    int dmg[2] = {0, 0};                               /* (damage: not read; the referee does not use it) */
+    if (end == 2 && oe_in_set(mid)) {                  /* (Ranked sets) ... but a set's lobby does: on equal stocks at the time limit the lower damage wins */
+        if (!rbn_clock_damage(dmg)) { dmg[0] = dmg[1] = 0; printf("[elo] match %08x: the damage at the time limit is not known: none said (equal stocks: a draw)\n", mid); }
+        else printf("[elo] match %08x: at the time limit player 1 has %d%%, player 2 %d%%\n", mid, dmg[0], dmg[1]);
+    }
+    for (int i = 0; i < 2; i++) { *q++ = (uint8_t)(dmg[i] >> 8); *q++ = (uint8_t)dmg[i]; }
     uint32_t w32[4] = {fin_f, fin_ck, ag_f, ag_ck};
     for (int i = 0; i < 4; i++) for (int k = 3; k >= 0; k--) *q++ = (uint8_t)(w32[i] >> (8 * k));
     *q++ = (uint8_t)(desyncs > 65535 ? 0xFF : desyncs >> 8); *q++ = (uint8_t)(desyncs > 65535 ? 0xFF : desyncs);
@@ -162,7 +198,11 @@ static void oe_send(uint32_t mid, int side, int winner, int end, int s0, int s1,
     printf("[elo] match %08x over after %lld frames: stocks %d / %d -> winner %s (end %d), this game is player %d; final frame %u, checksums agreed up to %u, desyncs %d%s: RESULT to the lobby\n",
            mid, real_frames, s0, s1, winner == 0 ? "player 1" : winner == 1 ? "player 2" : "none", end, side + 1, fin_f, ag_f, desyncs, rh);
     fflush(stdout);
+    if (oe_in_set(mid) && oe_set_side(mid) < 0) { LONG n = g_oe_sides_n; g_oe_sides[n & 7].mid = mid; g_oe_sides[n & 7].side = side; InterlockedExchange(&g_oe_sides_n, n + 1); }
     net_ranked_result(b, (int)(q - b), gid);
+    if (oe_in_set(mid)) {                              /* (Ranked sets) what follows this fight: the next game's page, or the results of the set's last */
+        int w = winner == 0xFF && end == 2 && dmg[0] != dmg[1] ? dmg[1] < dmg[0] : winner;      /* (equal stocks at the time limit: the lobby decides by the damage) */
+        set_flow_end(w == 0xFF ? -1 : w == side, end == 3); }
 }
 /* (25/11) SSBU_ONLINE_TIE_RESULT (default 1; 0 = as 0.2.73): a tie at the time limit waited for "the sudden death that follows" and sent
  * nothing, but the game's own Online mode plays no sudden death here (field log: "waiting for the sudden death", then the next match):
@@ -192,6 +232,7 @@ void online_elo_prep_void(long long real_frames) {
     if (!online_elo_result_on()) { fflush(stdout); return; }
     uint32_t mid = rbn_match_id(); int side = rbn_local_player() & 1;
     if (!mid) return;
+    oe_set_note(mid);
     const char *txt = ""; uint32_t d = rbn_prep_diff(&txt);
     OeInfo inf = oe_info_now();
     g_oe_pm_have = 1; g_oe_pm_diff = (uint16_t)d;
@@ -203,6 +244,7 @@ int online_elo_peer_gone(long long real_frames) {
     if (!online_elo_result_on() || !online_rb_on() || !rbn_online_rb()) return 0;
     uint32_t mid = rbn_match_id(); int side = rbn_local_player() & 1, other = 1 - side;
     if (!mid) return 0;
+    oe_set_note(mid);
     int st[2] = {g_oe_stocks[0], g_oe_stocks[1]};
     for (int i = 0; i < 2; i++) { uint64_t r = oe_info(i); uint32_t v; if (r && oe_read(r + 0xd8, &v, 4) && v < 100) st[i] = (int)v; }
     {   uint64_t r = oe_info(other); uint32_t v;      /* one stock left for the silent game's fighter: its walk off the stage ends the fight */
@@ -220,6 +262,8 @@ void online_elo_fight_end(long long real_frames) {     /* rb_rollback.c rbg_figh
         if (last[0] >= 0 && last[1] >= 0) { g_oe_stocks[0] = last[0]; g_oe_stocks[1] = last[1]; g_oe_seen = 1; } }
     uint32_t mid = rbn_match_id(); int side = rbn_local_player() & 1;
     if (!mid) { g_oe_seen = 0; return; }
+    oe_set_note(mid);
+    int in_set = oe_in_set(mid), limit = in_set ? g_oe_sm.m.seconds * 60 : OE_TIME_FRAMES;      /* (Ranked sets) this game's own time limit */
     int s0 = g_oe_stocks[0], s1 = g_oe_stocks[1], winner = 0xFF, end = 4;
     if (g_oe_gone_mid && g_oe_gone_mid == mid) {      /* (SSBU_ONLINE_PEER_GONE_S) the other game went silent: the same claim again */
         g_oe_gone_mid = 0;
@@ -232,8 +276,9 @@ void online_elo_fight_end(long long real_frames) {     /* rb_rollback.c rbg_figh
     if (g_oe_seen && s0 >= 0 && s1 >= 0) {
         if (s0 == 0 && s1 > 0) { winner = 1; end = 1; }
         else if (s1 == 0 && s0 > 0) { winner = 0; end = 1; }
-        else if (s0 > 0 && s1 > 0 && real_frames >= OE_TIME_FRAMES - 120) {
+        else if (s0 > 0 && s1 > 0 && real_frames >= limit - 120) {
             if (s0 != s1) { winner = s0 > s1 ? 0 : 1; end = 2; }
+            else if (in_set) end = 2;                  /* (Ranked sets) a tie is the result, at once: the lobby decides by the damage, or has the game played again */
             else if (g_oe_tie_mid != mid) {             /* a tie at the time limit: the sudden death (same match) decides */
                 g_oe_tie_mid = mid; g_oe_seen = 0; g_oe_stocks[0] = g_oe_stocks[1] = -1;
                 printf("[elo] match %08x: a tie at the time limit (%d stocks each): waiting for the sudden death\n", mid, s0); fflush(stdout);
@@ -256,6 +301,7 @@ void online_elo_fight_end(long long real_frames) {     /* rb_rollback.c rbg_figh
 
 /* ---------------------------------------------------------------- phase 1: the notice (net_relay.c's receive thread) */
 int online_elo_side_of(uint64_t gid) {                 /* (22/11) this game's side of a verdict's match (online_mastery.c too) */
+    int of_set = oe_set_side((uint32_t)gid); if (of_set >= 0) return of_set;      /* (Ranked sets) */
     int side = (int)g_oe_last_side; if (side < 0 || (uint32_t)g_oe_last_mid != (uint32_t)gid) side = rbn_local_player() & 1;
     return side;
 }
@@ -263,14 +309,15 @@ static const char *const OE_TIER[] = {"Unranked", "Bronze", "Silver", "Gold", "P
 /* v: verdict (1 recorded, 2 forfeit, 3 no contest, 4 void), text: the lobby's reason; el: the "EL" block (NULL without one) */
 void online_elo_verdict(uint64_t gid, int v, int winner, int reason, const char *text, const uint8_t *el, int el_n) {
     if ((gid & 0xFFFF000000000000ull) != OE_TAG) return;
-    int side = (int)g_oe_last_side; if (side < 0 || (uint32_t)g_oe_last_mid != (uint32_t)gid) side = rbn_local_player() & 1;
+    int side = online_elo_side_of(gid), of_set = oe_set_side((uint32_t)gid) >= 0;
     char t[300]; t[0] = 0;
     if (el && el_n >= 4 + 2 * 34 && el[0] == 'E' && el[1] == 'L') {
         int flags = el[3]; const uint8_t *p = el + 4 + 34 * side;
         int before = p[0] << 8 | p[1], after = p[2] << 8 | p[3], delta = (int)(int16_t)(p[4] << 8 | p[5]), games = p[6] << 8 | p[7], tier = p[8], place = p[9];
         char name[25]; memcpy(name, p + 10, 24); name[24] = 0;
         char tn[32]; if (tier == 0) snprintf(tn, sizeof tn, "Unranked %d/%d", games < place ? games : place, place); else snprintf(tn, sizeof tn, "%s", tier < 8 ? OE_TIER[tier] : "?");
-        if (flags & 8) snprintf(t, sizeof t, "%s: elo not changed (%s)", v == 1 || v == 2 ? "Recorded" : "Not recorded", text && *text ? text : "no elo for this match");
+        if (flags & 8 && of_set && text && *text) snprintf(t, sizeof t, "%s", text);      /* (Ranked sets) "The rating changes at the end of the set" */
+        else if (flags & 8) snprintf(t, sizeof t, "%s: elo not changed (%s)", v == 1 || v == 2 ? "Recorded" : "Not recorded", text && *text ? text : "no elo for this match");
         else if (flags & 4) snprintf(t, sizeof t, "%s   %d   (no change: 3 rated matches with this player in 24 h)   %s", name, before, tn);
         else snprintf(t, sizeof t, "%s   %d -> %d   (%+d)   %s%s", name, before, after, delta, tn, flags & 2 ? "" : "   (provisional)");
         printf("[elo] VERDICT %d for match %08x: %s (flags %x)\n", v, (unsigned)gid, t, flags); fflush(stdout);
@@ -329,7 +376,7 @@ int online_elo_panel_delta(int v, int *delta) {
 }
 static uint32_t oe_panel_number(uint32_t r) {           /* the rating the panel asks for -> the number shown */
     if (!oe_ui_db_on()) return r;
-    oe_lock(); int v = oep_fixed(&g_oe_pan, (int)r); LeaveCriticalSection(&g_oe_cs);
+    oe_lock(); int v = oep_shown(&g_oe_pan, (int)r); LeaveCriticalSection(&g_oe_cs);
     if ((uint32_t)v != r) { static int n; if (n++ < 12) { printf("[elo] the results panel: the game's %u shown as the database's %d (SSBU_ONLINE_ELO_UI_DB)\n", r, v); fflush(stdout); } }
     return (uint32_t)v;
 }
@@ -379,7 +426,7 @@ static void oe_upd_hook(Ctx *c, void *user) {
     int nv = old + oe_round(oe_k(games, old) * (s - e)); if (nv < 100) nv = 100;
     wr32(pr, (uint32_t)nv); wr32(pt, (uint32_t)nv); if (pd) wr32(pd, (uint32_t)(dev >= 200 ? dev + 1 : dev));
     if (!provisional && oe_ui_db_on()) {               /* (SSBU_ONLINE_ELO_UI_DB) this match's end values, per member */
-        oe_lock(); int made = oep_game(&g_oe_pan, (uint32_t)g_oe_last_mid, old, nv); LeaveCriticalSection(&g_oe_cs);
+        oe_lock(); g_oe_pan.held = oe_set_side((uint32_t)g_oe_last_mid) >= 0; int made = oep_game(&g_oe_pan, (uint32_t)g_oe_last_mid, old, nv); LeaveCriticalSection(&g_oe_cs);
         if (made) { printf("[elo] the results panel: %d number(s) shown as the database's (SSBU_ONLINE_ELO_UI_DB)\n", made); fflush(stdout); }
     }
     if (g_oe_upd_n++ < 20) { printf("[elo] the game's rating update (%s): %d vs %d, %d rated games, score %d: %d (its own Glicko %d) (SSBU_ONLINE_ELO_UI)\n",
