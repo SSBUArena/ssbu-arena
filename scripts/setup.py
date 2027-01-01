@@ -372,8 +372,10 @@ class Ctx:
             # 1500 characters: seen on a test install 2026-12-09, the retry did not start
             keep = [l for l in tail[:-1500].splitlines() if any(k in l for k in KEEP_MARKS)]
             why = next((l.strip() for l in reversed(tail.splitlines()) if l.strip()), 'it said nothing')      # (30/12) the reason on the first line: the launcher's error keeps that one
-            raise Fail('%s failed (exit %s) after %s: %s; see %s\n%s%s' % (' '.join(argv[:3]), p.returncode, fmt(time.time() - t0), why[:200], path,
+            e = Fail('%s failed (exit %s) after %s: %s; see %s\n%s%s' % (' '.join(argv[:3]), p.returncode, fmt(time.time() - t0), why[:200], path,
                                                                      ''.join(l + '\n' for l in keep[-8:]), tail[-1500:]))
+            e.code = p.returncode
+            raise e
         return tail
 
 
@@ -1786,7 +1788,7 @@ def _step_check(cx, folders):
         run_others()
     for name, var, pick, out in others:
         if name == 'pad' and isinstance(out, Fail):
-            say(pad_warning('hung and was stopped' if isinstance(out, TimedOut) else 'did not pass (%s)' % str(out).splitlines()[0]))
+            say(pad_warning('hung and was stopped' if isinstance(out, TimedOut) else 'did not pass (exit code %s)' % getattr(out, 'code', '?')))
             continue
         if isinstance(out, TimedOut):
             say('  WARNING: %s hung and was stopped (%s)' % (var, out))
