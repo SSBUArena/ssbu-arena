@@ -19,7 +19,7 @@ static volatile LONG slices_dir, slices_tap;
 static volatile LONG64 slices_at;
 static u32 ticks;
 static SetSteps now;
-static int out, point, held, moved;      /* moved: the game's hand was sent on, which is what is heard */
+static int out, point, held, moved, up = 1;      /* moved: the game's hand was sent on, which is what is heard */
 int set_board_point(void) { return point; }
 int set_between_held(void) { return held; }
 int set_page_slices(void) { return 1; }
@@ -38,7 +38,7 @@ static void go(const char *say, int keys, int frames) {
         slices_frame(&c, 0);
         if (b) printf("LEFT TO THE GAME ");
     }
-    printf("%%s %%d %%d\n", say, slice.stage, moved);
+    printf("%%s %%d %%d %%d\n", say, slice.stage, moved, set_hand_put());
 }
 int main(void) {
     enum { LEFT = 1 << 12, RIGHT = 1 << 14 };
@@ -59,12 +59,12 @@ int main(void) {
 @unittest.skipUnless(HAVE, 'no clang')
 class Cursor(unittest.TestCase):
     def test_still_while_the_point_is_awarded(self):
-        body = region('hle_set_select.c', 'enum { SLICE_WAIT', 'static void picture(') + cut('hle_set_select.c', 'void set_slices_pad(') + cut('hle_set_select.c', 'static int slices_frame(')
+        body = region('hle_set_select.c', 'enum { SLICE_WAIT', 'static void picture(') + cut('hle_set_select.c', 'void set_slices_pad(') + region('hle_set_select.c', 'static int hand_put;', 'static int slices_frame(') + cut('hle_set_select.c', 'static int slices_frame(')
         got = [line.split() for line in run(CODE % body)[0].splitlines()]
-        self.assertEqual(got[0], ['held', '0', '1'])      # (it is put on the first open stage, before the page is up)
-        for name, stage, moved in got[1:10]:
-            self.assertEqual((stage, moved), ('0', '0'), name)
-        self.assertEqual(got[10], ['right', '1', '1'])
+        self.assertEqual(got[0], ['held', '0', '1', '1'])      # (it is put on the first open stage, before the page is up)
+        for name, stage, moved, put in got[1:10]:
+            self.assertEqual((stage, moved, put), ('0', '0', '1'), name)     # (put there: its sound is left out)
+        self.assertEqual(got[10], ['right', '1', '1', '0'])      # (a press: heard)
         self.assertGreater(int(got[11][1]), 1)            # (held down it goes on)
 
 

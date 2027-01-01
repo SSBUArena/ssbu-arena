@@ -861,11 +861,15 @@ void set_slices_pad(u32 id, u64 *buttons, i32 *lx, i32 *ly) {
     *buttons &= ~(u64)(LEFT | UP | RIGHT | DOWN);
     *lx = *ly = 0;
 }
+static int hand_put;            /* the last stage it went to was not a press: it was put there while the point, or the picture before the page, was up */
+int set_hand_put(void) { return up && hand_put; }
 static int slices_frame(Cpu *c, u64 ui) {   /* the tile of the stage it is on, -1 */
     int dir = (int)slices_dir, tap = (int)InterlockedExchange(&slices_tap, 0);
-    if (set_board_point() || set_between_held()) dir = tap = 0;   /* (the point for the game before has the page, and its sounds, to itself: what is held goes on with a new press) */
+    int quiet = set_board_point() || set_between_held();
+    if (quiet) dir = tap = 0;   /* (the point for the game before has the page, and its sounds, to itself: what is held goes on with a new press) */
     InterlockedExchange64(&slices_at, (LONG64)GetTickCount64());
     if (now.can_act && !out && rs_marking(now.phase) && slice_frame(dir, tap, now.allowed)) {
+        hand_put = quiet;      /* (the game has a sound for it, a moment later: hle_set_between.c leaves it out) */
         int tile = stage_tile(ui, slice.stage);
         if (tile >= 0) {   /* (the game's hand and big picture go with it, unseen) */
             Cpu saved = *c;
@@ -1103,7 +1107,7 @@ HLE_WRAP(71023108b0) {
         sound_no = point_heard = first_late = first_came = 0;
         memset(&first_same, 0, sizeof first_same);
         memset(&out_step, 0, sizeof out_step);
-        slice.stage = -1; slice.dir = 0;
+        slice.stage = -1; slice.dir = hand_put = 0;
         InterlockedExchange(&slices_tap, 0);
         memset(look, 0, sizeof look);
         memset(texts, 0, sizeof texts);

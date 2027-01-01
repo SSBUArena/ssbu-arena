@@ -24,7 +24,8 @@
  *
  * The card's own sounds are left out while the versus screen (gpu_set_versus.h) covers it: they go with what the card shows.
  *   main+0x3313970 (the menus' sounds, the name's hash40, a kind) = may this sound be played; the card asks before each of its
- *                  five (main+0x1eec30c to 0x1eecfd0), and goes on without where the answer is no
+ *                  five (main+0x1eec30c to 0x1eecfd0), and goes on without where the answer is no. The stage select asks as
+ *                  well: its cursor is silent when it is put on a stage without a press, as the point for the game before comes up
  */
 #include "os_port.h"
 #include "net_set.h"
@@ -32,6 +33,7 @@
 #include "set_flow.h"
 
 #define OWNER_WAIT_MS 4000
+int set_hand_put(void);      /* (hle_set_select.c) 1: the stage page is up, and its cursor is where it was put before this player could move it */
 int set_leave_wait(void);    /* (hle_set_select.c) 1: this game owns the room and the other player is still in it */
 
 #define PANEL(i)      (GA(0x7105307798ull) + 0x1c8ull * (u64)(i))
@@ -96,6 +98,13 @@ HLE_WRAP(7103313970) {
             c->x[0] = 0;
             return;
         }
+    }
+    static u64 cursor;
+    if (!cursor) cursor = fight_hash40("se_system_cursor");
+    if ((c->x[1] & 0xffffffffffull) == cursor && set_hand_put()) {   /* (the point for the game before is heard alone) */
+        os_log("[set] stage select: the cursor's sound left out: no press moved it\n");
+        c->x[0] = 0;
+        return;
     }
     f_7103313970_orig(c);
 }

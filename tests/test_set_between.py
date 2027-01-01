@@ -78,6 +78,7 @@ int set_ending_due(void) { return closed ? page : page < 0 ? -1 : 0; }
 int set_end_page(void) { printf("end-page "); return 1; }
 void set_select_early(void) { early++; }
 int set_versus_takes(void) { return versus; }
+static int hand_put; int set_hand_put(void) { return hand_put; }
 int set_leave_wait(void) { return owns && now_ms < clears_at; }
 void hle_wrap_710150e5f0(Cpu *); void hle_wrap_7102318d30(Cpu *); void hle_wrap_71016ad190(Cpu *); void hle_wrap_71015792f0(Cpu *); void hle_wrap_71016aced0(Cpu *);
 void hle_wrap_7103313970(Cpu *); void f_7103313970_orig(Cpu *c) { c->x[0] = 1; } void hle_wrap_71032e5e10(Cpu *); void hle_wrap_7103290ba0(Cpu *); void hle_wrap_710147f960(Cpu *); void hle_wrap_710147f480(Cpu *);
@@ -134,6 +135,7 @@ int main(void) {
         } else if (sscanf(line, "words %d", &a) == 1) { st64(0x71052c2950ull, a); hle_wrap_71016ad190(&c); printf("."); }
         else if (sscanf(line, "tie %d", &a) == 1) { now_ms += 60000; c.x[0] = a; hle_wrap_71015792f0(&c); printf("%d", (int)c.x[0]); }
         else if (sscanf(line, "sound %d %s", &versus, word) == 2) { c.x[0] = 7; c.x[1] = fight_hash40(word) | 0x110000000000ull; hle_wrap_7103313970(&c); printf("%d", (int)c.x[0]); }
+        else if (sscanf(line, "put %d", &a) == 1) { hand_put = a; continue; }
         else if (sscanf(line, "asks %d", &a) == 1) { asks = a; continue; }
         else if (sscanf(line, "rematch %d %d", &a, &b) == 2) {          /* this game owns the room; the other leaves after so many ms */
             u64 from = now_ms; owns = a; clears_at = now_ms + b; takes = 0;
@@ -301,6 +303,9 @@ class Between(unittest.TestCase):
             ask = f'se_matchup_{name}'
             self.assertEqual(self.play('game 1 0 0', f'sound 2 {ask}', f'sound 1 {ask}', f'sound 0 {ask}', 'other', f'sound 2 {ask}')[1:], ['0', '0', '1', 'fight=0', '1'], name)
         self.assertEqual(self.play('game 1 0 0', 'sound 2 se_system_fixed_l', 'sound 2 se_matchup_winning')[1:], ['1', '1'])
+
+    def test_the_cursor_put_without_a_press_is_silent(self):
+        self.assertEqual(self.play('sound 0 se_system_cursor', 'put 1', 'sound 0 se_system_cursor', 'sound 0 se_system_allbattle_countup', 'put 0', 'sound 0 se_system_cursor'), ['1', '0', '1', '1'])
 
 
 @unittest.skipUnless(HAVE, 'Windows, with clang')
