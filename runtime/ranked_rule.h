@@ -111,6 +111,14 @@ static inline void rr_official(RrPlayed *p) {
     for (int i = 0; i < 3; i++) memcpy(p->copy[i], RR_IMAGE, RR_LEN);
     p->mb_kind = RR_MB_KIND; p->mb_time = RR_MB_TIME; p->mb_stock = RR_MB_STOCK; p->mb_items = RR_MB_ITEMS; p->hazards = RR_HAZ; p->stage_haz = RR_STAGE_HAZ;
 }
+/* (Ranked sets) the rule of a set's game: the official one with the stocks and the seconds the lobby gave for this game. 3 and 420 are the
+ * official rule itself; a drawn game is played again with 1 and 180 (hash 03edd9e7: the lobby computes the same) */
+static inline void rr_set_block(uint8_t b[RR_LEN], int stocks, int time_s) { b[RR_TIME] = (uint8_t)time_s; b[RR_TIME + 1] = (uint8_t)(time_s >> 8); b[RR_STOCK] = (uint8_t)stocks; }
+static inline void rr_set(RrPlayed *p, int stocks, int time_s) {
+    rr_official(p);
+    for (int i = 0; i < 3; i++) rr_set_block(p->copy[i], stocks, time_s);
+    p->mb_time = (uint32_t)time_s * 60u; p->mb_stock = (uint32_t)stocks;
+}
 static inline uint32_t rr_official_hash(void) { RrPlayed p; memset(&p, 0, sizeof p); rr_official(&p); return rr_hash(&p); }
 /* the official hash, pinned (tests/test_ranked_rule.c checks rr_official_hash() == this; arena-server lobby.conf ranked_rule_hash) */
 #define RR_OFFICIAL_HASH 0xed6b277eu    /* (rr_official_hash() of RR_IMAGE, RR_VERSION 2; RR_VERSION 1 of 0.2.78 .. 0.2.83 was 0xedc75c77) */

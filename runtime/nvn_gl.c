@@ -5013,6 +5013,25 @@ long long nvn_vk_presents(void);                       /* nvn_vk_draw.c */
 int nvn_front_osk_ready(void) { return g_vk != 0; }
 void nvn_front_osk_redraw(void) { if (g_vk) gl_post(nvn_vk_osk_redraw_job, NULL, 0); }
 long long nvn_front_presents(void) { return g_vk ? nvn_vk_presents() : 0; }
+/* (Ranked sets, gpu_set.h) the last frame presented again, as under the keyboard; 0: the OpenGL path has no such thing */
+long nvn_vk_redraws(void);                             /* nvn_vk_draw.c */
+static void present_again(void) {                      /* one at a time: the next is posted once the last has been drawn, so that none pile up */
+    static volatile LONG wants, before;
+    if (wants && nvn_vk_redraws() == before) return;
+    before = nvn_vk_redraws(); wants = 1;
+    nvn_front_osk_redraw();
+}
+int gfx_present_again(void) { if (!g_vk) return 0; present_again(); return 1; }
+/* (display.c, the vsync thread at each tick) while the picture between two games of a set is held and the game presents nothing for 50 ms
+ * (its scene goes or comes), that picture again, so that it goes on getting darker and the page over it moves. */
+int set_between_drawn(void);
+void set_between_tick(void) {
+    static long long seen; static int still;
+    if (!g_vk || !set_between_drawn()) { still = 0; return; }
+    long long n = nvn_front_presents();
+    if (n != seen) { seen = n; still = 0; }
+    if (++still >= 4) present_again();
+}
 /* ---- Track L1 (input latency), early present. The game submits the commands of a frame's picture BEFORE it waits for the
  * window texture (nvnSyncWait on the acquire sync = display_wait_refresh), then reads the pad, runs that frame's logic and
  * only then calls nvnQueuePresentTexture for the picture it had finished before the wait (measured: tests\logs\vk13_l1t_*,

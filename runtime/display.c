@@ -26,6 +26,7 @@ static HICON g_icon_small, g_icon_big;                /* Arena's multi-resolutio
 #endif
 static volatile LONG g_ready;
 static volatile LONG64 g_frames;
+uint64_t present_frames(void) { return (uint64_t)g_frames; }      /* (Ranked sets, os_port.h) the pictures shown so far */
 static int title_stats(void) {
     const char *stats = getenv("SSBU_TITLE_STATS");
     return gfx_options()->overlay || (stats && atoi(stats));
@@ -583,6 +584,7 @@ static DWORD WINAPI close_watchdog(LPVOID arg) {
     Sleep(4000);
     display_exit_wait_cache();
     printf("\nwindow closed but the game did not end within 4 s: ended now\n");
+    { void net_closing(void); net_closing(); }              /* (Ranked sets) */
     { void log_drain(void); log_drain(); }
     TerminateProcess(GetCurrentProcess(), 0);
     return 0;
@@ -1031,6 +1033,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
             InterlockedExchange64(&g_vsync_n, n);
             ReleaseSRWLockExclusive(&g_vsync_lock);
             { LONG64 dt = g_defer_target; if (dt && !(dt & TQ_FLAG) && n >= dt) nvn_front_post_present_flush(); }      /* session 14: the frame kept for this tick goes to the window now */
+            { void set_between_tick(void); set_between_tick(); }      /* (Ranked sets, nvn_gl.c) returns at once unless the picture between two games is held */
             WakeAllConditionVariable(&g_vsync_cv);
             vsync_test_key();
         }

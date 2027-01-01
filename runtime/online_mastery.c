@@ -514,6 +514,21 @@ void online_mastery_fighter_verdict(uint64_t chara, int fam, const char *label, 
     InterlockedExchange(&g_rkf_file, 1);
     printf("[mastery] ranked %s: %d (%d rated games), emblem %d, peak %d (emblem %d)\n", k, e.rating, e.games, e.emb, e.peak, e.pemb); fflush(stdout);
 }
+/* (Ranked sets, net_relay.c) the lobby's own ratings, as the launcher's copy has them: a set is rated by the lobby, and one that ended
+ * without a fight has no VERDICT. count u8, then 11 bytes each: ui_chara's low 40 bits, rating u16, rated sets u16, tier u8, placement u8 */
+void online_mastery_ratings(const uint8_t *p, int n) {
+    int count = n > 0 ? p[0] : 0;
+    if (n < 1 + 11 * count) return;
+    for (const uint8_t *q = p + 1; count-- > 0; q += 11) {
+        uint64_t ch = 0xc1; RkFighter e;
+        for (int i = 0; i < 2; i++) ch <<= 8;
+        for (int i = 0; i < 5; i++) ch = ch << 8 | q[i];
+        int rating = q[5] << 8 | q[6], games = q[7] << 8 | q[8];
+        const char *k = ms_key_of_chara(ch);
+        if (!k || (rkf_get(k, &e) && e.rating == rating && e.games == games)) continue;      /* (said again) */
+        online_mastery_fighter_verdict(ch, q[9], q[9] == 7 ? "Grandmaster" : "", games, q[10], rating);
+    }
+}
 static ImportFn g_ms_orig_icon2;
 static void ms_icon_hook(Ctx *c, void *user) {             /* 0x7101a1bc20 */
     (void)user;

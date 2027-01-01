@@ -14,6 +14,10 @@
  * Frames: the ring's base capture (the first safe point of the fight) is frame 0; real pass n is frame n.
  * No game content in this file. SPDX-License-Identifier: GPL-3.0-or-later */
 #include "rb.h"
+#include "ranked_sets.h"                                /* the switch; gpu_set.h: */
+void set_fight_on(int on), set_versus_end(const char *why), set_other_left(void), os_fight_waits(long long silent_ms, int stands), rbn_quit_set_left(int left); int os_fight_left(void);
+#include "set_walk.h"
+int rb_set_conduct(void);                               /* (Ranked sets, set_flow.h) the match set up last is a set's, however it ended */
 int rbn_on(void); void rbn_init(void); void rbn_start(long long f0); int rbn_started(void); int rbn_local_player(void); int rbn_ahead(void);
 void rbn_local_pad(long long f, RbPad now); RbPad rbn_pad(int player, long long f);
 void rbn_drain(long long cur); int rbn_take_mismatch(void); long long rbn_confirmed(void); int rbn_peer_gone(void);
@@ -1019,12 +1023,19 @@ static void rbg_peer_gone_check(long long i) {
     if (g_rbg_pg || g_rbg_in_match != 1 || !rbg_peer_gone_s()) return;
     int online_rb_on(void); long long rbn_peer_pads_silent_ms(void);
     if (!rbn_online_rb() || !online_rb_on()) return;
-    long long ms = rbn_peer_pads_silent_ms();
-    if (ms < (long long)rbg_peer_gone_s() * 1000) return;
+    long long ms = rbn_peer_pads_silent_ms(), most = (long long)rbg_peer_gone_s() * 1000;
+    if (most > 1000 && ms >= 1000 && ranked_sets_on() && os_fight_left()) most = 1000;      /* (Ranked sets) known to be gone: a second of silence is enough */
+    if (ms < most) return;
     g_rbg_pg = 1; g_rbg_pg_t0 = now_ms();
     LOG("r1: RB NET: no pads from the other game for %.1f s at frame %lld (real frames %lld): the match is over for it (SSBU_ONLINE_PEER_GONE_S %d): RESULT \"the other game went silent\", its fighter leaves the stage\n",
         ms / 1000.0, i, g_rbg_real, rbg_peer_gone_s());
     { int online_elo_peer_gone(long long real_frames); online_elo_peer_gone(g_rbg_real); }
+    if (ranked_sets_on()) { set_other_left(); rbn_quit_set_left(1); }
+}
+/* (Ranked sets) the plate and the window over a fight whose other player is silent; stands: called from the wait for their pads */
+static void rbg_set_waits(int stands) {
+    long long rbn_peer_pads_silent_ms(void);
+    if (ranked_sets_on() && g_rbg_in_match == 1 && g_ra_phase != 2) os_fight_waits(g_rbg_pg ? -1 : rbn_peer_pads_silent_ms(), stands);
 }
 /* (0.2.83, rb_net.c RBH_PREP_OFF) the prep check of the game's Online match (A3) failed: this match is NOT played. No rollback and no
  * pads from here (the lobby never sees it start: it voids it, no strike; the RESULT "PM" block says why), the ring's base let go at the
@@ -1132,6 +1143,7 @@ static void rbg_step_body(Ctx *c) {
         }
         if (g_rbg_wdfix) g_ra_wd_pause = 1;
         g_rbg_in_match = 1;
+        if (ranked_sets_on()) { set_fight_on(1); rbn_quit_set_left(0); }
         { void ranked_rule_match_start(void); ranked_rule_match_start(); }      /* (0.2.78, ranked_rule.c) a ranked match: the hash of the rule played (read only) */
         {   int rbg_squad_active(void); uint8_t mm = rd8(GA(0x71052c41b0ULL));      /* (rb-8ms 13/11, OpenSmash survey 2 N2) the match block's melee mode at the base state: 0 = local versus (rollback's way) */
             LOG("r1: RB NET: base state: melee mode (match block + 0) %u%s%s\n", mm, rbg_squad_active() ? " (a squad match)" : "", mm ? " - NOT the local versus mode the rollback expects" : ""); }
@@ -1372,6 +1384,7 @@ static void rbg_step_body(Ctx *c) {
                     menu_popup(it ? "Partita non pi\xc3\xb9 in comune" : "No longer the same match", it ? "L'altro giocatore non \xc3\xa8 pi\xc3\xb9 in questa partita. Qui va avanti da sola." : "The other player is no longer in this match. It goes on alone here."); }
                 break; } }
         if (!stalled) { stalled = 1; ts = now_ms(); g_rbg_stalls++; r1_ring_let_go(); }
+        rbg_set_waits(1);
         {   /* while waiting: our newest pads again every 50 ms (a lost datagram must not leave both games waiting), a line every 2 s */
             static double last_tx, last_log; double now = now_ms();
             if (now - last_tx >= 50) { last_tx = now; rbn_resend(); }
@@ -1393,7 +1406,9 @@ static void rbg_step_body(Ctx *c) {
     }
     r1_ring_let_go();
     rbg_peer_gone_check(i);                             /* (SSBU_ONLINE_PEER_GONE_S) a ranked match whose other game went silent */
+    rbg_set_waits(0);
     rbn_finalize(g_rbg_pend > 0 && g_rbg_pend - 1 < i ? g_rbg_pend - 1 : i);      /* (R3 pub1) a refused load: its frames are not final yet */
+    if (ranked_sets_on() && g_rbg_in_match == 1) { void rbn_set_idle(long long cur); rbn_set_idle(i); }
     {   void online_elo_sample(long long real_frames); online_elo_sample(g_rbg_real); }      /* (0.2.53) the fighters' stocks, read only: the ranked result */
     {   void room_mastery_sample(long long real_frames); room_mastery_sample(g_rbg_real); }      /* (0.2.58) the same, a room's match: its mastery RESULT (room_mastery.c) */
     if (g_rbg_gc_late < 0) { const char *e = getenv("SSBU_RB_GC_LATE"); g_rbg_gc_late = !(e && e[0] == '0'); }
@@ -1583,6 +1598,19 @@ static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
         {   static double next_note, seen_t0; static int given_back; static double leave_ms = -1; extern void menu_notice(const char *text); const char *rbn_hs_why(void);
             if (leave_ms < 0) { const char *e = getenv("SSBU_RB_NET_LEAVE_MS"); leave_ms = e && atof(e) > 0 ? atof(e) : 60000.0; }
             if (seen_t0 != g_rbg_quit_t0) { seen_t0 = g_rbg_quit_t0; next_note = 0; given_back = 0; }
+            if (rb_set_conduct()) {                    /* (Ranked sets) dash and jump off the stage, pause + L + R + A for the last 10 s of the 60; set_walk.h */
+                if (el >= leave_ms) {
+                    if (!given_back) { given_back = 1; LOG("r1: RB NET: the set's match that was not agreed did not end by itself in %.0f s: the controls are the player's again\n", leave_ms / 1000.0);
+                        menu_notice("The set goes on: this game is played again.\nIt did not end by itself: go off the stage to end it."); }
+                    return;
+                }
+                if (el >= 20000 && el >= next_note) {   /* (until then rb_net.c set_not_begun's window says it; Arena's own words here, "does not count", would be of a match alone) */
+                    next_note = el + 500;
+                    menu_notice("The set goes on: this game is played again.\nLeaving this one: player 1 goes off the stage by itself."); }
+                if (el < leave_ms - 10000) { if (id == 0) stick = set_walk((long long)el, &bb); }
+                else if (id == 0) { long long t = (long long)(el - (leave_ms - 10000)) % 4000; if (t >= 300 && t < 450) bb = 1ull << 10; else if (t >= 1200 && t < 3600) bb = (1ull << 6) | (1ull << 7) | 1ull; }
+                *b = bb; *lx = stick; *ly = *rx = *ry = 0; return;
+            }
             if (el >= leave_ms) {
                 if (!given_back) { given_back = 1; LOG("r1: RB NET: the match that was not agreed did not end by itself in %.0f s: the controls are the player's again\n", leave_ms / 1000.0);
                     char t[400]; snprintf(t, sizeof t, "No online match (%s).\nThis game could not leave the match by itself: the controls are yours again.\nTo quit: press + (pause), then hold L + R + A.", rbn_hs_why()); menu_notice(t); }
@@ -1614,6 +1642,7 @@ static void rbg_pad(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry) {
     if (g_rbg_pg && id == 1 - (rbn_local_player() & 1)) {      /* (SSBU_ONLINE_PEER_GONE_S) the silent game's fighter walks off the stage */
         long long t = (long long)(now_ms() - g_rbg_pg_t0) / 12000;
         *b = 0; *lx = t & 1 ? 32767 : -32767; *ly = *rx = *ry = 0;
+        if (rb_set_conduct()) *lx = set_walk((long long)(now_ms() - g_rbg_pg_t0), b);
     }
 }
 /* (0.2.96) a real pass ended and the game never read port 1 in it: this frame has no pad of this game's player (nnhid.c port1_is_player
@@ -1678,6 +1707,7 @@ static void rbg_fight_off(void) {
     LOG("r1: RB NET report: holds that waited for the font job %lld, count reset %lld; H1 waits for it %lld (%.3f ms each)\n", g_fontwait_n, g_fontwait_reset, g_fontwait_h1, g_fontwait_h1 ? g_fontwait_h1_ms / (double)g_fontwait_h1 : 0.0);
     if (g_fd_on > 0) LOG("r1: FONTDIAG: font job runs %lld, in progress at loads %lld, at the idle collector %lld, at other safe points %lld; list broken %lld times\n", g_fd_runs, g_fd_atload, g_fd_atgc, g_fd_atcap, g_fd_bad);
     g_rbg_gc_L = 0; g_rbg_gc_frame = -1;
+    if (ranked_sets_on()) { void net_set_idle(int mine, int theirs); set_fight_on(0); net_set_idle(-1, -1); }
     { int was = g_rbg_in_match; g_rbg_in_match = 0; g_rbg_ff_first = -1;
       if (was == 1 || was == 2) g_rbg_held_mid = 0;
       if (was == 1) dfr_flush(); }      /* (0.2.77, SSBU_RB_DCDEFER, r1_state.c) the pages the game gave back in the match: decommitted now */
@@ -1733,6 +1763,11 @@ static void rbg_entrance(Ctx *c) {
     if (g_rbg_in_match || rbn_started() || !rbn_fight_pending() || rbn_match_cancelled() || !rbn_gh_on()) return;
     rbn_gh_announce();
     uint32_t mid = rbn_match_id(); uint64_t seed = rbn_match_seed();
+    if (ranked_sets_on() && mid && seed && g_fh_first_seed == seed) {      /* (its versus screen goes once the entrances run and the game's own card, which is under it, is gone; after 300 frames in any case) */
+        int set_card_there(void);
+        static uint32_t m; static int n;
+        if (m != mid) { m = mid; n = 0; }
+        if (n >= 0 && ++n >= 4 && (!set_card_there() || n >= 300)) { if (n >= 300) printf("[set] versus: the game's card is still there after 300 frames\n"); set_versus_end("the entrances run"); n = -1; } }
     if (!mid || mid == g_rbg_held_mid || !seed || g_fh_first_seed != seed) return;
     g_rbg_held_mid = mid;
     go_trace_mark(1);

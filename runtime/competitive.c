@@ -21,6 +21,7 @@
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "hle_set_select.h"      /* (Ranked sets) ranked_sets_on, set_match */
 #include "menu.h"
 static int g_comp_nopause = -1;
 static int comp_nopause(void) { if (g_comp_nopause < 0) { const char *e = getenv("SSBU_COMP_PAUSE"); g_comp_nopause = !(e && e[0] == '1'); } return g_comp_nopause; }
@@ -55,8 +56,22 @@ static uint64_t comp_h40(const char *s) {
     for (size_t i = 0; i < n; i++) { crc ^= (uint8_t)s[i]; for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1))); }
     return ((uint64_t)n << 32) | (uint32_t)~crc;
 }
+/* (Ranked sets, hle_set_select.h) a set's match is on the stage the two players decided: entry e of the choice gets it, in its
+ * normal form. 0: no set's match, or not one of the 6 (nothing written) */
+static int comp_set_stage(uint32_t e) {
+    const char *key = set_match_stage(); char nm[48]; int k = 0;
+    if (!key) return 0;
+    while (k < 6 && strcmp(key, k_stages[k])) k++;
+    if (k == 6) { printf("competitive: the set's stage \"%s\" is not one of the 6: left alone\n", key); fflush(stdout); return 0; }
+    snprintf(nm, sizeof nm, "ui_stage_%s", key);
+    *(volatile uint64_t *)(uintptr_t)(GA(0x71053097c0ull) + 0x20ull * e) = 0x6900000000000000ull | comp_h40(nm);
+    *(volatile uint32_t *)(uintptr_t)(GA(0x71053097c0ull) + 0x20ull * e + 8) = 0;
+    return 1;
+}
 static void comp_stage(void) {
     uint32_t cur = *(volatile uint32_t *)(uintptr_t)GA(0x7105309968ull);
+    {   uint8_t mm = *(volatile uint8_t *)(uintptr_t)GA(0x71052c41b0ull);      /* (Ranked sets) the Online match alone, not the waiting stage */
+        if (mm == 14 || mm == 16) comp_set_stage(cur < 3 ? cur : 0); }
     for (uint32_t e = 0; e < 3; e++) {
         volatile uint64_t *id = (volatile uint64_t *)(uintptr_t)(GA(0x71053097c0ull) + 0x20ull * e);
         uint64_t h = *id & 0xffffffffffull;
@@ -85,6 +100,7 @@ int comp_online_stage(void) {
     for (int k = 0; k < 6; k++) { snprintf(nm, sizeof nm, "ui_stage_%s", k_stages[k]); if ((was & 0xffffffffffull) == comp_h40(nm)) ok = 1; }
     {   const char *t = getenv("SSBU_TEST_ONLINE_STAGE");      /* (TEST ONLY, 0.2.84) =<one of the 6>: that stage (both games of a test pair) */
         if (t && *t) for (int k = 0; k < 6; k++) if (!strcmp(t, k_stages[k])) { snprintf(nm, sizeof nm, "ui_stage_%s", k_stages[k]); *id = 0x6900000000000000ull | comp_h40(nm); ok = 1; } }
+    if (comp_set_stage(cur)) ok = 1;      /* (Ranked sets) decided by the two players: before all else */
     if (!ok) {
         uint64_t mix = was ^ (uint64_t)cur * 0x9e3779b97f4a7c15ull ^ *(volatile uint64_t *)(uintptr_t)(GA(0x71053097c0ull) + 0x20ull * cur + 0x10);
         mix ^= mix >> 29; mix *= 0xbf58476d1ce4e5b9ull; mix ^= mix >> 32;
@@ -246,7 +262,8 @@ void comp_online_rule_copy(void) {
     if (comp_rr_on()) { ranked_rule_begin("the Online match's set-up", 0, -1, -1); return; }      /* (0.2.78) the whole block, saved and put back by ranked_rule.c */
     volatile uint8_t *r = (volatile uint8_t *)(uintptr_t)GA(k_rules[1]);
     if (!InterlockedExchange(&g_onl_rule_have, 1)) for (int k = 0; k < 8; k++) g_onl_rule_saved[k] = r[0x50 + k];
-    r[RULE_KIND] = 1; *(volatile uint16_t *)(r + RULE_TIME) = 420; r[RULE_STOCK] = 3;
+    SetMatch set; int in_set = set_match(&set);      /* (Ranked sets) this game's own: a drawn game is played again with fewer stocks */
+    r[RULE_KIND] = 1; *(volatile uint16_t *)(r + RULE_TIME) = (uint16_t)(in_set ? set.seconds : 420); r[RULE_STOCK] = (uint8_t)(in_set ? set.stocks : 3);
 }
 static void comp_online_rule_back(void) {
     if (ranked_rule_active()) ranked_rule_end("the main menu");      /* (0.2.78) */
@@ -274,7 +291,8 @@ static int comp_quick_begin(void) {           /* 1 = the quick match starts (the
     const char *net_reject_text(void); char refused[160];
     int game_rb_blocked(void); extern const char *const g_rb_1305_text;
     const char *net_off_why(void);
-    if (net_online() <= 0 && net_off_why()) why = net_off_why();
+    if (ranked_sets_on()) why = "Ranked is played in sets of three games, and they need the game server, which does not answer now. Try again in a minute.";      /* (Ranked sets) never on the classic matchmaking: a single game there would not be a set's */
+    else if (net_online() <= 0 && net_off_why()) why = net_off_why();
     else if (net_online() <= 0) why = "Online play is off. Sign in to your SSBU Arena account in the launcher (Online on), then start the game again.";
     else if (game_rb_blocked()) why = g_rb_1305_text;      /* (issue #6) hostrt.c */
     else if (!rbn_handshake_wanted() || rbn_on() <= 0) why = "Online matches need the rollback netcode: turn Rollback on in the launcher's Online settings, then start the game again.";

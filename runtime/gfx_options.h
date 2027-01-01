@@ -29,6 +29,8 @@ int gfx_runahead(void);                   /* runahead = off 0 | on 1 */
 int gfx_stats_overlay(void);              /* stats_overlay = off 0 | on 1 (menu.cpp, F2) */
 int gfx_menu(void);                       /* menu = off 0 | on 1 (the in-game settings menu, F1) */
 int gfx_volume(void);                     /* volume = auto -1 | 0..100 (the copies a person plays; nnaudio.c) */
+int gfx_ranked_sets(void);                /* ranked_sets = off 0 | on 1 (ranked_sets.c; env SSBU_RANKED_SETS wins) */
+int gfx_ranked_guide_seen(void);          /* ranked_guide = seen: 1 (hle_set_guide.c writes it with gfx_ini_set) */
 const char *gfx_language(void);           /* language = auto "" | a language code of the game (nnmisc.c) */
 void gfx_set_overlay(int on);             /* frame_time_overlay, changed while running */
 int gfx_ini_set(const char *key, const char *value);      /* writes `key = value` into graphics.ini (the line replaced, comments kept; appended when missing); 1 = written */

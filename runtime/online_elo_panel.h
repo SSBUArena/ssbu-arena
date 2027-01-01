@@ -19,11 +19,22 @@ typedef struct {
     uint32_t mid; int n_game, game_old[2], game_new[2];     /* this match: the game's end values (one per member) */
     int db_have, db_before[2], db_after[2];                 /* this match: the database's verdict (it may come first) */
     int n_fix, fix_from[OEP_FIX], fix_to[OEP_FIX];          /* the corrections, newest last (kept across matches of a session) */
+    int held;                                               /* (Ranked sets) 1: this match is a set's game */
 } OePanel;
 
 static int oep_fixed(const OePanel *p, int v) {             /* a value of the game -> the database's */
     for (int i = p->n_fix - 1; i >= 0; i--) if (p->fix_from[i] == v) return p->fix_to[i];
     return v;
+}
+/* the number shown for a value of the game. (Ranked sets) A set's rating moves at the set's end only, and the game knows of no set: until
+ * the lobby's verdict is here the change it worked out itself is not shown (the value before it is) */
+static inline int oep_shown(const OePanel *p, int v) {
+    if (p->held && !p->db_have) {
+        int before = -1;
+        for (int k = 0; k < p->n_game; k++) { if (p->game_old[k] == v) return oep_fixed(p, v); if (p->game_new[k] == v) before = p->game_old[k]; }
+        if (before >= 0) return oep_fixed(p, before);
+    }
+    return oep_fixed(p, v);
 }
 static void oep_match(OePanel *p, uint32_t mid) {           /* a new match: its own values only, the corrections stay */
     if (p->mid != mid) { p->mid = mid; p->n_game = 0; p->db_have = 0; }

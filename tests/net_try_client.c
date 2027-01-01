@@ -4,6 +4,11 @@
  * It sends 10 datagrams of room traffic and 30 rollback pads a second to the other player of the pair (10.13.0.2 <-> 10.13.0.3), and prints a
  * line a second and one RESULT line. Never an address of the internet or of a home. */
 #include "../runtime/net_relay.c"
+#include "../runtime/ranked_sets.c"                    /* (Ranked sets: off here, but linked) */
+#include "../runtime/net_set.c"
+#include <stdarg.h>
+int gfx_ranked_sets(void) { return 0; }
+int os_log(const char *f, ...) { va_list a; va_start(a, f); int n = vprintf(f, a); va_end(a); return n; }
 
 int g_game_build = -1;
 int game_xver(void) { return 1; }

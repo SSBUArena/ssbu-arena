@@ -37,6 +37,9 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
      * verify_build.py's neighbours agree */
     {0x0382a0, 0x0382a0},       /* FUN_71000382a0 (nvn_gl.c), 2,884 bytes in both */
     {0x047d20, 0x047d20},       /* clock read return address (nnsdk.c, fixed seed) */
+    {0x049ee0, 0x049ee0},     /* nn::ui2d::Layout's build (hle_set_layout.c); Ranked sets: starts */
+    {0x058700, 0x058700},     /* nn::ui2d::Pane::Calculate (hle_set_panels.c); Ranked sets: starts */
+    {0x0597e0, 0x0597e0},     /* a pane's first material (hle_fight_names.c); Ranked sets: starts */
     {0x07f870, 0x07f870},     /* the HUD font job (r1_state.c SSBU_RB_FONTWAIT); found on the 13.0.5 dump */
     {0x081980, 0x081980},       /* allocation site, caller of a 1.4 MB block (rb_learned.c, the presentation pool) */
     {0x0a3fd8, 0x0a3fd8},       /* allocation site, caller of an 8 MB block (rb_learned.c) */
@@ -50,18 +53,25 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x45b980, 0x45b980},     /* replay clear (fighter_host.c); found on the 13.0.5 dump */
     {0x653240, 0x653240},       /* entry set-up (debug_mode.c) */
     {0x6556b0, 0x6556b0},     /* squad element load (debug_mode.c); found on the 13.0.5 dump */
+    {0x6b7ae0, 0x6b7ae0},     /* a CPU's thinking (hle_set_room.c); Ranked sets: starts */
     {0x134c690, 0x134c690},     /* fight scene clean-up (debug_mode.c, room rollback), starts: 12,080 bytes in 13.0.5, 0x2f30 to the next 13.0.4 function */
     {0x1357e20, 0x1357e20},     /* skipped in re-run passes until 0.2.58 (rb_rollback.c g_rbg_skipf_def, rb-ms 2026-11-11; kept for SSBU_RB_SKIPF); found on the dump by its masked code (128 / 128 / 32 words) */
     {0x1358ef0, 0x1358ef0},     /* skipped in re-run passes (rb_rollback.c g_rbg_skipf_def, rb-ms 2026-11-11); found on the dump by its masked code (128 / 128 / 32 words) */
     {0x13c5f80, 0x13c5f80},     /* the pause screen opens (debug_mode.c padscr_hook); 13.0.5 dump 2026-12-30, the delta of its neighbours; ga_code_check at run time */
+    {0x13cdd00, 0x13cdd00},     /* the waiting stage's menu is made (hle_set_room.c); Ranked sets: starts */
     {0x147f330, 0x147f330},     /* path formatter (newmodule_host.c) */
+    {0x147f480, 0x147f480},     /* results: its answer is taken (hle_set_between.c); Ranked sets: starts */
+    {0x147f960, 0x147f960},     /* results: Rematch? is opened (hle_set_between.c); Ranked sets: starts */
     {0x14d8620, 0x14d8620}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x14d8964, 0x14d8964}, /* fight set-up: station check call site (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x14e58f0, 0x14e58f0},     /* battle builder (competitive.c), starts */
+    {0x150e5f0, 0x150e5f0},     /* the results' step, each frame (hle_set_skip.c); Ranked sets: starts */
     {0x1518820, 0x1518820}, /* result handler's reward (debug_mode.c, Online); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1519430, 0x1519430},     /* hook self-test function (hook_host.c) */
+    {0x15637a0, 0x15637a0},     /* the waiting stage's clock (hle_set_select.c); Ranked sets: starts */
     {0x1565570, 0x1565570},   /* ... its step that waits for the error window and ends the stage; 13.0.5: read there */
     {0x1566f30, 0x1566f30},   /* the waiting stage's "Get Ready" state (debug_mode.c getready_hook) */
+    {0x15792f0, 0x15792f0},     /* does a sudden death follow (hle_set_skip.c); Ranked sets: starts */
     {0x157c100, 0x157c100},     /* squad init (debug_mode.c); found on the 13.0.5 dump */
     {0x1589830, 0x1589830},     /* squad step (debug_mode.c); found on the 13.0.5 dump */
     {0x158a360, 0x158a360},     /* squad hook 4 (debug_mode.c); found on the 13.0.5 dump */
@@ -70,12 +80,15 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x1685cb0, 0x1685cb0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x1686850, 0x1686850},     /* the online session's step (debug_mode.c seek_again_hook); 13.0.5 dump 2026-12-30: read there, the delta of its neighbours; ga_code_check at run time */
     {0x1698160, 0x1698160}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
+    {0x16a2f40, 0x16a2da0},     /* are all stations ready (hle_set_select.c); Ranked sets: starts */
     {0x16acd80, 0x16acbe0}, /* result phase 0 (online_elo.c, SSBU_ONLINE_ELO_TRACE=2); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x16aced0, 0x16acd30},     /* the misconduct check (hle_set_skip.c); Ranked sets: starts */
     {0x16acff0, 0x16ace50}, /* result phase 1 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16ad190, 0x16acff0}, /* result phase 2 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16adb80, 0x16ad9e0}, /* result phase 3 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16adf70, 0x16addd0}, /* result phase 4 (online_elo.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x16b4ab0, 0x16b4ab0},   /* (tests) the online session closes its network; 13.0.5: read there */
+    {0x16b9e70, 0x16b9cd0},     /* the online session's stage copied to the match (debug_mode.c); Ranked sets: starts */
     {0x16cbe3c, 0x16cbc9c}, /* fight netcode, the peer-loss error queued, return address (errq_hook); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
     {0x16ccae0, 0x16cc940},     /* input delay of a local-wireless match (ldn_online.inc), starts; 400 bytes in both */
     {0x16cd000, 0x16cce60}, /* fight netcode's clock reads, start of the range (debug_mode.c, SSBU_ONLINE_RB_CLOCK); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -99,16 +112,24 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x177aac8, 0x177a928}, /* stage set-up's wall clock read (nntime.c, SSBU_RB_FIXCLOCK); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1780440, 0x17802a0},     /* match controls set-up (debug_mode.c, room rollback: each player's own controls; 63 / 63 words) */
     {0x1788260, 0x17880c0},     /* player record builder (debug_mode.c) */
+    {0x178c150, 0x178c070},     /* a fighter select set up anew (hle_set_keep.c); Ranked sets: starts */
+    {0x1790100, 0x1790020},     /* the waiting stage is set up (hle_set_room.c); Ranked sets: starts */
     {0x17911dc, 0x17910fc},     /* return address of the room's waiting-stage record build (debug_mode.c; 43 / 43 words) */
     {0x179d0a0, 0x179d060},     /* the game's clear of the squad table (debug_mode.c); found on the 13.0.5 dump */
     {0x179e440, 0x179e400},     /* select screen table entry copy (debug_mode.c, R3 online: player 2's panel) */
     {0x179eb70, 0x179eb30}, /* station check (debug_mode.c, Online A3); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x17a55e0, 0x17a55a0}, /* rating update (online_elo.c, SSBU_ONLINE_ELO_UI); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x17acc60, 0x17acc20},     /* the melee mode of the MODE there is (hle_set_select.c); Ranked sets: starts */
     {0x17d14c0, 0x17d1480}, /* rating shown (online_elo.c, SSBU_ONLINE_ELO_UI); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x17df5f0, 0x17df5b0},     /* path sub-builder (newmodule_host.c) */
     {0x17dfe50, 0x17dfe10},     /* path sub-builder 2 (newmodule_host.c) */
     {0x17e4790, 0x17e4750}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x17e4940, 0x17e4900}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
+    {0x1831c70, 0x1831c30},     /* a fighter select's update (hle_set_guide.c); Ranked sets: starts */
+    {0x1833020, 0x1832fe0},     /* a fighter select's end (hle_set_bottom.c); Ranked sets: starts */
+    {0x1846880, 0x1846880},     /* a fighter select's start (hle_set_keep.c); Ranked sets: starts */
+    {0x184d720, 0x184d720},     /* return address in the stage select's set-up (hle_set_select.c); Ranked sets: its function starts and ends alike */
+    {0x184f6f0, 0x184f6f0},     /* the stage select's update (hle_set_select.c); Ranked sets: starts */
     {0x197c2f0, 0x197c2f0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x197d5f0, 0x197d5f0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x1a028b0, 0x1a028b0}, /* player type set (nnapplet.c, the amiibo panel); 13.0.5 dump 2026-12-29: the whole function the same but moved distances, one place */
@@ -128,6 +149,12 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x1a29350, 0x1a29350}, /* select panel build call site (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1af97f0, 0x1af97f0},     /* PalletMenu layout controller (competitive.c comp_pallet_ready, and a function pointer comp_pallet checks), starts */
     {0x1af9ee0, 0x1af9ee0},     /* the other function pointer comp_pallet checks (competitive.c), starts */
+    {0x1b2a1f0, 0x1b2a1f0},     /* the stage select's own set-up (hle_set_layout.c); Ranked sets: starts */
+    {0x1b32fe0, 0x1b32fe0},     /* stage select: the tile under the hand (hle_set_select.c); Ranked sets: starts */
+    {0x1b33350, 0x1b33350},     /* stage select: the hand goes to a tile (hle_set_select.c); Ranked sets: starts */
+    {0x1b33650, 0x1b33650},     /* stage select: the hand's x (hle_set_select.c); Ranked sets: starts */
+    {0x1b344f0, 0x1b344f0},     /* stage select: a tile's stage in the big picture (hle_set_select.c); Ranked sets: starts */
+    {0x1bc83a0, 0x1bc83a0},     /* a choice in the waiting stage's menu (hle_set_room.c); Ranked sets: starts */
     {0x1bccfc0, 0x1bccfc0}, /* waiting room's plate layout (debug_mode.c, Online); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x1bef020, 0x1bef020},     /* the Lua C function behind prg_func.open_pallet (competitive.c comp_open_local), starts */
     {0x1bfaf70, 0x1bfaf70},     /* the title waits for a button (competitive.c comp_title_wait), starts; 13.0.5 dump 2026-12-29: the same code, one place */
@@ -145,8 +172,11 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x22dec30, 0x22dec30},     /* skipped function 2, 4 bytes (rb_rollback.c g_rbg_skipf_def, skipped in re-run passes until 0.2.58; kept for SSBU_RB_SKIPF); found on the 13.0.5 dump, same code */
     {0x22df110, 0x22df110},     /* skipped function 1, 84 bytes in both (rb_rollback.c g_rbg_skipf_def, skipped in re-run passes); found on the 13.0.5 dump, same code */
     {0x2309fc0, 0x2309fc0}, /* a row of the Records (online_elo.c, no Elite Smash); found on the 13.0.5 dump by its masked code (48 / 48 words, one place) */
+    {0x23108b0, 0x23108b0},     /* a step before the online match's set-up (hle_set_select.c); Ranked sets: starts */
     {0x2311f00, 0x2311f6c}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09); 2026-11-10: +0x6c checked by hand, the whole range 0x2311f00..0x2312620 is the same code there (456 instructions, its 5 calls of the record builder at +0x6c) */
     {0x2312620, 0x231268c}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09); 2026-11-10: +0x6c checked by hand, the whole range 0x2311f00..0x2312620 is the same code there (456 instructions, its 5 calls of the record builder at +0x6c) */
+    {0x2316c00, 0x2317050},     /* a match's room is left (hle_set_keep.c); Ranked sets: starts */
+    {0x2318d30, 0x2319180},     /* the match's sequence, each frame (hle_set_skip.c); Ranked sets: starts */
     {0x232ce40, 0x232d290},     /* menu hook of the Arena UI (competitive.c comp_menu), starts */
     {0x232f690, 0x232fae0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
     {0x23343e0, 0x2334830},     /* Smash versus: Rulesets state (competitive.c), starts */
@@ -170,11 +200,22 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x236a460, 0x236a8b0}, /* Online scene's state 10 (competitive.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x236a4d0, 0x236a920}, /* Online scene's state 11 (competitive.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x236a590, 0x236a9e0}, /* Online scene's state 12 (competitive.c, trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x2407280, 0x24076d0},     /* a sound is played (hle_set_select.c); Ranked sets: starts */
     {0x26aee28, 0x26af2b8}, /* Smashville's wall clock read (nntime.c, SSBU_RB_FIXCLOCK); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x26b3980, 0x26b3e10}, /* Smashville's villager fill (rb_rollback.c, SSBU_RB_LIGHTVILL); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x32384c0, 0x3238a70}, /* fighter picture path (newmodule_host.c) */
+    {0x323eef0, 0x323f4a0},     /* a stage's picture (hle_set_layout.c); Ranked sets: starts */
     {0x3261d60, 0x3262310}, /* name_id getter (newmodule_host.c) */
+    {0x3270ee0, 0x3271490},     /* the stages a stage select shows (hle_set_select.c); Ranked sets: starts */
     {0x3278e40, 0x32793f0}, /* the list of all milestones (online_elo.c, no Elite Smash); found on the 13.0.5 dump by its masked code (48 / 48 words, one place) */
+    {0x3290ba0, 0x3291150},     /* the popups' table (hle_set_between.c); Ranked sets: starts */
+    {0x32e5e10, 0x32e63c0},     /* the versus card is made (hle_set_between.c); Ranked sets: starts */
+    {0x32eb8d0, 0x32ebe80},     /* the two games' notice ends (hle_set_select.c, set_leave_room); Ranked sets: starts */
+    {0x33136a0, 0x3313c50},     /* the menus' song (hle_set_select.c); Ranked sets: starts */
+    {0x33137f0, 0x3313da0},     /* a song fades out (hle_set_select.c); Ranked sets: starts */
+    {0x3313970, 0x3313f20},     /* may a menu sound be played (hle_set_select.c); Ranked sets: starts */
+    {0x3314020, 0x33145d0},     /* a song plays (hle_set_select.c); Ranked sets: starts */
+    {0x33750a0, 0x3375650},     /* a global of a script set (hle_set_select.c); Ranked sets: starts */
     {0x353e330, 0x353e8e0},     /* path -> file index (newmodule_host.c) */
     {0x354314c, 0x35436fc},     /* resource loader's idle wait, a return address (r1_ring.c rg_loader_wake); checked on the 13.0.5 dump (2026-11-10) */
     {0x35444c0, 0x3544a70},     /* resource service inflate thread: start (loose_files.c) */
@@ -219,6 +260,7 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x36f5e50, 0x36f6400},     /* movie audio output Close (nnmovie_mf.c) */
     {0x36f6070, 0x36f6620},     /* movie audio output Flush (nnmovie_mf.c), 0x114 bytes, the same in both */
     {0x36f7410, 0x36f79c0}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
+    {0x37234e0, 0x3723a90},     /* a scene's node gets its name list (hle_set_select.c); Ranked sets: starts */
     {0x3724a80, 0x3725030}, /* task tree walker (r1_ring.c, profile 2) */
     {0x3725c90, 0x3726240}, /* scene change a (competitive.c, SSBU_QUICK_NATIVE_WATCH); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x3726120, 0x37266d0}, /* Battle Arena squad (debug_mode.c), found by its fingerprint on a 13.0.5 dump (2026-11-09) */
@@ -242,12 +284,15 @@ static const uint64_t g_code_13_0_5[][2] = {         /* 13.0.4 -> 13.0.5 offsets
     {0x3776360, 0x3776910}, /* layout helper, pane by name (online_mastery.c, debug_mode.c trace); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x3777b30, 0x37780e0}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x3777d50, 0x3778300}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x3778080, 0x3778630},     /* an animation of a layout's part put to a frame (hle_set_select.c); Ranked sets: starts */
     {0x37781b0, 0x3778760}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.5 dump: fingerprint, own function same size (issue #10) */
+    {0x37785d0, 0x3778b80},     /* a picture pane gets a texture (hle_set_layout.c); Ranked sets: starts */
     {0x3779b70, 0x377a120}, /* layout helper (debug_mode.c, SSBU_ONLINE_LYT_TRACE); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x3779cd0, 0x377a280}, /* number formatter (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x37857f0, 0x3785da0}, /* rollback re-run / snapshot ring (r1_ring.c, r1_state.c), test switches only */
     {0x37a1cc0, 0x37a2270}, /* text pane set (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
-    {0x37a3ea0, 0x37a4450}, /* message text (newmodule_host.c) */
+    {0x37a2f60, 0x37a3510},     /* a texture is made from its file (hle_set_layout.c); Ranked sets: starts */
+    {0x37a3ea0, 0x37a4450}, /* message text (newmodule_host.c, hle_set_room.c) */
     {0x37a3fc0, 0x37a4570}, /* message label exists (newmodule_host.c) */
     {0x37ad390, 0x37ad940}, /* panels' number (online_mastery.c); 13.0.5 dump: fingerprint, own function same size (issue #10) */
     {0x37cc810, 0x37ccdc0}, /* job worker make (os_threads.c, SSBU_JOB_WORKERS); 13.0.5 dump: fingerprint, own function same size (issue #10) */
@@ -1518,6 +1563,7 @@ void (*g_exit_report_hook)(FILE *);          /* a test's own last line (nnsdk2.c
 void (*g_plugin_report_hook)(void);          /* skyline.c: how often the plugins' hooks ran */
 
 void report_and_exit(int code) {
+    { void net_closing(void); net_closing(); }              /* (Ranked sets) ExitProcess runs no exit handler of ours: the lobby is told here */
     if (g_exit_report_hook) g_exit_report_hook(stdout);
     if (g_plugin_report_hook) g_plugin_report_hook();
     audit_exit_counts();

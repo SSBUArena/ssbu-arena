@@ -76,6 +76,10 @@
 #include "net_relay.h"
 #include "net_stats.h"
 #include "gfx_options.h"
+#include "net_set.h"          /* Ranked in best-of-3 sets: types 28 SET_ACTION and 29 SET_STATE (net_set.c), the "ST" block of JOIN and WELCOME; */
+#include "net_board.h"        /* its leaderboard: types 32 BOARD and 33 BOARD_ROWS (net_board.c) */
+#include "ranked_sets.h"      /* none of it without this switch */
+#include "set_result.h"       /* the results that wait for a verdict */
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -653,6 +657,8 @@ static int test_lost(void) {
 }
 
 uint32_t net_my_ip(void) { return g_joined ? g_ip : 0; }
+long long net_lobby_heard_ms(void);
+double net_link_heard_ms(void) { return (double)net_lobby_heard_ms(); }      /* (gpu_set.c, Ranked sets) the same */
 long long net_lobby_heard_ms(void) { uint64_t p = g_last_pong; return g_cfg > 0 && g_joined && p ? (long long)(ms_now() - p) : -1; }      /* (SSBU_QUIT_NOTICE, rb_net.c) ms since the lobby last answered, -1 = not joined */
 long long net_game_heard_at(void) { return (long long)g_in_game_ms; }      /* (SSBU_QUIT_NOTICE, rb_net.c) GetTickCount64 of the game's own traffic last received, 0 = never */
 int net_lobby_gone(void) { return g_cfg > 0 && !g_joined && ms_now() - g_unjoined_since > GONE_AFTER_MS; }
@@ -1361,46 +1367,54 @@ static void mm_send(int op) {                           /* (client thread) */
  * once per verdict and elo kind. An older lobby answers nothing: the game just stops after 30 s. NET_CLIENT_LEVEL 6 tells the
  * lobby this game sends it (rk_native_min_level). */
 static SRWLOCK g_rk_lock = SRWLOCK_INIT;
-static uint8_t g_rk_body[192]; static int g_rk_len = 61; static uint64_t g_rk_gid, g_rk_t0, g_rk_tx; static volatile LONG g_rk_on;      /* (0.2.58) up to 192 bytes: a room's RESULT (room_mastery.c) */
-static uint64_t g_rk_shown_gid; static int g_rk_shown_key = -1;
+static SrQueue g_rk; static volatile LONG g_rk_on;      /* (0.2.58) up to 192 bytes: a room's RESULT (room_mastery.c). (Ranked sets, set_result.h) one, or a few while the switch is on; g_rk_on: how many */
+static struct { uint64_t gid; int key; } g_rk_shown[SR_WAIT] = {{0, -1}, {0, -1}, {0, -1}, {0, -1}}; static int g_rk_shown_n;
+static int rk_room(void) { return ranked_sets_on() ? SR_WAIT : 1; }
+static void rk_put(const uint8_t *body, int n, uint64_t gid) {
+    if (n < 61 || n > SR_BODY) return;
+    AcquireSRWLockExclusive(&g_rk_lock);
+    int lost = sr_put(&g_rk, rk_room(), body, n, gid);
+    InterlockedExchange(&g_rk_on, g_rk.n);
+    ReleaseSRWLockExclusive(&g_rk_lock);
+    if (lost && ranked_sets_on()) say("ranked: a result without a verdict was given up for match %08x", (unsigned)gid);
+}
 void online_elo_verdict(uint64_t gid, int v, int winner, int reason, const char *text, const uint8_t *el, int el_n);      /* online_elo.c */
 void net_ranked_result(const uint8_t *body, int n, uint64_t gid) {      /* (0.2.78) n: 61, or more with online_elo.c's "RH" block */
-    if (n < 61 || n > (int)sizeof g_rk_body) return;
-    AcquireSRWLockExclusive(&g_rk_lock);
-    memcpy(g_rk_body, body, (size_t)n); g_rk_len = n; g_rk_gid = gid; g_rk_t0 = 0; g_rk_tx = 0;
-    ReleaseSRWLockExclusive(&g_rk_lock);
-    InterlockedExchange(&g_rk_on, 1);
+    rk_put(body, n, gid);
 }
 /* (0.2.58, room_mastery.c SSBU_ROOM_MASTERY) a room match's RESULT: the same 61 bytes + our "RX" extension (n bytes in all), game id
  * "RM" | match id; sent the same way (every second until a final VERDICT, 30 s at most). One match at a time: it takes the slot. */
 void net_room_result(const uint8_t *body, int n, uint64_t gid) {
-    if (n < 61 || n > (int)sizeof g_rk_body) return;
-    AcquireSRWLockExclusive(&g_rk_lock);
-    memcpy(g_rk_body, body, (size_t)n); g_rk_len = n; g_rk_gid = gid; g_rk_t0 = 0; g_rk_tx = 0;
-    ReleaseSRWLockExclusive(&g_rk_lock);
-    InterlockedExchange(&g_rk_on, 1);
+    rk_put(body, n, gid);
 }
 static void rk_tick(uint64_t t) {                       /* (client thread, joined) */
     if (!g_rk_on) return;
-    uint8_t p[4 + 8 + sizeof g_rk_body]; int len = 0;
+    for (int i = 0; i < SR_WAIT; i++) {
+    uint8_t p[4 + 8 + SR_BODY]; int len = 0;
     AcquireSRWLockExclusive(&g_rk_lock);
-    if (!g_rk_t0) g_rk_t0 = t;
-    int stop = t - g_rk_t0 > 30000, due = t - g_rk_tx >= 1000;
-    if (due && !stop) { hdr(p, T_RESULT); s64(p + 4, g_cookie); memcpy(p + 12, g_rk_body, (size_t)g_rk_len); len = 12 + g_rk_len; g_rk_tx = t; }
-    uint64_t gid = g_rk_gid;
+    if (i >= g_rk.n) { ReleaseSRWLockExclusive(&g_rk_lock); return; }
+    SrResult *r = &g_rk.r[i];
+    if (!r->t0) r->t0 = t;
+    int stop = t - r->t0 > 30000, due = t - r->tx >= 1000;
+    if (due && !stop) { hdr(p, T_RESULT); s64(p + 4, g_cookie); memcpy(p + 12, r->body, (size_t)r->len); len = 12 + r->len; r->tx = t; }
+    uint64_t gid = r->gid;
+    if (stop) { sr_drop(&g_rk, i); InterlockedExchange(&g_rk_on, g_rk.n); }
     ReleaseSRWLockExclusive(&g_rk_lock);
-    if (stop) { InterlockedExchange(&g_rk_on, 0); say("%s: no verdict from the lobby for match %08x in 30 s (an older lobby?)", (gid >> 48) == 0x524D ? "room mastery" : "ranked", (unsigned)gid); return; }
+    if (stop) { say("%s: no verdict from the lobby for match %08x in 30 s (an older lobby?)", (gid >> 48) == 0x524D ? "room mastery" : "ranked", (unsigned)gid); return; }
     if (due && len) tx(p, len, &g_lobby);
+    }
 }
 static void rk_verdict(const uint8_t *b, int n) {      /* (client thread) a VERDICT body: id u64, version, verdict, winner, reason, text[64], "EL" block */
     uint64_t gid = g64(b); int v = b[9], w = b[10], why = b[11];
     char text[65]; memcpy(text, b + 12, 64); text[64] = 0;
     if (v == 0) return;                                 /* (pending: the other game's result is awaited) */
-    if (gid == g_rk_gid) InterlockedExchange(&g_rk_on, 0);
+    AcquireSRWLockExclusive(&g_rk_lock);
+    sr_drop(&g_rk, sr_find(&g_rk, gid)); InterlockedExchange(&g_rk_on, g_rk.n);
+    ReleaseSRWLockExclusive(&g_rk_lock);
     { void online_mastery_verdict(uint64_t gid, const uint8_t *body, int n); online_mastery_verdict(gid, b, n); }      /* (22/11) the "MP" block: online_mastery.c */
     int has_el = n >= 76 + 4 + 68 && b[76] == 'E' && b[77] == 'L', key = v * 256 + (has_el ? b[79] : 0);
-    if (gid == g_rk_shown_gid && key == g_rk_shown_key) return;      /* (every RESULT sent gets the same answer) */
-    g_rk_shown_gid = gid; g_rk_shown_key = key;
+    for (int i = 0; i < rk_room(); i++) if (gid == g_rk_shown[i].gid && key == g_rk_shown[i].key) return;      /* (every RESULT sent gets the same answer) */
+    { int i = g_rk_shown_n++ % rk_room(); g_rk_shown[i].gid = gid; g_rk_shown[i].key = key; }
     online_elo_verdict(gid, v, w, why, text, has_el ? b + 76 : NULL, has_el ? n - 76 : 0);
 }
 /* (0.2.84, rules at queue) when the player enters the ranked search the game tells the lobby the hash of the rule it will play:
@@ -1877,6 +1891,7 @@ static void lan_switch_if_asked(void) {         /* (client thread) another netwo
     char a[16];
     if (g_lan_lobby_id) { InterlockedExchange64(&g_lan_lobby_id, 0); minilobby_stop(); }
     InterlockedExchange(&g_joined, 0);
+    if (ranked_sets_on()) net_set_lobby_gone();
     g_lobby = at;
     g_unjoined_since = ms_now();
     say("lan: another lobby on this network (%s:%u): joining it", ip_text(ntohl(at.sin_addr.s_addr), a), ntohs(at.sin_port));
@@ -1918,7 +1933,7 @@ static int setup(void) {                        /* (client thread) where the lob
 
 static void send_join(void) {
     enum { BASE = 4 + 8 + 2 * NAME_LEN + BUILD_LEN + 4 + 2 + 1 };
-    uint8_t p[BASE + 2 + sizeof g_mods_wire + 4 + sizeof g_ticket + 4 + 4 + 40] = {0};
+    uint8_t p[BASE + 2 + sizeof g_mods_wire + 4 + sizeof g_ticket + 4 + 4 + 40 + 4] = {0};
     hdr(p, T_JOIN);
     s64(p + 4, g_nonce);
     memcpy(p + 12, g_code, strlen(g_code));
@@ -1937,6 +1952,7 @@ static void send_join(void) {
         if (gl > 40) gl = 40;
         p[n] = 'G'; p[n + 1] = 'C'; s16(p + n + 2, (uint16_t)gl); memcpy(p + n + 4, gc, (size_t)gl); n += 4 + gl;
     }
+    if (net_sets_play() > 0) { p[n] = 'S'; p[n + 1] = 'T'; s16(p + n + 2, NET_SET_VERSION); n += 4; }      /* this game plays Ranked in sets */
     tx(p, n, &g_lobby);
 }
 
@@ -2083,6 +2099,27 @@ static void ticket_look(void) {
     }
 }
 static DWORD WINAPI ticket_thread(void *p) { (void)p; for (;;) { ticket_look(); Sleep(2000); } }
+/* Ranked in sets (net_set.c; ranked_sets_on alone): what it sends, and the lobby's WELCOME: after its 24 bytes 'S' 'T' + version u16 */
+static volatile LONG g_closing;                            /* net_closing: LEAVE was the last word */
+static void set_tx(const uint8_t *body, int n) {
+    uint8_t p[64];
+    if (n < 0 || n > (int)sizeof p - 12) return;
+    hdr(p, NET_SET_ACTION); s64(p + 4, g_cookie); memcpy(p + 12, body, (size_t)n);
+    tx(p, 12 + n, &g_lobby);
+}
+static void board_tx(const uint8_t *body, int n) {   /* the leaderboard's BOARD (net_board.c) */
+    uint8_t p[32];
+    if (n < 0 || n > (int)sizeof p - 12) return;
+    hdr(p, NET_BOARD); s64(p + 4, g_cookie); memcpy(p + 12, body, (size_t)n);
+    tx(p, 12 + n, &g_lobby);
+}
+static void set_welcome(const uint8_t *b, int n) {
+    char name[NAME_LEN + 1];
+    const char *a = strchr(g_ticket, '|'), *e = a ? strchr(a + 1, '|') : NULL;      /* (the lobby lists the player under the pass's name) */
+    if (e && e > a + 1) snprintf(name, sizeof name, "%.*s", (int)(e - a - 1), a + 1); else snprintf(name, sizeof name, "%s", g_name);
+    net_set_lobby(n >= 28 && b[24] == 'S' && b[25] == 'T' ? g16(b + 26) : 0, g_joined != 0, name, set_tx);
+    net_board_lobby(g_joined != 0, board_tx);
+}
 static DWORD WINAPI client_thread(LPVOID unused) {
     (void)unused;
     /* (0.2.47) the receive thread: it blocks in recvfrom and works for microseconds, but at normal priority it waited behind
@@ -2090,6 +2127,12 @@ static DWORD WINAPI client_thread(LPVOID unused) {
      * re-runs): late pads and ping spikes. SSBU_NET_RXPRIO=0: normal priority, as before. */
     { const char *e = getenv("SSBU_NET_RXPRIO"); if (!(e && *e == '0')) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); }
     static uint8_t buf[65536];
+    if (net_sets_play() < 0) {                         /* (Ranked sets) JOIN says whether this game plays them: not before its hooks are in, or have failed */
+        uint64_t from = ms_now();
+        while (net_sets_play() < 0 && ms_now() - from < 100000) Sleep(20);
+        if (net_sets_play() < 0) net_sets_rollback(0);
+        g_unjoined_since = ms_now();
+    }
     while (!setup()) {
         if (g_mode == NET_MODE_LOBBY && g_auto && ms_now() - g_unjoined_since > GONE_AFTER_MS) { lobby_fallback_to_lan(); break; }
         Sleep(3000);
@@ -2099,6 +2142,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
     uint64_t last_join = 0, last_ping = 0, last_tick = 0, said_blocked = 0, last_ticket_look = 0;
     for (;;) {
         uint64_t t = ms_now();
+        if (g_closing) { Sleep(50); continue; }
         lan_switch_if_asked();
         if (!g_joined && g_auto && g_mode == NET_MODE_LOBBY && t - g_unjoined_since > GONE_AFTER_MS) lobby_fallback_to_lan();
         if (!g_joined && g_mode == NET_MODE_JOIN && !said_blocked && t - g_unjoined_since > LOBBY_TIMEOUT_MS) {
@@ -2131,7 +2175,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
                 InterlockedExchange(&g_ticket_new_n, 0);
             }
         }
-        if (g_joined && t - last_ping >= 1000) {
+        if (g_joined && t - last_ping >= (ranked_sets_on() ? (uint64_t)net_set_ping_ms() : 1000)) {
             uint8_t p[4 + 8 + 8 + 1 + 2 + 8];                 /* (+2: our round trip to the lobby, for the others' ping overlay; an older lobby ignores it) */
             int nd = 0;
             hdr(p, T_PING);
@@ -2154,6 +2198,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             g_unjoined_since = t;
             InterlockedExchange(&g_joined, 0);
             InterlockedExchange(&g_ping, -1);
+            if (ranked_sets_on()) net_set_lobby_gone();
             AcquireSRWLockExclusive(&g_peers_lock); g_npeers = 0; g_peers_version = 0; ReleaseSRWLockExclusive(&g_peers_lock);
             if (g_mode == NET_MODE_LAN && !g_lan_lobby_id) lan_become_lobby();          /* the network's lobby went away: be it */
             else say("lost the lobby %s: joining again", g_server);
@@ -2164,6 +2209,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         if (g_joined) rk_tick(t);                                                                         /* (0.2.53) a ranked RESULT */
         if (g_joined) fg_tick(t);                                                                         /* (29/12) the fighter chosen */
         if (g_joined) rq_tick(t);                                                                         /* (0.2.84) the rules at the queue */
+        if (g_joined && ranked_sets_on()) { net_set_tick(t); net_board_tick(t); }
         struct sockaddr_in from;
         int flen = sizeof from;
         int n = recvfrom(g_sock, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &flen);
@@ -2186,6 +2232,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             if (!g_joined) { char a[16]; say("joined the lobby %s:%u as 10.13.%u.%u (code %s)", ip_text(ntohl(g_lobby.sin_addr.s_addr), a), ntohs(g_lobby.sin_port), g_ip >> 8 & 255, g_ip & 255, g_code); }
             if (g_rejoining) { g_rejoining = 0; say("the lobby hears this game again: same place, same room"); }
             g_unanswered = 0;
+            if (ranked_sets_on()) set_welcome(buf, n);
             InterlockedExchange(&g_joined, 1);
             break;
         case T_REJECT:
@@ -2213,6 +2260,15 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         case T_RULES_STATE:                              /* (0.2.84) */
             if (n >= 4 + 5 && g_joined) rq_state(buf + 4, n - 4);
+            break;
+        case NET_SET_STATE:
+            if (g_joined && ranked_sets_on()) net_set_state(buf + 4, n - 4);
+            break;
+        case NET_BOARD_ANSWER:                           /* (Ranked sets) a page of the leaderboard */
+            if (g_joined && ranked_sets_on()) net_board_answer(buf + 4, n - 4);
+            break;
+        case NET_SET_RATINGS:                            /* (Ranked sets) the lobby's rating of each fighter, for the select's panel */
+            if (g_joined && ranked_sets_on()) { void online_mastery_ratings(const uint8_t *p, int n); online_mastery_ratings(buf + 4, n - 4); }
             break;
         case T_VERDICT:                                  /* (0.2.53) */
             if (n >= 4 + 76 && g_joined) rk_verdict(buf + 4, n - 4);
@@ -2254,6 +2310,13 @@ static void leave(void) {
     hdr(p, T_LEAVE);
     s64(p + 4, g_cookie);
     tx(p, sizeof p, &g_lobby);
+}
+/* The game ends now by ExitProcess, where leave() is not run: in a set the lobby is to know at once that this player is gone, not
+ * after its seconds of silence. Said three times (one may be lost), and nothing after it. */
+void net_closing(void) {
+    if (!ranked_sets_on() || !g_joined || InterlockedExchange(&g_closing, 1)) return;
+    say("the game closes: the lobby is told");
+    for (int i = 0; i < 3; i++) leave();
 }
 
 void net_start(void) {

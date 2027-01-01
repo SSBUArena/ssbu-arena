@@ -26,7 +26,7 @@
  * A buffer is "released" when the device has finished playing its copy, in the order it was appended; the
  * guest's event is signalled then. Without an output device the buffers are released by the clock instead.
  *
- * Environment: SSBU_WAV=<file>          write the first 30 s of what is played to a WAV file
+ * Environment: SSBU_WAV=<file>          write the first 30 s of what is played to a WAV file (SSBU_WAV_SECONDS=<n>: the first n)
  *              SSBU_AUDIO_CHANNELS=6    grant 6 channels when the game asks for them (default: stereo, the game
  *                                       then does its own mix-down, as on a console set to stereo output)
  *              SSBU_AUDIO_LOG=1         print the statistics every second instead of every 10 s
@@ -171,6 +171,19 @@ static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak
 }
 
 /* SSBU_AUDIO_TONE: a quiet 440 Hz tone over the first second, to check the host output path by ear. */
+/* (Ranked sets, gpu_set.h) the sound goes with the picture between two games of a set: out while that is held, back in with the page or
+ * with its song. Under g_lock, in the order the buffers are played. */
+#include "gpu_set.h"
+#include "hle_set_select.h"                           /* ranked_sets_on, set_song_heard */
+#include "audio_fade.h"
+#include "set_menu_sound.h"
+static void between_fade(int16_t *pcm, unsigned frames) {
+    static float shown = 1; static int was;
+    int song = set_song_heard(), hide = set_between_held() && !song;
+    if (hide != was) { was = hide; printf("[set] between: the sound goes %s\n", hide ? "out" : "back in"); }
+    audio_fade(pcm, (int)frames, hide, song ? FADE_SONG : FADE_IN, &shown);
+}
+
 static unsigned add_tone(int16_t *pcm, unsigned frames, unsigned peak) {
     for (unsigned i = 0; i < frames; i++, g_tone_phase++) {
         int v = (int)(3000.0 * sin(6.283185307179586 * 440.0 * (double)g_tone_phase / g_rate));
@@ -259,6 +272,7 @@ static void audio_InitializeAudioOutParameter(Ctx *c) {   /* (AudioOutParameter 
  * starts from there: a fraction of a second). Never with SSBU_WAV (it wants the real samples; SSBU_AUDIO_HASH hashes what is handed over,
  * so a muted run with both shows the skip). Installed on 13.0.4 and 13.0.5 (0x7103996aa0 there, +0x5b0: all 353 words the same)
  * only, and only if the function's first 8 words are the ones read off the 13.0.4 main.elf. Counts in audio_report. */
+static unsigned wav_seconds(void) { static unsigned n; if (!n) { const char *e = getenv("SSBU_WAV_SECONDS"); int v = e ? atoi(e) : 0; n = v > 0 && v <= 3600 ? (unsigned)v : WAV_SECONDS; } return n; }
 static int audio_silent(void) { return !g_wave || g_host_percent == 0; }
 static void audio_reverb_hook(Ctx *c, void *user) {
     (void)user;
@@ -372,6 +386,10 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
         s->frames = frames;
         s->prepared = 0;
         if (g_tone_left > 0) { g_tone_left--; peak = add_tone(s->pcm, frames, peak); }
+        if (ranked_sets_on()) {                       /* (Ranked sets) then the set menu's own sounds, over whatever plays; into our copy only, never the game's buffer */
+            between_fade(s->pcm, frames);
+            if (g_rate == 48000) set_menu_sound_mix(s->pcm, frames, g_volume);
+        }
         if (peak && !g_heard) { g_heard = 1; printf("nn::audio: first buffer with sound (buffer %llu, peak %u)\n", g_total_appended, peak); }
         {   /* TEST ONLY, SSBU_AUDIO_HASH=<file> (round "four players"): one line per buffer the game hands to the device:
              * index, frames, peak, FNV-1a 64 of the game's own samples (before our stereo copy). Compares the mixer's output
@@ -386,7 +404,7 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
                 if ((g_total_appended & 63) == 0) fflush(hf);
             }
         }
-        if (g_wav && g_wav_bytes < (unsigned long long)WAV_SECONDS * (unsigned)g_rate * 4) {
+        if (g_wav && g_wav_bytes < (unsigned long long)wav_seconds() * (unsigned)g_rate * 4) {
             fwrite(s->pcm, 4, frames, g_wav);
             g_wav_bytes += (unsigned long long)frames * 4;
         }

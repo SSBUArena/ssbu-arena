@@ -843,10 +843,11 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
                    fight_shot_poll(nt); if (mark_seen("fight")) l1_ticks += nt;
                    if (!test_port1_empty()) for (int n = nt; n > 0; n--) seq_tick(); }     /* S11: 1 per poll; SSBU_DETERMINISTIC in a fight: per fight frame (fighter_sdk\fighter_host.c) */
     int rbg_pad_synced(int id), r1_ra_phase(void);
+    int os_pads_any(void);                               /* (Ranked sets, os_port.c) from Ranked's fighter select on, through its sets */
     if (id && (int)id == test_port1_empty() && r1_ra_phase() != 2) seq_tick();      /* (TEST) port 1 may never be read */
-    int merge = id == 0 && !room_after_on() && ((r1_on() && rbg_pad_synced(0)) || online_after_on() || g_any_force) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
+    int merge = id == 0 && !room_after_on() && ((r1_on() && rbg_pad_synced(0)) || online_after_on() || g_any_force || os_pads_any()) && pad_any_on();      /* (0.2.86) SSBU_RB_PAD_ANY: see pad_any_merge */
     if (id == 0 && merge != g_any_merging) { g_any_merging = merge; if (nnhid_pad_seq()) { long long rbn_now(void); printf("hid: TEST: merging %d (online frame %lld)\n", merge, rbn_now()); fflush(stdout); }
-        if (merge) { printf("hid: online rollback match: this game's player plays with every local controller and the keyboard; sticks of player %d's (used last) (SSBU_RB_PAD_ANY)\n", g_any_src + 1); fflush(stdout); } }
+        if (merge) { printf("hid: online%s: this game's player plays with every local controller and the keyboard; sticks of player %d's (used last) (SSBU_RB_PAD_ANY)\n", os_pads_any() ? " (Ranked)" : " rollback match", g_any_src + 1); fflush(stdout); } }
     if (!player_connected(id)) return;
     PadRead pr;
     if (room_after_on() && id < 2) {
@@ -864,6 +865,10 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
     uint64_t buttons = pr.buttons;
     int lx = pr.lx, ly = pr.ly, rx = pr.rx, ry = pr.ry, wired = pr.wired;
     trig_l = pr.trig_l; trig_r = pr.trig_r; gc_l = pr.gc_l; gc_r = pr.gc_r;
+    if (id == 0 && r1_ra_phase() == 0) {                 /* (Ranked sets, os_port.c) what a set's pages take never gets into a recording or the rollback (a re-run pass has the recorded pads, and a speculative one's poll is none); nothing without them */
+        void os_pads(uint32_t id, uint64_t *buttons, int *lx, int *ly, int *rx, int *ry, unsigned *lt, unsigned *rt); int os_sets_hooked(void);
+        if (os_sets_hooked() > 0) { unsigned lt = trig_l | gc_l, rt = trig_r | gc_r; os_pads(id, &buttons, &lx, &ly, &rx, &ry, &lt, &rt); if (!lt) trig_l = gc_l = 0; if (!rt) trig_r = gc_r = 0; }
+    }
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     int gct = gctrig_on();
     int rbg_pad_synced(int id);                          /* rb_rollback.c: this port's pad is the same on both games (online rollback match) */
