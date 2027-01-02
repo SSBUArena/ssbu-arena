@@ -47,7 +47,7 @@ static void bn_dist(int from, int to, int want, int side, int *n, double *med, d
  * rollback segment as above (perf_bench.c phase 1, its numbers given here), then NO walk-off: the same match goes on WITHOUT
  * rollbacks (rb_net.c g_rbn_loop_ontime: the loop's pads in time) at 60 Hz, 60 real frames to settle and SSBU_BENCH_MATCH real
  * frames (default 1800) measured (phase 2); then the JSON file and the game ends (no results screen). */
-int pb_on(void); void pb_phase(int ph); void pb_num(int ph, const char *key, double v); void pb_finish(const char *stage, int ok);
+int pb_on(void); void pb_phase(int ph); double pb_since_fight(void); int pb_check_fail_fast(int ph); void pb_num(int ph, const char *key, double v); void pb_finish(const char *stage, int ok);
 extern volatile long g_rbn_loop_ontime;                /* rb_net.c */
 static int g_pb_state, g_pb_from, g_pb_len; static long long g_pb_real0, g_pb_rb0;
 static void pb_start_match(void) {
@@ -58,14 +58,15 @@ static void pb_start_match(void) {
 static void pb_tick(long long i) {
     long long r = g_rbg_real - g_pb_real0;
     if (g_pb_state == 1 && r >= 60) { g_pb_state = 2; g_pb_from = g_rbg_nw; g_pb_rb0 = g_rbg_rb; pb_phase(2); }
-    else if (g_pb_state == 2 && r >= 60 + g_pb_len) {
+    else if (g_pb_state == 2 && (r >= 60 + g_pb_len || ((r % 30) == 0 && pb_check_fail_fast(2)))) {
+        int failed_fast = r < 60 + g_pb_len;
         int n, n1; double med, mean, p99, over, m1, a1, q1, o1;
         bn_dist(g_pb_from, g_rbg_nw, 0, -1, &n, &med, &mean, &p99, &over);
         bn_dist(g_pb_from, g_rbg_nw, 1, -1, &n1, &m1, &a1, &q1, &o1);
         pb_num(2, "cpu_ms_med", med); pb_num(2, "cpu_ms_avg", mean); pb_num(2, "cpu_ms_p99", p99); pb_num(2, "cpu_over_pct", over); pb_num(2, "ticks", n + n1);
         pb_num(2, "rollbacks", (double)(g_rbg_rb - g_pb_rb0));
         const char *dm_bench_stage(void); g_pb_state = 3;
-        pb_finish(dm_bench_stage(), 1);
+        pb_finish(dm_bench_stage(), failed_fast ? 0 : 1);
         void dm_bench_exit(long long); dm_bench_exit(i);
     }
 }
@@ -138,7 +139,21 @@ static void rbg_bench_tick(long long i) {
     if (mn != g_bn_match) { g_bn_match = mn; g_bot_walkoff_at = -1; g_bn_state = 0; }
     if (g_bn_state == 2) { void dm_bench_last_stock(void); dm_bench_last_stock(); return; }      /* the segment is over: one stock (again: a load may bring the old count back) */
     long long r = g_rbg_real;
-    if (g_bn_state == 0 && r >= g_bn_warm) { bn_snap(); g_bn_state = 1; if (pb_on()) pb_phase(1); int dm_bench_stocks(int); LOG("r1: BENCH segment %d starts after frame %lld (stocks %d / %d)\n", g_bn_done + 1, i, dm_bench_stocks(0), dm_bench_stocks(1)); }
+    if (g_bn_state == 0 && (r >= g_bn_warm || (pb_on() && pb_since_fight() >= 20.0 && r >= 60))) {
+        if (r < g_bn_warm) { g_bn_warm = (int)r; printf("[pbench] warm-up capped at 20s (%lld frames): starting phase 1\n", r); fflush(stdout); }
+        bn_snap(); g_bn_state = 1; if (pb_on()) pb_phase(1); int dm_bench_stocks(int); LOG("r1: BENCH segment %d starts after frame %lld (stocks %d / %d)\n", g_bn_done + 1, i, dm_bench_stocks(0), dm_bench_stocks(1));
+    }
+    else if (g_bn_state == 1 && pb_on() && ((r - g_bn_warm) % 30) == 0 && pb_check_fail_fast(1)) {
+        int n, nn; double med, mean, p99, over, nmed, nmean, np99, nover;
+        bn_dist(g_bn0.nw, g_rbg_nw, 1, -1, &n, &med, &mean, &p99, &over);
+        bn_dist(g_bn0.nw, g_rbg_nw, 0, -1, &nn, &nmed, &nmean, &np99, &nover);
+        long long rb = g_rbg_rb - g_bn0.rb;
+        pb_num(1, "rb_ms_med", med); pb_num(1, "rb_ms_avg", mean); pb_num(1, "rb_ms_p99", p99); pb_num(1, "rb_over_pct", over); pb_num(1, "rb_ticks", n);
+        pb_num(1, "rollbacks", (double)rb); pb_num(1, "cpu_ms_med", nmed); pb_num(1, "cpu_ms_avg", nmean); pb_num(1, "cpu_ms_p99", np99); pb_num(1, "ticks", n + nn);
+        const char *dm_bench_stage(void); g_bn_state = 2; g_pb_state = 3;
+        pb_finish(dm_bench_stage(), 0);
+        void dm_bench_exit(long long); dm_bench_exit(i);
+    }
     else if (g_bn_state == 1 && r >= (long long)g_bn_warm + g_bn_meas) {
         g_bn_state = 2;
         bn_segment_end(i);

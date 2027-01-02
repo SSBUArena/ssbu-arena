@@ -90,6 +90,50 @@ namespace Arena.Tests
                 "bench label: scale only");
             Check(BenchFallback.DescribeOverride(new BenchOverride { ResolutionScale = null, BlackStageBg = true }) == "black stage backgrounds",
                 "bench label: black only");
+
+            // Fail-fast evaluation (phase 1 early abort has no match section)
+            var ffRb = new Dictionary<string, object> { { "fps_avg", 38.4 }, { "late_pct", 71.2 } };
+            v = BenchFallback.Evaluate(null, ffRb, failFast: true);
+            Check(!v.Eligible && v.Reason.Contains("stopped early") && v.Reason.Contains("38.4 fps"), "bench eval: phase 1 fail-fast reports rollback fps");
+            v = BenchFallback.Evaluate(slowM, goodRb, failFast: true);
+            Check(!v.Eligible && v.Reason.Contains("stopped early") && v.Reason.Contains("52.3 fps"), "bench eval: phase 2 fail-fast reports match fps");
+
+            // BenchPass gate rules
+            var g = BenchPass.EvaluateGate(null, 1.0, 0, new[] { "NVIDIA GeForce RTX 4070" });
+            Check(!g.Ok && g.Code == "no_pass", "bench pass: missing pass blocks");
+
+            var pass1 = new BenchPassRecord { Eligible = true, ResolutionScale = 1.0, StageBg = 0, Gpu = "NVIDIA GeForce RTX 4070", FpsAvg = 60.0, LatePct = 0.1, When = "2027-01-01 18:00" };
+            Check(BenchPass.EvaluateGate(pass1, 1.0, 0, new[] { "NVIDIA GeForce RTX 4070" }).Ok, "bench pass: exact match passes");
+            Check(BenchPass.EvaluateGate(pass1, 0.5, 1, new[] { "NVIDIA GeForce RTX 4070" }).Ok, "bench pass: lowering scale & enabling black bg stays valid");
+            g = BenchPass.EvaluateGate(pass1, 1.5, 0, new[] { "NVIDIA GeForce RTX 4070" });
+            Check(!g.Ok && g.Code == "scale_raised", "bench pass: raising scale invalidates");
+            g = BenchPass.EvaluateGate(pass1, 1.0, 0, new[] { "Intel(R) UHD Graphics 630" });
+            Check(!g.Ok && g.Code == "gpu_changed", "bench pass: changed GPU invalidates");
+            Check(BenchPass.EvaluateGate(pass1, 1.0, 0, new[] { "Intel(R) UHD Graphics 630", "NVIDIA GeForce RTX 4070" }).Ok, "bench pass: dual-GPU laptop still matches passing adapter");
+
+            var passFallback = new BenchPassRecord { Eligible = true, ResolutionScale = 0.5, StageBg = 1, Gpu = "AMD Radeon RX 6600" };
+            g = BenchPass.EvaluateGate(passFallback, 1.0, 0, new[] { "AMD Radeon RX 6600" });
+            Check(!g.Ok && g.Code == "scale_raised", "bench pass: before Apply (1.0x vs 0.5x pass) still blocked");
+            g = BenchPass.EvaluateGate(passFallback, 0.5, 0, new[] { "AMD Radeon RX 6600" });
+            Check(!g.Ok && g.Code == "stage_bg_heavier", "bench pass: turning off required black stage bg invalidates");
+            Check(BenchPass.EvaluateGate(passFallback, 0.5, 1, new[] { "AMD Radeon RX 6600" }).Ok, "bench pass: after Apply (0.5x + black bg) passes");
+            Check(BenchPass.EvaluateGate(passFallback, 0.25, 1, new[] { "AMD Radeon RX 6600" }).Ok, "bench pass: 0.25x + black bg also covered by 0.5x + black bg pass");
+
+            // BenchPass JSON round-trip (flat format readable by runtime/perf_bench.c)
+            string json = BenchPass.Serialize(passFallback);
+            Check(json.Contains("\"eligible\":true") && json.Contains("\"resolution_scale\":0.5") && json.Contains("\"stage_bg\":1"), "bench pass: flat JSON keys");
+            var rt = BenchPass.Deserialize(json);
+            Check(rt != null && rt.Eligible && rt.ResolutionScale == 0.5 && rt.StageBg == 1 && rt.Gpu == "AMD Radeon RX 6600", "bench pass: round-trip deserialize");
+
+            // Protocol v2 benchmark additions
+            Check((int)OsCode.BenchmarkRequired == 58 && OsProtocol.Name(OsCode.BenchmarkRequired) == "benchmark_required" && OsProtocol.ActionFor(OsCode.BenchmarkRequired) == "benchmark",
+                "v2: BenchmarkRequired code 58 -> benchmark action");
+            Check(System.Array.IndexOf(OsProtocol.Actions, "benchmark") >= 0, "v2: benchmark in Actions");
+            var rsDef = OsSettingsSchema.Find("resolution_scale");
+            Check(rsDef != null && rsDef.Type == "choice" && OsSettingsSchema.Normalize(rsDef, "0.5", out _) == "0.5" && OsSettingsSchema.Normalize(rsDef, "0.25", out _) == "0.25",
+                "schema: resolution_scale choice");
+            var bmDef = OsSettingsSchema.Find("benchmark");
+            Check(bmDef != null && bmDef.Type == "action" && bmDef.Action == "benchmark", "schema: benchmark action");
         }
     }
 }

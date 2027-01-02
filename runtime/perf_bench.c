@@ -17,6 +17,8 @@ static int g_pb_on = -1;
 static char g_pb_out[600];
 static double g_pb_ev_movie = -1, g_pb_ev_first = -1, g_pb_ev_setup = -1, g_pb_ev_fight = -1;
 static volatile LONG g_pb_rec;                          /* the phase being recorded at the presents, 0 none */
+static LARGE_INTEGER g_pb_ph_t0;                        /* QPC timestamp when the active phase started */
+static int g_pb_fail_fast;                              /* 1 when fail-fast ended the attempt early */
 static LONG64 *g_pb_t[PB_PHASES]; static volatile LONG g_pb_n[PB_PHASES];
 static long long g_pb_h0[PB_PHASES], g_pb_h1[PB_PHASES]; static double g_pb_hms0[PB_PHASES], g_pb_hms1[PB_PHASES], g_pb_hmax[PB_PHASES];
 static long long g_pb_hf_n; static double g_pb_hf_ms;  /* holds from the ready-go to the end */
@@ -63,9 +65,46 @@ void pb_phase(int ph) {
     if (ph > 0 && ph < PB_PHASES) {
         if (!g_pb_t[ph]) g_pb_t[ph] = calloc(PB_MAXF, sizeof(LONG64));
         g_pb_n[ph] = 0; nvn_vk_hold_totals(&g_pb_h0[ph], &g_pb_hms0[ph], &g_pb_hmax[ph]);
+        QueryPerformanceCounter(&g_pb_ph_t0);
     }
     InterlockedExchange(&g_pb_rec, ph > 0 && ph < PB_PHASES ? ph : 0);
     if (ph > 0) { printf("[pbench] phase %d starts at %.2f s\n", ph, pb_since_start()); fflush(stdout); }
+}
+/* rb_bench.c: seconds since fighton (-1 if fight has not started) */
+double pb_since_fight(void) {
+    if (g_pb_ev_fight < 0) return -1.0;
+    double d = pb_since_start() - g_pb_ev_fight;
+    return d > 0 ? d : 0.0;
+}
+/* rb_bench.c: abort struggling attempts early after >=15s of active phase frames (disable with SSBU_BENCH_FAIL_FAST=0) */
+int pb_check_fail_fast(int ph) {
+    if (!pb_on() || ph <= 0 || ph >= PB_PHASES || !g_pb_t[ph]) return 0;
+    const char *ff = getenv("SSBU_BENCH_FAIL_FAST");
+    if (ff && ff[0] == '0') return 0;
+    double fq = (double)g_freq.QuadPart;
+    if (fq <= 0) return 0;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    double elapsed = (double)(now.QuadPart - g_pb_ph_t0.QuadPart) / fq;
+    if (elapsed < 15.0) return 0;
+    LONG n = g_pb_n[ph];
+    int m = n > 1 ? (int)n - 1 : 0;
+    if (m < 60) return 0;
+    double sum = 0; long long late = 0;
+    for (int i = 0; i < m; i++) {
+        double dt = (double)(g_pb_t[ph][i + 1] - g_pb_t[ph][i]) * 1000.0 / fq;
+        sum += dt;
+        if (dt > 1000.0 / 60.0 * 1.25) late++;
+    }
+    double fps = sum > 0 ? 1000.0 * m / sum : 0.0;
+    double late_pct = 100.0 * (double)late / (double)m;
+    double late_lim = ph == 1 ? 12.0 : 8.0;
+    if (fps < 55.0 || late_pct >= late_lim) {
+        g_pb_fail_fast = 1;
+        printf("[pbench] fail-fast triggered in phase %d after %.1fs: %.2f fps avg, %.2f%% late\n", ph, elapsed, fps, late_pct);
+        fflush(stdout);
+        return 1;
+    }
+    return 0;
 }
 /* rb_bench.c: one number of a phase (ph 1 / 2) or of the whole run (ph 0) */
 void pb_num(int ph, const char *key, double v) {
@@ -103,10 +142,10 @@ void pb_finish(const char *stage, int ok) {
     long long hn = 0; double hms = 0, hmax = 0; nvn_vk_hold_totals(&hn, &hms, &hmax);
     double hz = 0; int lk = 0; display_refresh_info(&hz, &lk);
     static char o[8000]; int at = 0;
-    at += snprintf(o + at, sizeof o - at, "{\"format\": 1, \"ok\": %s, \"stage\": \"%s\", \"p1\": \"mario (scripted bot)\", \"p2\": \"fox (CPU)\", "
+    at += snprintf(o + at, sizeof o - at, "{\"format\": 1, \"ok\": %s, \"fail_fast\": %s, \"stage\": \"%s\", \"p1\": \"mario (scripted bot)\", \"p2\": \"fox (CPU)\", "
                    "\"boot_s\": %.3f, \"first_frame_s\": %.3f, \"to_fight_s\": %.3f, \"match_load_s\": %.3f, \"display_hz\": %.2f, \"display_lock_k\": %d, "
                    "\"shader_holds_fight\": %lld, \"shader_hold_ms_fight\": %.1f, \"shader_hold_max_ms\": %.1f, \"end_s\": %.3f",
-                   ok ? "true" : "false", stage ? stage : "?", g_pb_ev_movie, g_pb_ev_first, g_pb_ev_fight,
+                   ok ? "true" : "false", g_pb_fail_fast ? "true" : "false", stage ? stage : "?", g_pb_ev_movie, g_pb_ev_first, g_pb_ev_fight,
                    g_pb_ev_setup >= 0 && g_pb_ev_fight >= 0 ? g_pb_ev_fight - g_pb_ev_setup : -1.0, hz, lk,
                    g_pb_ev_fight >= 0 ? hn - g_pb_hf_n : 0, g_pb_ev_fight >= 0 ? hms - g_pb_hf_ms : 0, hmax, pb_since_start());
     if (g_pb_topn) at += snprintf(o + at, sizeof o - at, ", %s", g_pb_top);
@@ -118,11 +157,61 @@ void pb_finish(const char *stage, int ok) {
     if (f) { fwrite(o, 1, (size_t)at, f); fclose(f); MoveFileExA(tmp, g_pb_out, MOVEFILE_REPLACE_EXISTING); }
     printf("[pbench] results %s (%d bytes): %s", f ? "written" : "NOT written", at, o); fflush(stdout);
 }
+/* net_relay.c: verify build\benchmark\pass.json covers the active graphics settings before connecting to public matchmaking */
+static double pb_clamp_scale(double v) { return v <= 0 ? 1.0 : v < 0.25 ? 0.25 : v > 2.0 ? 2.0 : v; }
+static int pb_json_num(const char *s, const char *key, double *out) {
+    const char *p = strstr(s, key);
+    if (!p) return 0;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t' || *p == ':') p++;
+    char *end = NULL;
+    double v = strtod(p, &end);
+    if (end == p) return 0;
+    *out = v;
+    return 1;
+}
+int pb_bench_gate_ok(char *why, size_t cap) {
+    const char *ge = getenv("SSBU_BENCH_GATE");
+    if (ge && ge[0] == '0') return 1;
+    if (pb_on()) return 1;
+    char exe[MAX_PATH] = "";
+    if (!GetModuleFileNameA(NULL, exe, sizeof exe)) return 1;
+    char *s1 = strrchr(exe, '\\'); if (!s1) return 1; *s1 = 0;
+    char *s2 = strrchr(exe, '\\'); if (!s2) return 1; *s2 = 0;
+    char path[MAX_PATH + 64];
+    snprintf(path, sizeof path, "%s\\benchmark\\pass.json", exe);
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(why, cap, "no 60 FPS benchmark pass found"); return 0; }
+    char buf[4096]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    if (!strstr(buf, "\"eligible\":true") && !strstr(buf, "\"eligible\": true")) {
+        snprintf(why, cap, "stored benchmark did not pass"); return 0;
+    }
+    double pass_scale = 1.0, pass_bg = 0.0;
+    if (pb_json_num(buf, "\"resolution_scale\"", &pass_scale)) pass_scale = pb_clamp_scale(pass_scale);
+    pb_json_num(buf, "\"stage_bg\"", &pass_bg);
+    const char *se = getenv("SSBU_VK_SCALE");
+    double cur_scale = (se && *se && atof(se) > 0) ? pb_clamp_scale(atof(se)) : pb_clamp_scale(gfx_options()->scale);
+    if (cur_scale > pass_scale + 0.001) {
+        snprintf(why, cap, "resolution_scale %.2fx exceeds benchmark pass %.2fx", cur_scale, pass_scale);
+        return 0;
+    }
+    if ((int)(pass_bg + 0.5) == 1) {
+        const char *bg = getenv("SSBU_STAGE_BG");
+        if (!bg || (_stricmp(bg, "off") != 0 && _stricmp(bg, "black") != 0)) {
+            snprintf(why, cap, "black stage backgrounds required by benchmark pass");
+            return 0;
+        }
+    }
+    return 1;
+}
 #else      /* (Linux / macOS: not yet; the launcher's benchmark is Windows only) */
 int pb_on(void) { return 0; }
 void pb_event(const char *what) { (void)what; }
 static void pb_present(LARGE_INTEGER now) { (void)now; }
 void pb_phase(int ph) { (void)ph; }
+double pb_since_fight(void) { return -1.0; }
+int pb_check_fail_fast(int ph) { (void)ph; return 0; }
 void pb_num(int ph, const char *key, double v) { (void)ph; (void)key; (void)v; }
 void pb_finish(const char *stage, int ok) { (void)stage; (void)ok; }
+int pb_bench_gate_ok(char *why, size_t cap) { (void)why; (void)cap; return 1; }
 #endif

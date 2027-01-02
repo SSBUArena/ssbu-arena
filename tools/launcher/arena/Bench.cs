@@ -37,6 +37,7 @@ namespace Arena
         public static readonly TimeSpan NoFightLimit = TimeSpan.FromMinutes(4);      // ... and when the fight has not started by then (75 s here)
         public static string Dir => Path.Combine(Core.Build, "benchmark");
         public static string LastFile => Path.Combine(Dir, "last.json");
+        public static string PassFile => Path.Combine(Dir, "pass.json");
         public static string LogFile => Path.Combine(Dir, "benchmark.log");
         static string ResultFile => Path.Combine(Dir, "result.json");
         static string UserData => Path.Combine(Dir, "userdata");
@@ -61,6 +62,40 @@ namespace Arena
             var G = Core.ReadIni(Path.Combine(Core.Cfg, "graphics.ini"));
             return BenchFallback.ParseScale(G.TryGetValue("resolution_scale", out var v) ? v : null);
         }
+
+        /// <summary>checks whether this install's stored benchmark pass is valid for its current settings and GPU</summary>
+        public static BenchPassCheck CheckPass() =>
+            BenchPass.EvaluateGate(BenchPass.Load(PassFile), CurrentResolutionScale(), Core.StageBg, BenchPass.InstalledGpus());
+
+        /// <summary>persists pass.json when a benchmark attempt passed (recording the settings that actually passed)</summary>
+        public static void SavePass(Result r)
+        {
+            if (r == null || r.Eligible != true) return;
+            var m = Sec(r, "match");
+            var st = r.Settings;
+            double scale = st != null && st.TryGetValue("resolution_scale", out var sv) && sv != null
+                ? BenchFallback.ParseScale(Convert.ToString(sv, CultureInfo.InvariantCulture))
+                : CurrentResolutionScale();
+            int bg = st != null && st.TryGetValue("stage_bg", out var bv) && bv != null
+                ? BenchPass.ParseStageBg(Convert.ToString(bv, CultureInfo.InvariantCulture))
+                : Core.StageBg;
+            string gpu = r.Pc != null && r.Pc.TryGetValue("gpu", out var gv) && gv != null
+                ? Convert.ToString(gv, CultureInfo.InvariantCulture) : "";
+            var rec = new BenchPassRecord
+            {
+                Format = 1,
+                Eligible = true,
+                ResolutionScale = scale,
+                StageBg = bg,
+                Gpu = gpu,
+                FpsAvg = Num(m, "fps_avg"),
+                LatePct = Num(m, "late_pct"),
+                When = r.When ?? DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+            };
+            try { BenchPass.Save(PassFile, rec); } catch { }
+        }
+
+        public static void ClearPass() => BenchPass.Clear(PassFile);
 
         /// <summary>keeps the log of a failed attempt before starting a fallback retry</summary>
         public static void ArchiveAttemptLog(int attemptNumber)
@@ -205,6 +240,7 @@ namespace Arena
             public double TotalS;
             public bool? Eligible;                           // BenchFallback.Evaluate verdict
             public string EligibilityReason;                 // why it fell short, if !Eligible
+            public bool FailFast;                            // true when runtime aborted early on struggling performance
             public bool FallbackUsed;                        // true when a temporary lower-cost override was active
             public double? AppliedScale;                     // temporary resolution_scale override tested (null if unchanged)
             public bool AppliedBlackBg;                      // temporary black stage background override tested
@@ -225,15 +261,17 @@ namespace Arena
             try
             {
                 var g = Js.Deserialize<Dictionary<string, object>>(File.ReadAllText(ResultFile));
+                bool failFast = g != null && g.TryGetValue("fail_fast", out var ff) && ff is bool fb && fb;
                 var v = BenchFallback.Evaluate(g != null && g.TryGetValue("match", out var mv) ? mv as Dictionary<string, object> : null,
-                                               g != null && g.TryGetValue("rollback", out var rv) ? rv as Dictionary<string, object> : null);
+                                               g != null && g.TryGetValue("rollback", out var rv) ? rv as Dictionary<string, object> : null,
+                                               failFast);
                 var attempts = priorAttempts != null ? new List<string>(priorAttempts) : new List<string>();
                 var r = new Result
                 {
                     Game = g, Pc = PcInfo(), Settings = SettingsInfo(g, ov, stageBgApplied), TotalS = Math.Round(totalS, 1),
                     Version = Updater.Current.ToString(3), Commit = Updater.Installed ? Updater.InstalledCommit() : null,
                     When = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-                    Eligible = v.Eligible, EligibilityReason = v.Reason,
+                    Eligible = v.Eligible, EligibilityReason = v.Reason, FailFast = failFast,
                     FallbackUsed = ov != null && (ov.ResolutionScale.HasValue || stageBgApplied),
                     AppliedScale = ov?.ResolutionScale, AppliedBlackBg = stageBgApplied,
                     Attempts = attempts,
@@ -241,6 +279,8 @@ namespace Arena
                 attempts.Add(AttemptLine(attempts.Count + 1, ov, stageBgApplied, r));
                 if (r.Commit != null && r.Commit.Length > 10) r.Commit = r.Commit.Substring(0, 10);
                 File.WriteAllText(LastFile, Js.Serialize(r), new UTF8Encoding(false));
+                if (v.Eligible) SavePass(r);
+                else if (ov == null || !ov.IsFallback) ClearPass();      // baseline failed: revoke stale pass until a config passes
                 Updater.Log("benchmark: done in " + r.TotalS + " s (" + (v.Eligible ? "eligible" : "fell short: " + v.Reason) + "): " + Summary(r).Replace("\n", " | "));
                 return r;
             }
@@ -250,7 +290,7 @@ namespace Arena
         public static string AttemptLine(int n, BenchOverride ov, bool stageBgApplied, Result r)
         {
             var eff = ov == null ? null : new BenchOverride { ResolutionScale = ov.ResolutionScale, BlackStageBg = stageBgApplied };
-            var m = Sec(r, "match");
+            var m = Sec(r, "match") ?? Sec(r, "rollback");
             string verdict = r.Eligible == true ? "passed" : "fell short" + (!string.IsNullOrEmpty(r.EligibilityReason) ? " (" + r.EligibilityReason + ")" : "");
             return "Attempt " + n + " (" + BenchFallback.DescribeOverride(eff) + "): " + F(Num(m, "fps_avg"), "0.0") + " fps avg, " + F(Num(m, "late_pct"), "0.0") + "% late — " + verdict;
         }

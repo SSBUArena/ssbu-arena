@@ -568,6 +568,15 @@ static void configure_read(void) {
     }
     if ((e = getenv("SSBU_ONLINE_LIST_OTHER"))) g_list_other = !is_off(e);
     else if (ini_value("online_list_other", v, sizeof v)) g_list_other = !is_off(v);
+    if (g_mode == NET_MODE_LOBBY && g_region >= 0 && (!g_code[0] || !_stricmp(g_code, "public"))) {
+        int pb_bench_gate_ok(char *why, size_t cap);
+        char why[256] = "";
+        if (!pb_bench_gate_ok(why, sizeof why)) {
+            printf("[online] benchmark gate: %s - public online matchmaking disabled (run the 60 FPS benchmark in the launcher)\n", why);
+            fflush(stdout);
+            return;
+        }
+    }
     g_cfg = 1;
     static const char *mode_names[] = {"lobby", "lan (no server)", "host (no server)", "join (no server)"};
     printf("[online] on: mode %s%s, lobby %s, code %s, name %s, direct paths %s, build %s\n", mode_names[g_mode], g_auto ? " (auto)" : "",

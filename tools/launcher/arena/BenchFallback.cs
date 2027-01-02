@@ -52,10 +52,25 @@ namespace Arena
         }
 
         /// <summary>decides whether a benchmark run meets the online eligibility bar</summary>
-        public static BenchVerdictInfo Evaluate(Dictionary<string, object> match, Dictionary<string, object> rollback)
+        public static BenchVerdictInfo Evaluate(Dictionary<string, object> match, Dictionary<string, object> rollback, bool failFast = false)
         {
             double fps = Num(match, "fps_avg");
             double late = Num(match, "late_pct");
+            if (failFast)
+            {
+                // When fail-fast triggers in phase 1 (rollback), phase 2 (match) was not run yet.
+                double efps = !double.IsNaN(fps) ? fps : Num(rollback, "fps_avg");
+                double elate = !double.IsNaN(late) ? late : Num(rollback, "late_pct");
+                var ffReasons = new List<string>();
+                if (!double.IsNaN(efps))
+                    ffReasons.Add("stopped early at " + efps.ToString("0.0", CultureInfo.InvariantCulture) + " fps (need " + MinMatchFps.ToString("0", CultureInfo.InvariantCulture) + "+)");
+                else
+                    ffReasons.Add("stopped early (could not hold 60 fps)");
+                if (!double.IsNaN(elate) && elate >= MaxMatchLatePct)
+                    ffReasons.Add(elate.ToString("0.0", CultureInfo.InvariantCulture) + "% late frames");
+                return new BenchVerdictInfo { Eligible = false, Reason = string.Join("; ", ffReasons) };
+            }
+
             if (double.IsNaN(fps) || double.IsNaN(late))
                 return new BenchVerdictInfo { Eligible = false, Reason = "match was not measured" };
 

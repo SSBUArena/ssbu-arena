@@ -589,14 +589,17 @@ namespace Arena
             string rev = null;
             try { rev = OsSettings.Rev(); } catch { }
             string shaders = null;
-            if (ready) try { Core.Load(false); shaders = Core.ShadersState(); } catch { }
+            BenchPassCheck bench = null;
+            if (ready) try { Core.Load(false); shaders = Core.ShadersState(); bench = Bench.CheckPass(); } catch { }
+            bool benchOk = !BenchPass.GateEnabled || (bench != null && bench.Ok);
             o.Emit(OsProtocol.Event("status", "installed", true, "ready", ready, "version", Ver, "commit", Updater.InstalledCommit(),
                                     "install_dir", Core.Repo, "build_dir", Core.Build, "exe", Updater.ExePath, "game_version", gv,
                                     "shared_from", SharedData.LinkedFrom(), "cleanup", File.Exists(Path.Combine(Core.Work, "gen_cleanup.txt")) ? "A" : "none",
                                     "update_pending", File.Exists(Path.Combine(Core.Repo, @"build\update_pending.txt")) || Updater.GameBehind() != null,
                                     "protocol", OsProtocol.Protocol, "min_protocol", OsProtocol.MinProtocol, "commands", OsProtocol.Commands,
                                     "game_running", GameRunningHere(Core.Work), "launcher_open", OsLocks.WindowOpen(), "setup_running", OsLocks.Exists(OsLocks.Setup),
-                                    "play_running", OsLocks.Exists(OsLocks.Play), "settings_rev", rev, "shaders_state", shaders));
+                                    "play_running", OsLocks.Exists(OsLocks.Play), "settings_rev", rev, "shaders_state", shaders,
+                                    "bench_ok", benchOk, "bench_code", benchOk ? null : bench?.Code, "bench_reason", benchOk ? null : bench?.Reason));
             return 0;
         }
     }

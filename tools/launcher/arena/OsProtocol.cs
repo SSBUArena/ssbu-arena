@@ -55,6 +55,7 @@ namespace Arena
         GameCode = 54,               // the game DLL was not built from this version's sources: --action repair-code
         SharedData = 55,             // OpenSmash's game files cannot be used any more (moved, changed): --setup-from-opensmash
         UpdateNeeded = 57,           // online with a game older than the launcher (an update that stopped): --setup-from-opensmash
+        BenchmarkRequired = 58,      // online without a passing 60 FPS benchmark for the current settings: --action benchmark
         NoPass = 56,                 // online without a usable lobby ticket: a fresh one, then --play again
         NotSupported = 60,           // Wine / Proton / CrossOver
         Internal = 70,
@@ -185,7 +186,7 @@ namespace Arena
         /// <summary>(os-protocol-v2) the commands of this exe (--os-status "commands")</summary>
         public static readonly string[] Commands = { "setup-from-opensmash", "os-status", "play-ranked", "play", "settings-get", "settings-set", "action", "page", "uninstall" };
         /// <summary>(os-protocol-v2) --action names</summary>
-        public static readonly string[] Actions = { "repair-files", "repair-code", "prepare-shaders", "delete-shaders", "make-stages", "install-codecs" };
+        public static readonly string[] Actions = { "repair-files", "repair-code", "prepare-shaders", "delete-shaders", "make-stages", "install-codecs", "benchmark" };
 
         static readonly Dictionary<OsCode, string> Names = new Dictionary<OsCode, string>
         {
@@ -196,7 +197,7 @@ namespace Arena
             { OsCode.InstallFailed, "install_failed" }, { OsCode.BuildFailed, "build_failed" }, { OsCode.NotInstalled, "not_installed" },
             { OsCode.LaunchFailed, "launch_failed" }, { OsCode.NotSupported, "not_supported" }, { OsCode.Internal, "internal_error" },
             { OsCode.OnlineSettings, "online_settings" }, { OsCode.GameFiles, "game_files" }, { OsCode.Codecs, "codecs" }, { OsCode.ArenaMenu, "arena_menu" },
-            { OsCode.GameCode, "game_code" }, { OsCode.SharedData, "shared_data" }, { OsCode.UpdateNeeded, "update_needed" }, { OsCode.NoPass, "no_pass" },
+            { OsCode.GameCode, "game_code" }, { OsCode.SharedData, "shared_data" }, { OsCode.UpdateNeeded, "update_needed" }, { OsCode.BenchmarkRequired, "benchmark_required" }, { OsCode.NoPass, "no_pass" },
         };
 
         /// <summary>(os-protocol-v2) what fixes an error of --play: an --action name, "settings" (the settings: --settings-get / --page
@@ -211,6 +212,7 @@ namespace Arena
                 case OsCode.ArenaMenu: return "repair-files";
                 case OsCode.GameCode: return "repair-code";
                 case OsCode.SharedData: case OsCode.UpdateNeeded: return "setup";
+                case OsCode.BenchmarkRequired: return "benchmark";
                 case OsCode.NoPass: return "ticket";
                 case OsCode.NotInstalled: return "setup";
                 case OsCode.OpenSmashDataDamaged: return "opensmash_files";      // (fix/0281) OpenSmash's own: dump again / check its files, or own files

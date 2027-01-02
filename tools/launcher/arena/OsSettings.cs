@@ -96,6 +96,7 @@ namespace Arena
                 case "window": return At(WinModes, Core.WindowMode);
                 case "window_size": return Core.WindowSize.Replace(" ", "");
                 case "aspect": return Core.Aspect == 1 ? "stretch" : "keep";
+                case "resolution_scale": return Bench.CurrentResolutionScale().ToString("0.##", CultureInfo.InvariantCulture);
                 case "stage_bg": return At(Bgs, Core.StageBg);
                 case "shader_load": return At(Loads, Core.ShaderLoad);
                 case "shader_wait": return At(Waits, Core.ShaderWait);
@@ -116,7 +117,7 @@ namespace Arena
         }
 
         /// <summary>the value in Core's field as the window's controls set it. pad: SavePadGeneral needed; dz: SaveDeadZone needed</summary>
-        static void Apply(string id, string v, ref bool pad, ref bool dz)
+        static void Apply(string id, string v, ref bool pad, ref bool dz, ref double? scale)
         {
             bool on = v == "true";
             int n = 0;
@@ -136,6 +137,7 @@ namespace Arena
                 case "window": Core.WindowMode = Array.IndexOf(WinModes, v); return;
                 case "window_size": if (v != Value("window_size")) Core.WindowSize = v; return;      // (ReadFields: a size set in the game stays until changed)
                 case "aspect": Core.Aspect = v == "stretch" ? 1 : 0; return;
+                case "resolution_scale": scale = BenchFallback.ParseScale(v); return;
                 case "stage_bg": Core.StageBg = Array.IndexOf(Bgs, v); return;
                 case "shader_load": Core.ShaderLoad = Array.IndexOf(Loads, v); return;
                 case "shader_wait": Core.ShaderWait = Array.IndexOf(Waits, v); return;
@@ -171,6 +173,7 @@ namespace Arena
                 var ch = d.Choices.Select(c => (object)new object[] { c[0], c[1] }).ToList();
                 string cur = Value(d.Id);
                 if (d.Id == "window_size" && !d.Choices.Any(c => c[0] == cur)) ch.Add(new object[] { cur, cur + " (set in the game)" });
+                if (d.Id == "resolution_scale" && !d.Choices.Any(c => c[0] == cur)) ch.Add(new object[] { cur, cur + "x (set in the game)" });
                 it["choices"] = ch;
             }
             if (d.Type == "slider") { it["min"] = d.Min; it["max"] = d.Max; it["step"] = d.Step; it["unit"] = d.Unit; }
@@ -226,6 +229,7 @@ namespace Arena
             var changed = new List<string>();
             var rejected = new List<object>();
             bool pad = false, dz = false, nextStart = false, live = false;
+            double? newScale = null;
             foreach (var kv in req)
             {
                 var d = OsSettingsSchema.Find(kv.Key);
@@ -235,7 +239,7 @@ namespace Arena
                 if (v == null) { rejected.Add(new Dictionary<string, object> { { "id", kv.Key }, { "why", why } }); continue; }
                 applied.Add(d.Id);
                 if (Value(d.Id) == v && !(d.Id == "rooms_relay" && !Core.DirectTold)) continue;      // (the first answer is written also when it changes nothing)
-                Apply(d.Id, v, ref pad, ref dz);
+                Apply(d.Id, v, ref pad, ref dz, ref newScale);
                 changed.Add(d.Id);
                 if (d.Applies == "live") live = true; else nextStart = true;
             }
@@ -247,6 +251,7 @@ namespace Arena
                     Core.NoAccountFile = true;
                     if (dz) Core.SaveDeadZone();
                     if (pad) Core.SavePadGeneral();
+                    if (newScale.HasValue) Core.ApplyBenchSettings(newScale, blackStageBg: false);
                     Core.Save();
                 }
                 catch (Exception e)

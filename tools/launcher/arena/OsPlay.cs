@@ -137,6 +137,17 @@ namespace Arena
                 throw new Stop(OsCode.UpdateNeeded, "SSBU Arena needs its update before you can play online (" + behind + "): press Update");
             }
 
+            // 60 FPS benchmark gate for online play (offline stays unblocked)
+            if (online && BenchPass.GateEnabled)
+            {
+                var gate = Bench.CheckPass();
+                if (!gate.Ok)
+                {
+                    Updater.Log("play (OpenSmash): benchmark gate blocked (" + gate.Code + "): " + gate.Reason);
+                    throw new Stop(OsCode.BenchmarkRequired, gate.Reason, "bench_code", gate.Code);
+                }
+            }
+
             // the shared game data linked again when OpenSmash changed its files (MainWindow.SharedEnsure)
             if (SharedData.InUse)
             {
