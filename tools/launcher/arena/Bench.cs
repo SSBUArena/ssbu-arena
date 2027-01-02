@@ -155,7 +155,7 @@ namespace Arena
             BaseSave.FirstStart(UserData);
             BaseSave.Complete(UserData);      // everything already given and shown: no notice between the title and the menus
             File.WriteAllText(DlcFile, "# (benchmark) no add-on content: the same menus and no DLC notices on every PC\n");
-            File.WriteAllText(ListFile, "p1=mario,p2=fox,stage=" + Stage + ",stock=9,items=off\n");
+            File.WriteAllText(ListFile, "p1=mario,p2=fox,stage=" + Stage + ",form=normal,hazards=off,stock=9,time=10,items=off\n");
             var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")) { WorkingDirectory = Core.Work, UseShellExecute = false, CreateNoWindow = true };
             var env = psi.EnvironmentVariables;
             Core.GameEnv(env);
@@ -336,7 +336,14 @@ namespace Arena
             try { if (GetPhysicallyInstalledSystemMemory(out long kb)) pc["ram_gb"] = Math.Round(kb / 1048576.0, 1); } catch { }
             // the GPU the game used (its log), and that GPU's driver (Windows)
             string gpu = null;
-            try { var m = Regex.Match(File.ReadAllText(LogFile), @"nvn_vk: using device \d+: ([^(\r\n]+)"); if (m.Success) gpu = m.Groups[1].Value.Trim(); } catch { }
+            try
+            {
+                string logText = File.ReadAllText(LogFile);
+                var m = Regex.Match(logText, @"nvn_vk: using device \d+: (.+?)\s+\(loader Vulkan\b");
+                if (!m.Success) m = Regex.Match(logText, @"nvn_vk: using device \d+: ([^(\r\n]+)");
+                if (m.Success) gpu = m.Groups[1].Value.Trim();
+            }
+            catch { }
             string driver = null, any = null, anyDriver = null;
             try
             {
