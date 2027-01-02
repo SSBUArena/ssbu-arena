@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -90,6 +91,7 @@ namespace Arena
                             case "delete-shaders": return DeleteShaders();
                             case "make-stages": return MakeStages();
                             case "install-codecs": return InstallCodecs();
+                            case "benchmark": return Benchmark();
                         }
                         throw new Stop(OsCode.BadArguments, "unknown action " + op);
                     }
@@ -322,6 +324,161 @@ namespace Arena
             Core.CheckFiles(out var still);
             if (still.Count > 0) throw new Stop(OsCode.Codecs, noStore ? CodecInstall.ManualText(still) : "Not installed: " + string.Join(", ", still.Select(m => m.Split('|')[1])) + ". Install them from the Microsoft Store.", "missing", still.Select(m => m.Split('|')[1]).ToList());
             return Done("installed", "packages", missing.Select(m => m.Split('|')[1]).ToList());
+        }
+
+        // ------------------------------------------------------------ benchmark (headless --action benchmark for OpenSmash)
+        static void KillBenchGame(DateTime startedUtc)
+        {
+            try
+            {
+                string name = Path.GetFileNameWithoutExtension(Bench.ExePath);
+                foreach (var x in Process.GetProcessesByName(name))
+                    try { if (x.StartTime.ToUniversalTime() >= startedUtc.AddSeconds(-5)) x.Kill(); } catch { }
+            }
+            catch { }
+        }
+
+        static int Benchmark()
+        {
+            Core.Load();
+            string why = Bench.NotPossible();
+            if (why != null) throw new Stop(OsCode.GameFiles, why);
+            if (Core.CanPrepare() && Core.NeedsPrepare())
+            {
+                Progress("shaders", "Preparing shaders before the benchmark (first time only)", 0);
+                try { OsPlay.Prepare(o, false); }
+                catch (InvalidOperationException e) { throw new Stop(OsCode.LaunchFailed, e.Message, "hint", e.Message.Contains("ssbu_glslang.dll") ? "graphics" : null); }
+            }
+            if (Bench.NeedsSave())
+            {
+                Progress("save", "Preparing the benchmark's save file (first time only)", 0);
+                string sr = Bench.MakeSave();
+                if (!string.IsNullOrEmpty(sr)) Updater.Log("benchmark (OpenSmash): " + sr);
+                if (Bench.NeedsSave()) throw new Stop(OsCode.LaunchFailed, "The benchmark's save could not be made: " + sr);
+            }
+
+            var plan = BenchFallback.RetryEnabled
+                ? BenchFallback.Plan(Bench.CurrentResolutionScale(), Core.StageBg, stagesAvailable: true)
+                : new List<BenchOverride> { new BenchOverride() };
+            var attempts = new List<string>();
+            Bench.Result finalRes = null;
+            Bench.Result prevRes = null;
+
+            for (int attempt = 0; attempt < plan.Count; attempt++)
+            {
+                var ov = plan[attempt];
+                bool stageBgApplied = false;
+                if (ov.BlackStageBg)
+                {
+                    if (!Core.StagesReady())
+                    {
+                        Progress("stages", "Preparing black stage backgrounds for fallback retry (" + (attempt + 1) + "/" + plan.Count + ")", 5, ov.Label);
+                        if (!Core.MakeStages())
+                        {
+                            Updater.Log("benchmark (OpenSmash): black stage backgrounds could not be prepared; checking scale-only fallback");
+                            var fallback = BenchFallback.Plan(Bench.CurrentResolutionScale(), Core.StageBg, stagesAvailable: false);
+                            if (attempt >= fallback.Count)
+                            {
+                                finalRes = prevRes;
+                                break;
+                            }
+                            plan = fallback;
+                            ov = plan[attempt];
+                        }
+                    }
+                    stageBgApplied = ov.BlackStageBg && Core.StagesReady();
+                }
+
+                DateTime t0 = DateTime.UtcNow;
+                string titlePrefix = attempt == 0
+                    ? "Running 60 FPS benchmark"
+                    : "Retrying with " + ov.Label + " (" + (attempt + 1) + "/" + plan.Count + ")";
+                Progress("bench", titlePrefix, 0, "Starting the game");
+                Process p;
+                try { p = Bench.Start(ov); }
+                catch (Exception ex) { throw new Stop(OsCode.LaunchFailed, "Could not start the benchmark: " + ex.Message); }
+
+                using (p)
+                {
+                    try
+                    {
+                        while (!p.WaitForExit(1000))
+                        {
+                            var el = DateTime.UtcNow - t0;
+                            string what = Bench.Phase(out double share, out bool fought);
+                            double byTime = Math.Min(0.97, el.TotalSeconds / 150.0);
+                            double pct = Math.Round(Math.Max(share, Math.Min(byTime, share + 0.2)) * 100.0, 1);
+                            o.Emit(OsProtocol.Event2("progress", "phase", "bench", "title", titlePrefix, "percent", pct,
+                                                     "detail", what + " (" + (int)el.TotalMinutes + ":" + el.Seconds.ToString("00") + ")",
+                                                     "attempt", attempt + 1, "attempts_total", plan.Count, "override", ov.Label));
+                            if (el > Bench.Limit)
+                            {
+                                Updater.Log("benchmark (OpenSmash): over " + Bench.Limit.TotalMinutes + " minutes, stopped");
+                                KillBenchGame(t0);
+                                try { if (!p.HasExited) p.Kill(); } catch { }
+                                break;
+                            }
+                            if (!fought && el > Bench.NoFightLimit)
+                            {
+                                Updater.Log("benchmark (OpenSmash): no fight after " + Bench.NoFightLimit.TotalSeconds + " s, stopped");
+                                KillBenchGame(t0);
+                                try { if (!p.HasExited) p.Kill(); } catch { }
+                                break;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        KillBenchGame(t0);
+                    }
+                }
+
+                double total = (DateTime.UtcNow - t0).TotalSeconds;
+                var r = Bench.Collect(total, out string error, ov, stageBgApplied, attempts);
+                if (r == null) throw new Stop(OsCode.LaunchFailed, error ?? "The benchmark ended without results.");
+                attempts = r.Attempts ?? attempts;
+                var m = Bench.Sec(r, "match") ?? Bench.Sec(r, "rollback");
+                double fps = Bench.Num(m, "fps_avg");
+                double late = Bench.Num(m, "late_pct");
+                Info(attempts[attempts.Count - 1],
+                     "attempt", attempt + 1, "attempts_total", plan.Count, "override", ov.Label,
+                     "eligible", r.Eligible == true, "fail_fast", r.FailFast,
+                     "fps_avg", double.IsNaN(fps) ? null : (object)Math.Round(fps, 2),
+                     "late_pct", double.IsNaN(late) ? null : (object)Math.Round(late, 2),
+                     "reason", r.EligibilityReason);
+
+                finalRes = r;
+                if (r.Eligible == true) break;
+                prevRes = r;
+                if (attempt + 1 < plan.Count) Bench.ArchiveAttemptLog(attempt + 1);
+            }
+
+            if (finalRes == null) throw new Stop(OsCode.LaunchFailed, "The benchmark did not produce a result.");
+            var fm = Bench.Sec(finalRes, "match") ?? Bench.Sec(finalRes, "rollback");
+            var fo = Bench.Sec(finalRes, "rollback");
+            var eff = new BenchOverride { ResolutionScale = finalRes.AppliedScale, BlackStageBg = finalRes.AppliedBlackBg };
+            string resultCode = finalRes.Eligible == true ? (finalRes.FallbackUsed ? "passed_fallback" : "passed") : "failed";
+            var passCheck = Bench.CheckPass();
+            bool benchOk = !BenchPass.GateEnabled || passCheck.Ok;
+            double? N(Dictionary<string, object> sec, string key) { double v = Bench.Num(sec, key); return double.IsNaN(v) ? (double?)null : Math.Round(v, 2); }
+            return Done(resultCode,
+                        "eligible", finalRes.Eligible == true,
+                        "fallback_used", finalRes.FallbackUsed,
+                        "applied_scale", finalRes.AppliedScale.HasValue ? finalRes.AppliedScale.Value.ToString("0.##", CultureInfo.InvariantCulture) : null,
+                        "applied_black_bg", finalRes.AppliedBlackBg,
+                        "applied_label", eff.Label,
+                        "fps_avg", N(fm, "fps_avg"),
+                        "fps_low1", N(fm, "fps_low1"),
+                        "late_pct", N(fm, "late_pct"),
+                        "rb_ms_avg", N(fo, "rb_ms_avg"),
+                        "rb_over_pct", N(fo, "rb_over_pct"),
+                        "fail_fast", finalRes.FailFast,
+                        "reason", finalRes.EligibilityReason,
+                        "attempts", finalRes.Attempts ?? new List<string>(),
+                        "summary", Bench.Summary(finalRes),
+                        "bench_ok", benchOk,
+                        "bench_code", benchOk ? null : passCheck.Code,
+                        "bench_reason", benchOk ? null : passCheck.Reason);
         }
 
         // ------------------------------------------------------------ uninstall

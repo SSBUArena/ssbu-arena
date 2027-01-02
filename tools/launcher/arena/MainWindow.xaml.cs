@@ -726,6 +726,20 @@ namespace Arena
             if (Core.Online && Core.HasOnline && Core.OldGame != null) { ShowOldGame(true); return; }
             var bad = Core.CheckOnline();
             if (bad.Count > 0) { Show("Online settings", null, bad, ("Open settings", () => OpenSettings(SecOnline), true), ("Cancel", null, false)); return; }
+            if (Core.Online && Core.HasOnline && BenchPass.GateEnabled)
+            {
+                var gate = Bench.CheckPass();
+                if (!gate.Ok)
+                {
+                    Show("60 FPS Benchmark Required",
+                         gate.Reason + "\n\nThe game will open and automatically walk through the menus to run a short test match (your controller and keyboard input are disabled until it closes). If your current settings fall short of 60 FPS, Arena will automatically test lighter settings and let you apply them.",
+                         null,
+                         ("Run Benchmark", () => { OpenSettings(SecBench); BenchRun_Click(null, null); }, true),
+                         ("Play Offline", () => { Core.Online = false; OnlineBox.IsChecked = false; if (SaveQuiet()) Play_Click(sender, e); }, false),
+                         ("Cancel", null, false));
+                    return;
+                }
+            }
             if (Core.Online && Core.HasOnline && !Core.DirectTold)      // said once, before the first game that can connect two players directly
             {
                 Action<bool> told = relay => { Core.DirectTold = true; RelayBox.IsChecked = relay; if (SaveQuiet()) Play_Click(sender, e); };

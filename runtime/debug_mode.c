@@ -1139,7 +1139,8 @@ static void match_player_hook(Ctx *c, void *user) {
         if (fgets(line, sizeof line, g_dm_list)) { line[strcspn(line, "\r\n")] = 0; if (line[0]) { g_dm_fight++; parse_match(line); } }
         { static int sets; char mk[24]; snprintf(mk, sizeof mk, "dmsetup%d", ++sets); void input_mark(const char *what); input_mark(mk); }      /* (round 12, test aid: rb8ms/bench_seq.txt "@untilmark:dmsetup<n>") */
     }
-    if (g_dm.stock > 0 && type_was != 3 && rd8(st + 5) == 1) wr8(st + 0xa, (uint8_t)g_dm.stock);   /* state + 5: rule kind (1 = stock), + 0xa: stocks -> record + 0x18 */
+    if (g_dm.stock > 0 && type_was != 3) { wr8(st + 5, 1); wr8(st + 0xa, (uint8_t)g_dm.stock); }   /* state + 5: rule kind (1 = stock), + 0xa: stocks -> record + 0x18 */
+    if (g_dm.time > 0 && type_was != 3) wr16(st + 8, (uint16_t)(g_dm.time * 60));   /* state + 8: time limit (u16, seconds) */
     if ((idx == 2 || idx == 3) && g_dm_name[idx][0] && g_dm_state1_ok) {      /* session 14: p3 / p4 = CPU players. An empty panel (type 3) takes player 2's state as the template */
         static int mode = -1;
         if (mode < 0) mode = getenv("SSBU_DEBUG_P34") ? atoi(getenv("SSBU_DEBUG_P34")) : 1;      /* 1 copy the whole state of player 2 (default), 2 only the fields known */
@@ -1151,7 +1152,8 @@ static void match_player_hook(Ctx *c, void *user) {
         char nm[64]; snprintf(nm, sizeof nm, "ui_chara_%s", g_dm_name[idx]);
         wr64(st + 0x88, 0xc100000000000000ull | hash40(nm));
         wr8(st + 0x90, (uint8_t)idx);                      /* colour: one per player */
-        if (g_dm.stock > 0 && rd8(st + 5) == 1) wr8(st + 0xa, (uint8_t)g_dm.stock);
+        if (g_dm.stock > 0) { wr8(st + 5, 1); wr8(st + 0xa, (uint8_t)g_dm.stock); }
+        if (g_dm.time > 0) wr16(st + 8, (uint16_t)(g_dm.time * 60));
         if (g_dm.cpu > 0) { wr8(st + 0x91, (uint8_t)g_dm.cpu); wr32(st + 0x224, 0xffffffffu); }
         g_dm_applied |= 1 << idx;
         type_was = 1;
@@ -1181,8 +1183,10 @@ static void match_player_hook(Ctx *c, void *user) {
             wr64(sel, 0x6900000000000000ull | hash40(nm));
         }
         if (g_dm_form >= 0) wr32(sel + 8, (uint32_t)g_dm_form);
-        if (g_dm_hazards >= 0) wr8(GA(0x7105309985ULL), (uint8_t)g_dm_hazards);
+        if (g_dm_hazards >= 0) { wr8(GA(0x7105309985ULL), (uint8_t)g_dm_hazards); if (!g_dm_hazards) wr8(MELEE_INFO + 0x430, 0); }
         if (g_dm.items >= 0) wr32(MELEE_INFO + 0x54, g_dm.items ? 2u : 0u);
+        if (g_dm.stock > 0) { wr8(MELEE_INFO + 5, 1); wr32(MELEE_INFO + 0x4c, (uint32_t)g_dm.stock); }
+        if (g_dm.time > 0) wr32(MELEE_INFO + 0x48, (uint32_t)g_dm.time * 3600u);
     }
     if (idx == 0) { void nnhid_lwr_styles(int on, int gc0, int gc1); nnhid_lwr_styles(0, 0, 0); }      /* (R3 lwr) a new set-up: the ports in their own kinds again */
     if (idx == 0) { void rbn_set_setup_waiting(int waiting); int nnldn_role(void);

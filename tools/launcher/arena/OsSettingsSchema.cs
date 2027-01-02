@@ -69,6 +69,9 @@ namespace Arena
             Ch("video", "window", "Window", "How the game's window looks.", C("windowed", "Windowed", "borderless", "Borderless", "fullscreen", "Fullscreen")),
             Ch("video", "window_size", "Window size", "Windowed mode only.", WindowSizes.Select(w => new[] { w, w }).ToArray()),
             Ch("video", "aspect", "Aspect", null, C("keep", "16:9 (black bars)", "stretch", "Stretched (fill)")),
+            Ch("video", "resolution_scale", "Resolution scale",
+               "Internal render resolution. Lowering it (0.5x or 0.25x) helps weaker graphics cards hold 60 fps.",
+               C("0.25", "0.25x", "0.5", "0.5x", "0.75", "0.75x", "1", "1x (default)", "1.5", "1.5x", "2", "2x")),
             Ch("video", "stage_bg", "Stage background",
                "On the six competitive stages. Only you see it. Black and custom need the backgrounds made from your game files once (about 240 MB): --action make-stages.",
                C("original", "Original", "black", "Black (no background)", "custom", "Custom (your files)")),
@@ -108,7 +111,8 @@ namespace Arena
             Act("files", "install_codecs", "Install the video codecs", "The Microsoft Store packages the opening movie needs.", "install-codecs"),
 
             Pg("more", "replays_page", "Replays", "Your recorded matches, the 3D viewer, make a replay public.", "replays"),
-            Pg("more", "bench_page", "Benchmark", "How fast this PC runs the game.", "settings:benchmark"),
+            Act("more", "benchmark", "Benchmark", "Test whether this PC holds 60 fps and automatically try lighter settings if needed.", "benchmark"),
+            Pg("more", "bench_page", "Benchmark (Arena window)", "How fast this PC runs the game.", "settings:benchmark"),
             Pg("more", "help_page", "Help and logs", "Send the logs with a report code.", "settings:help"),
         };
 
@@ -134,7 +138,14 @@ namespace Arena
                     why = "not_a_bool"; return null;
                 case "choice":
                     {
-                        string s = raw is string cs ? cs.Trim() : raw is int ci ? ci.ToString(CultureInfo.InvariantCulture) : raw is long cl ? cl.ToString(CultureInfo.InvariantCulture) : null;
+                        string s = raw is string cs ? cs.Trim()
+                                 : raw is int ci ? ci.ToString(CultureInfo.InvariantCulture)
+                                 : raw is long cl ? cl.ToString(CultureInfo.InvariantCulture)
+                                 : raw is decimal cm ? cm.ToString("0.##", CultureInfo.InvariantCulture)
+                                 : raw is double cd && !double.IsNaN(cd) && !double.IsInfinity(cd) ? cd.ToString("0.##", CultureInfo.InvariantCulture)
+                                 : null;
+                        if (s != null && d.Id == "resolution_scale" && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double rsv) && !double.IsNaN(rsv) && !double.IsInfinity(rsv))
+                            s = rsv.ToString("0.##", CultureInfo.InvariantCulture);
                         var c = s == null ? null : d.Choices.FirstOrDefault(x => string.Equals(x[0], s, StringComparison.OrdinalIgnoreCase));
                         if (c == null) { why = "not_a_choice"; return null; }
                         return c[0];

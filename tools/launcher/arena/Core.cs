@@ -475,6 +475,26 @@ namespace Arena
             SetIniValues(PadIni, "keyboard", d);
         }
 
+        /// <summary>persists temporary fallback settings that passed the benchmark (only when the player chooses Apply)</summary>
+        public static void ApplyBenchSettings(double? resolutionScale, bool blackStageBg)
+        {
+            if (CfgProblem != null) { if (Repo == null) return; throw new IOException(CfgProblem); }
+            var changed = new List<string>();
+            if (resolutionScale.HasValue)
+            {
+                string val = resolutionScale.Value.ToString("0.##", CultureInfo.InvariantCulture);
+                SetIniValues(GfxIni, null, new Dictionary<string, string> { { "resolution_scale", val } });
+                changed.Add("resolution_scale = " + val);
+            }
+            if (blackStageBg && StageBg != 1)
+            {
+                StageBg = 1;
+                Save();
+                changed.Add("stage_bg = off");
+            }
+            if (changed.Count > 0) Updater.Log("benchmark: applied settings (" + string.Join(", ", changed) + ")");
+        }
+
         /// <summary>(0.2.8) build\characters\competitive (6 stages, no items, no Final Smash meter) made from the dump's
         /// data.arc by tools/competitive/make_competitive.py (half a second): no install made it, so the Arena menu and
         /// the competitive rules stayed off (they need it). Here once, when it is missing and the sources are there.</summary>
@@ -1269,6 +1289,7 @@ namespace Arena
             string dir = Path.Combine(Build, "makesave"), log = Path.Combine(dir, "makesave.log");
             Directory.CreateDirectory(dir);
             makeSaveStopped = false;
+            bool usePlayerCache = Directory.Exists(VkCache) && !FirstRun();      // reuse already-prepared shaders so weak GPUs don't cold-compile shaders for 4+ minutes
             var sw = Stopwatch.StartNew();
             var limit = MakeSaveLimit;
             string why = "";
@@ -1284,7 +1305,8 @@ namespace Arena
                 env["SSBU_SHOW"] = "0";
                 env["SSBU_SKIP_MOVIES"] = "1"; env["SSBU_AUDIO_MUTE"] = "1";
                 env["SSBU_VK_PREP"] = "0"; env["SSBU_VK_PREWARM"] = "0"; env["SSBU_VK_LOAD_AT_START"] = "0";
-                env["SSBU_VK_CACHE"] = Path.Combine(dir, "vk");      // never the player's prepared shaders
+                env["SSBU_VK_CACHE"] = usePlayerCache ? VkCache : Path.Combine(dir, "vk");      // reuse prepared cache when ready; otherwise keep scratch separate
+                if (usePlayerCache) { env["SSBU_VK_INIT_GUARD"] = "0"; env["SSBU_VK_PCSAVE_LOADING"] = "0"; }
                 env["SSBU_REPLAY_MODES"] = ""; env["SSBU_REPLAY_STATE"] = "0"; env["SSBU_RB_TELEMETRY"] = "0";
                 env.Remove("SSBU_SEQ");      // (tests) no scripted input in the hidden game
                 if (RbPair) { env["SSBU_R1_GAMEDLL"] = "ssbu_game_r1.dll"; env["SSBU_NRO_BIN"] = "nro_bin_eh_o2r1"; }      // the game DLL of a match (Launch)
@@ -1309,7 +1331,7 @@ namespace Arena
                     if (t0.Elapsed >= limit && !BaseSave.Made(saves)) { why = "no save after " + Math.Round(limit.TotalSeconds) + " s"; break; }
                 }
             }
-            try { Directory.Delete(Path.Combine(dir, "vk"), true); } catch { }
+            if (!usePlayerCache) try { Directory.Delete(Path.Combine(dir, "vk"), true); } catch { }
             if (!BaseSave.Made(saves))
                 return MakeSaveFailed + " (" + (why != "" ? why : "a commit was still in progress") + ", see " + log + "): the game makes its save at its start, the fighters are unlocked at the next PLAY";
             string first = BaseSave.FirstStart(saves);
