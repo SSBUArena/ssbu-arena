@@ -1289,6 +1289,7 @@ namespace Arena
             string dir = Path.Combine(Build, "makesave"), log = Path.Combine(dir, "makesave.log");
             Directory.CreateDirectory(dir);
             makeSaveStopped = false;
+            bool usePlayerCache = Directory.Exists(VkCache) && !FirstRun();      // reuse already-prepared shaders so weak GPUs don't cold-compile shaders for 4+ minutes
             var sw = Stopwatch.StartNew();
             var limit = MakeSaveLimit;
             string why = "";
@@ -1304,7 +1305,7 @@ namespace Arena
                 env["SSBU_SHOW"] = "0";
                 env["SSBU_SKIP_MOVIES"] = "1"; env["SSBU_AUDIO_MUTE"] = "1";
                 env["SSBU_VK_PREP"] = "0"; env["SSBU_VK_PREWARM"] = "0"; env["SSBU_VK_LOAD_AT_START"] = "0";
-                env["SSBU_VK_CACHE"] = Path.Combine(dir, "vk");      // never the player's prepared shaders
+                env["SSBU_VK_CACHE"] = usePlayerCache ? VkCache : Path.Combine(dir, "vk");      // reuse prepared cache when ready; otherwise keep scratch separate
                 env["SSBU_REPLAY_MODES"] = ""; env["SSBU_REPLAY_STATE"] = "0"; env["SSBU_RB_TELEMETRY"] = "0";
                 env.Remove("SSBU_SEQ");      // (tests) no scripted input in the hidden game
                 if (RbPair) { env["SSBU_R1_GAMEDLL"] = "ssbu_game_r1.dll"; env["SSBU_NRO_BIN"] = "nro_bin_eh_o2r1"; }      // the game DLL of a match (Launch)
@@ -1329,7 +1330,7 @@ namespace Arena
                     if (t0.Elapsed >= limit && !BaseSave.Made(saves)) { why = "no save after " + Math.Round(limit.TotalSeconds) + " s"; break; }
                 }
             }
-            try { Directory.Delete(Path.Combine(dir, "vk"), true); } catch { }
+            if (!usePlayerCache) try { Directory.Delete(Path.Combine(dir, "vk"), true); } catch { }
             if (!BaseSave.Made(saves))
                 return MakeSaveFailed + " (" + (why != "" ? why : "a commit was still in progress") + ", see " + log + "): the game makes its save at its start, the fighters are unlocked at the next PLAY";
             string first = BaseSave.FirstStart(saves);
