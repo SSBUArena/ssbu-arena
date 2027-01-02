@@ -1306,6 +1306,7 @@ namespace Arena
                 env["SSBU_SKIP_MOVIES"] = "1"; env["SSBU_AUDIO_MUTE"] = "1";
                 env["SSBU_VK_PREP"] = "0"; env["SSBU_VK_PREWARM"] = "0"; env["SSBU_VK_LOAD_AT_START"] = "0";
                 env["SSBU_VK_CACHE"] = usePlayerCache ? VkCache : Path.Combine(dir, "vk");      // reuse prepared cache when ready; otherwise keep scratch separate
+                if (usePlayerCache) { env["SSBU_VK_INIT_GUARD"] = "0"; env["SSBU_VK_PCSAVE_LOADING"] = "0"; }
                 env["SSBU_REPLAY_MODES"] = ""; env["SSBU_REPLAY_STATE"] = "0"; env["SSBU_RB_TELEMETRY"] = "0";
                 env.Remove("SSBU_SEQ");      // (tests) no scripted input in the hidden game
                 if (RbPair) { env["SSBU_R1_GAMEDLL"] = "ssbu_game_r1.dll"; env["SSBU_NRO_BIN"] = "nro_bin_eh_o2r1"; }      // the game DLL of a match (Launch)
