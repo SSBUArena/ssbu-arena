@@ -732,7 +732,7 @@ namespace Arena
                 if (!gate.Ok)
                 {
                     Show("60 FPS Benchmark Required",
-                         gate.Reason + "\n\nRun the benchmark now — if your current settings fall short of 60 FPS, Arena will automatically test lighter settings and let you apply them.",
+                         gate.Reason + "\n\nThe game will open and automatically walk through the menus to run a short test match (your controller and keyboard input are disabled until it closes). If your current settings fall short of 60 FPS, Arena will automatically test lighter settings and let you apply them.",
                          null,
                          ("Run Benchmark", () => { OpenSettings(SecBench); BenchRun_Click(null, null); }, true),
                          ("Play Offline", () => { Core.Online = false; OnlineBox.IsChecked = false; if (SaveQuiet()) Play_Click(sender, e); }, false),
