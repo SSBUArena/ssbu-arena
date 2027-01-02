@@ -138,7 +138,14 @@ namespace Arena
                     why = "not_a_bool"; return null;
                 case "choice":
                     {
-                        string s = raw is string cs ? cs.Trim() : raw is int ci ? ci.ToString(CultureInfo.InvariantCulture) : raw is long cl ? cl.ToString(CultureInfo.InvariantCulture) : null;
+                        string s = raw is string cs ? cs.Trim()
+                                 : raw is int ci ? ci.ToString(CultureInfo.InvariantCulture)
+                                 : raw is long cl ? cl.ToString(CultureInfo.InvariantCulture)
+                                 : raw is decimal cm ? cm.ToString("0.##", CultureInfo.InvariantCulture)
+                                 : raw is double cd && !double.IsNaN(cd) && !double.IsInfinity(cd) ? cd.ToString("0.##", CultureInfo.InvariantCulture)
+                                 : null;
+                        if (s != null && d.Id == "resolution_scale" && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double rsv) && !double.IsNaN(rsv) && !double.IsInfinity(rsv))
+                            s = rsv.ToString("0.##", CultureInfo.InvariantCulture);
                         var c = s == null ? null : d.Choices.FirstOrDefault(x => string.Equals(x[0], s, StringComparison.OrdinalIgnoreCase));
                         if (c == null) { why = "not_a_choice"; return null; }
                         return c[0];

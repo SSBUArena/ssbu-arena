@@ -130,8 +130,14 @@ namespace Arena.Tests
                 "v2: BenchmarkRequired code 58 -> benchmark action");
             Check(System.Array.IndexOf(OsProtocol.Actions, "benchmark") >= 0, "v2: benchmark in Actions");
             var rsDef = OsSettingsSchema.Find("resolution_scale");
-            Check(rsDef != null && rsDef.Type == "choice" && OsSettingsSchema.Normalize(rsDef, "0.5", out _) == "0.5" && OsSettingsSchema.Normalize(rsDef, "0.25", out _) == "0.25",
-                "schema: resolution_scale choice");
+            Check(rsDef != null && rsDef.Type == "choice"
+                  && OsSettingsSchema.Normalize(rsDef, "0.5", out _) == "0.5"
+                  && OsSettingsSchema.Normalize(rsDef, "0.25", out _) == "0.25"
+                  && OsSettingsSchema.Normalize(rsDef, 0.5m, out _) == "0.5"
+                  && OsSettingsSchema.Normalize(rsDef, 0.5d, out _) == "0.5"
+                  && OsSettingsSchema.Normalize(rsDef, "1.0", out _) == "1"
+                  && OsSettingsSchema.Normalize(rsDef, "0.50", out _) == "0.5",
+                "schema: resolution_scale choice accepts string, decimal, double, and trailing zeros");
             var bmDef = OsSettingsSchema.Find("benchmark");
             Check(bmDef != null && bmDef.Type == "action" && bmDef.Action == "benchmark", "schema: benchmark action");
         }

@@ -56,10 +56,12 @@ namespace Arena
         static string DlcFile => Path.Combine(Dir, "dlc_none.txt");
         static string EmptyCharsDir => Path.Combine(Dir, "empty_chars");
 
-        /// <summary>reads the player's current resolution_scale from graphics.ini (clamped like runtime/nvn_vk_draw.c)</summary>
+        /// <summary>reads the player's effective resolution_scale from graphics.ini (clamped like runtime/nvn_vk_draw.c; profile=low forces 0.5x per runtime/gfx_options.c)</summary>
         public static double CurrentResolutionScale()
         {
             var G = Core.ReadIni(Path.Combine(Core.Cfg, "graphics.ini"));
+            if (G.TryGetValue("profile", out var prof) && string.Equals(prof.Trim(), "low", StringComparison.OrdinalIgnoreCase))
+                return 0.5;
             return BenchFallback.ParseScale(G.TryGetValue("resolution_scale", out var v) ? v : null);
         }
 
@@ -359,7 +361,8 @@ namespace Arena
         {
             var G = Core.ReadIni(Path.Combine(Core.Cfg, "graphics.ini"));
             string V(string k, string def) => G.TryGetValue(k, out var v) && v != "" ? v : def;
-            string scale = ov?.ResolutionScale != null ? ov.ResolutionScale.Value.ToString("0.##", CultureInfo.InvariantCulture) : V("resolution_scale", "1.0");
+            bool lowProfile = string.Equals(V("profile", "custom").Trim(), "low", StringComparison.OrdinalIgnoreCase);
+            string scale = ov?.ResolutionScale != null ? ov.ResolutionScale.Value.ToString("0.##", CultureInfo.InvariantCulture) : lowProfile ? "0.5" : V("resolution_scale", "1.0");
             string bg = stageBgApplied ? "black" : new[] { "original", "black", "custom" }[Math.Max(0, Math.Min(2, Core.StageBg))];
             var s = new Dictionary<string, object>
             {

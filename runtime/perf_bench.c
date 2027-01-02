@@ -187,7 +187,11 @@ int pb_bench_gate_ok(char *why, size_t cap) {
         snprintf(why, cap, "stored benchmark did not pass"); return 0;
     }
     double pass_scale = 1.0, pass_bg = 0.0;
-    if (pb_json_num(buf, "\"resolution_scale\"", &pass_scale)) pass_scale = pb_clamp_scale(pass_scale);
+    if (!pb_json_num(buf, "\"resolution_scale\"", &pass_scale)) {
+        snprintf(why, cap, "benchmark pass missing resolution_scale");
+        return 0;
+    }
+    pass_scale = pb_clamp_scale(pass_scale);
     pb_json_num(buf, "\"stage_bg\"", &pass_bg);
     const char *se = getenv("SSBU_VK_SCALE");
     double cur_scale = (se && *se && atof(se) > 0) ? pb_clamp_scale(atof(se)) : pb_clamp_scale(gfx_options()->scale);

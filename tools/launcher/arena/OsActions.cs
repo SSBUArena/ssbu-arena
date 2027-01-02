@@ -459,6 +459,7 @@ namespace Arena
             var eff = new BenchOverride { ResolutionScale = finalRes.AppliedScale, BlackStageBg = finalRes.AppliedBlackBg };
             string resultCode = finalRes.Eligible == true ? (finalRes.FallbackUsed ? "passed_fallback" : "passed") : "failed";
             var passCheck = Bench.CheckPass();
+            bool benchOk = !BenchPass.GateEnabled || passCheck.Ok;
             double? N(Dictionary<string, object> sec, string key) { double v = Bench.Num(sec, key); return double.IsNaN(v) ? (double?)null : Math.Round(v, 2); }
             return Done(resultCode,
                         "eligible", finalRes.Eligible == true,
@@ -475,9 +476,9 @@ namespace Arena
                         "reason", finalRes.EligibilityReason,
                         "attempts", finalRes.Attempts ?? new List<string>(),
                         "summary", Bench.Summary(finalRes),
-                        "bench_ok", !BenchPass.GateEnabled || passCheck.Ok,
-                        "bench_code", passCheck.Ok ? null : passCheck.Code,
-                        "bench_reason", passCheck.Ok ? null : passCheck.Reason);
+                        "bench_ok", benchOk,
+                        "bench_code", benchOk ? null : passCheck.Code,
+                        "bench_reason", benchOk ? null : passCheck.Reason);
         }
 
         // ------------------------------------------------------------ uninstall
